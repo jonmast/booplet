@@ -804,7 +804,14 @@ The classic-sync room-list fallback is the next required engineering task.
 | Peak RSS | **123.2 MB** | **79.6 MB** |
 
 Cold was measured with an empty `BEEPERLITE_DATA_DIR` and a full initial sync.
-Warm used the persisted classic sync token. Disk: `target/` **8.9 GB** (shared
+Because that temporary store used the same device ID as the main store,
+matrix-sdk logged one duplicate one-time-key rejection during cold setup (the
+server still held an OTK from the main store); it did not affect the sync or the
+main store. Warm used the persisted classic sync token.
+
+Classic `/sync` sends matrix-sdk's standard `set_presence=online` query
+parameter. That is the only non-GET side effect of the report; no messages,
+receipts, typing, edits, redactions or account-data content are written. Disk: `target/` **8.9 GB** (shared
 with the GTK app), root filesystem **24 GB free (89 %)**. Memory is well inside
 the 150 MB stretch target for this account size.
 
