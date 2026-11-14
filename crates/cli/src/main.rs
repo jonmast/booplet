@@ -18,8 +18,13 @@ use beeper_lite_core::{
     report::{ReportOptions, SyncMode, collect_report, render_text, reset_classic_sync_token},
     session,
     util::new_device_id,
+    verify::{
+        self, SasEmoji, VerifyDecision, VerifyOptions, VerifyUpdate, parse_match_answer,
+        run_verification,
+    },
 };
 use clap::{Parser, Subcommand};
+use tokio::sync::{mpsc, watch};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
@@ -43,6 +48,16 @@ enum Command {
     },
     /// Unlock E2EE with the Beeper recovery code (prompted, hidden input).
     Recover,
+    /// Verify this session by comparing emoji with another logged-in device
+    /// (Fractal or the Beeper app), then fetch cross-signing and backup secrets.
+    Verify {
+        /// Seconds to wait for the other device to answer before printing a hint.
+        #[arg(long, default_value_t = 180)]
+        timeout: u64,
+        /// Do not send a request; wait for one started from the other device.
+        #[arg(long)]
+        incoming: bool,
+    },
     /// Run sliding sync until the room list is fully loaded, then report.
     SyncReport {
         /// Seconds to wait for the full room list before reporting partial data (SSS only).
@@ -126,6 +141,7 @@ async fn main() -> Result<()> {
     match cli.command {
         Command::Login { email } => cmd_login(email).await,
         Command::Recover => cmd_recover().await,
+        Command::Verify { timeout, incoming } => cmd_verify(timeout, incoming).await,
         Command::SyncReport {
             timeout,
             sample,
@@ -265,6 +281,230 @@ async fn cmd_recover() -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// `bl verify` — interactive emoji (SAS) verification against another device.
+async fn cmd_verify(timeout: u64, incoming: bool) -> Result<()> {
+    let config = Config::from_env()?;
+    let opened = open_session(config).await?;
+    let status = settle_e2ee(&opened.client).await;
+
+    println!("beeper-lite session verification");
+    println!("user:    {}", opened.record.user_id);
+    println!("device:  {} (beeper-lite on Linux)", opened.record.device_id);
+    println!(
+        "now:     device {} / recovery {} / backup {}",
+        status.device_verification, status.recovery_state, status.backup_state
+    );
+    println!();
+    println!("{}", verify::before_you_start(incoming));
+    println!();
+    println!("Press Ctrl+C at any time to cancel (E2EE cleanup still runs).");
+    println!();
+
+    let (update_tx, mut update_rx) = mpsc::unbounded_channel();
+    let (decision_tx, decision_rx) = mpsc::channel(4);
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+
+    // Ctrl+C cancels the flow but must not skip the E2EE cleanup at the end of
+    // run_verification.
+    {
+        let cancel_tx = cancel_tx.clone();
+        tokio::spawn(async move {
+            let mut announced = false;
+            loop {
+                if tokio::signal::ctrl_c().await.is_err() {
+                    break;
+                }
+                if !announced {
+                    eprintln!(
+                        "\nInterrupt received: cancelling the verification. \
+                         Waiting for E2EE cleanup…"
+                    );
+                    announced = true;
+                }
+                let _ = cancel_tx.send(true);
+            }
+        });
+    }
+
+    let client = opened.client.clone();
+    let options = VerifyOptions {
+        start_request: !incoming,
+        request_timeout: std::time::Duration::from_secs(timeout),
+        ..Default::default()
+    };
+    let handle = tokio::spawn(async move {
+        run_verification(client, options, update_tx, decision_rx, cancel_rx).await
+    });
+
+    while let Some(update) = update_rx.recv().await {
+        match update {
+            VerifyUpdate::SyncStarted => {
+                println!("Connecting for to-device messages (read-only /sync, presence offline)…");
+            }
+            VerifyUpdate::RequestSent => {
+                println!("Verification request sent to your other devices.");
+                println!(
+                    "Open Fractal or the Beeper app: a \"Login Request\" / \"Verify this session\" \
+                     prompt should appear.\nAccept it and choose \"Compare Emoji\"."
+                );
+            }
+            VerifyUpdate::IncomingRequest { device_id, .. } => {
+                println!("Incoming verification request from device {device_id}; accepting it.");
+            }
+            VerifyUpdate::Accepted => {
+                println!("Request accepted. Waiting for the other device to start the SAS…");
+            }
+            VerifyUpdate::SasStarted => println!("Emoji comparison started."),
+            VerifyUpdate::Emoji { emojis, decimals } => {
+                print_emoji(&emojis, decimals);
+                let answer = ask_match().await?;
+                let decision = match answer {
+                    MatchAnswer::Yes => VerifyDecision::Confirm,
+                    MatchAnswer::No => VerifyDecision::Mismatch,
+                    MatchAnswer::Cancel => VerifyDecision::Cancel,
+                };
+                // If the driver has already gone (e.g. timeout), there is
+                // nothing to send; the final status still prints below.
+                let _ = decision_tx.send(decision).await;
+            }
+            VerifyUpdate::Confirmed => {
+                println!("Emoji confirmed on this device; waiting for the other device…");
+            }
+            VerifyUpdate::Done { device_id } => {
+                if let Some(device_id) = device_id {
+                    println!("Emoji matched on both sides (other device: {device_id}).");
+                } else {
+                    println!("Emoji matched on both sides.");
+                }
+            }
+            VerifyUpdate::Hint(text) => {
+                println!();
+                println!("{text}");
+                println!();
+            }
+            VerifyUpdate::SecretsReceived => {
+                println!("Cross-signing / backup secrets received; importing them…");
+            }
+            VerifyUpdate::BackupEnabled => {
+                println!("Key backup enabled; downloading room keys from the backup…");
+            }
+            VerifyUpdate::RoomKeysImported(count) => {
+                println!("  … {count} room keys imported so far");
+            }
+            VerifyUpdate::Cancelled(reason) => {
+                println!("Verification cancelled: {reason}");
+            }
+        }
+    }
+
+    let outcome = handle.await.context("verification task panicked")??;
+    print_verify_outcome(&outcome);
+    Ok(())
+}
+
+fn print_emoji(emojis: &[SasEmoji], decimals: Option<(u16, u16, u16)>) {
+    println!();
+    println!("Compare these emoji, in this order, with the other device:");
+    println!();
+    for (index, emoji) in emojis.iter().enumerate() {
+        println!("  {:>2}.   {}   {}", index + 1, emoji.symbol, emoji.name);
+    }
+    println!();
+    if let Some((a, b, c)) = decimals {
+        println!("If the other device shows numbers instead: {a} {b} {c}");
+        println!();
+    }
+}
+
+fn print_verify_outcome(outcome: &verify::VerifyOutcome) {
+    println!();
+    println!("Verification result");
+    println!(
+        "  this device:   {} ({})",
+        if outcome.device_verified { "verified" } else { "NOT verified" },
+        outcome.device_id.as_deref().unwrap_or("unknown device")
+    );
+    if let Some(reason) = &outcome.cancelled {
+        println!("  stopped:       {reason}");
+    }
+    println!(
+        "  cross-signing: master={} self_signing={} user_signing={}",
+        outcome.status.cross_signing_master,
+        outcome.status.cross_signing_self_signing,
+        outcome.status.cross_signing_user_signing
+    );
+    println!("  recovery:      {}", outcome.status.recovery_state);
+    println!(
+        "  key backup:    {}{}",
+        outcome.status.backup_state,
+        if outcome.status.backup_enabled {
+            ""
+        } else {
+            " (not enabled)"
+        }
+    );
+    println!(
+        "  room keys:     {} imported from the backup during this run",
+        outcome.room_keys_imported
+    );
+    println!();
+    if outcome.device_verified {
+        println!(
+            "This session is verified. New messages and, once the backup key is imported, \
+             old history can be decrypted."
+        );
+    } else {
+        println!("This session is still not verified. Re-run `bl verify` when the other device is online.");
+        if !outcome.status.backup_enabled {
+            println!(
+                "If the other device also cannot provide the secrets, the Beeper recovery code \
+                 (`bl recover`) is the fallback."
+            );
+        }
+    }
+}
+
+enum MatchAnswer {
+    Yes,
+    No,
+    Cancel,
+}
+
+/// Ask the yes/no question on a dedicated thread so Ctrl+C can still cancel.
+async fn ask_match() -> Result<MatchAnswer> {
+    loop {
+        match prompt_line_interruptible("Do they match? [y/N] ").await? {
+            PromptLine::Interrupted => return Ok(MatchAnswer::Cancel),
+            PromptLine::Line(answer) => match parse_match_answer(&answer) {
+                Some(VerifyDecision::Confirm) => return Ok(MatchAnswer::Yes),
+                Some(VerifyDecision::Mismatch) => return Ok(MatchAnswer::No),
+                Some(VerifyDecision::Cancel) => return Ok(MatchAnswer::Cancel),
+                None => eprintln!("Please answer `y` (they match) or `n` (they do not)."),
+            },
+        }
+    }
+}
+
+enum PromptLine {
+    Line(String),
+    Interrupted,
+}
+
+async fn prompt_line_interruptible(prompt: &str) -> Result<PromptLine> {
+    print!("{prompt}");
+    io::stdout().flush()?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = io::stdin().read_line(&mut line);
+        let _ = tx.send(line);
+    });
+    tokio::select! {
+        _ = tokio::signal::ctrl_c() => Ok(PromptLine::Interrupted),
+        line = rx => Ok(PromptLine::Line(line.unwrap_or_default())),
+    }
 }
 
 async fn cmd_sync_report(
@@ -536,6 +776,7 @@ async fn cmd_inbox_report(
     )
     .with_options(beeper_lite_core::roomlist::ClassicOptions {
         sync_timeout: std::time::Duration::from_secs(5),
+        force_initial_sync: fresh,
         ..Default::default()
     });
 
@@ -557,6 +798,7 @@ async fn cmd_inbox_report(
     let outcome = list.sync_once().await?;
     let sync_ms = sync_started.elapsed().as_millis() as u64;
     let sync_diffs = outcome.diffs.len();
+    let bridge_state_from_sync = outcome.inventory.is_some();
 
     // 4. Previews for the first screen plus the sampled rows. Read-only
     //    `GET /rooms/{id}/messages`, bounded concurrency.
@@ -635,6 +877,13 @@ async fn cmd_inbox_report(
             "sync": "classic",
             "presence": "offline",
             "recovery": status.recovery_state,
+            "bridges": inventory.bridges.iter().map(|bridge| serde_json::json!({
+                "network": bridge.network,
+                "state": bridge.state,
+                "logins": bridge.login_count,
+            })).collect::<Vec<_>>(),
+            "bridge_accounts": inventory.accounts.len(),
+            "bridge_state_from_sync": bridge_state_from_sync,
             "rows": rows.len(),
             "visible_inbox": visible.len(),
             "visible_not_hidden": visible_not_hidden,
@@ -687,6 +936,19 @@ async fn cmd_inbox_report(
         println!("beeper-lite inbox report (classic /sync, presence offline)");
         println!("user:        {}", opened.record.user_id);
         println!("recovery:    {}", status.recovery_state);
+        let bridges = inventory
+            .bridges
+            .iter()
+            .map(|bridge| format!("{} {}", bridge.network, bridge.state))
+            .collect::<Vec<_>>()
+            .join(", ");
+        println!(
+            "bridges:     {} bridges / {} accounts [{}] (com.beeper.bridge_state; account data in this sync: {})",
+            inventory.bridges.len(),
+            inventory.accounts.len(),
+            bridges,
+            if bridge_state_from_sync { "yes" } else { "no change" }
+        );
         println!();
         println!(
             "Rooms: {} rows  {} visible inbox ({} not hidden)  {} hidden  {} archived  {} low priority  {} pinned  {} unread",
