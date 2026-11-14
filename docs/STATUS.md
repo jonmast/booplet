@@ -955,17 +955,19 @@ Discord 15, Signal 12, unknown 3. (`223 not hidden` matches the earlier
 Ten sample rows (top of the inbox; recovery is still pending, so most are UTD):
 
 ```
- 1. News Digest   whatsapp   none       2 unread
- 2. Contact A        gmessages  utd
- 3.(555) 555-0142       gmessages  none       1 unread
- 4.(555) 555-0144       gmessages  utd
- 5. 55502                gmessages  plaintext  Message deleted
- 6. 55503               gmessages  plaintext  Message deleted
- 7. Project Group       signal     utd
- 8.(555) 555-0145       gmessages  utd
- 9.(555) 555-0146       gmessages  utd
-10. Contact D    linkedin   utd
+ 1. <publication>        whatsapp   none       2 unread
+ 2. <contact A>          gmessages  utd
+ 3. <phone 1>            gmessages  none       1 unread
+ 4. <phone 2>            gmessages  utd
+ 5. <shortcode 1>        gmessages  plaintext  Message deleted
+ 6. <shortcode 2>        gmessages  plaintext  Message deleted
+ 7. <signal group>       signal     utd
+ 8. <phone 3>            gmessages  utd
+ 9. <phone 4>            gmessages  utd
+10. <contact B>          linkedin   utd
 ```
+
+(Contact names/numbers are redacted here; the live report prints them locally.)
 
 `--preview-all` on the first run filled all 214 inbox previews in ~15 s
 (11 decrypted/plaintext bodies, 171 UTD, 32 rooms with no message-like event).
@@ -979,14 +981,14 @@ one back-page**. No receipts or typing are sent.
 **GUI warm start** (`BEEPER_STARTUP_TRACE=1`, real display, debug build):
 
 ```
-session record loaded      208 ms
-matrix client built        535 ms
-inbox cache loaded (245)   543 ms
-first inbox batch applied  563 ms   <- visible inbox, target < 1 s
+session record loaded      202–208 ms
+matrix client built        535–575 ms
+inbox cache loaded (245)   543–589 ms
+first inbox batch applied  563–608 ms   <- visible inbox, target < 1 s
 ```
 
-**GUI RSS** (debug build, live account, 245 rooms): **220 MB after load,
-219 MB after 2 min idle** (VmHWM 220 MB; RssAnon 76 MB, RssFile 144 MB). Mock
+**GUI RSS** (debug build, live account, 245 rooms): **217–220 MB after load,
+219 MB after 2 min idle** (VmHWM 220 MB; RssAnon 76–77 MB, RssFile 140–144 MB). Mock
 UI baseline on the same binary is 142 MB (RssAnon 44 MB / RssFile 98 MB), and
 the headless core is ~95 MB. The file-backed part is dominated by the debug
 binary's code pages (175 MB on disk) which the live matrix stack touches; the
