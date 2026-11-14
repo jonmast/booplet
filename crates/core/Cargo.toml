@@ -1,0 +1,25 @@
+[package]
+name = "beeper-lite-core"
+description = "UI-agnostic core for beeper-lite: Beeper login, sync, classification, inbox state"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+tracing.workspace = true
+matrix-sdk.workspace = true
+matrix-sdk-ui.workspace = true
+matrix-sdk-base.workspace = true
+reqwest.workspace = true
+secret-service.workspace = true
+getrandom.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
