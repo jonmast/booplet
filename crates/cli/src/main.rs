@@ -305,6 +305,24 @@ async fn cmd_verify(timeout: u64, incoming: bool) -> Result<()> {
     println!("Press Ctrl+C at any time to cancel (E2EE cleanup still runs).");
     println!();
 
+    // A device whose server-side keys were replaced by another client can never
+    // complete SAS: we sign with a key Fractal does not know, and replies
+    // encrypted to the server key cannot be read here. Fail loudly instead of
+    // hanging in "waiting for the key exchange".
+    match verify::device_key_mismatch(&opened.client).await {
+        Ok(Some((local, server))) => bail!(
+            "this session's device keys no longer match the homeserver.\n  \
+             local  ed25519: {local}\n  \
+             server ed25519: {server}\n\n\
+             The server-side keys for this device were replaced by another client, so \
+             emoji verification and E2EE cannot work from this device.\n\
+             Run `bl logout`, then `bl login`, then `bl verify` again."
+        ),
+        Ok(None) => {}
+        Err(e) => eprintln!("warning: could not compare device keys with the homeserver: {e}"),
+    }
+    println!();
+
     let (update_tx, mut update_rx) = mpsc::unbounded_channel();
     let (decision_tx, decision_rx) = mpsc::channel(4);
     let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -359,7 +377,12 @@ async fn cmd_verify(timeout: u64, incoming: bool) -> Result<()> {
             VerifyUpdate::Accepted => {
                 println!("Request accepted. Waiting for the other device to start the SAS…");
             }
-            VerifyUpdate::SasStarted => println!("Emoji comparison started."),
+            VerifyUpdate::SasStarted => println!(
+                "SAS started; waiting for Fractal to accept and send its key exchange…"
+            ),
+            VerifyUpdate::SasWaiting { seconds, state } => {
+                println!("  still waiting ({seconds}s; {state})…");
+            }
             VerifyUpdate::Emoji { emojis, decimals } => {
                 print_emoji(&emojis, decimals);
                 let answer = ask_match().await?;

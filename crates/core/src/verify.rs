@@ -31,6 +31,7 @@ use matrix_sdk::{
     },
     ruma::{
         OwnedUserId,
+        api::client::keys::get_keys::v3::Request as KeysQueryRequest,
         events::key::verification::{
             VerificationMethod, request::ToDeviceKeyVerificationRequestEvent,
         },
@@ -73,6 +74,8 @@ pub enum VerifyUpdate {
     Accepted,
     /// The SAS verification started (emoji keys are being exchanged).
     SasStarted,
+    /// Still waiting for the other device during the SAS exchange.
+    SasWaiting { seconds: u64, state: String },
     /// The seven emoji (and decimals) are ready: ask the user and reply with a
     /// [`VerifyDecision`].
     Emoji {
@@ -250,6 +253,22 @@ pub enum SasObservation {
     Cancelled,
 }
 
+impl SasObservation {
+    /// Short description for the "still waiting" progress line.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "no SAS yet",
+            Self::Created => "started by us, waiting for the other device to accept",
+            Self::Started => "waiting for us to accept",
+            Self::Accepted => "accepted, waiting for the key exchange",
+            Self::KeysExchanged => "emoji ready",
+            Self::Confirmed => "confirmed, waiting for the other device",
+            Self::Done => "done",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 /// Pure state of the interactive flow. Kept free of SDK types so the transition
 /// rules can be unit-tested.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -376,6 +395,49 @@ async fn own_identity(
     })
 }
 
+/// Compare this session's local ed25519 device key with the key the homeserver
+/// currently publishes for the same device id.
+///
+/// A mismatch means another client replaced the device's server-side keys (for
+/// example by opening the same account from a throwaway store): SAS would sign
+/// with a key the other side does not know, and encrypted to-device replies
+/// would be undecryptable. Returns `(local, server)` when they differ.
+pub async fn device_key_mismatch(client: &Client) -> Result<Option<(String, String)>> {
+    let Some(own) = client.user_id() else {
+        return Ok(None);
+    };
+    let Some(device_id) = client.device_id() else {
+        return Ok(None);
+    };
+    let Some(local) = client.encryption().get_own_device().await? else {
+        return Ok(None);
+    };
+    let Some(local_key) = local.ed25519_key() else {
+        return Ok(None);
+    };
+
+    let mut request = KeysQueryRequest::default();
+    request.device_keys.insert(own.to_owned(), Vec::new());
+    let response = client.send(request).await?;
+    let Some(raw) = response
+        .device_keys
+        .get(own)
+        .and_then(|devices| devices.get(device_id))
+    else {
+        return Ok(None);
+    };
+    let keys = raw.deserialize()?;
+    let server_key = keys
+        .keys
+        .iter()
+        .find(|(id, _)| id.as_str().starts_with("ed25519:"))
+        .map(|(_, key)| key.clone());
+
+    Ok(server_key
+        .filter(|key| *key != local_key.to_string())
+        .map(|key| (local_key.to_string(), key)))
+}
+
 /// Start the emoji SAS flow and drive it to completion.
 ///
 /// `updates` receives progress; `decisions` must receive a [`VerifyDecision`]
@@ -474,6 +536,8 @@ pub async fn run_verification(
 
     let mut wait_deadline = Instant::now() + options.request_timeout;
     let mut hint_sent = false;
+    let mut sas_started: Option<Instant> = None;
+    let mut last_sas_report: Option<Instant> = None;
 
     loop {
         if *cancel.borrow() {
@@ -528,6 +592,8 @@ pub async fn run_verification(
                 Verification::SasV1(v) => {
                     info!("verification transitioned to SAS");
                     sas = Some(v);
+                    sas_started.get_or_insert_with(Instant::now);
+                    last_sas_report = None;
                     let _ = updates.send(VerifyUpdate::SasStarted);
                 }
                 _ => {
@@ -583,6 +649,8 @@ pub async fn run_verification(
                             flow.started_sas = true;
                             if let Some(v) = started {
                                 sas = Some(v);
+                                sas_started.get_or_insert_with(Instant::now);
+                                last_sas_report = None;
                                 let _ = updates.send(VerifyUpdate::SasStarted);
                             }
                         }
@@ -654,6 +722,20 @@ pub async fn run_verification(
                 }
             }
             FlowAction::Wait | FlowAction::WaitForPeer => {
+                if sas.is_some()
+                    && last_sas_report.is_none_or(|at| at.elapsed() >= Duration::from_secs(15))
+                {
+                    last_sas_report = Some(Instant::now());
+                    let state = if flow.confirmed {
+                        "confirmed, waiting for the other device".to_owned()
+                    } else {
+                        flow.sas.label().to_owned()
+                    };
+                    let _ = updates.send(VerifyUpdate::SasWaiting {
+                        seconds: sas_started.map(|at| at.elapsed().as_secs()).unwrap_or(0),
+                        state,
+                    });
+                }
                 if Instant::now() >= wait_deadline {
                     if !hint_sent
                         && matches!(
