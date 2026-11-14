@@ -1,0 +1,993 @@
+//! Classic `/sync` room list for the Beeper inbox.
+//!
+//! Beeper's native Simplified Sliding Sync only exposes a handful of Synapse
+//! shell rooms; every `:beeper.local` bridged chat is invisible to it (see
+//! PLAN.md "MEASURED" and docs/STATUS.md). This module therefore drives the
+//! inbox from classic `/sync`, which returns the whole account.
+//!
+//! Two layers live here:
+//!
+//! * **Pure data** (`RoomRow`, `RoomListModel`, `RoomDiff`): the category
+//!   mapping, recency/pin ordering and incremental diffs. Fixture-tested with no
+//!   Matrix client.
+//! * **The driver** (`ClassicRoomList`): warm-start seeding from a small local
+//!   row cache, a store-backed reconcile pass, one-shot sync handling, and the
+//!   long-running sync loop with restart/backoff. A persisted sync token lives
+//!   in the matrix-sdk store, so a warm start is incremental.
+//!
+//! READ-ONLY: this module only calls `/sync`, `GET /rooms/{id}/messages` and
+//! local store reads. It never sends messages, receipts, typing, reactions,
+//! edits, redactions or account-data writes. Presence is explicitly `offline`
+//! so a test build does not mark the real account online.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use matrix_sdk::config::SyncSettings;
+use matrix_sdk::deserialized_responses::{TimelineEvent, TimelineEventKind};
+use matrix_sdk::ruma::api::client::filter::LazyLoadOptions;
+use matrix_sdk::ruma::api::client::filter::FilterDefinition;
+use matrix_sdk::ruma::api::client::sync::sync_events::v3::Filter;
+use matrix_sdk::ruma::events::room::message::MessageType;
+use matrix_sdk::ruma::presence::PresenceState;
+use matrix_sdk::ruma::{OwnedRoomId, RoomId};
+use matrix_sdk::sync::SyncResponse;
+use matrix_sdk::{Client, Room, RoomState};
+use futures_util::StreamExt;
+use matrix_sdk_base::latest_event::LatestEventValue;
+use serde::{Deserialize, Serialize};
+use tracing::{debug, info, warn};
+
+use crate::bridges::{
+    BRIDGE_STATE_EVENT, BridgeInventory, BridgeStateSource, parse_bridge_state,
+};
+use crate::classify::{ChatType, RoomFacts, classify};
+use crate::config::Config;
+use crate::report::room_facts;
+use crate::util::{looks_like_service_user, now_ms, preview_body};
+
+/// Run a preview history fetch for at most this many rows (the first screen).
+pub const FIRST_SCREEN_ROWS: usize = 24;
+/// Concurrent read-only history fetches while filling previews.
+pub const PREVIEW_CONCURRENCY: usize = 3;
+const PREVIEW_CHARS: usize = 40;
+const CACHE_VERSION: u32 = 1;
+/// How long the server may hold a long-poll `/sync` request.
+const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+
+// ---------------------------------------------------------------------------
+// Pure data
+// ---------------------------------------------------------------------------
+
+/// One inbox row. Plain data: the GTK app maps it to its own `ChatData`, the
+/// CLI renders it directly, and the local row cache serialises it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RoomRow {
+    pub room_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub network: Option<String>,
+    #[serde(default)]
+    pub network_display: Option<String>,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+    pub chat_type: ChatType,
+    #[serde(default)]
+    pub is_space: bool,
+    #[serde(default)]
+    pub hidden: bool,
+    #[serde(default)]
+    pub members: u32,
+    /// Recency used for sorting (latest event timestamp, ms).
+    #[serde(default)]
+    pub ts_ms: i64,
+    /// Latest message body (already shortened for the inbox).
+    #[serde(default)]
+    pub preview: Option<String>,
+    #[serde(default)]
+    pub preview_sender: Option<String>,
+    #[serde(default)]
+    pub preview_own: bool,
+    /// The latest message could not be decrypted (no keys yet).
+    #[serde(default)]
+    pub preview_utd: bool,
+    #[serde(default)]
+    pub preview_deleted: bool,
+    /// The latest message arrived decrypted rather than as plaintext.
+    #[serde(default)]
+    pub preview_decrypted: bool,
+    #[serde(default)]
+    pub preview_ts_ms: Option<i64>,
+    /// A preview lookup was attempted for this row (prevents repeated history
+    /// fetches for rooms that genuinely have no message).
+    #[serde(default)]
+    pub preview_checked: bool,
+    #[serde(default)]
+    pub unread_messages: u32,
+    #[serde(default)]
+    pub highlights: u32,
+    #[serde(default)]
+    pub marked_unread: bool,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub archived: bool,
+    #[serde(default)]
+    pub low_priority: bool,
+}
+
+impl RoomRow {
+    /// Beeper's unified inbox: not hidden, not archived, not low priority.
+    pub fn in_inbox(&self) -> bool {
+        !self.hidden && !self.archived && !self.low_priority && !self.is_space
+    }
+
+    pub fn has_preview(&self) -> bool {
+        self.preview.is_some() || self.preview_utd
+    }
+
+    /// Sorting key: pinned chats first, then most recent activity.
+    pub fn sort_key(&self) -> (bool, i64) {
+        (self.pinned, self.ts_ms)
+    }
+
+    /// Merge a freshly built row with the cached one so a partial store read
+    /// never erases a known preview/name/network.
+    fn merge(mut self, old: &RoomRow) -> RoomRow {
+        self.ts_ms = self.ts_ms.max(old.ts_ms);
+        if self.name.trim().is_empty() {
+            self.name = old.name.clone();
+        }
+        if self.avatar_url.is_none() {
+            self.avatar_url = old.avatar_url.clone();
+        }
+        if self.network.is_none() {
+            self.network = old.network.clone();
+            self.network_display = old.network_display.clone();
+        }
+        if self.members == 0 {
+            self.members = old.members;
+        }
+        // No preview information in this update: keep the cached one.
+        if self.preview.is_none() && !self.preview_utd {
+            self.preview = old.preview.clone();
+            self.preview_sender = old.preview_sender.clone();
+            self.preview_own = old.preview_own;
+            self.preview_deleted = old.preview_deleted;
+            self.preview_decrypted = old.preview_decrypted;
+            self.preview_ts_ms = old.preview_ts_ms;
+            self.preview_checked = old.preview_checked;
+        }
+        if self.unread_messages == 0 {
+            self.unread_messages = old.unread_messages;
+        }
+        self
+    }
+}
+
+/// Incremental room-list change. The UI applies these; it never rebuilds the
+/// full list per sync.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RoomDiff {
+    /// One-time seed (warm-start cache). `Added` is used for a cold start.
+    Reset(Vec<RoomRow>),
+    Added(RoomRow),
+    Updated(RoomRow),
+    Removed { room_id: String },
+}
+
+/// Diff engine + ordering. No Matrix types.
+#[derive(Debug, Default)]
+pub struct RoomListModel {
+    rows: HashMap<String, RoomRow>,
+    seeded: bool,
+}
+
+impl RoomListModel {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Seed from the warm-start cache. Returns a single `Reset` so the UI can
+    /// paint all rows in one splice.
+    pub fn seed(&mut self, rows: Vec<RoomRow>) -> Vec<RoomDiff> {
+        self.rows = rows
+            .into_iter()
+            .map(|row| (row.room_id.clone(), row))
+            .collect();
+        self.seeded = true;
+        if self.rows.is_empty() {
+            Vec::new()
+        } else {
+            vec![RoomDiff::Reset(self.snapshot())]
+        }
+    }
+
+    pub fn is_seeded(&self) -> bool {
+        self.seeded
+    }
+
+    pub fn len(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
+
+    pub fn get(&self, room_id: &str) -> Option<&RoomRow> {
+        self.rows.get(room_id)
+    }
+
+    /// Apply rebuilt rows. Only changed rows produce diffs.
+    pub fn upsert(&mut self, rows: impl IntoIterator<Item = RoomRow>) -> Vec<RoomDiff> {
+        let mut out = Vec::new();
+        for row in rows {
+            match self.rows.get(&row.room_id) {
+                None => {
+                    out.push(RoomDiff::Added(row.clone()));
+                    self.rows.insert(row.room_id.clone(), row);
+                }
+                Some(old) if *old == row => {}
+                Some(old) => {
+                    let merged = row.merge(old);
+                    if merged != *old {
+                        out.push(RoomDiff::Updated(merged.clone()));
+                        self.rows.insert(merged.room_id.clone(), merged);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    pub fn remove(&mut self, room_id: &str) -> Option<RoomDiff> {
+        self.rows.remove(room_id)?;
+        Some(RoomDiff::Removed {
+            room_id: room_id.to_owned(),
+        })
+    }
+
+    /// All rows, pinned first then by recency (Beeper inbox ordering).
+    pub fn snapshot(&self) -> Vec<RoomRow> {
+        let mut rows: Vec<RoomRow> = self.rows.values().cloned().collect();
+        rows.sort_by_key(|row| (std::cmp::Reverse(row.sort_key().0), std::cmp::Reverse(row.sort_key().1)));
+        rows
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Preview extraction
+// ---------------------------------------------------------------------------
+
+/// Latest message-like event in a sync/history window.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MessagePreview {
+    /// Empty for an undecryptable event.
+    pub body: String,
+    #[serde(default)]
+    pub sender: Option<String>,
+    #[serde(default)]
+    pub own: bool,
+    #[serde(default)]
+    pub utd: bool,
+    #[serde(default)]
+    pub deleted: bool,
+    /// Decrypted (Megolm) rather than plaintext.
+    #[serde(default)]
+    pub decrypted: bool,
+    #[serde(default)]
+    pub ts_ms: Option<i64>,
+}
+
+/// Newest message-like event in `events` (oldest → newest). Reactions, edits'
+/// relation events, membership and bridge metadata events are skipped.
+pub fn preview_from_events(events: &[TimelineEvent], me: &str) -> Option<MessagePreview> {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| preview_from_event(event, me))
+}
+
+/// Latest message preview for one event, or `None` when the event should not
+/// appear as an inbox preview (state, reaction, typing, bridge metadata…).
+pub fn preview_from_event(event: &TimelineEvent, me: &str) -> Option<MessagePreview> {
+    let raw = serde_json::to_value(event.kind.raw()).ok()?;
+    let sender = raw
+        .get("sender")
+        .and_then(|v| v.as_str())
+        .map(ToOwned::to_owned);
+    let own = sender.as_deref() == Some(me);
+    let ts_ms = event.timestamp.map(|t| u64::from(t.0) as i64);
+
+    if matches!(event.kind, TimelineEventKind::UnableToDecrypt { .. }) {
+        return Some(MessagePreview {
+            body: String::new(),
+            sender,
+            own,
+            utd: true,
+            deleted: false,
+            decrypted: false,
+            ts_ms,
+        });
+    }
+
+    let body = message_preview_from_json(&raw)?;
+    let deleted = is_redacted(&raw) || is_redaction(&raw);
+    Some(MessagePreview {
+        body: preview_body(&body, PREVIEW_CHARS),
+        sender,
+        own,
+        utd: false,
+        deleted,
+        decrypted: matches!(event.kind, TimelineEventKind::Decrypted(_)),
+        ts_ms,
+    })
+}
+
+/// Pure JSON → inbox preview body. Returns `None` for events that are not
+/// message-like (so the caller can keep looking further back).
+pub fn message_preview_from_json(raw: &serde_json::Value) -> Option<String> {
+    let event_type = raw.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    if is_redaction(raw) || is_redacted(raw) {
+        return Some("Message deleted".to_owned());
+    }
+    if !matches!(event_type, "m.room.message" | "m.sticker") {
+        return None;
+    }
+    let mut content = raw.get("content").cloned().unwrap_or_default();
+    // An edit's replacement content is authoritative for previews.
+    if let Some(new) = content.get("m.new_content").cloned() {
+        content = new;
+    }
+    let profile = content
+        .get("com.beeper.per_message_profile")
+        .and_then(|p| p.get("displayname"))
+        .and_then(|v| v.as_str());
+    let msgtype = content
+        .get("msgtype")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let body = content.get("body").and_then(|v| v.as_str()).unwrap_or("");
+
+    let mut text = match (event_type, msgtype) {
+        (_, "m.text") => body.to_owned(),
+        (_, "m.emote") => format!("* {body}"),
+        (_, "m.notice") => body.to_owned(),
+        (_, "m.image") => media_body("[photo]", body),
+        (_, "m.file") => media_body("[file]", body),
+        (_, "m.audio") => {
+            if content.get("org.matrix.msc3245.voice").is_some() {
+                "[voice message]".to_owned()
+            } else {
+                media_body("[audio]", body)
+            }
+        }
+        (_, "m.video") => media_body("[video]", body),
+        (_, "m.location") => "[location]".to_owned(),
+        ("m.sticker", _) => "[sticker]".to_owned(),
+        ("m.room.message", "") => {
+            if body.is_empty() {
+                "[message]".to_owned()
+            } else {
+                body.to_owned()
+            }
+        }
+        ("m.room.message", other) => format!("[{other}]"),
+        _ => return None,
+    };
+    text = text.replace('\n', " ");
+    if let Some(profile) = profile
+        && let Some(rest) = text.strip_prefix(&format!("{profile}: "))
+    {
+        text = rest.to_owned();
+    }
+    Some(text)
+}
+
+fn media_body(kind: &str, body: &str) -> String {
+    if body.is_empty() {
+        kind.to_owned()
+    } else {
+        format!("{kind} {body}")
+    }
+}
+
+fn is_redaction(raw: &serde_json::Value) -> bool {
+    raw.get("type").and_then(|v| v.as_str()) == Some("m.room.redaction")
+}
+
+fn is_redacted(raw: &serde_json::Value) -> bool {
+    raw.get("unsigned")
+        .and_then(|u| u.get("redacted_because"))
+        .is_some()
+}
+
+/// Newest timestamp in a timeline window, whether or not it is a message.
+pub fn newest_event_ts(events: &[TimelineEvent]) -> i64 {
+    events
+        .iter()
+        .filter_map(|event| event.timestamp.map(|t| u64::from(t.0) as i64))
+        .max()
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Local row cache (warm start)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize)]
+struct CacheFile {
+    version: u32,
+    saved_at_ms: i64,
+    rows: Vec<RoomRow>,
+}
+
+pub fn cache_path(config: &Config) -> PathBuf {
+    config.data_dir.join("inbox-rows-v1.json")
+}
+
+/// Read cached rows. Corrupt/old caches are ignored (and redacted to a warning).
+pub fn load_cache(path: &Path) -> Vec<RoomRow> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    match serde_json::from_str::<CacheFile>(&text) {
+        Ok(file) if file.version == CACHE_VERSION => file.rows,
+        Ok(file) => {
+            warn!(version = file.version, "ignoring inbox row cache from another version");
+            Vec::new()
+        }
+        Err(e) => {
+            warn!(%e, "ignoring unreadable inbox row cache");
+            Vec::new()
+        }
+    }
+}
+
+/// Atomically write the row cache (0600 on unix; the data dir is 0700).
+pub fn save_cache(path: &Path, rows: &[RoomRow]) -> Result<()> {
+    let file = CacheFile {
+        version: CACHE_VERSION,
+        saved_at_ms: now_ms(),
+        rows: rows.to_vec(),
+    };
+    let json = serde_json::to_vec(&file).context("serialising inbox row cache")?;
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, &json).with_context(|| format!("writing {}", tmp.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
+    std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Sync driver
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy)]
+pub struct ClassicOptions {
+    /// Events per room timeline in `/sync` (messages may be followed by bridge
+    /// metadata, so 1 is not enough).
+    pub timeline_limit: u32,
+    /// How many rows get an on-demand history preview.
+    pub preview_rows: usize,
+    pub preview_concurrency: usize,
+}
+
+impl Default for ClassicOptions {
+    fn default() -> Self {
+        Self {
+            timeline_limit: 20,
+            preview_rows: FIRST_SCREEN_ROWS,
+            preview_concurrency: PREVIEW_CONCURRENCY,
+        }
+    }
+}
+
+/// Events emitted by the sync driver.
+#[derive(Debug)]
+pub enum RoomListEvent {
+    Diffs(Vec<RoomDiff>),
+    /// `com.beeper.bridge_state` changed during sync.
+    Accounts(BridgeInventory),
+    /// Non-fatal problem (sync retry, malformed data).
+    Warning(String),
+}
+
+/// Result of handling one sync response.
+#[derive(Debug, Default)]
+pub struct SyncOutcome {
+    pub diffs: Vec<RoomDiff>,
+    pub inventory: Option<BridgeInventory>,
+    /// Account data (bridge list / m.direct) changed: rebuild every row.
+    pub needs_reconcile: bool,
+}
+
+pub struct ClassicRoomList {
+    client: Client,
+    me: String,
+    cache: PathBuf,
+    known_bridges: Vec<String>,
+    direct_rooms: HashSet<OwnedRoomId>,
+    model: RoomListModel,
+    options: ClassicOptions,
+}
+
+impl ClassicRoomList {
+    pub fn new(
+        client: Client,
+        config: &Config,
+        known_bridges: Vec<String>,
+        direct_rooms: HashSet<OwnedRoomId>,
+    ) -> Self {
+        let me = client.user_id().map(ToString::to_string).unwrap_or_default();
+        Self {
+            client,
+            me,
+            cache: cache_path(config),
+            known_bridges,
+            direct_rooms,
+            model: RoomListModel::new(),
+            options: ClassicOptions::default(),
+        }
+    }
+
+    pub fn with_options(mut self, options: ClassicOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    pub fn model(&self) -> &RoomListModel {
+        &self.model
+    }
+
+    pub fn known_bridges(&self) -> &[String] {
+        &self.known_bridges
+    }
+
+    /// Warm start: seed the model from the local row cache (no network, no store
+    /// round-trips). Returns `Reset(rows)` when a cache exists.
+    pub fn load_cached(&mut self) -> Vec<RoomDiff> {
+        let rows = load_cache(&self.cache);
+        if rows.is_empty() {
+            return Vec::new();
+        }
+        info!(rows = rows.len(), "inbox rows restored from cache");
+        self.model.seed(rows)
+    }
+
+    /// Rebuild every row from the local Matrix store (no network). Used at
+    /// startup and after bridge/direct account-data changes.
+    pub async fn reconcile_store(&mut self) -> Vec<RoomDiff> {
+        let rooms: Vec<Room> = self
+            .client
+            .rooms()
+            .into_iter()
+            .filter(|room| matches!(room.state(), RoomState::Joined | RoomState::Invited))
+            .collect();
+        let live: HashSet<String> = rooms.iter().map(|room| room.room_id().to_string()).collect();
+        let mut rows = Vec::with_capacity(rooms.len());
+        for chunk in rooms.chunks(8) {
+            let futures = chunk.iter().map(|room| self.build_row(room, None));
+            rows.extend(futures_util::future::join_all(futures).await);
+        }
+        let mut diffs = self.model.upsert(rows);
+        let stale: Vec<String> = self
+            .model
+            .snapshot()
+            .into_iter()
+            .map(|row| row.room_id)
+            .filter(|id| !live.contains(id))
+            .collect();
+        for id in stale {
+            if let Some(diff) = self.model.remove(&id) {
+                diffs.push(diff);
+            }
+        }
+        self.persist();
+        diffs
+    }
+
+    /// One read-only `/sync` request. Warm starts use the stored token, so this
+    /// is incremental.
+    pub async fn sync_once(&mut self) -> Result<SyncOutcome> {
+        // Feed the event cache so `room.latest_event()` (decrypted latest
+        // messages) and the open-room timeline keep working without SSS.
+        let _ = self.client.event_cache().subscribe();
+        let response = self
+            .client
+            .sync_once(self.settings())
+            .await
+            .context("classic /sync failed")?;
+        Ok(self.handle_response(&response).await)
+    }
+
+    pub fn settings(&self) -> SyncSettings {
+        let mut filter = FilterDefinition::default();
+        filter.room.timeline.limit = Some(self.options.timeline_limit.into());
+        filter.room.state.lazy_load_options = LazyLoadOptions::Enabled {
+            include_redundant_members: false,
+        };
+        // Needed so a room left elsewhere disappears from the inbox.
+        filter.room.include_leave = true;
+        SyncSettings::new()
+            .timeout(SYNC_TIMEOUT)
+            .ignore_timeout_on_first_sync(true)
+            // A test build must not advertise the user as online.
+            .set_presence(PresenceState::Offline)
+            .filter(Filter::FilterDefinition(filter))
+    }
+
+    /// Rebuild the rooms present in one sync response and diff them in.
+    pub async fn handle_response(&mut self, response: &SyncResponse) -> SyncOutcome {
+        let mut outcome = SyncOutcome::default();
+
+        // Global account data first: classification needs the current bridge
+        // list, and the first sync may deliver it in the same batch.
+        for raw in &response.account_data {
+            let Ok(value) = serde_json::to_value(raw) else {
+                continue;
+            };
+            let event_type = value.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let Some(content) = value.get("content") else {
+                continue;
+            };
+            match event_type {
+                BRIDGE_STATE_EVENT => {
+                    if let Some(parsed) = parse_bridge_state(content) {
+                        let inventory =
+                            BridgeInventory::from_content(&parsed, BridgeStateSource::AccountData);
+                        let ids = inventory.bridge_ids();
+                        if ids != self.known_bridges {
+                            self.known_bridges = ids;
+                            outcome.needs_reconcile = true;
+                        }
+                        outcome.inventory = Some(inventory);
+                    }
+                }
+                "m.direct" => {
+                    if self.merge_direct_rooms(content) {
+                        outcome.needs_reconcile = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut rows = Vec::new();
+        for (room_id, update) in &response.rooms.joined {
+            let Some(room) = self.client.get_room(room_id) else {
+                debug!(%room_id, "sync referenced an unknown room");
+                continue;
+            };
+            rows.push(self.build_row(&room, Some(update)).await);
+        }
+        for (room_id, _) in &response.rooms.invited {
+            if let Some(room) = self.client.get_room(room_id) {
+                rows.push(self.build_row(&room, None).await);
+            }
+        }
+        outcome.diffs = self.model.upsert(rows);
+        for room_id in response.rooms.left.keys() {
+            if let Some(diff) = self.model.remove(room_id.as_str()) {
+                outcome.diffs.push(diff);
+            }
+        }
+        outcome
+    }
+
+    fn merge_direct_rooms(&mut self, content: &serde_json::Value) -> bool {
+        let Some(map) = content.as_object() else {
+            return false;
+        };
+        let mut changed = false;
+        for rooms in map.values() {
+            let Some(list) = rooms.as_array() else {
+                continue;
+            };
+            for id in list {
+                let Some(text) = id.as_str() else {
+                    continue;
+                };
+                if let Ok(room_id) = RoomId::parse(text)
+                    && self.direct_rooms.insert(room_id)
+                {
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Fetch a preview for the first screen of inbox rows that genuinely have
+    /// no message in their sync window. Read-only history GETs, bounded
+    /// concurrency, only for visible (inbox) rows.
+    pub async fn prefetch_previews(&mut self, max: usize) -> Vec<RoomDiff> {
+        let candidates: Vec<RoomRow> = self
+            .model
+            .snapshot()
+            .into_iter()
+            .filter(|row| row.in_inbox() && !row.has_preview() && !row.preview_checked)
+            .take(max)
+            .collect();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        let concurrency = self.options.preview_concurrency.max(1);
+        let mut updated = Vec::new();
+        for chunk in candidates.chunks(concurrency) {
+            let futures = chunk.iter().map(|row| self.history_preview(&row.room_id));
+            let previews = futures_util::future::join_all(futures).await;
+            for (row, preview) in chunk.iter().zip(previews) {
+                let mut row = row.clone();
+                row.preview_checked = true;
+                if let Some(preview) = preview {
+                    apply_preview(&mut row, &preview);
+                }
+                updated.push(row);
+            }
+        }
+        let diffs = self.model.upsert(updated);
+        if !diffs.is_empty() {
+            info!(rows = diffs.len(), "inbox previews filled from history");
+            self.persist();
+        }
+        diffs
+    }
+
+    /// Long-running classic sync with restart/backoff. The token is persisted by
+    /// matrix-sdk, so a restart resumes incrementally.
+    pub async fn run(mut self, tx: Sender<RoomListEvent>) {
+        let mut backoff = Duration::from_secs(1);
+        let mut first_batch = true;
+        let mut last_warning: Option<Instant> = None;
+
+        loop {
+            let settings = self.settings();
+            // Clone the client (Arc) so the stream's borrow does not block the
+            // mutable row-list updates inside the loop.
+            let client = self.client.clone();
+            let mut stream = Box::pin(client.sync_stream(settings).await);
+            let mut progressed = false;
+            while let Some(result) = stream.next().await {
+                match result {
+                    Ok(response) => {
+                        progressed = true;
+                        backoff = Duration::from_secs(1);
+                        let outcome = self.handle_response(&response).await;
+                        if outcome.needs_reconcile {
+                            let mut diffs = self.reconcile_store().await;
+                            if !diffs.is_empty() {
+                                self.persist();
+                                let _ = tx.send(RoomListEvent::Diffs(std::mem::take(&mut diffs)));
+                            }
+                        }
+                        if !outcome.diffs.is_empty() {
+                            self.persist();
+                            let _ = tx.send(RoomListEvent::Diffs(outcome.diffs));
+                        }
+                        if let Some(inventory) = outcome.inventory {
+                            let _ = tx.send(RoomListEvent::Accounts(inventory));
+                        }
+                        if first_batch {
+                            first_batch = false;
+                            let diffs = self.prefetch_previews(self.options.preview_rows).await;
+                            if !diffs.is_empty() {
+                                let _ = tx.send(RoomListEvent::Diffs(diffs));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let suppressed = last_warning.is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+                        if !suppressed {
+                            warn!(%e, "classic /sync error; retrying with backoff");
+                            let _ = tx.send(RoomListEvent::Warning(format!(
+                                "sync error ({e}); retrying in {}s",
+                                backoff.as_secs()
+                            )));
+                            last_warning = Some(Instant::now());
+                        }
+                        break;
+                    }
+                }
+            }
+            if !progressed {
+                debug!("classic sync stream ended without a response; restarting");
+            }
+            tokio::time::sleep(backoff).await;
+            backoff = (backoff * 2).min(Duration::from_secs(60));
+        }
+    }
+
+    fn persist(&self) {
+        if let Err(e) = save_cache(&self.cache, &self.model.snapshot()) {
+            debug!(%e, "could not persist the inbox row cache");
+        }
+    }
+
+    async fn history_preview(&self, room_id: &str) -> Option<MessagePreview> {
+        let room_id = RoomId::parse(room_id).ok()?;
+        let room = self.client.get_room(&room_id)?;
+        let mut options = matrix_sdk::room::MessagesOptions::backward();
+        options.limit = 40u32.into();
+        let messages = match room.messages(options).await {
+            Ok(messages) => messages,
+            Err(e) => {
+                debug!(%e, %room_id, "could not fetch inbox preview history");
+                return None;
+            }
+        };
+        preview_from_events(&messages.chunk, &self.me)
+    }
+
+    async fn build_row(&self, room: &Room, update: Option<&matrix_sdk::sync::JoinedRoomUpdate>) -> RoomRow {
+        let now = now_ms();
+        let facts = room_facts(&self.client, room, &self.direct_rooms).await;
+        let class = classify(&facts, &self.known_bridges, now);
+        let name = display_name(&facts, room);
+        let avatar_url = bridge_avatar(&facts).or_else(|| room.avatar_url().map(|u| u.to_string()));
+
+        let preview = match update {
+            Some(update) => {
+                preview_from_events(&update.timeline.events, &self.me)
+                    .or_else(|| latest_from_room(room, &self.me))
+            }
+            None => latest_from_room(room, &self.me),
+        };
+        let event_ts = update.map(|u| newest_event_ts(&u.timeline.events)).unwrap_or(0);
+        let ts_ms = event_ts
+            .max(room.latest_event_timestamp().map(|t| u64::from(t.0) as i64).unwrap_or(0))
+            .max(preview.as_ref().and_then(|p| p.ts_ms).unwrap_or(0));
+
+        let mut row = RoomRow {
+            room_id: facts.room_id.clone(),
+            name,
+            network: class.network.clone(),
+            network_display: class.network_display.clone(),
+            avatar_url,
+            chat_type: class.chat_type,
+            is_space: class.chat_type == ChatType::Space,
+            hidden: class.hidden,
+            members: facts.joined_members.max(1) as u32,
+            ts_ms,
+            preview: None,
+            preview_sender: None,
+            preview_own: false,
+            preview_utd: false,
+            preview_deleted: false,
+            preview_decrypted: false,
+            preview_ts_ms: None,
+            preview_checked: false,
+            unread_messages: class.inbox.unread_messages.min(u32::MAX as u64) as u32,
+            highlights: class.inbox.highlights.min(u32::MAX as u64) as u32,
+            marked_unread: class.inbox.marked_unread,
+            pinned: class.inbox.pinned,
+            muted: class.inbox.muted,
+            archived: class.inbox.archived,
+            low_priority: class.inbox.low_priority,
+        };
+        if let Some(preview) = preview {
+            apply_preview(&mut row, &preview);
+        }
+        row
+    }
+}
+
+fn apply_preview(row: &mut RoomRow, preview: &MessagePreview) {
+    row.preview_checked = true;
+    row.preview_utd = preview.utd;
+    row.preview_deleted = preview.deleted;
+    row.preview_decrypted = preview.decrypted;
+    row.preview_sender = preview.sender.clone();
+    row.preview_own = preview.own;
+    row.preview_ts_ms = preview.ts_ms;
+    row.preview = if preview.utd {
+        None
+    } else if preview.body.is_empty() {
+        None
+    } else {
+        Some(preview.body.clone())
+    };
+    if let Some(ts) = preview.ts_ms {
+        row.ts_ms = row.ts_ms.max(ts);
+    }
+}
+
+fn latest_from_room(room: &Room, me: &str) -> Option<MessagePreview> {
+    match room.latest_event() {
+        LatestEventValue::Remote(event) => preview_from_event(&event, me),
+        _ => None,
+    }
+}
+
+fn bridge_avatar(facts: &RoomFacts) -> Option<String> {
+    facts
+        .bridge
+        .as_ref()
+        .and_then(|b| b.channel.as_ref())
+        .and_then(|c| c.avatar_url.clone())
+        .filter(|url| !url.trim().is_empty())
+}
+
+/// Beeper's canonical name: bridge remote name, then `m.room.name`, then a
+/// human member for DMs where Matrix would render "X and N others".
+fn display_name(facts: &RoomFacts, room: &Room) -> String {
+    let bridge_name = facts
+        .bridge
+        .as_ref()
+        .and_then(|b| b.channel.as_ref())
+        .and_then(|c| c.displayname.clone())
+        .filter(|name| !name.trim().is_empty());
+    let mut name = bridge_name
+        .or_else(|| facts.name.clone())
+        .or_else(|| room.cached_display_name().map(|n| n.to_string()));
+    if name.as_deref().is_none_or(|n| n.ends_with("others"))
+        && let Some(member_name) = facts
+            .members
+            .iter()
+            .filter(|m| !m.is_self && !looks_like_service_user(&m.user_id))
+            .find_map(|m| m.display_name.clone())
+    {
+        name = Some(member_name);
+    }
+    name.filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| facts.room_id.clone())
+}
+
+// ---------------------------------------------------------------------------
+// Small helpers for callers
+// ---------------------------------------------------------------------------
+
+impl RoomDiff {
+    /// Number of rows in this diff (for logs/tests).
+    pub fn len(&self) -> usize {
+        match self {
+            RoomDiff::Reset(rows) => rows.len(),
+            RoomDiff::Added(_) | RoomDiff::Updated(_) | RoomDiff::Removed { .. } => 1,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Convenience: rows grouped by network for the headless report.
+pub fn network_counts(rows: &[RoomRow]) -> Vec<(String, usize)> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for row in rows.iter().filter(|row| row.in_inbox()) {
+        *counts
+            .entry(row.network.clone().unwrap_or_else(|| "(unknown)".to_owned()))
+            .or_default() += 1;
+    }
+    let mut out: Vec<(String, usize)> = counts.into_iter().collect();
+    // Deterministic: most rooms first, then network id.
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+/// Message type helper kept for callers that want a raw-event preview.
+pub fn message_type_preview(msgtype: &MessageType) -> String {
+    match msgtype {
+        MessageType::Text(t) => t.body.clone(),
+        MessageType::Emote(t) => format!("* {}", t.body),
+        MessageType::Notice(t) => t.body.clone(),
+        MessageType::Image(m) => format!("[image] {}", m.body),
+        MessageType::File(m) => format!("[file] {}", m.body),
+        MessageType::Audio(m) => format!("[audio] {}", m.body),
+        MessageType::Video(m) => format!("[video] {}", m.body),
+        MessageType::Location(m) => format!("[location] {}", m.body),
+        _ => "[non-text message]".to_owned(),
+    }
+}
+
+

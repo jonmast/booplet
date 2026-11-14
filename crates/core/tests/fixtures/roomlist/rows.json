@@ -1,0 +1,75 @@
+[
+  {
+    "room_id": "!pinned:beeper.local",
+    "name": "Family Group",
+    "network": "whatsapp",
+    "network_display": "WhatsApp",
+    "chat_type": "group",
+    "members": 6,
+    "ts_ms": 1700000000000,
+    "preview": "Dinner at 7",
+    "preview_sender": "@whatsapp_15551234567:beeper.com",
+    "preview_ts_ms": 1700000000000,
+    "preview_checked": true,
+    "unread_messages": 2,
+    "pinned": true
+  },
+  {
+    "room_id": "!recent:beeper.local",
+    "name": "Cousins Group",
+    "network": "signal",
+    "network_display": "Signal",
+    "chat_type": "group_dm",
+    "members": 4,
+    "ts_ms": 1700000900000,
+    "preview": null,
+    "preview_utd": true,
+    "preview_checked": true,
+    "unread_messages": 0
+  },
+  {
+    "room_id": "!archived:beeper.local",
+    "name": "Old Thread",
+    "network": "linkedin",
+    "network_display": "LinkedIn",
+    "chat_type": "dm",
+    "members": 2,
+    "ts_ms": 1690000000000,
+    "preview": "Thanks!",
+    "preview_checked": true,
+    "archived": true
+  },
+  {
+    "room_id": "!low:beeper.local",
+    "name": "News Digest",
+    "network": "whatsapp",
+    "network_display": "WhatsApp",
+    "chat_type": "group",
+    "members": 2,
+    "ts_ms": 1695000000000,
+    "preview": "Morning briefing",
+    "preview_checked": true,
+    "low_priority": true
+  },
+  {
+    "room_id": "!space:beeper.com",
+    "name": "Personal filtering space",
+    "chat_type": "space",
+    "is_space": true,
+    "hidden": true,
+    "ts_ms": 1680000000000
+  },
+  {
+    "room_id": "!plain:beeper.local",
+    "name": "Alex Doe",
+    "network": "linkedin",
+    "network_display": "LinkedIn",
+    "chat_type": "dm",
+    "members": 2,
+    "ts_ms": 1699000000000,
+    "preview": "Sounds good",
+    "preview_sender": "@linkedin_14084:beeper.local",
+    "preview_ts_ms": 1699000000000,
+    "preview_checked": true
+  }
+]
