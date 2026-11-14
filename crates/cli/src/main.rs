@@ -623,15 +623,27 @@ async fn cmd_status(json: bool) -> Result<()> {
 
 async fn cmd_logout() -> Result<()> {
     let config = Config::from_env()?;
-    if let Some(record) = session::load(&config).await?
-        && let Ok(client) = build_client(&config, &record).await
-    {
+    let had_session = session::load(&config).await?.is_some();
+    if had_session {
+        let record = session::load(&config).await?.expect("session checked above");
+        let client = build_client(&config, &record).await.context(
+            "could not open the session to log this device out on the server; \
+             stop any running `bl verify` / beeper-lite instance and try again",
+        )?;
         logout(&client).await?;
         drop(client);
+        session::delete(&config).await?;
     }
-    session::delete(&config).await?;
     config.remove_stores()?;
-    println!("Logged out; local session and encrypted stores removed.");
+    if had_session {
+        println!(
+            "Logged out; this device was removed on the server and the local session and \
+             encrypted stores are gone."
+        );
+        println!("Next: run `bl login`, then `bl verify`.");
+    } else {
+        println!("No local session; removed any leftover encrypted stores.");
+    }
     Ok(())
 }
 

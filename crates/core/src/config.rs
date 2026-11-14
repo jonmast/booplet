@@ -92,16 +92,17 @@ impl Config {
     /// Remove the local Matrix stores. Their passphrase lives in the session
     /// record, so once that is gone the databases are unreadable anyway. The
     /// fast-key marker is removed with them so a fresh login starts clean.
+    ///
+    /// matrix-sdk 0.19's SQLite store path is a *directory* containing
+    /// `matrix-sdk-state.sqlite3` and `matrix-sdk-crypto.sqlite3`, so plain
+    /// `remove_file` is not enough.
     pub fn remove_stores(&self) -> Result<()> {
-        let _ = std::fs::remove_file(self.store_key_marker());
+        let _ = remove_path(&self.store_key_marker());
         for path in [self.state_db(), self.cache_db()] {
-            for suffix in ["", "-wal", "-shm"] {
+            remove_path(&path)?;
+            for suffix in ["-wal", "-shm"] {
                 let p = PathBuf::from(format!("{}{suffix}", path.display()));
-                match std::fs::remove_file(&p) {
-                    Ok(()) => tracing::debug!(path = %p.display(), "removed"),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e).with_context(|| format!("removing {}", p.display())),
-                }
+                remove_path(&p)?;
             }
         }
         Ok(())
@@ -133,6 +134,17 @@ fn scope_of(path: &Path) -> String {
         .into_owned()
 }
 
+fn remove_path(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            std::fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
+        }
+        Ok(_) => std::fs::remove_file(path).with_context(|| format!("removing {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("inspecting {}", path.display())),
+    }
+}
+
 #[cfg(unix)]
 fn set_private_dir(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -160,5 +172,31 @@ mod tests {
         // A throwaway store must never be allowed to adopt the real session.
         assert!(!a.is_default_data_dir());
         assert!(!b.is_default_data_dir());
+    }
+
+    #[test]
+    fn remove_stores_handles_directory_stores() {
+        let dir = std::env::temp_dir().join(format!(
+            "beeper-lite-store-rm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let config = Config::for_test(&dir);
+        config.ensure_dirs().unwrap();
+        // matrix-sdk 0.19 stores are directories with the real sqlite files
+        // inside; the old remove_file implementation failed on them.
+        std::fs::create_dir_all(config.state_db()).unwrap();
+        std::fs::write(config.state_db().join("matrix-sdk-crypto.sqlite3"), b"x").unwrap();
+        std::fs::create_dir_all(config.cache_db()).unwrap();
+        std::fs::write(config.store_key_marker(), b"").unwrap();
+
+        config.remove_stores().unwrap();
+        assert!(!config.state_db().exists());
+        assert!(!config.cache_db().exists());
+        assert!(!config.store_key_marker().exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
