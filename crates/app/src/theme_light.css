@@ -15,4 +15,6 @@
 @define-color bp_bubble #f1eff6;
 @define-color bp_card #ffffff;
 @define-color bp_danger #d14343;
+@define-color bp_ok #1f8f4e;
+@define-color bp_warn #9a6200;
 @define-color bp_shadow rgba(24, 20, 40, 0.14);

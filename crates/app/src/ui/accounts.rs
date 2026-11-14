@@ -233,11 +233,14 @@ fn account_row(state: &Rc<AppState>, account: &AccountData) -> gtk::Box {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     row.add_css_class("bp-account-row");
 
-    let avatar = paint::avatar(
+    let avatar = paint::chat_avatar(
         crate::util::initials(&account.display),
         crate::util::hash64(&account.display),
         true,
+        crate::util::is_phone_like(&account.display),
+        Vec::new(),
         36,
+        false,
     );
     if let Some(mxc) = &account.avatar_url {
         state.ensure_avatar(mxc, 36);

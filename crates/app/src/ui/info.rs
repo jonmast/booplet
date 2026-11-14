@@ -22,12 +22,14 @@ pub struct ChatInfoPanel {
     badge: gtk::DrawingArea,
     network_line: gtk::Label,
     participants: gtk::Box,
-    media_grid: gtk::Grid,
+    media_grid: gtk::FlowBox,
     media_empty: gtk::Label,
     media_more: gtk::Label,
     mute: gtk::Switch,
     pin: gtk::Switch,
-    archive: gtk::Switch,
+    archive: gtk::Button,
+    archive_icon: gtk::Box,
+    archive_label: gtk::Label,
     load_generation: Cell<u64>,
 }
 
@@ -35,7 +37,10 @@ impl ChatInfoPanel {
     pub fn new(state: &Rc<AppState>) -> Rc<Self> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("bp-info");
-        root.set_width_request(300);
+        // The split view owns the width (min/max sidebar width). Requesting a
+        // fixed width here made GTK measure 300 px against a 286 px allocation
+        // and spam Gtk-CRITICAL every frame of the reveal animation.
+        root.set_hexpand(true);
         root.set_vexpand(true);
 
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -74,9 +79,13 @@ impl ChatInfoPanel {
         name.set_halign(gtk::Align::Center);
         name.set_wrap(true);
         name.set_justify(gtk::Justification::Center);
+        name.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
         let subtitle = gtk::Label::new(None);
         subtitle.add_css_class("bp-info-sub");
         subtitle.set_halign(gtk::Align::Center);
+        subtitle.set_wrap(true);
+        subtitle.set_justify(gtk::Justification::Center);
+        subtitle.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
         profile.append(&avatar_overlay);
         profile.append(&name);
         profile.append(&subtitle);
@@ -99,10 +108,10 @@ impl ChatInfoPanel {
         actions.add_css_class("bp-info-actions");
         let (mute_row, mute) = toggle_row("Mute notifications", Glyph::BellOff);
         let (pin_row, pin) = toggle_row("Pin to top", Glyph::Bookmark);
-        let (archive_row, archive) = toggle_row("Archive chat", Glyph::Archive);
+        let (archive_btn, archive_icon, archive_label) = action_row("Archive", Glyph::Archive);
         actions.append(&mute_row);
         actions.append(&pin_row);
-        actions.append(&archive_row);
+        actions.append(&archive_btn);
         body.append(&actions);
 
         // ---- participants -------------------------------------------------
@@ -113,10 +122,18 @@ impl ChatInfoPanel {
 
         // ---- shared media -------------------------------------------------
         body.append(&section_title("Shared media"));
-        let media_grid = gtk::Grid::new();
+        // A flow box wraps to one column when the sidebar is squeezed; a fixed
+        // 3-column grid forced a 276 px minimum, which GTK allocated 138 px
+        // during the overlay animation (the "Allocation width too small"
+        // Gtk-CRITICAL spam).
+        let media_grid = gtk::FlowBox::new();
+        media_grid.set_selection_mode(gtk::SelectionMode::None);
+        media_grid.set_max_children_per_line(3);
+        media_grid.set_min_children_per_line(1);
         media_grid.set_row_spacing(4);
         media_grid.set_column_spacing(4);
         media_grid.set_halign(gtk::Align::Start);
+        media_grid.set_valign(gtk::Align::Start);
         media_grid.add_css_class("bp-info-media");
         let media_wrap = gtk::Box::new(gtk::Orientation::Vertical, 6);
         media_wrap.add_css_class("bp-info-sectionbody");
@@ -148,7 +165,9 @@ impl ChatInfoPanel {
             media_more,
             mute,
             pin,
-            archive,
+            archive: archive_btn,
+            archive_icon,
+            archive_label,
             load_generation: Cell::new(0),
         });
         panel.wire_toggles();
@@ -157,20 +176,22 @@ impl ChatInfoPanel {
 
     fn wire_toggles(self: &Rc<Self>) {
         let live = self.state.backend.is_live();
-        for switch in [&self.mute, &self.pin, &self.archive] {
+        for switch in [&self.mute, &self.pin] {
             switch.set_sensitive(!live);
         }
+        self.archive.set_sensitive(!live);
         if live {
-            for switch in [&self.mute, &self.pin, &self.archive] {
+            for switch in [&self.mute, &self.pin] {
                 switch.set_tooltip_text(Some("Read-only test build"));
             }
+            self.archive.set_tooltip_text(Some("Read-only test build"));
         }
 
         {
             let weak = Rc::downgrade(self);
             self.mute.connect_state_set(move |_, active| {
                 if let Some(panel) = weak.upgrade() {
-                    if let Some(chat) = panel.state.current_chat.borrow().clone() {
+                    if let Some(chat) = panel.state.current_chat_snapshot() {
                         if chat.data().muted != active {
                             panel.state.toggle_mute(&chat);
                         }
@@ -183,7 +204,7 @@ impl ChatInfoPanel {
             let weak = Rc::downgrade(self);
             self.pin.connect_state_set(move |_, active| {
                 if let Some(panel) = weak.upgrade() {
-                    if let Some(chat) = panel.state.current_chat.borrow().clone() {
+                    if let Some(chat) = panel.state.current_chat_snapshot() {
                         if chat.data().pinned != active {
                             panel.state.toggle_pin(&chat);
                         }
@@ -193,16 +214,23 @@ impl ChatInfoPanel {
             });
         }
         {
+            // Archive is an action, not a toggle switch: archiving closes the
+            // open chat, so a switch would be misleading (and its programmatic
+            // `set_active` re-entered `archive()` from `refresh`).
             let weak = Rc::downgrade(self);
-            self.archive.connect_state_set(move |_, active| {
-                if let Some(panel) = weak.upgrade() {
-                    if active {
-                        if let Some(chat) = panel.state.current_chat.borrow().clone() {
-                            panel.state.archive(&chat);
-                        }
+            self.archive.connect_clicked(move |_| {
+                let Some(panel) = weak.upgrade() else {
+                    return;
+                };
+                let Some(chat) = panel.state.current_chat_snapshot() else {
+                    return;
+                };
+                panel.state.toggle_archive(&chat);
+                if panel.state.current_chat_snapshot().is_none() {
+                    if let Some(split) = &*panel.state.info_split.borrow() {
+                        split.set_show_sidebar(false);
                     }
                 }
-                gtk::glib::Propagation::Proceed
             });
         }
     }
@@ -251,8 +279,9 @@ impl ChatInfoPanel {
                 format!("{members_count} people")
             }
         ));
-        self.network_line
-            .set_label(&format!("{}\n{}", network.label(), network.account_label()));
+        // `Network` section: account line only. Prefixing `network.label()`
+        // again produced "WhatsApp / WhatsApp · +1 415…".
+        self.network_line.set_label(network.account_label());
 
         // avatar (mxc if the bridge supplied one)
         let label = avatar_label;
@@ -277,11 +306,30 @@ impl ChatInfoPanel {
 
         self.mute.set_active(muted);
         self.pin.set_active(pinned);
-        self.archive.set_active(archived);
+        // A button, not a switch: never emits an action while syncing state.
+        self.archive_label
+            .set_label(if archived { "Move to Inbox" } else { "Archive" });
+        while let Some(child) = self.archive_icon.first_child() {
+            self.archive_icon.remove(&child);
+        }
+        let glyph = if archived {
+            Glyph::Inbox
+        } else {
+            Glyph::Archive
+        };
+        self.archive_icon.append(&paint::icon_themed(glyph, 16));
         let live = self.state.backend.is_live();
-        for switch in [&self.mute, &self.pin, &self.archive] {
+        for switch in [&self.mute, &self.pin] {
             switch.set_sensitive(!live);
         }
+        self.archive.set_sensitive(!live);
+        self.archive.set_tooltip_text(Some(if live {
+            "Read-only test build"
+        } else if archived {
+            "Move this chat back to the Inbox"
+        } else {
+            "Archive this chat"
+        }));
 
         // Lazy sections: populate on idle so opening the panel never blocks.
         let generation = self.load_generation.get() + 1;
@@ -331,21 +379,26 @@ impl ChatInfoPanel {
             let label = gtk::Label::new(Some(name));
             label.add_css_class("bp-person-name");
             label.set_xalign(0.0);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             label.set_hexpand(true);
             row.append(&avatar);
             row.append(&label);
             self.participants.append(&row);
         }
-        let total = self
+        let (is_dm, total) = self
             .state
-            .current_chat
-            .borrow()
-            .as_ref()
-            .map(|c| c.data().members)
-            .unwrap_or(0);
+            .current_chat_snapshot()
+            .map(|c| (c.data().is_dm, c.data().members))
+            .unwrap_or((true, 0));
         let shown = names.len().min(14) as u32;
-        if total > shown {
-            let more = gtk::Label::new(Some(&format!("+ {} other members", total - shown)));
+        // A DM has one counterpart (plus you), so "+N other members" was wrong
+        // there; only groups get the remaining-member line.
+        if !is_dm && total > shown {
+            let rest = total - shown;
+            let more = gtk::Label::new(Some(&format!(
+                "+ {rest} other member{}",
+                if rest == 1 { "" } else { "s" }
+            )));
             more.add_css_class("bp-info-more");
             more.set_xalign(0.0);
             self.participants.append(&more);
@@ -361,9 +414,8 @@ impl ChatInfoPanel {
         self.media_empty.set_visible(false);
         let total = items.len();
         for (i, item) in items.into_iter().take(18).enumerate() {
-            let cell = media_cell(self.state.clone(), item.clone(), i);
-            self.media_grid
-                .attach(&cell, (i % 3) as i32, (i / 3) as i32, 1, 1);
+            let cell = media_cell(self.state.clone(), item, i);
+            self.media_grid.insert(&cell, -1);
         }
         if total > 18 {
             self.media_more.set_label(&format!("+ {} more", total - 18));
@@ -376,8 +428,8 @@ fn media_cell(state: Rc<AppState>, item: GalleryItem, index: usize) -> gtk::Butt
     let btn = gtk::Button::new();
     btn.add_css_class("bp-media-cell");
     let area = gtk::DrawingArea::new();
-    area.set_content_width(80);
-    area.set_content_height(80);
+    area.set_content_width(76);
+    area.set_content_height(76);
     let key = item.media_id.as_ref().map(|id| {
         state.ensure_media(id, 80);
         format!("media:{id}@160")
@@ -448,4 +500,30 @@ fn toggle_row(text: &str, glyph: Glyph) -> (gtk::Box, gtk::Switch) {
     row.append(&label);
     row.append(&switch);
     (row, switch)
+}
+
+/// A full-width action button (icon + label + chevron) for things that act on
+/// the chat instead of toggling a setting. Returns the button plus the icon slot
+/// and label so `refresh` can relabel it.
+fn action_row(text: &str, glyph: Glyph) -> (gtk::Button, gtk::Box, gtk::Label) {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    row.add_css_class("bp-info-toggle");
+    row.add_css_class("action");
+    row.set_hexpand(true);
+    let icon = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    icon.set_valign(gtk::Align::Center);
+    icon.append(&paint::icon_themed(glyph, 16));
+    let label = gtk::Label::new(Some(text));
+    label.add_css_class("bp-info-toggle-label");
+    label.set_xalign(0.0);
+    label.set_hexpand(true);
+    let chevron = paint::icon_themed(Glyph::ChevronRight, 14);
+    chevron.add_css_class("bp-info-chevron");
+    let btn = gtk::Button::new();
+    btn.add_css_class("bp-info-action");
+    btn.set_child(Some(&row));
+    row.append(&icon);
+    row.append(&label);
+    row.append(&chevron);
+    (btn, icon, label)
 }
