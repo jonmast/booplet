@@ -194,8 +194,8 @@ If nothing appeared in Fractal 14.1, start the verification from Fractal instead
   4. On the verification screen click \"Compare Emoji\" (not \"Scan QR code\").
 Beeper-lite will accept that incoming request; keep this terminal open.
 
-In the Beeper app (phone), open Settings → Security & Privacy → \"Verify this
-session\" (or the verification banner) and compare emoji there.
+In the Beeper app (phone), accept the verification prompt (a banner or a
+notification) and choose the emoji comparison when asked.
 
 Checklist if neither works:
   • Fractal/the phone must be logged in to the same Beeper account.
