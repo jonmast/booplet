@@ -1258,3 +1258,114 @@ imported-key count. An onboarding screen can render the list and send
    server-side ed25519/curve25519 device keys still match the local store, and
    the verification request (if it was sent before the run was stopped) expired
    after the protocol timeout.
+
+---
+
+# Fix batch 1 — UI QA P0/P1 (mock backend)
+
+Last updated: 2026-11-14
+Agent: fix agent (batch 1). Scope: `crates/app` only (state, inbox, info, chat,
+backend/mock model, accounts, spacebar). No live account access; `BEEPER_MOCK=1`.
+
+## P0
+
+1. **Chat Info "Archive chat" abort (`RefCell already borrowed`)** — the switch
+   `state_set` handler held a `current_chat.borrow()` guard while calling
+   `archive()`, which takes `borrow_mut()`. Fixed at the root:
+   - new `AppState::current_chat_snapshot()` clones the open chat and drops the
+     guard before any callback (used by Chat Info, chat header, media cells);
+   - the archive control is now an **action button** ("Archive" / "Move to
+     Inbox"), so `refresh()` no longer emits an action while syncing state;
+   - `archive()`/`unarchive()` are idempotent and never touch `current_chat`
+     while a borrow is live. Mute/pin handlers were audited for the same
+     borrow-across-callback pattern.
+2. **Archived chat via `Ctrl+K` while Chat Info is open** — same root; the
+   archived chat now opens normally, stays archived, and the panel refreshes to
+   "Move to Inbox" without re-archiving or closing the pane.
+
+## P1
+
+3. **Archive is two-way.** Row hover action, middle-click, `Ctrl+E` and Chat
+   Info all toggle archive/unarchive; the Archive space shows only the
+   unarchive affordance (Inbox glyph), with correct tooltip/toast
+   ("Moved … to Inbox"). `state.unarchive()` is no longer dead code.
+4. **Empty Inbox/Archive.** The stack switches to the empty state on bind and on
+   every space/filter change, not only on `items_changed` (an initially empty
+   model emits no signal). Verified with `BEEPER_MOCK_CHATS=0` in both spaces.
+5. **Attention banner no longer inflates the pane.** The label uses
+   `natural-wrap-mode: none` and the pane is pinned by a small fixed-width
+   container (`inbox.rs`, min = natural = 360 px). Measured 360 px content at
+   1340 (366 including the new 5 px splitter from compact mode), chat pane 907.
+6. **Mock send persists.** `MockBackend::send` stores the message per chat
+   (timeline store), updates the inbox preview ("You: …"), timestamp, unread,
+   send status and moves the chat to the top of the recency sort. The stored
+   `MessageObject` is shared with the UI, so delivered/read ticks survive
+   reopening. `ChatSummary::modify` now emits a "changed" signal and bound rows
+   refresh in place — `GtkListView` keeps a widget with its item across a
+   re-sort, so model diffs alone left stale labels.
+7. **Quick wins**
+   - Chat Info network line no longer repeats the network (was
+     "WhatsApp / WhatsApp · +1 …"); DMs no longer show "+ 1 other member";
+     group counts are singular/plural correct.
+   - Chat Info no longer requests a 300 px width and its shared media is a
+     wrapping flow box: the "measure AdwBin … needs at least 300" /
+     "Allocation width too small" Gtk warnings are gone (0 over 6 panel toggles
+     plus 900↔1340 resizes; previously ~440 per session).
+   - Account handles: only real handles get `@` (no `@jon@icloud.com`); phone
+     accounts reuse the handset avatar logic (no `(5` initials).
+   - Dark "Connected"/"Reconnect required" chips use palette-aware colours
+     (`@bp_ok`/`@bp_warn`).
+   - Rail badges no longer cap at `99+`; they now show the real count.
+   - Muted chats show a single quiet grey dot instead of a count pill.
+8. **Pin propagates (coordinator follow-up).** `toggle_pin` re-sorts
+   immediately (`refresh_order`), so hover-pin and Chat Info "Pin to top" move
+   the row into the pinned block and the bookmark glyph appears at once.
+9. **Badge double-counting (coordinator follow-up).** Counts are partitioned
+   per space (`network_inbox` / `network_archive` / `network_low`), and a
+   network badge breaks down the **active** space badge, so the six network
+   badges can never sum past the header count (mock 120 chats: header 41,
+   10+3+15+7+5+1 = 41). Tooltips say "N unread in Inbox/Archive/Low priority".
+
+## Tests / evidence
+
+```
+cargo test --workspace                    app 27 (4 ignored) + core 64 +
+                                          provision 8 + roomlist 11 passed
+cargo test -p beeper-lite-app state::tests -- --ignored --test-threads=1
+                                         4 passed (under a headless sway session)
+scripts/check-readonly.sh                OK
+```
+
+New tests: `counts_partition_spaces_and_networks_without_double_counting`
+(plain, badge arithmetic); `archive_toggle_round_trips_and_closes_the_open_chat`,
+`opening_an_archived_chat_keeps_it_open_and_archived`,
+`archive_is_idempotent_with_a_live_snapshot`, and
+`pinning_moves_the_row_and_updates_the_glyph` (`#[gtk::test]`, marked ignored
+because plain `cargo test` has no display; run under `scripts/qa`).
+Backend tests: sent message persists, updates the inbox row and the shared tick.
+
+Headless QA (`scripts/qa/session.sh`, mock, 1340×860 dark + light):
+- P0-1: archived from Chat Info, app alive, panel closed, toast
+  (`docs/screenshots/fix-batch1-chat-info-archive.png`).
+- P0-2: archived chat opened from `Ctrl+K` with Chat Info open
+  (`fix-batch1-archived-via-quick-switch.png`).
+- Pin moves to the pinned block and shows the glyph
+  (`fix-batch1-pin-propagates.png`); empty Inbox/Archive
+  (`fix-batch1-empty-inbox.png`, `fix-batch1-empty-archive.png`); accounts
+  polish (`fix-batch1-accounts-dark.png`).
+- Gtk-CRITICAL: 1 per session, from **`compact.rs:1402`** — the same
+  `EventControllerKey` is cloned and added to both the entry and the root
+  (`gtk_widget_add_controller` assertion; compact-mode agent's file). Zero
+  criticals/warnings from Chat Info, 0 allocation warnings in the runs above.
+
+## Deferred / notes
+
+- Chat Info still squeezes/clips at intermediate widths (~900 px) because
+  `AdwOverlaySplitView` is inside the 360 px inbox layout; the overlay/splitter
+  work is owned by the compact-mode agent (QA P2-1), not changed here.
+- Sending to an archived chat does not move it back to the Inbox on activity
+  (Beeper does); the mock keeps it archived. Not part of this batch.
+- `style.css` has a `display: none` rule (compact composer foot) that GTK
+  rejects at startup; compact-mode agent's CSS, left untouched.
+- Inbox content is 360 px; the measured 366 includes the compact agent's 5 px
+  splitter handle.
