@@ -494,6 +494,9 @@ pub struct MockBackend {
     accounts: Vec<AccountObject>,
     provisioner: Rc<dyn Provisioning>,
     next_id: std::cell::Cell<u64>,
+    /// Messages sent in this session, per chat. Kept separate from the lazily
+    /// generated timelines so reopening a chat still shows them.
+    sent: std::cell::RefCell<HashMap<String, Vec<MessageObject>>>,
 }
 
 impl MockBackend {
@@ -805,6 +808,7 @@ impl MockBackend {
             accounts,
             provisioner: Rc::new(beeper_lite_core::provision::MockProvisioner::new()),
             next_id: std::cell::Cell::new(1_000_000),
+            sent: std::cell::RefCell::new(HashMap::new()),
         })
     }
 
@@ -1070,8 +1074,19 @@ impl Backend for MockBackend {
             }
         }
 
-        // Make the timeline agree with the inbox preview.
-        if let Some(last) = out.last().cloned() {
+        let sent_here = self
+            .sent
+            .borrow()
+            .get(chat_id)
+            .filter(|m| !m.is_empty())
+            .cloned();
+
+        // Make the timeline agree with the inbox preview. When we have sent
+        // messages they *are* the tail, so rewriting the last generated message
+        // would duplicate the sent body.
+        if sent_here.is_none()
+            && let Some(last) = out.last().cloned()
+        {
             let d = last.data();
             let preview = data.preview.clone();
             let own = preview.starts_with("You: ");
@@ -1108,15 +1123,39 @@ impl Backend for MockBackend {
             out[n - 1] = MessageObject::new(m);
         }
 
+        if let Some(sent) = sent_here {
+            out.extend(sent);
+        }
+
         out
     }
 
-    fn send(&self, _chat_id: &str, body: &str) -> MessageObject {
-        let mut msg = MsgData::text("You", body, util::now_secs(), true);
+    fn send(&self, chat_id: &str, body: &str) -> MessageObject {
+        let now = util::now_secs();
+        let mut msg = MsgData::text("You", body, now, true);
         msg.id = self.next_msg_id();
         msg.show_sender = false;
         msg.status = SendStatus::Sending;
-        MessageObject::new(msg)
+        let obj = MessageObject::new(msg);
+        // Keep the same object in the timeline store: the delivery/read tick
+        // updates in the UI (which mutates the shared glib object) then also
+        // survive a reopen.
+        self.sent
+            .borrow_mut()
+            .entry(chat_id.to_owned())
+            .or_default()
+            .push(obj.clone());
+        if let Some(chat) = self.by_id.get(chat_id) {
+            chat.modify(|c| {
+                c.preview = format!("You: {body}");
+                c.ts = now;
+                c.unread = 0;
+                c.mention = false;
+                c.draft = false;
+                c.send_status = SendStatus::Sending;
+            });
+        }
+        obj
     }
 
     fn auto_reply(&self, chat_id: &str) -> (String, String) {
@@ -1202,4 +1241,73 @@ fn pick_typing_member(data: &ChatData, chat_id: &str) -> String {
 
 pub fn mock_backend(count: usize) -> Rc<dyn Backend> {
     MockBackend::new(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sent_message_persists_and_updates_the_inbox_row() {
+        let backend = MockBackend::new(40);
+        let chat = backend
+            .chats()
+            .into_iter()
+            .find(|c| !c.data().archived)
+            .expect("mock chat");
+        let id = chat.data().id.clone();
+        let before = backend.messages(&id);
+        let before_len = before.len();
+
+        let sent = backend.send(&id, "hello QA");
+        assert_eq!(sent.data().status, SendStatus::Sending);
+
+        // 1. The timeline store gained the message; reopening sees it.
+        let after = backend.messages(&id);
+        assert_eq!(after.len(), before_len + 1);
+        let last = after.last().expect("timeline tail");
+        assert_eq!(last.data().body, "hello QA");
+        assert!(last.data().is_me);
+        assert_eq!(last.data().id, sent.data().id);
+
+        // 2. Inbox preview, timestamp, unread and outgoing tick follow.
+        let d = chat.data();
+        assert_eq!(d.preview, "You: hello QA");
+        assert_eq!(d.unread, 0);
+        assert_eq!(d.send_status, SendStatus::Sending);
+        assert!(
+            backend
+                .chats()
+                .iter()
+                .all(|c| c.data().archived || c.data().ts <= d.ts),
+            "the sent chat moves to the top of a recency sort"
+        );
+
+        // 3. The message object is shared with the store, so the delivered
+        //    tick applied by the UI survives a reopen.
+        sent.set_status(SendStatus::Delivered);
+        let reopened = backend.messages(&id);
+        assert_eq!(
+            reopened.last().unwrap().data().status,
+            SendStatus::Delivered
+        );
+    }
+
+    #[test]
+    fn sending_does_not_lose_the_generated_history() {
+        let backend = MockBackend::new(8);
+        let chat = backend.chats().into_iter().find(|c| !c.data().is_dm);
+        let Some(chat) = chat else {
+            return;
+        };
+        let id = chat.data().id.clone();
+        let before = backend.messages(&id);
+        assert!(before.len() > 8);
+        backend.send(&id, "after");
+        let after = backend.messages(&id);
+        assert_eq!(after.len(), before.len() + 1);
+        assert_eq!(after.last().unwrap().data().body, "after");
+        // The sent message is appended once, not spliced over the history.
+        assert_eq!(after.iter().filter(|m| m.data().body == "after").count(), 1);
+    }
 }

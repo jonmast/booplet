@@ -385,6 +385,10 @@ impl ChatSummary {
 
     pub fn modify(&self, f: impl FnOnce(&mut ChatData)) {
         f(&mut self.imp().data.borrow_mut());
+        // Rows keep their item object when the sort model reorders them, so a
+        // model diff alone does not re-bind them. Emit so bound rows refresh
+        // labels in place (preview, time, ticks, unread state).
+        self.emit_by_name::<()>("changed", &[]);
     }
 }
 
@@ -653,7 +657,14 @@ impl AccountData {
     pub fn subtitle(&self) -> String {
         match (&self.username, &self.message) {
             (Some(user), _) if !user.trim().is_empty() => {
-                format!("@{}", user.trim_start_matches('@'))
+                let user = user.trim();
+                // Only handles get an `@`; an email address already carries one
+                // (`@jon@icloud.com` double-prefixed it).
+                if user.starts_with('@') || user.contains('@') {
+                    user.to_owned()
+                } else {
+                    format!("@{user}")
+                }
             }
             (_, Some(msg)) if !msg.trim().is_empty() => msg.clone(),
             _ => self.network.account_label().to_owned(),
@@ -748,8 +759,12 @@ mod tests {
         assert!(!a.subtitle().is_empty());
         a.username = Some("@jonalvarez".into());
         assert_eq!(a.subtitle(), "@jonalvarez");
-        a.message = Some("Reconnect".into());
+        a.username = Some("jonalvarez".into());
         assert_eq!(a.subtitle(), "@jonalvarez");
+        a.username = Some("jon@icloud.com".into());
+        assert_eq!(a.subtitle(), "jon@icloud.com");
+        a.message = Some("Reconnect".into());
+        assert_eq!(a.subtitle(), "jon@icloud.com");
         a.username = None;
         assert_eq!(a.subtitle(), "Reconnect");
     }
@@ -770,7 +785,12 @@ mod imp {
         type ParentType = glib::Object;
     }
 
-    impl ObjectImpl for ChatSummary {}
+    impl ObjectImpl for ChatSummary {
+        fn signals() -> &'static [glib::subclass::Signal] {
+            static SIGNALS: OnceLock<Vec<glib::subclass::Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| vec![glib::subclass::Signal::builder("changed").build()])
+        }
+    }
 
     impl Default for ChatData {
         fn default() -> Self {
