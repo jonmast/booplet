@@ -115,10 +115,13 @@ The agent cannot type the email/recovery codes.
 ```console
 cd /home/jon/beeper-lite
 nix develop
-cargo build          # binary is already built; this is a no-op normally
 bl login             # prompts for Beeper email, then the 6-digit code
 bl recover           # prompts for the Beeper recovery code (hidden input)
 ```
+
+(The binary is already built at `target/debug/bl` and the devshell puts it on
+`PATH`. If you need to rebuild, use `cargo build -p beeper-lite-cli`; don't build
+the whole workspace, which now includes the concurrently developed GTK app.)
 
 Send back only the **non-secret** output of `bl login` and `bl recover` (user
 ID, device ID, recovery/cross-signing/backup states, any error text). Do **not**
