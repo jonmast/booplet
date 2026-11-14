@@ -171,6 +171,15 @@ async fn cmd_login(email: Option<String>) -> Result<()> {
     if session::load(&config).await?.is_some() {
         eprintln!("An existing local session is present; replacing it and its encrypted stores.");
         config.remove_stores()?;
+    } else if config.state_db().exists()
+        || config.cache_db().exists()
+        || config.store_key_marker().exists()
+    {
+        eprintln!(
+            "A leftover encrypted store without a session was found; removing it \
+             (it cannot be opened without the old session's key)."
+        );
+        config.remove_stores()?;
     }
 
     let api = BeeperApi::new(config.api_base())?;

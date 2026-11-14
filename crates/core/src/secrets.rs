@@ -73,7 +73,7 @@ impl SecretStore {
                     if let Err(e) = self.save_service(key, &secret).await {
                         warn!(%e, "could not migrate the session record");
                     } else {
-                        let _ = self.delete_service(key, false).await;
+                        let _ = self.delete_legacy_service(key).await;
                     }
                     return Ok(Some(secret));
                 }
@@ -94,7 +94,7 @@ impl SecretStore {
                 let _ = self.remove_file(key);
                 // Keep exactly one Secret Service record for this store.
                 if self.allow_legacy {
-                    let _ = self.delete_service(key, false).await;
+                    let _ = self.delete_legacy_service(key).await;
                 }
                 Ok(Storage::SecretService)
             }
@@ -111,7 +111,7 @@ impl SecretStore {
             debug!(%e, "could not delete Secret Service item");
         }
         if self.allow_legacy
-            && let Err(e) = self.delete_service(key, false).await
+            && let Err(e) = self.delete_legacy_service(key).await
         {
             debug!(%e, "could not delete legacy Secret Service item");
         }
@@ -217,6 +217,34 @@ impl SecretStore {
             let ss = SecretService::connect(EncryptionType::Dh).await?;
             let found = ss.search_items(attrs).await?;
             for item in found.unlocked.iter().chain(found.locked.iter()) {
+                item.delete().await?;
+            }
+            Ok::<_, secret_service::Error>(())
+        };
+        match tokio::time::timeout(SERVICE_TIMEOUT, fut).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => Err(anyhow::anyhow!("Secret Service: {e}")),
+            Err(_) => Err(anyhow::anyhow!("Secret Service timed out")),
+        }
+    }
+
+    /// Delete only pre-scoping items. A plain `application+key` search also
+    /// matches the scoped item (it carries both attributes), so the attributes
+    /// are checked item by item before deleting anything.
+    async fn delete_legacy_service(&self, key: &str) -> Result<()> {
+        let attrs = self.service_attrs(key, false);
+        let fut = async move {
+            let ss = SecretService::connect(EncryptionType::Dh).await?;
+            let found = ss.search_items(attrs).await?;
+            for item in found.unlocked.iter().chain(found.locked.iter()) {
+                match item.get_attributes().await {
+                    Ok(attributes) if attributes.contains_key("dir") => continue,
+                    Ok(_) => {}
+                    Err(e) => {
+                        debug!(%e, "could not read Secret Service item attributes");
+                        continue;
+                    }
+                }
                 item.delete().await?;
             }
             Ok::<_, secret_service::Error>(())
