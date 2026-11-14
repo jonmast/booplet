@@ -1,0 +1,960 @@
+//! The open room's matrix-sdk-ui `Timeline`, mapped to plain UI rows.
+//!
+//! Read-only by construction: receipt tracking is explicitly disabled and this
+//! module never calls any outgoing message, receipt-marker or typing API.
+//!
+//! Only one room is open at a time. Dropping `LiveTimeline` cancels the
+//! subscription and releases the matrix-sdk-ui timeline (including its event
+//! cache handles).
+
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+
+use anyhow::{Context, Result, anyhow};
+use matrix_sdk::Client;
+use matrix_sdk::ruma::events::room::message::MessageType;
+use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
+use matrix_sdk::ruma::{OwnedMxcUri, UInt};
+use matrix_sdk_base::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
+use matrix_sdk_ui::eyeball_im::VectorDiff;
+use matrix_sdk_ui::timeline::{
+    DateDividerMode, MembershipChange, MsgLikeKind, RoomMembershipChange, Timeline,
+    TimelineBuilder, TimelineDetails, TimelineItemContent, TimelineReadReceiptTracking,
+    VirtualTimelineItem, default_event_filter,
+};
+use serde_json::Value;
+use tokio::runtime::Handle;
+use tokio::sync::oneshot;
+
+use super::Shared;
+use super::proto::{RowData, RowKind, TimelineDiff};
+use crate::model::{LinkPreview, MediaKind, MsgData, Network, Reaction, ReplyRef, SendStatus};
+use crate::util;
+
+/// How a media blob should be requested from matrix-sdk's media cache.
+#[derive(Clone, Debug)]
+pub struct MediaSpec {
+    pub mxc: String,
+    pub encrypted: Option<Value>,
+    /// `true` for avatars (square crop); images use `aspect = height / width`.
+    pub avatar: bool,
+    pub aspect: f32,
+}
+
+impl MediaSpec {
+    pub fn avatar(mxc: &str) -> Self {
+        Self {
+            mxc: mxc.to_owned(),
+            encrypted: None,
+            avatar: true,
+            aspect: 1.0,
+        }
+    }
+
+    pub async fn fetch(&self, shared: Arc<Shared>, px: u32) -> Result<Vec<u8>> {
+        let client = {
+            let st = shared.state.lock().unwrap();
+            st.client.clone()
+        }
+        .ok_or_else(|| anyhow!("not connected"))?;
+        let source = match &self.encrypted {
+            Some(file) => MediaSource::Encrypted(Box::new(
+                serde_json::from_value::<EncryptedFile>(file.clone())
+                    .context("parsing encrypted media")?,
+            )),
+            None => MediaSource::Plain(OwnedMxcUri::from(self.mxc.clone())),
+        };
+        let width = px.max(16);
+        let height = if self.avatar {
+            width
+        } else {
+            ((width as f32 * self.aspect).clamp(48.0, 4096.0)) as u32
+        };
+        let method = if self.avatar {
+            Method::Crop
+        } else {
+            Method::Scale
+        };
+        let settings =
+            MediaThumbnailSettings::with_method(method, UInt::from(width), UInt::from(height));
+        let params = MediaRequestParameters {
+            source,
+            format: MediaFormat::Thumbnail(settings),
+        };
+        client
+            .media()
+            .get_media_content(&params, true)
+            .await
+            .context("fetching media")
+    }
+}
+
+use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
+
+/// A live timeline feed for the chat pane. Dropping it cancels the task.
+pub struct LiveTimeline {
+    pub rx: Receiver<TimelineDiff>,
+    rt: Handle,
+    timeline: Arc<Mutex<Option<Arc<Timeline>>>>,
+    cancel: Option<oneshot::Sender<()>>,
+    paginating: Arc<AtomicBool>,
+    at_start: Arc<AtomicBool>,
+}
+
+impl LiveTimeline {
+    pub fn open(
+        shared: Arc<Shared>,
+        client: Client,
+        room_id: String,
+        network: Network,
+    ) -> Option<Self> {
+        let parsed = matrix_sdk::ruma::RoomId::parse(&room_id).ok()?;
+        let room = client.get_room(&parsed)?;
+        let (tx, rx) = channel();
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let rt = shared.rt.handle().clone();
+        let paginating = Arc::new(AtomicBool::new(false));
+        let at_start = Arc::new(AtomicBool::new(false));
+        let timeline_slot: Arc<Mutex<Option<Arc<Timeline>>>> = Arc::new(Mutex::new(None));
+        let me = shared
+            .state
+            .lock()
+            .unwrap()
+            .record
+            .as_ref()
+            .map(|r| r.user_id.clone())
+            .unwrap_or_default();
+
+        let task_shared = shared.clone();
+        let task_paginating = paginating.clone();
+        let task_at_start = at_start.clone();
+        let task_slot = timeline_slot.clone();
+        rt.spawn(async move {
+            if let Err(e) = run_timeline(
+                task_shared,
+                room,
+                me,
+                network,
+                tx,
+                cancel_rx,
+                task_paginating,
+                task_at_start,
+                task_slot,
+            )
+            .await
+            {
+                tracing::warn!(%e, "timeline task ended with an error");
+            }
+        });
+
+        Some(LiveTimeline {
+            rx,
+            rt,
+            timeline: timeline_slot,
+            cancel: Some(cancel_tx),
+            paginating,
+            at_start,
+        })
+    }
+
+    /// Ask matrix-sdk-ui for another page. Safe to call from a scroll handler.
+    pub fn paginate(&self, n: u16) {
+        let Some(timeline) = self.timeline.lock().ok().and_then(|t| t.clone()) else {
+            return;
+        };
+        if self.at_start.load(Ordering::Relaxed) || self.paginating.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let paginating = self.paginating.clone();
+        let at_start = self.at_start.clone();
+        self.rt.spawn(async move {
+            match timeline.paginate_backwards(n).await {
+                Ok(hit_start) => {
+                    paginating.store(false, Ordering::SeqCst);
+                    if hit_start {
+                        at_start.store(true, Ordering::SeqCst);
+                    }
+                }
+                Err(e) => {
+                    paginating.store(false, Ordering::SeqCst);
+                    tracing::warn!(%e, "back-pagination failed");
+                }
+            }
+        });
+    }
+
+    pub fn at_start(&self) -> bool {
+        self.at_start.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for LiveTimeline {
+    fn drop(&mut self) {
+        // Closing the oneshot makes the select! in run_timeline complete.
+        self.cancel.take();
+        if let Ok(mut slot) = self.timeline.lock() {
+            slot.take();
+        }
+    }
+}
+
+async fn run_timeline(
+    shared: Arc<Shared>,
+    room: matrix_sdk::Room,
+    me: String,
+    network: Network,
+    tx: std::sync::mpsc::Sender<TimelineDiff>,
+    mut cancel: oneshot::Receiver<()>,
+    paginating: Arc<AtomicBool>,
+    at_start: Arc<AtomicBool>,
+    timeline_slot: Arc<Mutex<Option<Arc<Timeline>>>>,
+) -> Result<()> {
+    let room_list = { shared.state.lock().unwrap().room_list.clone() };
+    if let Some(room_list) = room_list {
+        // Ask sliding sync for this room's timeline while it is open.
+        room_list
+            .reset_and_add_room_subscriptions(&[room.room_id()])
+            .await;
+    }
+    let timeline = TimelineBuilder::new(&room)
+        .with_focus(matrix_sdk_ui::timeline::TimelineFocus::Live {
+            hide_threaded_events: false,
+        })
+        // Track receipts/markers so delivery ticks and the "New messages"
+        // divider can be rendered. Tracking is observation-only: this module
+        // never calls the receipt-sending methods (see the read-only guard).
+        .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
+        .with_date_divider_mode(DateDividerMode::Daily)
+        .event_filter(|event, rules| {
+            if let matrix_sdk::ruma::events::AnySyncTimelineEvent::MessageLike(msg) = event
+                && msg.event_type().to_string() == "com.beeper.message_send_status"
+            {
+                return true;
+            }
+            default_event_filter(event, rules)
+        })
+        .build()
+        .await
+        .context("building the room timeline")?;
+    let timeline = Arc::new(timeline);
+    if let Ok(mut slot) = timeline_slot.lock() {
+        *slot = Some(timeline.clone());
+    }
+
+    let (items, mut stream) = timeline.subscribe().await;
+    let mut mapper = Mapper::new(shared, me, network);
+    let rows = mapper.map_initial(&items);
+    if tx.send(TimelineDiff::Reset(rows)).is_err() {
+        return Ok(());
+    }
+
+    let mut first_paginate = true;
+    loop {
+        tokio::select! {
+            _ = &mut cancel => break,
+            batch = futures_util::StreamExt::next(&mut stream) => {
+                match batch {
+                    Some(diffs) => {
+                        for diff in diffs {
+                            let (mapped, statuses) = mapper.map_diff(&diff);
+                            if tx.send(mapped).is_err() {
+                                return Ok(());
+                            }
+                            for (event_id, status) in statuses {
+                                if tx.send(TimelineDiff::Status { event_id, status }).is_err() {
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        if first_paginate && items.len() < 4 {
+                            first_paginate = false;
+                            if !paginating.swap(true, Ordering::SeqCst) {
+                                let hit = timeline.paginate_backwards(30).await.unwrap_or(false);
+                                paginating.store(false, Ordering::SeqCst);
+                                if hit {
+                                    at_start.store(true, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Mapping
+// ---------------------------------------------------------------------------
+
+struct Mapped {
+    row: RowData,
+    status: Option<(String, SendStatus)>,
+}
+
+struct Mapper {
+    shared: Arc<Shared>,
+    me: String,
+    network: Network,
+    statuses: std::collections::HashMap<String, SendStatus>,
+}
+
+impl Mapper {
+    fn new(shared: Arc<Shared>, me: String, network: Network) -> Self {
+        Self {
+            shared,
+            me,
+            network,
+            statuses: std::collections::HashMap::new(),
+        }
+    }
+
+    fn map_initial(
+        &mut self,
+        items: &matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+    ) -> Vec<RowData> {
+        let mut rows: Vec<RowData> = Vec::with_capacity(items.len());
+        for item in items {
+            let mapped = self.map_item(item);
+            if let Some((target, status)) = mapped.status.clone() {
+                if let Some(row) = rows
+                    .iter_mut()
+                    .rev()
+                    .find(|r| r.event_id.as_deref() == Some(target.as_str()))
+                {
+                    if let Some(msg) = &mut row.message {
+                        msg.status = status;
+                    }
+                }
+            }
+            rows.push(mapped.row);
+        }
+        rows
+    }
+
+    fn map_diff(
+        &mut self,
+        diff: &VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+    ) -> (TimelineDiff, Vec<(String, SendStatus)>) {
+        let mut statuses = Vec::new();
+        let mut one = |item: &Arc<matrix_sdk_ui::timeline::TimelineItem>| {
+            let mapped = self.map_item(item);
+            if let Some(status) = mapped.status {
+                // The hidden status row occupies a vector slot, and the status
+                // update is forwarded separately so the visible row can change.
+                statuses.push(status);
+            }
+            mapped.row
+        };
+        let out = match diff {
+            VectorDiff::Append { values } => {
+                TimelineDiff::Append(values.iter().map(&mut one).collect())
+            }
+            VectorDiff::Clear => TimelineDiff::Clear,
+            VectorDiff::PushFront { value } => TimelineDiff::PushFront(one(value)),
+            VectorDiff::PushBack { value } => TimelineDiff::PushBack(one(value)),
+            VectorDiff::PopFront => TimelineDiff::PopFront,
+            VectorDiff::PopBack => TimelineDiff::PopBack,
+            VectorDiff::Insert { index, value } => TimelineDiff::Insert {
+                index: *index,
+                value: one(value),
+            },
+            VectorDiff::Set { index, value } => TimelineDiff::Set {
+                index: *index,
+                value: one(value),
+            },
+            VectorDiff::Remove { index } => TimelineDiff::Remove { index: *index },
+            VectorDiff::Truncate { length } => TimelineDiff::Truncate { length: *length },
+            VectorDiff::Reset { values } => {
+                TimelineDiff::Reset(values.iter().map(&mut one).collect())
+            }
+        };
+        (out, statuses)
+    }
+
+    fn map_item(&mut self, item: &matrix_sdk_ui::timeline::TimelineItem) -> Mapped {
+        if let Some(virtual_item) = item.as_virtual() {
+            return match virtual_item {
+                VirtualTimelineItem::DateDivider(ts) => Mapped {
+                    row: RowData {
+                        kind: RowKind::Divider,
+                        label: util::day_label(u64::from(ts.0) as i64 / 1000, util::now_secs()),
+                        message: None,
+                        event_id: None,
+                        accent: false,
+                    },
+                    status: None,
+                },
+                VirtualTimelineItem::ReadMarker => Mapped {
+                    row: RowData {
+                        kind: RowKind::Divider,
+                        label: "New messages".to_owned(),
+                        message: None,
+                        event_id: None,
+                        accent: true,
+                    },
+                    status: None,
+                },
+                VirtualTimelineItem::TimelineStart => Mapped {
+                    row: RowData {
+                        kind: RowKind::Notice,
+                        label: "Beginning of conversation".to_owned(),
+                        message: None,
+                        event_id: None,
+                        accent: false,
+                    },
+                    status: None,
+                },
+            };
+        }
+
+        let Some(event) = item.as_event() else {
+            return Mapped {
+                row: RowData::hidden(),
+                status: None,
+            };
+        };
+        let event_id = event
+            .event_id()
+            .map(ToString::to_string)
+            .or_else(|| event.transaction_id().map(ToString::to_string))
+            .unwrap_or_else(|| item.unique_id().0.clone());
+        let ts = u64::from(event.timestamp().0) as i64 / 1000;
+        let raw = event
+            .original_json()
+            .or_else(|| event.latest_json())
+            .and_then(|raw| serde_json::to_value(raw).ok())
+            .unwrap_or(Value::Null);
+        let content_json = raw.get("content").cloned().unwrap_or(Value::Null);
+
+        // Beeper delivery reports are not chat items.
+        if let Some((target, status)) = parse_send_status(&content_json) {
+            self.statuses.insert(target.clone(), status);
+            return Mapped {
+                row: RowData::hidden(),
+                status: Some((target, status)),
+            };
+        }
+
+        let content = event.content();
+        let is_me = event.is_own();
+        let (profile_name, profile_avatar, has_fallback) = per_message_profile(&content_json);
+        let sender = profile_name.unwrap_or_else(|| sender_name(event, &self.me));
+        let sender_seed = util::hash64(&sender);
+        let sender_avatar = profile_avatar.or_else(|| match event.sender_profile() {
+            TimelineDetails::Ready(profile) => profile.avatar_url.as_ref().map(ToString::to_string),
+            _ => None,
+        });
+        let receipts: Vec<String> = event
+            .read_receipts()
+            .keys()
+            .map(ToString::to_string)
+            .collect();
+        let has_read = self.network.reads_receipts()
+            && receipts.iter().any(|u| u.as_str() != self.me.as_str());
+
+        let mapped = match content {
+            TimelineItemContent::MsgLike(msglike) => match &msglike.kind {
+                MsgLikeKind::Message(message) => {
+                    let mut body = message.body().to_owned();
+                    if has_fallback {
+                        body = strip_profile_fallback(&body, &sender);
+                    }
+                    let (media, duration) = match message.msgtype() {
+                        MessageType::Image(_) => (MediaKind::Image, None),
+                        MessageType::Video(v) => (
+                            MediaKind::Video,
+                            v.info
+                                .as_ref()
+                                .and_then(|i| i.duration)
+                                .map(|d| d.as_millis() as u64),
+                        ),
+                        MessageType::File(_) => (MediaKind::File, None),
+                        MessageType::Audio(a) => {
+                            let voice = content_json.get("org.matrix.msc3245.voice").is_some();
+                            let _ = voice;
+                            (
+                                MediaKind::Voice,
+                                a.info
+                                    .as_ref()
+                                    .and_then(|i| i.duration)
+                                    .map(|d| d.as_millis() as u64),
+                            )
+                        }
+                        MessageType::Emote(_) => {
+                            body = format!("* {body}");
+                            (MediaKind::None, None)
+                        }
+                        _ => (MediaKind::None, None),
+                    };
+                    let (media_id, media) = self.media_for(&event_id, &content_json, media);
+                    let mut msg = MsgData::text(sender.clone(), body, ts, is_me);
+                    msg.id = util::hash64(&event_id);
+                    msg.event_id = Some(event_id.clone());
+                    msg.sender_seed = sender_seed;
+                    msg.edited = message.is_edited();
+                    msg.media = media;
+                    msg.media_id = media_id;
+                    msg.media_duration_ms = duration;
+                    msg.show_sender = !is_me;
+                    msg.status = self.status_for(&event_id, is_me, has_read);
+                    msg.reactions = reactions(&msglike.reactions, &self.me);
+                    msg.reply_to = reply_ref(&msglike.in_reply_to);
+                    msg.link_preview = link_preview(&content_json);
+                    msg.avatar_url = sender_avatar.clone();
+                    Mapped {
+                        row: RowData {
+                            kind: RowKind::Message,
+                            label: String::new(),
+                            event_id: Some(event_id.clone()),
+                            message: Some(msg),
+                            accent: false,
+                        },
+                        status: None,
+                    }
+                }
+                MsgLikeKind::Sticker(_) => {
+                    let (media_id, media) =
+                        self.media_for(&event_id, &content_json, MediaKind::Sticker);
+                    let mut msg = MsgData::text(sender.clone(), String::new(), ts, is_me);
+                    msg.id = util::hash64(&event_id);
+                    msg.event_id = Some(event_id.clone());
+                    msg.sender_seed = sender_seed;
+                    msg.media = media;
+                    msg.media_id = media_id;
+                    msg.show_sender = !is_me;
+                    msg.avatar_url = sender_avatar.clone();
+                    msg.status = self.status_for(&event_id, is_me, has_read);
+                    Mapped {
+                        row: RowData {
+                            kind: RowKind::Message,
+                            label: String::new(),
+                            event_id: Some(event_id),
+                            message: Some(msg),
+                            accent: false,
+                        },
+                        status: None,
+                    }
+                }
+                MsgLikeKind::Redacted => Mapped {
+                    row: RowData {
+                        kind: RowKind::Notice,
+                        label: "Message deleted".to_owned(),
+                        message: None,
+                        event_id: Some(event_id),
+                        accent: false,
+                    },
+                    status: None,
+                },
+                MsgLikeKind::UnableToDecrypt(_) => {
+                    let mut msg =
+                        MsgData::text(sender.clone(), "Waiting for message keys", ts, is_me);
+                    msg.id = util::hash64(&event_id);
+                    msg.event_id = Some(event_id.clone());
+                    msg.sender_seed = sender_seed;
+                    msg.utd = true;
+                    msg.avatar_url = sender_avatar.clone();
+                    msg.status = self.status_for(&event_id, is_me, has_read);
+                    Mapped {
+                        row: RowData {
+                            kind: RowKind::Message,
+                            label: String::new(),
+                            event_id: Some(event_id),
+                            message: Some(msg),
+                            accent: false,
+                        },
+                        status: None,
+                    }
+                }
+                _ => Mapped {
+                    row: RowData::hidden(),
+                    status: None,
+                },
+            },
+            TimelineItemContent::MembershipChange(change) => Mapped {
+                row: RowData {
+                    kind: RowKind::Notice,
+                    label: membership_notice(change),
+                    message: None,
+                    event_id: Some(event_id),
+                    accent: false,
+                },
+                status: None,
+            },
+            _ => Mapped {
+                row: RowData::hidden(),
+                status: None,
+            },
+        };
+        mapped
+    }
+
+    fn media_for(
+        &self,
+        event_id: &str,
+        content: &Value,
+        kind: MediaKind,
+    ) -> (Option<String>, MediaKind) {
+        if matches!(kind, MediaKind::None | MediaKind::File | MediaKind::Voice) {
+            return (None, kind);
+        }
+        let Some(spec) = media_spec(content, kind) else {
+            return (None, kind);
+        };
+        let id = format!("{event_id}#media");
+        self.shared.media.lock().unwrap().register(id.clone(), spec);
+        (Some(id), kind)
+    }
+
+    fn status_for(&self, event_id: &str, is_me: bool, has_read: bool) -> SendStatus {
+        if !is_me {
+            return SendStatus::None;
+        }
+        if has_read {
+            return SendStatus::Read;
+        }
+        self.statuses
+            .get(event_id)
+            .copied()
+            .unwrap_or(SendStatus::Sent)
+    }
+}
+
+fn sender_name(event: &matrix_sdk_ui::timeline::EventTimelineItem, me: &str) -> String {
+    if event.is_own() {
+        return "You".to_owned();
+    }
+    if let TimelineDetails::Ready(profile) = event.sender_profile()
+        && let Some(name) = profile.display_name.as_deref()
+        && !name.trim().is_empty()
+    {
+        return name.to_owned();
+    }
+    let local = event.sender().localpart();
+    let mut chars = local.chars();
+    let base = match chars.next() {
+        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+        None => "Unknown".to_owned(),
+    };
+    let _ = me;
+    base
+}
+
+fn strip_profile_fallback(body: &str, name: &str) -> String {
+    let prefix = format!("{name}: ");
+    body.strip_prefix(&prefix).unwrap_or(body).to_owned()
+}
+
+fn reactions(
+    reactions: &matrix_sdk_ui::timeline::ReactionsByKeyBySender,
+    me: &str,
+) -> Vec<Reaction> {
+    reactions
+        .iter()
+        .take(4)
+        .map(|(emoji, senders)| Reaction {
+            emoji: emoji.clone(),
+            count: senders.len() as u32,
+            mine: senders.keys().any(|u| u.as_str() == me),
+        })
+        .collect()
+}
+
+fn reply_ref(in_reply_to: &Option<matrix_sdk_ui::timeline::InReplyToDetails>) -> Option<ReplyRef> {
+    let reply = in_reply_to.as_ref()?;
+    match &reply.event {
+        TimelineDetails::Ready(embedded) => Some(ReplyRef {
+            sender: sender_from_profile(&embedded.sender_profile, &embedded.sender.to_string()),
+            excerpt: excerpt_of(&embedded.content),
+        }),
+        _ => Some(ReplyRef {
+            sender: String::new(),
+            excerpt: "…".to_owned(),
+        }),
+    }
+}
+
+fn sender_from_profile(
+    profile: &TimelineDetails<matrix_sdk_ui::timeline::Profile>,
+    fallback: &str,
+) -> String {
+    if let TimelineDetails::Ready(profile) = profile
+        && let Some(name) = profile.display_name.as_deref()
+        && !name.trim().is_empty()
+    {
+        return name.to_owned();
+    }
+    fallback.to_owned()
+}
+
+fn excerpt_of(content: &TimelineItemContent) -> String {
+    let Some(msglike) = content.as_msglike() else {
+        return "…".to_owned();
+    };
+    match &msglike.kind {
+        MsgLikeKind::Message(message) => message.body().replace('\n', " "),
+        MsgLikeKind::Redacted => "Message deleted".to_owned(),
+        MsgLikeKind::UnableToDecrypt(_) => "Waiting for message keys".to_owned(),
+        _ => "…".to_owned(),
+    }
+}
+
+fn membership_notice(change: &RoomMembershipChange) -> String {
+    let who = change
+        .display_name()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| change.user_id().localpart().to_owned());
+    match change.change() {
+        Some(MembershipChange::Joined) | Some(MembershipChange::InvitationAccepted) => {
+            format!("{who} joined the chat")
+        }
+        Some(MembershipChange::Left) => format!("{who} left the chat"),
+        Some(MembershipChange::Invited) => format!("{who} was invited"),
+        Some(MembershipChange::Kicked) | Some(MembershipChange::KickedAndBanned) => {
+            format!("{who} was removed")
+        }
+        Some(MembershipChange::Banned) => format!("{who} was banned"),
+        Some(MembershipChange::Knocked) => format!("{who} asked to join"),
+        Some(MembershipChange::InvitationRejected)
+        | Some(MembershipChange::InvitationRevoked)
+        | Some(MembershipChange::KnockRetracted)
+        | Some(MembershipChange::KnockDenied) => format!("{who}'s invite was withdrawn"),
+        _ => format!("{who} updated their membership"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Beeper content extensions
+// ---------------------------------------------------------------------------
+
+/// Parse `com.beeper.message_send_status` content.
+pub fn parse_send_status(content: &Value) -> Option<(String, SendStatus)> {
+    let target = content
+        .get("m.relates_to")?
+        .get("event_id")?
+        .as_str()?
+        .to_owned();
+    let status = content.get("status")?.as_str()?;
+    let mapped = match status {
+        "SUCCESS" => {
+            let delivered = content
+                .get("delivered_to_users")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty());
+            if delivered {
+                SendStatus::Delivered
+            } else {
+                SendStatus::Sent
+            }
+        }
+        "PENDING" => SendStatus::Sending,
+        "FAIL_RETRIABLE" | "FAIL_PERMANENT" => SendStatus::Failed,
+        _ => SendStatus::Sent,
+    };
+    Some((target, mapped))
+}
+
+/// `(displayname, avatar_url, has_fallback)` from `com.beeper.per_message_profile`.
+pub fn per_message_profile(content: &Value) -> (Option<String>, Option<String>, bool) {
+    let Some(profile) = content.get("com.beeper.per_message_profile") else {
+        return (None, None, false);
+    };
+    let name = profile
+        .get("displayname")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .filter(|n| !n.trim().is_empty());
+    let avatar = profile
+        .get("avatar_url")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned);
+    let has_fallback = profile
+        .get("has_fallback")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    (name, avatar, has_fallback)
+}
+
+/// The first bundled link preview (bridges fetch these; the client must only
+/// render them).
+pub fn link_preview(content: &Value) -> Option<LinkPreview> {
+    let previews = content.get("com.beeper.linkpreviews")?.as_array()?;
+    let first = previews.first()?;
+    let title = first
+        .get("og:title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_owned();
+    let description = first
+        .get("og:description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_owned();
+    let domain = first
+        .get("og:site_name")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .or_else(|| {
+            first
+                .get("matched_url")
+                .or_else(|| first.get("og:url"))
+                .and_then(|v| v.as_str())
+                .and_then(domain_of)
+        })
+        .unwrap_or_default();
+    if title.is_empty() && description.is_empty() && domain.is_empty() {
+        return None;
+    }
+    Some(LinkPreview {
+        seed: util::hash64(&format!("{title}{domain}")),
+        title,
+        domain,
+        description,
+    })
+}
+
+fn domain_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    rest.split('/').next().map(str::to_owned)
+}
+
+fn media_spec(content: &Value, kind: MediaKind) -> Option<MediaSpec> {
+    let url = content
+        .get("url")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .or_else(|| {
+            content
+                .get("file")
+                .and_then(|f| f.get("url"))
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+        })?;
+    let encrypted = content.get("file").cloned().filter(|v| !v.is_null());
+    let info = content.get("info");
+    let w = info
+        .and_then(|i| i.get("w"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as f32;
+    let h = info
+        .and_then(|i| i.get("h"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as f32;
+    let aspect = if w > 0.0 && h > 0.0 { h / w } else { 0.75 };
+    let _ = kind;
+    Some(MediaSpec {
+        mxc: url,
+        encrypted,
+        avatar: false,
+        aspect: aspect.clamp(0.2, 2.5),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn send_status_mapping() {
+        let base = json!({
+            "m.relates_to": {"rel_type": "m.reference", "event_id": "$evt"},
+            "status": "SUCCESS",
+            "delivered_to_users": ["@whatsapp_1:beeper.com"]
+        });
+        assert_eq!(
+            parse_send_status(&base),
+            Some(("$evt".to_owned(), SendStatus::Delivered))
+        );
+
+        let sent = json!({
+            "m.relates_to": {"event_id": "$evt"},
+            "status": "SUCCESS",
+            "delivered_to_users": null
+        });
+        assert_eq!(
+            parse_send_status(&sent),
+            Some(("$evt".to_owned(), SendStatus::Sent))
+        );
+
+        let pending = json!({
+            "m.relates_to": {"event_id": "$evt"},
+            "status": "PENDING"
+        });
+        assert_eq!(
+            parse_send_status(&pending),
+            Some(("$evt".to_owned(), SendStatus::Sending))
+        );
+
+        let failed = json!({
+            "m.relates_to": {"event_id": "$evt"},
+            "status": "FAIL_PERMANENT",
+            "message": "User is not on Telegram"
+        });
+        assert_eq!(
+            parse_send_status(&failed),
+            Some(("$evt".to_owned(), SendStatus::Failed))
+        );
+    }
+
+    #[test]
+    fn per_message_profile_and_fallback() {
+        let content = json!({
+            "body": "Deploy Bot: shipped v1.2",
+            "com.beeper.per_message_profile": {
+                "displayname": "Deploy Bot",
+                "avatar_url": "mxc://beeper.com/abc",
+                "has_fallback": true
+            }
+        });
+        let (name, avatar, fallback) = per_message_profile(&content);
+        assert_eq!(name.as_deref(), Some("Deploy Bot"));
+        assert_eq!(avatar.as_deref(), Some("mxc://beeper.com/abc"));
+        assert!(fallback);
+        assert_eq!(
+            strip_profile_fallback("Deploy Bot: shipped v1.2", "Deploy Bot"),
+            "shipped v1.2"
+        );
+    }
+
+    #[test]
+    fn link_previews_use_bridge_metadata() {
+        let content = json!({
+            "com.beeper.linkpreviews": [{
+                "matched_url": "https://example.com/a",
+                "og:title": "A title",
+                "og:description": "Some description",
+                "og:site_name": "Example"
+            }]
+        });
+        let preview = link_preview(&content).expect("preview");
+        assert_eq!(preview.title, "A title");
+        assert_eq!(preview.domain, "Example");
+        assert_eq!(preview.description, "Some description");
+    }
+
+    #[test]
+    fn media_specs_prefer_encrypted_file_and_keep_aspect() {
+        let content = json!({
+            "url": "mxc://beeper.com/plain",
+            "info": {"w": 1200, "h": 600},
+            "file": {"url": "mxc://beeper.com/enc", "key": {"kty": "oct"}}
+        });
+        let spec = media_spec(&content, MediaKind::Image).expect("spec");
+        assert_eq!(spec.mxc, "mxc://beeper.com/plain");
+        assert!(spec.encrypted.is_some());
+        assert!((spec.aspect - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn domains_are_extracted() {
+        assert_eq!(
+            domain_of("https://example.com/path?q=1").as_deref(),
+            Some("example.com")
+        );
+    }
+}

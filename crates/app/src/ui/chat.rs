@@ -1,6 +1,7 @@
 //! Chat pane: header, virtualized timeline, typing indicator, composer.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk::gdk;
@@ -9,6 +10,8 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 
+use crate::live::proto::{RowData, RowKind, TimelineDiff};
+use crate::live::timeline::LiveTimeline;
 use crate::model::*;
 use crate::paint::{self, Glyph};
 use crate::state::AppState;
@@ -297,11 +300,18 @@ impl TimelineRow {
         *self.imp().bound.borrow_mut() = None;
     }
 
-    pub fn bind(&self, item: &TimelineItem) {
+    pub fn bind(
+        &self,
+        item: &TimelineItem,
+        state: &Rc<AppState>,
+        first_in_group: bool,
+        last_in_group: bool,
+    ) {
         let p = self.parts();
         let d = item.data();
         let imp = self.imp();
         self.unbind();
+        self.set_visible(true);
 
         // reset
         p.divider.set_visible(false);
@@ -326,8 +336,16 @@ impl TimelineRow {
         self.set_tooltip_text(None);
         p.body.remove_css_class("own");
         p.body.remove_css_class("sticker");
+        p.body.remove_css_class("utd");
         p.bubble.remove_css_class("sticker");
         p.divider.remove_css_class("accent");
+
+        if d.kind == Some(TimelineKind::Hidden) {
+            // The source timeline item is consumed by the mapper (e.g. a Beeper
+            // delivery report). Collapse the row completely.
+            self.set_visible(false);
+            return;
+        }
 
         match d.kind {
             Some(TimelineKind::Divider) => {
@@ -351,12 +369,15 @@ impl TimelineRow {
                 };
                 let md = msg.data();
                 p.msg.set_visible(true);
-                self.set_margin_top(if d.first_in_group { 9 } else { 2 });
+                self.set_margin_top(if first_in_group { 9 } else { 2 });
                 self.set_margin_bottom(0);
 
                 p.body.set_label(&md.body);
                 p.body.set_visible(!md.body.is_empty());
                 p.body.set_max_width_chars(if md.is_me { 48 } else { 56 });
+                if md.utd {
+                    p.body.add_css_class("utd");
+                }
 
                 // own vs other
                 if md.is_me {
@@ -369,14 +390,26 @@ impl TimelineRow {
                     self.set_halign(gtk::Align::Start);
                     p.avatar_slot.set_visible(true);
                     // membership chip avatar only on first message of a group
-                    p.avatar
-                        .set_opacity(if d.first_in_group { 1.0 } else { 0.0 });
+                    p.avatar.set_opacity(if first_in_group { 1.0 } else { 0.0 });
                     let label = util::initials(&md.sender);
                     let seed = md.sender_seed;
+                    let sender_avatar = md.avatar_url.clone();
+                    if let Some(mxc) = &sender_avatar {
+                        state.ensure_avatar(mxc, 26);
+                    }
+                    let avatar_key = sender_avatar.map(|m| format!("{m}@52"));
+                    let textures = state.textures.clone();
                     p.avatar.set_draw_func(move |_a, cr, w, h| {
-                        paint::draw_avatar(cr, w.min(h) as f64, &label, seed, true);
+                        let s = w.min(h) as f64;
+                        if let Some(key) = &avatar_key
+                            && let Some(texture) = textures.borrow_mut().get(key)
+                        {
+                            paint::draw_texture_cover(cr, 0.0, 0.0, s, s, texture, s / 2.0);
+                            return;
+                        }
+                        paint::draw_avatar(cr, s, &label, seed, true);
                     });
-                    if d.show_sender && d.first_in_group {
+                    if d.show_sender && first_in_group {
                         p.sender.set_label(&md.sender);
                         let color =
                             paint::hex(util::avatar_color(util::color_index(md.sender_seed)));
@@ -389,10 +422,10 @@ impl TimelineRow {
                         p.sender.set_visible(true);
                     }
                 }
-                if d.last_in_group {
+                if last_in_group {
                     p.bubble.add_css_class("tail");
                 }
-                if !d.first_in_group {
+                if !first_in_group {
                     p.bubble.add_css_class("cont");
                 }
                 self.set_tooltip_text(Some(&util::full_time(md.ts)));
@@ -410,9 +443,27 @@ impl TimelineRow {
                         p.media.set_visible(true);
                         let seed = md.id as u64 ^ md.ts as u64;
                         let video = md.media == MediaKind::Video;
-                        let area = p.media.clone();
+                        let media_id = md.media_id.clone();
+                        if let Some(id) = &media_id {
+                            state.ensure_media(id, 238);
+                        }
+                        let texture_key = media_id.map(|id| format!("{id}@476"));
+                        let textures = state.textures.clone();
                         p.media.set_draw_func(move |_a, cr, w, h| {
                             let (wf, hf) = (w as f64, h as f64);
+                            if let Some(key) = &texture_key
+                                && let Some(texture) = textures.borrow_mut().get(key)
+                            {
+                                paint::draw_texture_cover(cr, 0.0, 0.0, wf, hf, texture, 12.0);
+                                if video {
+                                    cr.save();
+                                    let gsz = 34.0;
+                                    cr.translate((wf - gsz) / 2.0, (hf - gsz) / 2.0);
+                                    paint::glyph(cr, Glyph::Play, gsz, (1.0, 1.0, 1.0), 0.92);
+                                    cr.restore();
+                                }
+                                return;
+                            }
                             let c = util::avatar_color(util::color_index(seed));
                             cr.save();
                             paint::round_rect(cr, 0.0, 0.0, wf, hf, 12.0);
@@ -439,20 +490,24 @@ impl TimelineRow {
                                 0.92,
                             );
                             cr.restore();
-                            let _ = area;
                         });
                     }
                     MediaKind::Voice => {
                         p.voice.set_visible(true);
-                        p.voice_len.set_label("0:42");
+                        p.voice_len.set_label(&duration_label(md.media_duration_ms));
                     }
                     MediaKind::File => {
                         p.file.set_visible(true);
-                        p.file_name.set_label("proposal.pdf");
+                        p.file_name
+                            .set_label(if md.body.is_empty() { "file" } else { &md.body });
                     }
                     MediaKind::Sticker => {
                         p.media.set_visible(false);
-                        p.body.set_label("🐈");
+                        p.body.set_label(if md.body.is_empty() {
+                            "Sticker"
+                        } else {
+                            &md.body
+                        });
                         p.body.add_css_class("sticker");
                         p.bubble.add_css_class("sticker");
                     }
@@ -507,10 +562,10 @@ impl TimelineRow {
 
                 // meta
                 p.time.set_label(&d.time_label);
-                if d.last_in_group {
+                if last_in_group {
                     p.time.set_visible(true);
                 }
-                if md.is_me && d.last_in_group {
+                if md.is_me && last_in_group {
                     p.ticks.set_visible(true);
                     update_ticks(&p.ticks, md.status);
                     let ticks = p.ticks.clone();
@@ -529,9 +584,50 @@ impl TimelineRow {
                 drop(md);
                 *imp.bound.borrow_mut() = Some((item.clone(), msg));
             }
-            None => {}
+            Some(TimelineKind::Hidden) | None => {}
         }
     }
+}
+
+fn message_key(item: &TimelineItem) -> Option<(String, bool, i64)> {
+    let d = item.data();
+    let message = d.message.as_ref()?;
+    let md = message.data();
+    Some((md.sender.clone(), md.is_me, md.ts))
+}
+
+/// Group consecutive messages from the same sender on the same day. Computed
+/// from the model at bind time so incremental timeline diffs never need a
+/// metadata rebuild.
+fn grouping(model: &gio::ListStore, pos: u32, current: &TimelineItem) -> (bool, bool) {
+    let Some((sender, is_me, ts)) = message_key(current) else {
+        return (true, true);
+    };
+    let day = util::day_key(ts);
+    let prev = (0..pos).rev().find_map(|p| visible_neighbor(model, p));
+    let next = (pos + 1..model.n_items()).find_map(|p| visible_neighbor(model, p));
+    let same = |other: &TimelineItem| {
+        message_key(other)
+            .is_some_and(|(os, oi, ot)| os == sender && oi == is_me && util::day_key(ot) == day)
+    };
+    let first = prev.as_ref().is_none_or(|p| !same(p));
+    let last = next.as_ref().is_none_or(|n| !same(n));
+    (first, last)
+}
+
+/// The nearest row that participates in grouping; consumed (hidden) rows are
+/// skipped so a delivery report between two messages does not break the group.
+fn visible_neighbor(model: &gio::ListStore, pos: u32) -> Option<TimelineItem> {
+    let item = model
+        .item(pos)
+        .and_then(|o| o.downcast::<TimelineItem>().ok())?;
+    let hidden = item.data().kind == Some(TimelineKind::Hidden);
+    if hidden { None } else { Some(item) }
+}
+
+fn duration_label(ms: Option<u64>) -> String {
+    let total = ms.unwrap_or(0) / 1000;
+    format!("{}:{:02}", total / 60, total % 60)
 }
 
 /// "Lucia Fischer" → "Lucia"; phone numbers are shown whole.
@@ -583,6 +679,8 @@ pub struct ChatPane {
     state: std::rc::Weak<AppState>,
     generation: Cell<u64>,
     pub back_btn: gtk::Button,
+    live: RefCell<Option<LiveTimeline>>,
+    live_events: RefCell<HashMap<String, MessageObject>>,
 }
 
 impl ChatPane {
@@ -631,7 +729,10 @@ impl ChatPane {
         header.append(&info_btn);
 
         // ---- timeline ----------------------------------------------------
+        let store = gio::ListStore::new::<TimelineItem>();
         let factory = gtk::SignalListItemFactory::new();
+        let bind_state = state.clone();
+        let bind_store = store.clone();
         factory.connect_setup(|_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
@@ -639,7 +740,7 @@ impl ChatPane {
             let row = TimelineRow::new();
             item.set_child(Some(&row));
         });
-        factory.connect_bind(|_, item| {
+        factory.connect_bind(move |_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
                 return;
             };
@@ -649,7 +750,8 @@ impl ChatPane {
             let Some(ti) = item.item().and_then(|o| o.downcast::<TimelineItem>().ok()) else {
                 return;
             };
-            row.bind(&ti);
+            let (first, last) = grouping(&bind_store, item.position(), &ti);
+            row.bind(&ti, &bind_state, first, last);
         });
         factory.connect_unbind(|_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
@@ -660,7 +762,6 @@ impl ChatPane {
             }
         });
 
-        let store = gio::ListStore::new::<TimelineItem>();
         let selection = gtk::NoSelection::new(Some(store.clone()));
         let list = gtk::ListView::new(Some(selection), Some(factory));
         list.add_css_class("bp-timeline");
@@ -776,10 +877,183 @@ impl ChatPane {
             state: Rc::downgrade(state),
             generation: Cell::new(0),
             back_btn,
+            live: RefCell::new(None),
+            live_events: RefCell::new(HashMap::new()),
         });
 
         pane.wire_composer();
+        pane.composer.set_read_only(!state.backend.can_send());
+        pane.start_live_pump();
         pane
+    }
+
+    /// Poll the open room's timeline diffs on the GTK thread. One timer for the
+    /// lifetime of the pane; the feed is swapped when a room is opened.
+    fn start_live_pump(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
+            let Some(pane) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            pane.pump_live();
+            glib::ControlFlow::Continue
+        });
+
+        // Back-pagination when the timeline is scrolled to the top.
+        let weak = Rc::downgrade(self);
+        self.scroller
+            .vadjustment()
+            .connect_value_changed(move |adj| {
+                let Some(pane) = weak.upgrade() else {
+                    return;
+                };
+                if adj.value() > 48.0 {
+                    return;
+                }
+                if let Some(feed) = &*pane.live.borrow()
+                    && !feed.at_start()
+                {
+                    feed.paginate(30);
+                }
+            });
+    }
+
+    fn pump_live(self: &Rc<Self>) {
+        let mut diffs = Vec::new();
+        if let Some(feed) = &*self.live.borrow() {
+            loop {
+                match feed.rx.try_recv() {
+                    Ok(diff) => diffs.push(diff),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+                }
+            }
+        } else {
+            return;
+        }
+        if diffs.is_empty() {
+            return;
+        }
+
+        let prepended = diffs.iter().any(|d| {
+            matches!(
+                d,
+                TimelineDiff::PushFront(_) | TimelineDiff::Insert { index: 0, .. }
+            )
+        });
+        let adj = self.scroller.vadjustment();
+        let anchor = adj.upper() - adj.value();
+
+        let mut scroll_bottom = false;
+        for diff in diffs {
+            match diff {
+                TimelineDiff::Reset(rows) => {
+                    self.live_events.borrow_mut().clear();
+                    let items: Vec<TimelineItem> =
+                        rows.iter().map(|r| self.row_to_item(r)).collect();
+                    self.store.splice(0, self.store.n_items(), &items);
+                    scroll_bottom = true;
+                }
+                TimelineDiff::Append(rows) => {
+                    let items: Vec<TimelineItem> =
+                        rows.iter().map(|r| self.row_to_item(r)).collect();
+                    self.store.extend_from_slice(&items);
+                    scroll_bottom = true;
+                }
+                TimelineDiff::PushBack(row) => {
+                    self.store.append(&self.row_to_item(&row));
+                    scroll_bottom = true;
+                }
+                TimelineDiff::PushFront(row) => {
+                    self.store.insert(0, &self.row_to_item(&row));
+                }
+                TimelineDiff::Insert { index, value } => {
+                    self.store.insert(index as u32, &self.row_to_item(&value));
+                }
+                TimelineDiff::Set { index, value } => {
+                    self.store
+                        .splice(index as u32, 1, &[self.row_to_item(&value)]);
+                }
+                TimelineDiff::Remove { index } => {
+                    self.store.remove(index as u32);
+                }
+                TimelineDiff::Truncate { length } => {
+                    let n = self.store.n_items();
+                    if (length as u32) < n {
+                        self.store
+                            .splice(length as u32, n - length as u32, &[] as &[TimelineItem]);
+                    }
+                }
+                TimelineDiff::Clear => self.store.remove_all(),
+                TimelineDiff::PopFront => {
+                    if self.store.n_items() > 0 {
+                        self.store.remove(0);
+                    }
+                }
+                TimelineDiff::PopBack => {
+                    let n = self.store.n_items();
+                    if n > 0 {
+                        self.store.remove(n - 1);
+                    }
+                }
+                TimelineDiff::Status { event_id, status } => {
+                    if let Some(msg) = self.live_events.borrow().get(&event_id) {
+                        msg.set_status(status);
+                    }
+                }
+                TimelineDiff::AtStart(_) => {}
+            }
+        }
+
+        let at_bottom = anchor < 120.0;
+        if prepended && !scroll_bottom {
+            // Keep the same content under the viewport after a page arrives.
+            let adj2 = self.scroller.vadjustment();
+            let new_value = (adj2.upper() - adj2.page_size() - anchor).max(0.0);
+            adj2.set_value(new_value);
+        } else if scroll_bottom && at_bottom {
+            self.scroll_bottom();
+        }
+    }
+
+    fn row_to_item(&self, row: &RowData) -> TimelineItem {
+        match row.kind {
+            RowKind::Divider => {
+                if row.accent {
+                    TimelineItem::divider_accent(row.label.clone())
+                } else {
+                    TimelineItem::divider(row.label.clone())
+                }
+            }
+            RowKind::Notice => TimelineItem::notice(row.label.clone()),
+            RowKind::Hidden => TimelineItem::hidden(),
+            RowKind::Message => {
+                let Some(mut data) = row.message.clone() else {
+                    return TimelineItem::hidden();
+                };
+                let msg = MessageObject::new(data.clone());
+                if let Some(event_id) = &data.event_id {
+                    self.live_events
+                        .borrow_mut()
+                        .insert(event_id.clone(), msg.clone());
+                }
+                let time = if data.edited {
+                    format!("{} · edited", util::clock(data.ts))
+                } else {
+                    util::clock(data.ts)
+                };
+                let seed = data.sender_seed;
+                data.show_sender = data.show_sender && !data.is_me;
+                TimelineItem::message(
+                    msg,
+                    true,
+                    true,
+                    util::color_index(seed),
+                    time,
+                    data.show_sender,
+                )
+            }
+        }
     }
 
     fn wire_composer(self: &Rc<Self>) {
@@ -802,7 +1076,19 @@ impl ChatPane {
         let Some(state) = self.state.upgrade() else {
             return;
         };
-        let (name, network, label, seed, is_dm, member_count, unread, id, phone, member_names) = {
+        let (
+            name,
+            network,
+            label,
+            seed,
+            is_dm,
+            member_count,
+            unread,
+            id,
+            phone,
+            member_names,
+            avatar_url,
+        ) = {
             let d = chat.data();
             (
                 d.name.clone(),
@@ -815,6 +1101,7 @@ impl ChatPane {
                 d.id.clone(),
                 d.avatar_phone,
                 d.member_names.clone(),
+                d.avatar_url.clone(),
             )
         };
         self.name.set_label(&name);
@@ -827,29 +1114,44 @@ impl ChatPane {
                 format!("{member_count} people")
             }
         ));
+        if let Some(mxc) = &avatar_url {
+            state.ensure_avatar(mxc, 36);
+        }
+        let avatar_key = avatar_url.map(|m| format!("{m}@72"));
+        let textures = state.textures.clone();
         self.avatar.set_draw_func(move |_a, cr, w, h| {
-            paint::draw_chat_avatar(
-                cr,
-                w.min(h) as f64,
-                &label,
-                seed,
-                is_dm,
-                phone,
-                &member_names,
-                true,
-            );
+            let s = w.min(h) as f64;
+            if let Some(key) = &avatar_key
+                && let Some(texture) = textures.borrow_mut().get(key)
+            {
+                paint::draw_texture_cover(cr, 0.0, 0.0, s, s, texture, s / 2.0);
+                return;
+            }
+            paint::draw_chat_avatar(cr, s, &label, seed, is_dm, phone, &member_names, true);
         });
         self.badge.set_draw_func(move |_a, cr, w, h| {
             paint::draw_network_badge(cr, w.min(h) as f64, network, Some(paint::surface()), false);
         });
         self.composer.set_network(Some(network));
+        self.composer.set_read_only(!state.backend.can_send());
         self.composer.clear();
         self.root.set_visible_child_name("chat");
 
         self.generation.set(self.generation.get() + 1);
         *self.current.borrow_mut() = Some(chat.clone());
 
-        // build the flattened timeline
+        // Opening a room drops the previous live timeline and its subscription.
+        *self.live.borrow_mut() = None;
+        self.live_events.borrow_mut().clear();
+
+        if let Some(feed) = state.backend.open_timeline(&id, network) {
+            self.store.remove_all();
+            self.typing.set_reveal_child(false);
+            *self.live.borrow_mut() = Some(feed);
+            return;
+        }
+
+        // Mock path: build the flattened timeline from generated messages.
         let messages = state.backend.messages(&id);
         let items = build_timeline(messages, unread);
         self.store.remove_all();
@@ -878,11 +1180,18 @@ impl ChatPane {
     }
 
     pub fn clear(&self) {
+        *self.live.borrow_mut() = None;
+        self.live_events.borrow_mut().clear();
         self.store.remove_all();
         *self.current.borrow_mut() = None;
         self.typing.set_reveal_child(false);
         self.composer.clear();
         self.root.set_visible_child_name("empty");
+    }
+
+    pub fn queue_draw(&self) {
+        self.list.queue_draw();
+        self.avatar.queue_draw();
     }
 
     fn show_typing(&self, who: &str) {
@@ -897,6 +1206,9 @@ impl ChatPane {
         let Some(state) = self.state.upgrade() else {
             return;
         };
+        if !state.backend.can_send() {
+            return;
+        }
         let Some(chat) = self.current.borrow().clone() else {
             return;
         };

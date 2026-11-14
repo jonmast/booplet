@@ -1,8 +1,11 @@
-//! The Spacebar: spaces (Inbox / Archive / Low priority) and one icon per network,
-//! with unread count badges and disconnected state.
+//! The Spacebar: spaces (Inbox / Archive / Low priority) and one icon per
+//! network, with unread count badges and disconnected state.
+//!
+//! Network rows come from `state.accounts()` (live: `com.beeper.bridge_state`)
+//! and can be rebuilt when that account data arrives after startup.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 
@@ -16,6 +19,8 @@ pub struct Spacebar {
     net_badges: RefCell<Vec<(Network, gtk::Label)>>,
     space_buttons: RefCell<Vec<(Space, gtk::Button, Rc<std::cell::Cell<bool>>)>>,
     net_buttons: RefCell<Vec<(Network, gtk::Button)>>,
+    net_box: gtk::Box,
+    state: Weak<AppState>,
 }
 
 impl Spacebar {
@@ -60,22 +65,87 @@ impl Spacebar {
         sep.set_margin_bottom(12);
         root.append(&sep);
 
-        let net_badges = RefCell::new(Vec::new());
-        let net_buttons = RefCell::new(Vec::new());
-        for account in state.backend.accounts() {
-            let data = account.data();
+        let net_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&net_box);
+
+        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        spacer.set_vexpand(true);
+        root.append(&spacer);
+
+        // bottom: settings + own avatar
+        let settings = paint::icon_button(Glyph::Sliders, 19, "Accounts & settings");
+        settings.set_halign(gtk::Align::Center);
+        root.append(&settings);
+
+        let account_name = state.account_name.borrow().clone();
+        let me = gtk::Button::new();
+        me.add_css_class("bp-me");
+        me.set_tooltip_text(Some(&if account_name.is_empty() {
+            "Beeper account".to_owned()
+        } else {
+            format!("{account_name}  ·  beeper account")
+        }));
+        let avatar = paint::avatar(
+            account_name
+                .chars()
+                .next()
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| "?".into()),
+            crate::util::hash64(&account_name),
+            true,
+            30,
+        );
+        me.set_child(Some(&avatar));
+        me.set_halign(gtk::Align::Center);
+        me.set_margin_top(4);
+        me.set_margin_bottom(12);
+        root.append(&me);
+
+        let bar = Rc::new(Spacebar {
+            root,
+            space_badges,
+            net_badges: RefCell::new(Vec::new()),
+            space_buttons,
+            net_buttons: RefCell::new(Vec::new()),
+            net_box,
+            state: Rc::downgrade(state),
+        });
+        bar.rebuild_networks();
+        bar.set_active(Space::Inbox, None);
+        bar
+    }
+
+    /// Rebuild only the network rows (used when `com.beeper.bridge_state`
+    /// arrives after the shell is already on screen).
+    pub fn rebuild_networks(&self) {
+        while let Some(child) = self.net_box.first_child() {
+            self.net_box.remove(&child);
+        }
+        self.net_badges.borrow_mut().clear();
+        self.net_buttons.borrow_mut().clear();
+        let Some(state) = self.state.upgrade() else {
+            return;
+        };
+        for data in state.accounts() {
             let network = data.network;
             let disconnected = data.state == AccountState::Disconnected;
             let connecting = data.state == AccountState::Connecting;
 
             let btn = gtk::Button::new();
             btn.add_css_class("bp-railbtn");
+            let subtitle = if data.display.trim().is_empty() {
+                network.account_label().to_owned()
+            } else {
+                data.display.clone()
+            };
             btn.set_tooltip_text(Some(&format!(
                 "{}  ·  {}{}",
                 network.label(),
-                network.account_label(),
+                subtitle,
                 if connecting {
                     "  ·  connecting…"
+                } else if disconnected {
+                    "  ·  disconnected"
                 } else {
                     ""
                 }
@@ -103,46 +173,22 @@ impl Spacebar {
                 btn.add_css_class("connecting");
             }
 
-            let weak = Rc::downgrade(state);
+            let weak = self.state.clone();
             btn.connect_clicked(move |_| {
                 if let Some(s) = weak.upgrade() {
                     s.set_network(Some(network));
                 }
             });
 
-            root.append(&btn);
-            net_badges.borrow_mut().push((network, badge));
-            net_buttons.borrow_mut().push((network, btn));
+            self.net_box.append(&btn);
+            self.net_badges.borrow_mut().push((network, badge));
+            self.net_buttons.borrow_mut().push((network, btn));
         }
-
-        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        spacer.set_vexpand(true);
-        root.append(&spacer);
-
-        // bottom: settings + own avatar
-        let settings = paint::icon_button(Glyph::Sliders, 19, "Accounts & settings");
-        settings.set_halign(gtk::Align::Center);
-        root.append(&settings);
-
-        let me = gtk::Button::new();
-        me.add_css_class("bp-me");
-        me.set_tooltip_text(Some("Jon  ·  beeper account"));
-        let avatar = paint::avatar("J".into(), 7, true, 30);
-        me.set_child(Some(&avatar));
-        me.set_halign(gtk::Align::Center);
-        me.set_margin_top(4);
-        me.set_margin_bottom(12);
-        root.append(&me);
-
-        let bar = Rc::new(Spacebar {
-            root,
-            space_badges,
-            net_badges,
-            space_buttons,
-            net_buttons,
-        });
-        bar.set_active(Space::Inbox, None);
-        bar
+        let state = self.state.upgrade();
+        if let Some(s) = state {
+            self.set_active(s.space.get(), s.network.get());
+            self.update_counts(&s.counts());
+        }
     }
 
     pub fn update_counts(&self, counts: &Counts) {

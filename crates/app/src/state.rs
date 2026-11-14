@@ -2,12 +2,15 @@
 //! the widgets trigger. Keeps widgets dumb and the backend boundary clean.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gtk::gio;
 use gtk::prelude::*;
 
 use crate::backend::Backend;
+use crate::live::proto::ChatDiff;
+use crate::media_cache::BoundedCache;
 use crate::model::*;
 use crate::ui::chat::ChatPane;
 use crate::ui::inbox::InboxPane;
@@ -56,6 +59,9 @@ pub struct Criteria {
 
 impl Criteria {
     pub fn matches(&self, c: &ChatData) -> bool {
+        if c.hidden {
+            return false;
+        }
         let space = self.space.unwrap_or(Space::Inbox);
         let in_space = match space {
             Space::Inbox => !c.archived && !c.low_priority,
@@ -118,6 +124,23 @@ pub struct AppState {
     pub chat: RefCell<Option<Rc<ChatPane>>>,
     pub window: RefCell<Option<gtk::ApplicationWindow>>,
     pub toast: RefCell<Option<gtk::Label>>,
+
+    /// Row id → position in `store`. Kept in sync with every diff so later
+    /// room updates (which carry an id, not a stale index) can be applied.
+    pub chat_index: RefCell<HashMap<String, usize>>,
+    pub sorter: gtk::CustomSorter,
+    pub accounts: RefCell<Vec<AccountData>>,
+    pub account_name: RefCell<String>,
+    /// Decoded avatars / image thumbnails, bounded by `media_cache`.
+    pub textures: Rc<RefCell<BoundedCache<gtk::cairo::ImageSurface>>>,
+    pub texture_requests: RefCell<HashSet<String>>,
+
+    /// Root stack: boot / onboarding / main shell.
+    pub root_stack: RefCell<Option<gtk::Stack>>,
+    pub shell_installed: Cell<bool>,
+    pub shell_first_batch: Cell<bool>,
+    pub events: RefCell<Option<std::sync::mpsc::Receiver<crate::live::proto::BackendEvent>>>,
+    pub onboarding: RefCell<Option<Rc<crate::ui::onboarding::Onboarding>>>,
 }
 
 impl AppState {
@@ -154,7 +177,19 @@ impl AppState {
         });
 
         let filter_model = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
-        let sort_model = gtk::SortListModel::new(Some(filter_model), Some(sorter));
+        let sort_model = gtk::SortListModel::new(Some(filter_model), Some(sorter.clone()));
+
+        let chat_index = chats
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.data().id.clone(), i))
+            .collect();
+        let accounts = backend
+            .accounts()
+            .iter()
+            .map(|a| a.data().clone())
+            .collect();
+        let account_name = backend.account_name().to_owned();
 
         Rc::new(AppState {
             backend,
@@ -171,7 +206,215 @@ impl AppState {
             chat: RefCell::new(None),
             window: RefCell::new(None),
             toast: RefCell::new(None),
+            chat_index: RefCell::new(chat_index),
+            sorter,
+            accounts: RefCell::new(accounts),
+            account_name: RefCell::new(account_name),
+            textures: Rc::new(RefCell::new(BoundedCache::new(192))),
+            texture_requests: RefCell::new(HashSet::new()),
+            root_stack: RefCell::new(None),
+            shell_installed: Cell::new(false),
+            shell_first_batch: Cell::new(false),
+            events: RefCell::new(None),
+            onboarding: RefCell::new(None),
         })
+    }
+
+    // -- live accounts ------------------------------------------------------
+
+    pub fn accounts(&self) -> Vec<AccountData> {
+        self.accounts.borrow().clone()
+    }
+
+    pub fn set_accounts(&self, accounts: Vec<AccountData>, name: String) {
+        *self.accounts.borrow_mut() = accounts;
+        if !name.is_empty() {
+            *self.account_name.borrow_mut() = name;
+        }
+    }
+
+    /// Request an avatar at 2× the display size, at most once per key.
+    pub fn ensure_avatar(&self, mxc: &str, px: u32) {
+        if mxc.is_empty() {
+            return;
+        }
+        let key = format!("{mxc}@{}", px * 2);
+        if self.textures.borrow().contains(&key) || self.textures.borrow().failed(&key) {
+            return;
+        }
+        if self.texture_requests.borrow_mut().insert(key) {
+            self.backend.request_avatar(mxc, px);
+        }
+    }
+
+    /// Request a timeline thumbnail at 2× the display size.
+    pub fn ensure_media(&self, media_id: &str, px: u32) {
+        let key = format!("{media_id}@{}", px * 2);
+        if self.textures.borrow().contains(&key) || self.textures.borrow().failed(&key) {
+            return;
+        }
+        if self.texture_requests.borrow_mut().insert(key) {
+            self.backend.request_media(media_id, px);
+        }
+    }
+
+    // -- incremental room-list model ---------------------------------------
+
+    /// Apply `RoomListService` diffs to the `GtkListView` model without ever
+    /// rebuilding the full list. `Reset` only happens on the first page (and if
+    /// the SDK itself resets the vector), never per row.
+    pub fn apply_chat_diffs(&self, diffs: Vec<ChatDiff>) {
+        for diff in diffs {
+            match diff {
+                ChatDiff::Reset(values) => {
+                    let objects: Vec<ChatSummary> =
+                        values.iter().cloned().map(ChatSummary::new).collect();
+                    self.store.splice(0, self.store.n_items(), &objects);
+                    let index = values
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| (c.id.clone(), i))
+                        .collect();
+                    *self.chat_index.borrow_mut() = index;
+                }
+                ChatDiff::Append(values) => {
+                    let objects: Vec<ChatSummary> =
+                        values.iter().cloned().map(ChatSummary::new).collect();
+                    let at = self.store.n_items();
+                    self.store.splice(at, 0, &objects);
+                    let mut index = self.chat_index.borrow_mut();
+                    for (offset, chat) in values.iter().enumerate() {
+                        index.insert(chat.id.clone(), at as usize + offset);
+                    }
+                }
+                ChatDiff::PushFront(value) => {
+                    self.insert_chat(0, value);
+                }
+                ChatDiff::PushBack(value) => {
+                    let at = self.store.n_items() as usize;
+                    self.insert_chat(at, value);
+                }
+                ChatDiff::Insert { index, value } => {
+                    self.insert_chat(index, value);
+                }
+                ChatDiff::Set { index, value } => {
+                    let old = self
+                        .store
+                        .item(index as u32)
+                        .and_then(|o| o.downcast::<ChatSummary>().ok())
+                        .map(|c| c.data().id.clone());
+                    self.store
+                        .splice(index as u32, 1, &[ChatSummary::new(value.clone())]);
+                    let mut map = self.chat_index.borrow_mut();
+                    if let Some(old) = old {
+                        map.remove(&old);
+                    }
+                    map.insert(value.id.clone(), index);
+                }
+                ChatDiff::PopFront => self.remove_chat(0),
+                ChatDiff::PopBack => {
+                    let n = self.store.n_items();
+                    if n > 0 {
+                        self.remove_chat((n - 1) as usize);
+                    }
+                }
+                ChatDiff::Remove { index } => self.remove_chat(index),
+                ChatDiff::Truncate { length } => {
+                    let n = self.store.n_items();
+                    if (length as u32) < n {
+                        self.store
+                            .splice(length as u32, n - length as u32, &[] as &[ChatSummary]);
+                        let mut map = self.chat_index.borrow_mut();
+                        map.retain(|_, i| *i < length);
+                    }
+                }
+                ChatDiff::Clear => {
+                    self.store.remove_all();
+                    self.chat_index.borrow_mut().clear();
+                }
+            }
+        }
+    }
+
+    fn insert_chat(&self, index: usize, value: ChatData) {
+        self.store
+            .splice(index as u32, 0, &[ChatSummary::new(value.clone())]);
+        let mut map = self.chat_index.borrow_mut();
+        for idx in map.values_mut() {
+            if *idx >= index {
+                *idx += 1;
+            }
+        }
+        map.insert(value.id.clone(), index);
+    }
+
+    fn remove_chat(&self, index: usize) {
+        if index >= self.store.n_items() as usize {
+            return;
+        }
+        let removed = self
+            .store
+            .item(index as u32)
+            .and_then(|o| o.downcast::<ChatSummary>().ok())
+            .map(|c| c.data().id.clone());
+        self.store.splice(index as u32, 1, &[] as &[ChatSummary]);
+        let mut map = self.chat_index.borrow_mut();
+        if let Some(id) = removed {
+            map.remove(&id);
+        }
+        for idx in map.values_mut() {
+            if *idx > index {
+                *idx -= 1;
+            }
+        }
+    }
+
+    /// Update rooms that are already in the model (classification, inbox flags,
+    /// previews). One re-filter and at most one re-sort are done per batch.
+    pub fn apply_chat_updates(&self, updates: Vec<ChatData>) {
+        let mut sort_changed = false;
+        {
+            let index = self.chat_index.borrow();
+            for data in updates {
+                let Some(&i) = index.get(&data.id) else {
+                    continue;
+                };
+                let Some(chat) = self
+                    .store
+                    .item(i as u32)
+                    .and_then(|o| o.downcast::<ChatSummary>().ok())
+                else {
+                    continue;
+                };
+                let (old_pin, old_ts) = {
+                    let old = chat.data();
+                    (old.pinned || old.favorite, old.ts)
+                };
+                if (data.pinned || data.favorite) != old_pin || data.ts != old_ts {
+                    sort_changed = true;
+                }
+                chat.modify(|c| *c = data);
+            }
+        }
+        self.filter.changed(gtk::FilterChange::Different);
+        if sort_changed {
+            // `set_sorter` with the same sorter is a no-op; clear it first so
+            // pinned rows move to the top after classification.
+            self.sort_model.set_sorter(None::<&gtk::CustomSorter>);
+            self.sort_model.set_sorter(Some(&self.sorter));
+            if let Some(inbox) = &*self.inbox.borrow() {
+                inbox.refresh_favorites();
+            }
+        }
+    }
+
+    /// Look up a row by id (used when a diff or a status refers to a room that
+    /// may have moved).
+    pub fn chat_by_id(&self, id: &str) -> Option<ChatSummary> {
+        let i = *self.chat_index.borrow().get(id)? as u32;
+        self.store
+            .item(i)
+            .and_then(|o| o.downcast::<ChatSummary>().ok())
     }
 
     // -- filter state -------------------------------------------------------
@@ -234,7 +477,7 @@ impl AppState {
                 continue;
             };
             let d = chat.data();
-            if d.unread == 0 {
+            if d.hidden || d.unread == 0 {
                 continue;
             }
             if !d.archived && !d.low_priority {
@@ -280,8 +523,11 @@ impl AppState {
         if let Some(inbox) = &*self.inbox.borrow() {
             inbox.set_selected(Some(id.clone()));
         }
-        // Beeper marks a chat read when you open it; we delay it a beat so the
-        // "New messages" divider is visible first.
+        // Beeper marks a chat read when you open it, but the read-only build must
+        // not send receipts and should not pretend the server state changed.
+        if self.backend.is_live() {
+            return;
+        }
         let weak = Rc::downgrade(self);
         gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(1600), move || {
             if let Some(state) = weak.upgrade() {

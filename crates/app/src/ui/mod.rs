@@ -1,8 +1,9 @@
-//! Window assembly: chrome, spacebar + inbox + chat, quick switcher, shortcuts, theme.
+//! Window assembly: boot/onboarding/shell, live event pump, shortcuts, theme.
 
 pub mod chat;
 pub mod composer;
 pub mod inbox;
+pub mod onboarding;
 pub mod quick;
 pub mod spacebar;
 
@@ -11,16 +12,19 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::gdk;
+use gtk::gdk::prelude::*;
 use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
-use crate::backend::{Backend, mock_backend};
-use crate::model::Network;
+use crate::backend::make_backend;
+use crate::live::proto::BackendEvent;
+use crate::model::{ChatSummary, Network};
 use crate::paint::{self, Glyph};
 use crate::state::{AppState, Space};
 use crate::ui::chat::ChatPane;
 use crate::ui::inbox::InboxPane;
+use crate::ui::onboarding::Onboarding;
 use crate::ui::quick::QuickSwitcher;
 use crate::ui::spacebar::Spacebar;
 
@@ -30,6 +34,9 @@ const DARK_CSS: &str = include_str!("../theme_dark.css");
 
 thread_local! {
     static PROVIDER: gtk::CssProvider = gtk::CssProvider::new();
+    /// Keeps the app state alive for the process lifetime; widgets hold weak
+    /// references so onboarding can exist before the shell is built.
+    static APP_STATE: RefCell<Option<Rc<AppState>>> = const { RefCell::new(None) };
 }
 
 pub fn install_css(display: &gdk::Display) {
@@ -50,11 +57,7 @@ pub fn apply_theme(dark: bool) {
 }
 
 pub fn build(app: &adw::Application) -> Rc<AppState> {
-    let count = std::env::var("BEEPER_MOCK_CHATS")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(1000);
-    let backend: Rc<dyn Backend> = mock_backend(count);
+    let backend = make_backend();
     let state = AppState::new(backend);
 
     let style_manager = adw::StyleManager::default();
@@ -66,6 +69,232 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
         .build();
     window.add_css_class("bp-window");
     *state.window.borrow_mut() = Some(window.clone().upcast());
+
+    APP_STATE.with(|s| *s.borrow_mut() = Some(state.clone()));
+    let root = gtk::Stack::new();
+    root.set_transition_type(gtk::StackTransitionType::Crossfade);
+    root.set_transition_duration(180);
+    let boot = boot_page();
+    root.add_named(&boot, Some("boot"));
+    root.set_visible_child_name("boot");
+    window.set_content(Some(&root));
+    *state.root_stack.borrow_mut() = Some(root.clone());
+
+    // theme
+    match std::env::var("BEEPER_THEME").as_deref() {
+        Ok("dark") => style_manager.set_color_scheme(adw::ColorScheme::ForceDark),
+        Ok("light") => style_manager.set_color_scheme(adw::ColorScheme::ForceLight),
+        _ => style_manager.set_color_scheme(adw::ColorScheme::Default),
+    }
+    apply_theme(style_manager.is_dark());
+    let weak_theme = Rc::downgrade(&state);
+    style_manager.connect_dark_notify(move |sm| {
+        apply_theme(sm.is_dark());
+        if let Some(state) = weak_theme.upgrade() {
+            state.refresh();
+            if let Some(chatpane) = &*state.chat.borrow() {
+                chatpane.redraw_badges();
+            }
+        }
+    });
+
+    if state.backend.is_live() {
+        *state.events.borrow_mut() = state.backend.take_events();
+        let weak = Rc::downgrade(&state);
+        glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
+            let Some(state) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            pump_events(&state)
+        });
+    } else {
+        install_shell(&state);
+        if let Some(r) = &*state.root_stack.borrow() {
+            r.set_visible_child_name("main");
+        }
+        state.refresh_counts();
+        open_first_chat(&state);
+    }
+
+    window.present();
+
+    if std::env::var("BEEPER_BENCH").is_ok() {
+        // The bench hook lives in main.rs; nothing else to do here.
+    }
+    state
+}
+
+fn boot_page() -> gtk::Box {
+    let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
+    page.set_valign(gtk::Align::Center);
+    page.set_halign(gtk::Align::Center);
+    page.add_css_class("bp-boot");
+    let spinner = gtk::Spinner::new();
+    spinner.set_size_request(28, 28);
+    spinner.start();
+    let label = gtk::Label::new(Some("Opening Beeper…"));
+    label.add_css_class("bp-boot-label");
+    page.append(&spinner);
+    page.append(&label);
+    page
+}
+
+fn pump_events(state: &Rc<AppState>) -> glib::ControlFlow {
+    let mut chats_dirty = false;
+    let mut updates: Vec<crate::model::ChatData> = Vec::new();
+    let mut received_any = false;
+    let mut disconnected = false;
+
+    {
+        let events = state.events.borrow();
+        let Some(rx) = events.as_ref() else {
+            return glib::ControlFlow::Break;
+        };
+        loop {
+            match rx.try_recv() {
+                Ok(event) => {
+                    received_any = true;
+                    match event {
+                        BackendEvent::NeedsLogin { message } => {
+                            show_onboarding(state, message);
+                        }
+                        BackendEvent::SessionReady {
+                            account_name,
+                            accounts,
+                        } => {
+                            crate::util::trace("session ready");
+                            state.set_accounts(accounts, account_name);
+                            install_shell(state);
+                            if let Some(root) = &*state.root_stack.borrow() {
+                                root.set_visible_child_name("main");
+                            }
+                            state.refresh_counts();
+                        }
+                        BackendEvent::Chats(diffs) => {
+                            if !state.shell_first_batch.replace(true) {
+                                crate::util::trace("first inbox batch applied");
+                            }
+                            state.apply_chat_diffs(diffs);
+                            chats_dirty = true;
+                        }
+                        BackendEvent::ChatUpdates(mut data) => {
+                            updates.append(&mut data);
+                        }
+                        BackendEvent::Accounts(accounts) => {
+                            state.set_accounts(accounts, String::new());
+                            if let Some(spacebar) = &*state.spacebar.borrow() {
+                                spacebar.rebuild_networks();
+                            }
+                            state.refresh_counts();
+                        }
+                        BackendEvent::Timeline(_) => {
+                            // Timeline events travel on the chat pane's own
+                            // channel; this is only a safety net.
+                        }
+                        BackendEvent::MediaReady { key, bytes } => {
+                            let texture = decode_texture(&bytes);
+                            if let Some(texture) = texture {
+                                state.textures.borrow_mut().insert(key, texture);
+                            } else {
+                                state.textures.borrow_mut().mark_failed(key);
+                            }
+                            queue_redraw(state);
+                        }
+                        BackendEvent::MediaFailed { key } => {
+                            state.textures.borrow_mut().mark_failed(key);
+                            queue_redraw(state);
+                        }
+                        BackendEvent::Toast(text) => state.flash_toast(text),
+                        BackendEvent::SyncWarning(text) => {
+                            eprintln!("beeper-lite: {text}");
+                            if state.shell_installed.get() {
+                                state.flash_toast(text);
+                            }
+                        }
+                        BackendEvent::Auth(event) => {
+                            if let Some(onboarding) = &*state.onboarding.borrow() {
+                                onboarding.handle(event);
+                            }
+                        }
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    disconnected = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if !updates.is_empty() {
+        state.apply_chat_updates(updates);
+        chats_dirty = true;
+    }
+    if chats_dirty {
+        state.refresh_counts();
+    }
+    if disconnected && !received_any {
+        return glib::ControlFlow::Break;
+    }
+    glib::ControlFlow::Continue
+}
+
+fn decode_texture(bytes: &[u8]) -> Option<gtk::cairo::ImageSurface> {
+    let bytes = glib::Bytes::from(bytes);
+    let texture = gdk::Texture::from_bytes(&bytes).ok()?;
+    let (w, h) = (texture.width(), texture.height());
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let stride = w * 4;
+    let mut data = vec![0u8; (stride as usize) * (h as usize)];
+    texture.download(&mut data, stride as usize);
+    gtk::cairo::ImageSurface::create_for_data(data, gtk::cairo::Format::ARgb32, w, h, stride).ok()
+}
+
+fn queue_redraw(state: &Rc<AppState>) {
+    if let Some(inbox) = &*state.inbox.borrow() {
+        inbox.queue_draw();
+    }
+    if let Some(chat) = &*state.chat.borrow() {
+        chat.queue_draw();
+    }
+}
+
+fn show_onboarding(state: &Rc<AppState>, message: Option<String>) {
+    let Some(onboarding) = state.onboarding.borrow().clone().or_else(|| {
+        let auth = state.backend.auth()?;
+        Some(Onboarding::new(auth))
+    }) else {
+        return;
+    };
+    if let Some(root) = &*state.root_stack.borrow() {
+        if onboarding.root.parent().is_none() {
+            root.add_named(&onboarding.root, Some("auth"));
+        }
+        root.set_visible_child_name("auth");
+    }
+    if let Some(message) = message {
+        onboarding.show_error(&message);
+    }
+    if let Ok(step) = std::env::var("BEEPER_AUTH_PREVIEW") {
+        onboarding.preview_step(&step);
+    }
+    *state.onboarding.borrow_mut() = Some(onboarding);
+}
+
+// ---------------------------------------------------------------------------
+// The main shell (built immediately for the mock, after SessionReady for live)
+// ---------------------------------------------------------------------------
+
+fn install_shell(state: &Rc<AppState>) {
+    if state.shell_installed.get() {
+        return;
+    }
+    state.shell_installed.set(true);
+
+    let style_manager = adw::StyleManager::default();
 
     // ---- header bar ------------------------------------------------------
     let header = adw::HeaderBar::new();
@@ -119,8 +348,6 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
     quick_btn.set_child(Some(&qb));
     header.pack_end(&quick_btn);
 
-    // App menu: appearance, mock-backend note, quit. No window controls: on
-    // Wayland/Hyprland the compositor owns those and the header stays compact.
     header.set_show_end_title_buttons(false);
     header.set_show_start_title_buttons(false);
     let menu_btn = paint::icon_button(Glyph::Sliders, 18, "Appearance & settings");
@@ -152,9 +379,11 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
 
     menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
-    let about = gtk::Label::new(Some(
-        "Running on MockBackend — 1,000 sample chats, no account connected.",
-    ));
+    let about = gtk::Label::new(Some(if state.backend.is_live() {
+        "Connected to your Beeper account. Read-only test build: nothing is sent."
+    } else {
+        "Running on MockBackend — 1,000 sample chats, no account connected."
+    }));
     about.add_css_class("bp-menuhint");
     about.set_xalign(0.0);
     about.set_wrap(true);
@@ -167,7 +396,6 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
 
     menu.set_child(Some(&menu_box));
 
-    let mb = menu_btn.clone();
     let m = menu.clone();
     menu_btn.connect_clicked(move |btn| {
         let rect = gtk::gdk::Rectangle::new(0, btn.height(), btn.width(), 0);
@@ -199,16 +427,20 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
     }
 
     {
-        let w = window.clone();
-        quit_btn.connect_clicked(move |_| w.close());
+        let w = state.window.borrow().clone();
+        quit_btn.connect_clicked(move |_| {
+            if let Some(w) = &w {
+                w.close();
+            }
+        });
     }
 
     header.pack_end(&menu_btn);
-    let _ = mb;
+
     // ---- panes -----------------------------------------------------------
-    let spacebar = Spacebar::new(&state);
-    let inbox = InboxPane::new(&state);
-    let chat = ChatPane::new(&state);
+    let spacebar = Spacebar::new(state);
+    let inbox = InboxPane::new(state);
+    let chat = ChatPane::new(state);
     *state.spacebar.borrow_mut() = Some(spacebar.clone());
     *state.inbox.borrow_mut() = Some(inbox.clone());
     *state.chat.borrow_mut() = Some(chat.clone());
@@ -226,13 +458,11 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
     main.append(&inbox.root);
     main.append(&chat.root);
 
-    // quick switcher overlay
-    let quick = QuickSwitcher::new(&state);
+    let quick = QuickSwitcher::new(state);
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&main));
     overlay.add_overlay(&quick.root);
 
-    // toast
     let toast = gtk::Label::new(None);
     toast.add_css_class("bp-toast");
     toast.set_halign(gtk::Align::Center);
@@ -249,7 +479,6 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
     overlay.add_overlay(&toast_revealer);
     *state.toast.borrow_mut() = Some(toast.clone());
 
-    // reveal the toast whenever its text changes
     let toast_gen = Rc::new(std::cell::Cell::new(0u64));
     let tr = toast_revealer.clone();
     let generation = toast_gen.clone();
@@ -271,51 +500,30 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
     toolbar.set_content(Some(&overlay));
     toolbar.add_css_class("bp-toolbar");
 
-    window.set_content(Some(&toolbar));
-
-    // ---- theme -----------------------------------------------------------
-    match std::env::var("BEEPER_THEME").as_deref() {
-        Ok("dark") => style_manager.set_color_scheme(adw::ColorScheme::ForceDark),
-        Ok("light") => style_manager.set_color_scheme(adw::ColorScheme::ForceLight),
-        _ => style_manager.set_color_scheme(adw::ColorScheme::Default),
+    if let Some(root) = &*state.root_stack.borrow() {
+        root.add_named(&toolbar, Some("main"));
     }
-    apply_theme(style_manager.is_dark());
-    let weak_theme = Rc::downgrade(&state);
-    style_manager.connect_dark_notify(move |sm| {
-        apply_theme(sm.is_dark());
-        // refresh badges so the ring colour matches the surface
-        if let Some(state) = weak_theme.upgrade() {
-            state.refresh();
-            if let Some(chatpane) = &*state.chat.borrow() {
-                chatpane.redraw_badges();
-            }
-        }
-    });
+
     // ---- wiring ----------------------------------------------------------
     let q = quick.clone();
     inbox.search_btn.connect_clicked(move |_| q.show());
     let q2 = quick.clone();
     quick_btn.connect_clicked(move |_| q2.show());
 
-    let weak_state = Rc::downgrade(&state);
     let rr = rail_revealer.clone();
     rail_toggle.connect_clicked(move |_| {
         let next = !rr.reveals_child();
         rr.set_reveal_child(next);
-        if let Some(state) = weak_state.upgrade() {
-            let _ = state;
-        }
     });
 
-    let weak_state = Rc::downgrade(&state);
+    let weak_state = Rc::downgrade(state);
     chat.back_btn.connect_clicked(move |_| {
         if let Some(state) = weak_state.upgrade() {
             state.close_chat();
         }
     });
 
-    // clicking a chat in the list also focuses the composer, like Beeper
-    let weak_state = Rc::downgrade(&state);
+    let weak_state = Rc::downgrade(state);
     inbox.list_view().connect_activate(move |_, _| {
         if let Some(state) = weak_state.upgrade() {
             if let Some(chat) = &*state.chat.borrow() {
@@ -325,8 +533,6 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
     });
 
     // ---- shortcuts -------------------------------------------------------
-    // A capture-phase key controller: reliable, consumes the event, and wins
-    // over GtkTextView's built-in bindings (Ctrl+; is the emoji chooser).
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let s = state.clone();
@@ -374,7 +580,7 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
                     if let Some(chat) = s
                         .sort_model
                         .item(i)
-                        .and_then(|o| o.downcast::<crate::model::ChatSummary>().ok())
+                        .and_then(|o| o.downcast::<ChatSummary>().ok())
                     {
                         if chat.data().unread > 0 {
                             s.open_chat(&chat);
@@ -392,7 +598,11 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
                 glib::Propagation::Stop
             }
             (gtk::gdk::Key::n, true, _) | (gtk::gdk::Key::N, true, _) => {
-                s.flash_toast("New chat picker lands with the real backend");
+                s.flash_toast(if s.backend.is_live() {
+                    "New chats are disabled in the read-only build"
+                } else {
+                    "New chat picker lands with the real backend"
+                });
                 glib::Propagation::Stop
             }
             (gtk::gdk::Key::slash, true, _) => {
@@ -407,7 +617,6 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
                 app_menu.popup();
                 glib::Propagation::Stop
             }
-            // Ctrl+1…6 filter the inbox by network, like the rail icons
             (gtk::gdk::Key::_1, true, false) => {
                 s.set_network(Some(Network::ALL[0]));
                 glib::Propagation::Stop
@@ -446,21 +655,19 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
             _ => glib::Propagation::Proceed,
         }
     });
-    window.add_controller(keys);
+    if let Some(window) = &*state.window.borrow() {
+        window.add_controller(keys);
+    }
     let _ = theme_toggle;
+}
 
-    // initial counts + first paint
-    state.refresh_counts();
-    window.present();
-
-    // open the most recent unread chat (else the most recent chat) so the
-    // window is never half-empty and the unread divider is demonstrated.
-    let mut opening: Option<crate::model::ChatSummary> = None;
+fn open_first_chat(state: &Rc<AppState>) {
+    let mut opening: Option<ChatSummary> = None;
     for i in 0..state.sort_model.n_items() {
         if let Some(chat) = state
             .sort_model
             .item(i)
-            .and_then(|o| o.downcast::<crate::model::ChatSummary>().ok())
+            .and_then(|o| o.downcast::<ChatSummary>().ok())
         {
             let unread = chat.data().unread;
             if opening.is_none() {
@@ -473,17 +680,13 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
         }
     }
     if let Some(chat) = opening {
-        let weak_state = Rc::downgrade(&state);
+        let weak_state = Rc::downgrade(state);
         glib::idle_add_local_once(move || {
             if let Some(state) = weak_state.upgrade() {
                 state.open_chat(&chat);
             }
         });
     }
-
-    let _ = Network::IMessage;
-
-    state
 }
 
 /// Debug helper: scroll the whole inbox once, then report RSS (see docs/STATUS.md).
@@ -516,7 +719,6 @@ pub fn bench_scroll(state: &Rc<AppState>) {
         cb.set(n);
         if next >= max - 0.5 {
             finished.set(true);
-            // let a few frames render the last rows before sampling
             let steps = n;
             let started = start;
             glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {

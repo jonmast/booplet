@@ -323,23 +323,26 @@ impl InboxRow {
         parts.mute.set_visible(d.muted);
         parts.unread_bar.set_visible(d.unread > 0 && !d.muted);
 
-        // avatar + network badge
+        // avatar + network badge (real avatars load lazily; initials until then)
         let label = d.avatar_label.clone();
         let seed = d.avatar_seed;
         let is_dm = d.is_dm;
         let phone = d.avatar_phone;
         let members = d.member_names.clone();
+        let avatar_key = d.avatar_url.as_ref().map(|mxc| {
+            state.ensure_avatar(mxc, 42);
+            format!("{mxc}@84")
+        });
+        let textures = state.textures.clone();
         parts.avatar.set_draw_func(move |_a, cr, w, h| {
-            paint::draw_chat_avatar(
-                cr,
-                w.min(h) as f64,
-                &label,
-                seed,
-                is_dm,
-                phone,
-                &members,
-                true,
-            );
+            let s = w.min(h) as f64;
+            if let Some(key) = &avatar_key
+                && let Some(texture) = textures.borrow_mut().get(key)
+            {
+                paint::draw_texture_cover(cr, 0.0, 0.0, s, s, texture, s / 2.0);
+                return;
+            }
+            paint::draw_chat_avatar(cr, s, &label, seed, is_dm, phone, &members, true);
         });
 
         let network = d.network;
@@ -708,6 +711,10 @@ impl InboxPane {
         self.state.filter.changed(gtk::FilterChange::Different);
     }
 
+    pub fn refresh_favorites(&self) {
+        self.rebuild_favorites();
+    }
+
     fn rebuild_favorites(&self) {
         while let Some(child) = self.favorites.first_child() {
             self.favorites.remove(&child);
@@ -725,7 +732,7 @@ impl InboxPane {
                 .and_then(|o| o.downcast::<ChatSummary>().ok())
             {
                 let d = chat.data();
-                if (d.favorite || d.pinned) && !d.archived && !d.low_priority {
+                if !d.hidden && (d.favorite || d.pinned) && !d.archived && !d.low_priority {
                     favs.push(chat.clone());
                 }
             }
@@ -773,6 +780,10 @@ impl InboxPane {
 
     pub fn focus_list(&self) {
         self.list_view.grab_focus();
+    }
+
+    pub fn queue_draw(&self) {
+        self.list_view.queue_draw();
     }
 
     pub fn list_view(&self) -> &gtk::ListView {

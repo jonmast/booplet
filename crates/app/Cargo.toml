@@ -1,6 +1,6 @@
 [package]
 name = "beeper-lite-app"
-description = "beeper-lite desktop shell (GTK4 + libadwaita) — mock-backed app shell"
+description = "beeper-lite desktop client (GTK4 + libadwaita) on beeper-lite-core"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,23 @@ version.workspace = true
 name = "beeper-lite"
 path = "src/main.rs"
 
+[features]
+default = []
+# Outgoing messages are intentionally not implemented in this phase. Keep the
+# gate here so a future sending pass is opt-in and cannot be enabled by accident.
+live-send = []
+
 [dependencies]
 gtk = { package = "gtk4", version = "0.11", features = ["v4_10", "v4_12"] }
 libadwaita = { version = "0.9", features = ["v1_4"] }
+
+anyhow.workspace = true
+futures-util.workspace = true
+matrix-sdk.workspace = true
+matrix-sdk-base.workspace = true
+matrix-sdk-ui.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+beeper-lite-core = { path = "../core" }

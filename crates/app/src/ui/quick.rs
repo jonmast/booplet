@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gtk::gio;
 use gtk::glib;
 use gtk::prelude::*;
 
@@ -45,10 +44,15 @@ impl QuickSwitcher {
         entry.set_margin_start(6);
         entry.set_margin_end(6);
 
-        let inner_store = gio::ListStore::new::<ChatSummary>();
-        inner_store.extend_from_slice(&state.backend.chats());
-        let filter = gtk::CustomFilter::new(|_| true);
-        let filter_model = gtk::FilterListModel::new(Some(inner_store), Some(filter.clone()));
+        // Use the live incremental model, not a snapshot, so Ctrl+K sees rooms
+        // that arrived after startup. Hidden infrastructure rooms never match.
+        let filter = gtk::CustomFilter::new(|obj| {
+            obj.downcast_ref::<ChatSummary>()
+                .map(|c| !c.data().hidden)
+                .unwrap_or(false)
+        });
+        let filter_model =
+            gtk::FilterListModel::new(Some(state.store.clone()), Some(filter.clone()));
         let sorter = gtk::CustomSorter::new(|a, b| {
             let (Some(a), Some(b)) = (
                 a.downcast_ref::<ChatSummary>(),
@@ -215,10 +219,13 @@ impl QuickSwitcher {
                 let Some(chat) = obj.downcast_ref::<ChatSummary>() else {
                     return false;
                 };
+                let d = chat.data();
+                if d.hidden {
+                    return false;
+                }
                 if text.is_empty() {
                     return true;
                 }
-                let d = chat.data();
                 let q = text.to_lowercase();
                 d.name.to_lowercase().contains(&q)
                     || d.preview.to_lowercase().contains(&q)

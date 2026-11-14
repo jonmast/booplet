@@ -1,7 +1,7 @@
 # STATUS — beeper-lite
 
-Last updated: 2026-11-14 (Phase 1 spike / go-no-go)
-Agent: implementation agent (Phase 1)
+Last updated: 2026-11-14 (Phase 1 spike; Phase 2/3 live-backend section appended below)
+Agent: implementation agent (Phase 1), then integration agent (live backend + auth)
 
 ## TL;DR
 
@@ -339,3 +339,179 @@ this crate.
    `Seen by N` hover cards are not implemented.
 8. Mock auto-replies are timer-based; they stop when the chat is switched, by
    design, but this is test-only behaviour.
+
+---
+
+# Live backend + in-app auth (Phase 2/3 integration)
+
+Last updated: 2026-11-14
+Agent: integration agent (`crates/app` on top of `crates/core`)
+
+## What is built
+
+The GTK app now runs against a real `MatrixBackend`, with `MockBackend` kept
+selectable for UI development.
+
+```
+crates/app/src/
+  live/mod.rs        MatrixBackend, tokio runtime, session restore, sync,
+                     bridge-state accounts, lazy media/avatar loader
+  live/auth.rs       email -> 6-digit code -> Matrix login -> recovery code
+  live/rooms.rs      RoomListService dynamic entries -> ChatData diffs, core
+                     classification/inbox enrichment
+  live/timeline.rs   matrix-sdk-ui Timeline for the open room only
+  live/proto.rs      plain-data diffs that cross the tokio/GTK boundary
+  media_cache.rs     bounded decoded-thumbnail cache
+  ui/onboarding.rs   Beeper-styled email/code/recovery screens
+```
+
+### Startup and auth
+
+- Default start: stored session -> `client.restore_session` -> `SessionReady`
+  -> sliding sync starts immediately; the inbox is fed from the local store
+  first and sync updates follow.
+- No session: onboarding (email -> 6-digit code -> recovery code with **Skip for
+  now**), using `api.beeper.com` + `org.matrix.login.jwt` from core. Recovery
+  uses `unlock_with_recovery_code`; codes are never logged or persisted.
+- `BEEPER_MOCK=1` keeps the deterministic 1000-chat fixture. `BEEPER_BENCH=1`
+  also forces the mock. `BEEPER_AUTH_PREVIEW=code|recovery` jumps to an
+  onboarding step for screenshots/dev only.
+- `BEEPER_STARTUP_TRACE=1` prints process-start-relative traces:
+  `session record loaded`, `matrix client built`, `session ready`,
+  `first inbox batch applied`.
+
+### Inbox
+
+- The `GtkListView` is driven from
+  `RoomListService::all_rooms().entries_with_dynamic_adapters(50)`; the adapter
+  emits `VectorDiff`s that are applied with `store.splice`/`insert`/`remove`.
+  The SDK's `Reset` only happens for the first page, never per row.
+- Every room (including spaces/infra rooms) stays in the vector so indices map
+  1:1; hidden rooms are filtered out by `Criteria` and never counted/searched.
+- Fast pass (in-memory room info only) paints the first page; a bounded-
+  concurrency enrich pass then applies `m.tag`, `com.beeper.inbox.done`,
+  `m.marked_unread`, `com.beeper.mute`, `m.bridge`, `m.direct` and joined
+  members through core's `classify()`. Updates are keyed by room id and applied
+  in place, one re-filter/re-sort per batch.
+- Network, DM/group, hidden infra rooms, archive/pin/low-priority/mute/unread
+  all come from core. Room names/avatars prefer the bridge-provided name/avatar
+  state (`m.bridge.channel`/`m.room.name`/`m.room.avatar`).
+- Avatars are requested lazily at 2× display size through matrix-sdk's media
+  cache, decoded on the UI thread, and kept in a 192-entry bounded LRU.
+
+### Accounts rail
+
+- Built from `com.beeper.bridge_state` (cached account data; no `/whoami`
+  round-trip before first paint). Only bridges with a usable login are
+  Connected; non-RUNNING bridges or non-CONNECTED logins render with the
+  disconnected badge. A short background poll refreshes the rail if bridge
+  state arrives only after the first sync.
+
+### Timeline
+
+- One matrix-sdk-ui `Timeline` per open room; switching rooms drops it (and the
+  subscription) immediately. Back-pagination runs when the scroller reaches the
+  top (and once on open when the cache has fewer than four events).
+- Mapped: text/notice/emote, replies, reactions, edits ("· edited"),
+  redactions ("Message deleted"), images/video thumbnails, files, voice cards,
+  link previews from `com.beeper.linkpreviews`, send status/delivery ticks from
+  `com.beeper.message_send_status` + receipts, per-message profiles
+  (`com.beeper.per_message_profile`, including `has_fallback` stripping), and
+  UTDs as an italic "Waiting for message keys" placeholder.
+- Per-message avatars use the per-message profile or member avatar, with
+  initials as the fallback.
+
+## Read-only safety
+
+- No messages, reactions, typing, receipts/read markers, edits, redactions or
+  account-data/state writes exist in the app or core. The composer is disabled
+  for live rooms and shows "Sending disabled in read-only test build".
+- Sending is additionally gated behind the `live-send` Cargo feature, which is
+  **off by default** and is not implemented in this phase.
+- matrix-sdk-ui timelines are built with explicit receipt tracking
+  (`track_read_marker_and_receipts`) so ticks can be *read*, but none of the
+  receipt-sending APIs are called. `scripts/check-readonly.sh` now scans the
+  whole workspace and asserts the tracking configuration, the default-off
+  feature and the absence of mutating APIs.
+- Core change: `disable_well_known_lookup(true)` (the Beeper homeserver URL is
+  explicit; discovery was a ~4.4 s warm-start network round-trip).
+
+### Faster warm starts for new logins
+
+`store_passphrase` is already 32 random bytes rendered as 64 hex chars. Stores
+created by a new login are now opened with `SqliteStoreConfig::key(...)`, which
+skips matrix-sdk's deliberately slow Argon2 KDF. `store-key-v1` marks such a
+store. Legacy passphrase stores keep working via the old path (slow once).
+
+Measured on this host with an empty/fake store and `BEEPER_STARTUP_TRACE=1`:
+
+| Path | session ready | first inbox batch |
+|---|---|---|
+| new-key store, first run (empty) | 456 ms | 460 ms |
+| new-key store, second run | 214 ms | 218 ms |
+| legacy passphrase store | 4579 ms | 4583 ms |
+
+The real 900-room warm-start number is **not measured** (no live session; see
+below); the trace hooks are in place for it.
+
+## Tests / checks
+
+```
+cargo test -p beeper-lite-app                 13 passed
+cargo test --workspace                        26 core + 13 app passed
+scripts/check-readonly.sh                     OK
+cargo clippy -p beeper-lite-app --all-targets no errors (style warnings only)
+```
+
+App tests cover: incremental room-list diff application (append/insert/set/
+remove/truncate/clear and bad indices), inbox preview mapping (text, image,
+voice, edit, redaction, per-message fallback), send-status mapping
+(SUCCESS/PENDING/FAIL with `delivered_to_users`), per-message profiles, link
+previews, media-spec encryption/aspect, domain extraction, and bounded-cache
+eviction/failure behaviour.
+
+## Screenshots
+
+Under `docs/screenshots/` (captured from this build under Hyprland, 1340×860):
+
+- `phase3-onboarding-email.png`, `phase3-onboarding-code.png`,
+  `phase3-onboarding-recovery.png` — the new onboarding flow.
+- `phase3-mock-inbox.png` — mock backend after the incremental-model refactor.
+- `phase3-live-shell-empty.png` — live backend shell with a synthetic
+  (invalid-token) local session, showing the empty read-only inbox, the six
+  bridge placeholders and the non-fatal sync error toast.
+
+## Measurements (mock / empty shell)
+
+| Measurement | Value |
+|---|---|
+| Mock idle RSS, 1000 chats, chat open | 140 MB |
+| Mock RSS before scroll | 112 MB |
+| Mock RSS after scrolling all 866 visible chats | 146 MB (peak 146 MB) |
+| Mock full-inbox scroll | 159 half-page steps, 3.31 s |
+| Live shell (matrix stack, 0 rooms) RSS | 161 MB |
+
+## Open gaps / next steps
+
+1. **No live session yet.** `bl status` reports "not logged in", so the real
+   900-room inbox, avatar/thumbnail fetches, UTD decryption, timeline and
+   warm-start/RSS numbers have not been exercised. After `bl login` + `bl
+   recover`, run:
+   `BEEPER_STARTUP_TRACE=1 BEEPER_THEME=light ./target/debug/beeper-lite`.
+   The account is read-only.
+2. The extra `m.bridge` sliding-sync metadata pass from phase 1 is not run by
+   the app. Network detection uses cached `m.bridge` plus ghost-prefix
+   fallbacks; rooms that only have remote bridge state may show `Other` until
+   the old metadata pass is added.
+3. Encrypted avatar files (`avatar_file`) are not decoded; those rooms use
+   initials. Blurhash, galleries, video playback, image viewer and voice
+   playback are still cards/thumbnails only.
+4. `live-send` is off and unimplemented; sending, reactions, typing and
+   receipts remain future work behind that feature.
+5. Bridge management/relogin screens are not built; the rail shows state only.
+6. Legacy passphrase stores remain on the slow KDF; only stores created by a
+   new login use the fast raw key.
+7. Inbox UTD previews are not refetched (the report's one-shot refetch is not
+   wired); they update when a later event or timeline open retries keys.
+8. Threads, permalinks, search-in-chat, notifications and tray are unchanged
+   from the earlier shell.

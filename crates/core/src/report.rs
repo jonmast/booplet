@@ -200,7 +200,7 @@ pub async fn start_sync(client: &Client) -> Result<RunningSync> {
 /// private. On a cold store we therefore run one extra read-only SSS pass with a
 /// dedicated list to fetch bridge state for all rooms. On a warm store the state
 /// is already cached and this is skipped.
-async fn ensure_bridge_metadata(client: &Client, timeout: Duration) -> (bool, bool, Duration) {
+pub async fn ensure_bridge_metadata(client: &Client, timeout: Duration) -> (bool, bool, Duration) {
     let started = Instant::now();
     let rooms = client.rooms();
     let mut missing = 0usize;
@@ -663,7 +663,7 @@ fn tally(rooms: &mut RoomCounts, inbox: &mut InboxCounts, class: &RoomClassifica
     }
 }
 
-async fn room_facts(
+pub async fn room_facts(
     client: &Client,
     room: &Room,
     direct_rooms: &HashSet<OwnedRoomId>,
@@ -806,7 +806,7 @@ fn truthy(v: &serde_json::Value) -> bool {
             .unwrap_or(false)
 }
 
-async fn load_direct_rooms(client: &Client) -> HashSet<OwnedRoomId> {
+pub async fn load_direct_rooms(client: &Client) -> HashSet<OwnedRoomId> {
     let mut out = HashSet::new();
     let raw = match client
         .account()
@@ -838,7 +838,7 @@ async fn load_direct_rooms(client: &Client) -> HashSet<OwnedRoomId> {
 }
 
 /// Account-data-first bridge inventory (needs a live client).
-async fn load_bridge_inventory_for_client(
+pub async fn load_bridge_inventory_for_client(
     client: &Client,
     record: &SessionRecord,
 ) -> (BridgeInventory, Vec<String>) {

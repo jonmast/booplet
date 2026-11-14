@@ -1,9 +1,13 @@
+#![recursion_limit = "256"]
+
 //! beeper-lite — desktop shell (app crate).
 //!
 //! The UI talks to `Backend` only; `MockBackend` stands in for `beeper-lite-core`
 //! until the Matrix/Beeper layer is wired up.
 
 mod backend;
+mod live;
+mod media_cache;
 mod model;
 mod paint;
 mod state;
@@ -15,6 +19,7 @@ use gtk::prelude::*;
 use libadwaita as adw;
 
 fn main() -> glib::ExitCode {
+    util::trace_start();
     let app = adw::Application::builder()
         .application_id("io.github.beeperlite.BeeperLite")
         .build();

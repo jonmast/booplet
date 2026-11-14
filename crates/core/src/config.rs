@@ -54,6 +54,13 @@ impl Config {
         self.data_dir.join("matrix-sdk-cache.sqlite3")
     }
 
+    /// Marks stores created with the fast raw-key setup (new-style sessions).
+    /// Legacy stores were created with a passphrase (slow KDF) and have no
+    /// marker; they keep using that path.
+    pub fn store_key_marker(&self) -> PathBuf {
+        self.data_dir.join("store-key-v1")
+    }
+
     pub fn ensure_dirs(&self) -> Result<()> {
         std::fs::create_dir_all(&self.data_dir)
             .with_context(|| format!("creating {}", self.data_dir.display()))?;
@@ -62,8 +69,10 @@ impl Config {
     }
 
     /// Remove the local Matrix stores. Their passphrase lives in the session
-    /// record, so once that is gone the databases are unreadable anyway.
+    /// record, so once that is gone the databases are unreadable anyway. The
+    /// fast-key marker is removed with them so a fresh login starts clean.
     pub fn remove_stores(&self) -> Result<()> {
+        let _ = std::fs::remove_file(self.store_key_marker());
         for path in [self.state_db(), self.cache_db()] {
             for suffix in ["", "-wal", "-shm"] {
                 let p = PathBuf::from(format!("{}{suffix}", path.display()));

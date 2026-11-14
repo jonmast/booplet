@@ -25,6 +25,9 @@ pub enum Network {
     Signal,
     Telegram,
     Discord,
+    /// A bridged network outside the six first-class ones (Slack, Instagram…).
+    /// It keeps its own neutral badge instead of borrowing another network's.
+    Other,
 }
 
 impl Network {
@@ -45,6 +48,7 @@ impl Network {
             Network::Signal => "Signal",
             Network::Telegram => "Telegram",
             Network::Discord => "Discord",
+            Network::Other => "Other",
         }
     }
 
@@ -57,12 +61,13 @@ impl Network {
             Network::Signal => "Signal · linked device",
             Network::Telegram => "Telegram · @jon",
             Network::Discord => "Discord · jon#4021",
+            Network::Other => "Bridged network",
         }
     }
 
     pub fn reads_receipts(self) -> bool {
         // Slack/Discord have no read receipts; iMessage is unreliable.
-        !matches!(self, Network::Discord)
+        !matches!(self, Network::Discord | Network::Other)
     }
 
     pub fn supports_reactions(self) -> bool {
@@ -81,6 +86,21 @@ impl Network {
             Network::Signal => "signal",
             Network::Telegram => "telegram",
             Network::Discord => "discord",
+            Network::Other => "other",
+        }
+    }
+
+    /// Map a normalised bridge network id from core (`whatsapp`, `gmessages`,
+    /// `imessage`, …) onto a UI badge.
+    pub fn from_bridge_id(id: &str) -> Network {
+        match id {
+            "imessage" => Network::IMessage,
+            "sms" | "gmessages" | "gvoice" => Network::Sms,
+            "whatsapp" => Network::WhatsApp,
+            "signal" => Network::Signal,
+            "telegram" => Network::Telegram,
+            "discord" => Network::Discord,
+            _ => Network::Other,
         }
     }
 }
@@ -179,6 +199,11 @@ pub struct ChatData {
     pub member_names: Vec<String>,
     /// Name shown on the last incoming message (used to rebuild the timeline tail).
     pub last_sender: String,
+    /// Spaces, bridge-bot management rooms and `exclude_from_timeline` rooms.
+    /// They stay in the store (so diff indices line up) but never render.
+    pub hidden: bool,
+    /// `mxc://` avatar from room state (set by the bridge for bridged rooms).
+    pub avatar_url: Option<String>,
 }
 
 impl ChatData {
@@ -207,6 +232,8 @@ impl ChatData {
             members: 2,
             member_names: Vec::new(),
             last_sender: name.clone(),
+            hidden: false,
+            avatar_url: None,
         }
     }
 }
@@ -251,6 +278,18 @@ pub struct MsgData {
     pub edited: bool,
     /// Group chat first message of the day shows a sender name.
     pub show_sender: bool,
+    /// Matrix event id (live backend); used for delivery-tick updates.
+    pub event_id: Option<String>,
+    /// Could not be decrypted: render a quiet placeholder.
+    pub utd: bool,
+    /// Redacted: render a quiet deletion placeholder.
+    pub deleted: bool,
+    /// Opaque id understood by the live backend's media loader.
+    pub media_id: Option<String>,
+    /// Voice/video duration in milliseconds, when known.
+    pub media_duration_ms: Option<u64>,
+    /// Sender avatar (per-message profile or room member), `mxc://`.
+    pub avatar_url: Option<String>,
 }
 
 impl MsgData {
@@ -270,6 +309,12 @@ impl MsgData {
             media: MediaKind::None,
             edited: false,
             show_sender: true,
+            event_id: None,
+            utd: false,
+            deleted: false,
+            media_id: None,
+            media_duration_ms: None,
+            avatar_url: None,
         }
     }
 }
@@ -315,6 +360,8 @@ pub enum TimelineKind {
     Divider,
     Message,
     Notice,
+    /// Consumed by the mapper; the row must take no space.
+    Hidden,
 }
 
 glib::wrapper! {
@@ -360,6 +407,12 @@ impl TimelineItem {
             d.kind = Some(TimelineKind::Notice);
             d.label = label.into();
         }
+        obj
+    }
+
+    pub fn hidden() -> Self {
+        let obj: Self = glib::Object::new();
+        obj.imp().data.borrow_mut().kind = Some(TimelineKind::Hidden);
         obj
     }
 

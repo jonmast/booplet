@@ -36,6 +36,7 @@ pub fn network_color(n: Network) -> Rgb {
         Network::Signal => rgb("#3a76f0"),
         Network::Telegram => rgb("#38a9e8"),
         Network::Discord => rgb("#7a6cf5"),
+        Network::Other => rgb("#7b7a86"),
     }
 }
 
@@ -622,6 +623,33 @@ pub fn chat_avatar(
     area
 }
 
+/// Draw a decoded texture into `w × h`, covering the box (centre-cropped) with
+/// rounded corners. Used for avatars and image thumbnails.
+pub fn draw_texture_cover(
+    cr: &Context,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    texture: &gtk::cairo::ImageSurface,
+    radius: f64,
+) {
+    let (tw, th) = (texture.width() as f64, texture.height() as f64);
+    if tw <= 0.0 || th <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    cr.save();
+    round_rect(cr, x, y, w, h, radius);
+    cr.clip();
+    let scale = (w / tw).max(h / th);
+    cr.translate(x + w / 2.0, y + h / 2.0);
+    cr.scale(scale, scale);
+    let _ = cr.set_source_surface(texture, -tw / 2.0, -th / 2.0);
+    cr.rectangle(-tw / 2.0, -th / 2.0, tw, th);
+    let _ = cr.fill();
+    cr.restore();
+}
+
 pub fn draw_avatar(cr: &Context, size: f64, label: &str, seed: u64, is_dm: bool) {
     draw_chat_avatar(cr, size, label, seed, is_dm, false, &[], false);
 }
@@ -862,6 +890,15 @@ pub fn draw_network_badge(
             cr.arc(3.6, 0.0, 1.9, 0.0, std::f64::consts::TAU);
             let _ = cr.fill();
             cr.set_operator(gtk::cairo::Operator::Over);
+            cr.restore();
+        }
+        Network::Other => {
+            cr.save();
+            cr.translate(gsize / 2.0, gsize / 2.0);
+            cr.scale(gsize / 24.0, gsize / 24.0);
+            set_source(cr, ink, 1.0);
+            cr.arc(0.0, 0.0, 5.2, 0.0, std::f64::consts::TAU);
+            let _ = cr.fill();
             cr.restore();
         }
     }

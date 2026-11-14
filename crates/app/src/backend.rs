@@ -6,7 +6,12 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
 
+use crate::live::auth::AuthFlow;
+use crate::live::proto::BackendEvent;
+use crate::live::timeline::LiveTimeline;
 use crate::model::*;
 use crate::util::{self, hash64};
 
@@ -28,6 +33,71 @@ pub trait Backend {
     /// Display name of a participant who can be "typing" in this chat: never the
     /// group title itself.
     fn typing_member(&self, chat_id: &str) -> Option<String>;
+
+    // -- live-backend extensions (defaults keep MockBackend untouched) -------
+
+    /// True when the backend talks to a real Beeper/Matrix account.
+    fn is_live(&self) -> bool {
+        false
+    }
+
+    /// Whether the composer may send. The read-only test build returns false
+    /// for live rooms; the mock can still send.
+    fn can_send(&self) -> bool {
+        true
+    }
+
+    /// Take the event channel once (live backend only).
+    fn take_events(&self) -> Option<Receiver<BackendEvent>> {
+        None
+    }
+
+    /// Login/recovery controller (live backend only).
+    fn auth(&self) -> Option<Arc<AuthFlow>> {
+        None
+    }
+
+    /// Lazily fetch an avatar at `px` logical pixels (2× is requested).
+    fn request_avatar(&self, _mxc: &str, _px: u32) {}
+
+    /// Lazily fetch a timeline image/file thumbnail.
+    fn request_media(&self, _media_id: &str, _px: u32) {}
+
+    /// Open a fresh matrix-sdk-ui timeline for one room. Dropping the returned
+    /// value stops its subscription and releases the timeline.
+    fn open_timeline(&self, _chat_id: &str, _network: Network) -> Option<LiveTimeline> {
+        None
+    }
+
+    /// Incremental room-list diffs are the live backend's only source; the
+    /// snapshot is used by `AppState::new` (empty for live).
+    fn takes_room_diffs(&self) -> bool {
+        false
+    }
+}
+
+/// Select the backend at startup. `BEEPER_MOCK=1` (or `BEEPER_BENCH=1`) keeps
+/// the deterministic UI fixture; everything else opens the real account.
+pub fn make_backend() -> Rc<dyn Backend> {
+    let mock =
+        std::env::var_os("BEEPER_MOCK").is_some() || std::env::var_os("BEEPER_BENCH").is_some();
+    if mock {
+        let count = std::env::var("BEEPER_MOCK_CHATS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1000);
+        mock_backend(count)
+    } else {
+        match crate::live::MatrixBackend::start() {
+            Ok(backend) => backend as Rc<dyn Backend>,
+            Err(e) => {
+                eprintln!("beeper-lite: could not start the live backend: {e:#}");
+                // A broken environment should still show a UI, with the error in
+                // the onboarding screen rather than a blank window.
+                crate::live::MatrixBackend::failed(format!("{e:#}")) as Rc<dyn Backend>
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -643,7 +713,7 @@ fn pick_body(rng: &mut Rng, network: Network) -> &'static str {
         Network::WhatsApp => rng.pick(WA_BODIES),
         Network::Signal => rng.pick(SIGNAL_BODIES),
         Network::Sms => rng.pick(SMS_BODIES),
-        Network::IMessage => rng.pick(IMESSAGE_BODIES),
+        Network::IMessage | Network::Other => rng.pick(IMESSAGE_BODIES),
     }
 }
 

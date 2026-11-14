@@ -1,6 +1,6 @@
 //! Composer: auto-growing text view, Enter-to-send, reply bar, network hint.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::gdk;
@@ -20,6 +20,8 @@ pub struct Composer {
     reply_bar: gtk::Box,
     reply_sender: gtk::Label,
     reply_excerpt: gtk::Label,
+    tip: gtk::Label,
+    read_only: Rc<Cell<bool>>,
     on_send: RefCell<Option<Box<dyn Fn(String)>>>,
     pub on_typing: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -130,6 +132,7 @@ impl Composer {
         root.append(&shell);
         root.append(&bottom);
 
+        let read_only = Rc::new(Cell::new(false));
         let this = Rc::new(Composer {
             root,
             text: text.clone(),
@@ -140,6 +143,8 @@ impl Composer {
             reply_bar: reply_bar.clone(),
             reply_sender,
             reply_excerpt,
+            tip: tip.clone(),
+            read_only: read_only.clone(),
             on_send: RefCell::new(None),
             on_typing: RefCell::new(None),
         });
@@ -149,13 +154,14 @@ impl Composer {
         let send = send_btn.clone();
         let ph = placeholder.clone();
         let tv = text.clone();
+        let ro = read_only.clone();
         buffer.connect_changed(move |b| {
             let empty = b
                 .text(&b.start_iter(), &b.end_iter(), false)
                 .trim()
                 .is_empty();
-            send.set_sensitive(!empty);
-            if empty {
+            send.set_sensitive(!empty && !ro.get());
+            if empty || ro.get() {
                 send.add_css_class("is-empty");
             } else {
                 send.remove_css_class("is-empty");
@@ -210,7 +216,37 @@ impl Composer {
         *self.on_send.borrow_mut() = Some(Box::new(f));
     }
 
+    /// Read-only test build: the text view stays usable for copying/selection,
+    /// but neither Enter nor the send button ever dispatches a message.
+    pub fn set_read_only(&self, on: bool) {
+        self.read_only.set(on);
+        self.tip.set_label(if on {
+            "Sending disabled in read-only test build"
+        } else {
+            "Mock backend — nothing leaves this window"
+        });
+        self.tip.remove_css_class("bp-composer-ro");
+        if on {
+            self.tip.add_css_class("bp-composer-ro");
+        }
+        self.placeholder.set_label(if on {
+            "Read-only test build — sending is disabled"
+        } else {
+            "Write a message…"
+        });
+        self.send_btn.set_tooltip_text(Some(if on {
+            "Sending is disabled in this build"
+        } else {
+            "Send  ·  Enter"
+        }));
+        self.send_btn.set_sensitive(false);
+        self.send_btn.add_css_class("is-empty");
+    }
+
     pub fn submit(&self) {
+        if self.read_only.get() {
+            return;
+        }
         let buffer = self.text.buffer();
         let text = buffer
             .text(&buffer.start_iter(), &buffer.end_iter(), false)

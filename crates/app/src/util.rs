@@ -1,7 +1,26 @@
 //! Small helpers shared by the model and the UI: time formatting, stable hashing,
 //! avatar palette generation.
 
+use std::sync::OnceLock;
+use std::time::Instant;
+
 use gtk::glib;
+
+static START: OnceLock<Instant> = OnceLock::new();
+
+/// Start the startup trace clock (no-op unless `BEEPER_STARTUP_TRACE` is set).
+pub fn trace_start() {
+    let _ = START.set(Instant::now());
+}
+
+pub fn trace(label: &str) {
+    if std::env::var_os("BEEPER_STARTUP_TRACE").is_none() {
+        return;
+    }
+    if let Some(start) = START.get() {
+        eprintln!("[startup] {label}: {} ms", start.elapsed().as_millis());
+    }
+}
 
 /// Deterministic 64-bit hash (FNV-1a) used to seed all mock data.
 pub fn hash64(s: &str) -> u64 {
