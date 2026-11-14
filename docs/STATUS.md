@@ -397,7 +397,8 @@ crates/app/src/
   all come from core. Room names/avatars prefer the bridge-provided name/avatar
   state (`m.bridge.channel`/`m.room.name`/`m.room.avatar`).
 - Avatars are requested lazily at 2× display size through matrix-sdk's media
-  cache, decoded on the UI thread, and kept in a 192-entry bounded LRU.
+  cache, decoded on the UI thread, and kept in bounded LRUs (160 avatars + 32
+timeline images, so large thumbnails cannot evict every avatar).
 
 ### Accounts rail
 

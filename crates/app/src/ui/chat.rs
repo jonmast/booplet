@@ -397,7 +397,7 @@ impl TimelineRow {
                     if let Some(mxc) = &sender_avatar {
                         state.ensure_avatar(mxc, 26);
                     }
-                    let avatar_key = sender_avatar.map(|m| format!("{m}@52"));
+                    let avatar_key = sender_avatar.map(|m| format!("avatar:{m}@52"));
                     let textures = state.textures.clone();
                     p.avatar.set_draw_func(move |_a, cr, w, h| {
                         let s = w.min(h) as f64;
@@ -447,8 +447,8 @@ impl TimelineRow {
                         if let Some(id) = &media_id {
                             state.ensure_media(id, 238);
                         }
-                        let texture_key = media_id.map(|id| format!("{id}@476"));
-                        let textures = state.textures.clone();
+                        let texture_key = media_id.map(|id| format!("media:{id}@476"));
+                        let textures = state.media_textures.clone();
                         p.media.set_draw_func(move |_a, cr, w, h| {
                             let (wf, hf) = (w as f64, h as f64);
                             if let Some(key) = &texture_key
@@ -569,10 +569,9 @@ impl TimelineRow {
                     p.ticks.set_visible(true);
                     update_ticks(&p.ticks, md.status);
                     let ticks = p.ticks.clone();
-                    let id = msg.connect_local("status-changed", false, move |args| {
-                        if let Some(m) = args.first().and_then(|v| v.get::<MessageObject>().ok()) {
-                            update_ticks(&ticks, m.status());
-                        }
+                    let watched = msg.clone();
+                    let id = msg.connect_local("status-changed", false, move |_| {
+                        update_ticks(&ticks, watched.status());
                         None
                     });
                     *imp.status_handler.borrow_mut() = Some(id);
@@ -968,14 +967,20 @@ impl ChatPane {
                     self.store.insert(0, &self.row_to_item(&row));
                 }
                 TimelineDiff::Insert { index, value } => {
-                    self.store.insert(index as u32, &self.row_to_item(&value));
+                    if index <= self.store.n_items() as usize {
+                        self.store.insert(index as u32, &self.row_to_item(&value));
+                    }
                 }
                 TimelineDiff::Set { index, value } => {
-                    self.store
-                        .splice(index as u32, 1, &[self.row_to_item(&value)]);
+                    if index < self.store.n_items() as usize {
+                        self.store
+                            .splice(index as u32, 1, &[self.row_to_item(&value)]);
+                    }
                 }
                 TimelineDiff::Remove { index } => {
-                    self.store.remove(index as u32);
+                    if index < self.store.n_items() as usize {
+                        self.store.remove(index as u32);
+                    }
                 }
                 TimelineDiff::Truncate { length } => {
                     let n = self.store.n_items();
@@ -1117,7 +1122,7 @@ impl ChatPane {
         if let Some(mxc) = &avatar_url {
             state.ensure_avatar(mxc, 36);
         }
-        let avatar_key = avatar_url.map(|m| format!("{m}@72"));
+        let avatar_key = avatar_url.map(|m| format!("avatar:{m}@72"));
         let textures = state.textures.clone();
         self.avatar.set_draw_func(move |_a, cr, w, h| {
             let s = w.min(h) as f64;

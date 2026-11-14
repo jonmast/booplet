@@ -303,7 +303,7 @@ async fn enrich_room(
 
     let bridge = facts.bridge.as_ref();
     let bridge_name = bridge
-        .and_then(|b| b.channel.as_ref().or(b.network.as_ref()))
+        .and_then(|b| b.channel.as_ref())
         .and_then(|s| s.displayname.clone())
         .filter(|n| !n.trim().is_empty());
     let name = bridge_name
@@ -311,7 +311,7 @@ async fn enrich_room(
         .or_else(|| room.cached_display_name().map(|n| n.to_string()))
         .unwrap_or_else(|| facts.room_id.clone());
     let bridge_avatar = bridge
-        .and_then(|b| b.channel.as_ref().or(b.network.as_ref()))
+        .and_then(|b| b.channel.as_ref())
         .and_then(|s| s.avatar_url.clone())
         .filter(|u| !u.trim().is_empty());
     let avatar_url = bridge_avatar.or_else(|| room.avatar_url().map(|u| u.to_string()));

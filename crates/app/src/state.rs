@@ -131,8 +131,10 @@ pub struct AppState {
     pub sorter: gtk::CustomSorter,
     pub accounts: RefCell<Vec<AccountData>>,
     pub account_name: RefCell<String>,
-    /// Decoded avatars / image thumbnails, bounded by `media_cache`.
+    /// Decoded avatars, bounded by `media_cache`.
     pub textures: Rc<RefCell<BoundedCache<gtk::cairo::ImageSurface>>>,
+    /// Decoded timeline images (larger, separate and tighter bound).
+    pub media_textures: Rc<RefCell<BoundedCache<gtk::cairo::ImageSurface>>>,
     pub texture_requests: RefCell<HashSet<String>>,
 
     /// Root stack: boot / onboarding / main shell.
@@ -210,7 +212,8 @@ impl AppState {
             sorter,
             accounts: RefCell::new(accounts),
             account_name: RefCell::new(account_name),
-            textures: Rc::new(RefCell::new(BoundedCache::new(192))),
+            textures: Rc::new(RefCell::new(BoundedCache::new(160))),
+            media_textures: Rc::new(RefCell::new(BoundedCache::new(32))),
             texture_requests: RefCell::new(HashSet::new()),
             root_stack: RefCell::new(None),
             shell_installed: Cell::new(false),
@@ -238,7 +241,7 @@ impl AppState {
         if mxc.is_empty() {
             return;
         }
-        let key = format!("{mxc}@{}", px * 2);
+        let key = format!("avatar:{mxc}@{}", px * 2);
         if self.textures.borrow().contains(&key) || self.textures.borrow().failed(&key) {
             return;
         }
@@ -249,8 +252,9 @@ impl AppState {
 
     /// Request a timeline thumbnail at 2× the display size.
     pub fn ensure_media(&self, media_id: &str, px: u32) {
-        let key = format!("{media_id}@{}", px * 2);
-        if self.textures.borrow().contains(&key) || self.textures.borrow().failed(&key) {
+        let key = format!("media:{media_id}@{}", px * 2);
+        if self.media_textures.borrow().contains(&key) || self.media_textures.borrow().failed(&key)
+        {
             return;
         }
         if self.texture_requests.borrow_mut().insert(key) {
@@ -295,9 +299,14 @@ impl AppState {
                     self.insert_chat(at, value);
                 }
                 ChatDiff::Insert { index, value } => {
-                    self.insert_chat(index, value);
+                    if index <= self.store.n_items() as usize {
+                        self.insert_chat(index, value);
+                    }
                 }
                 ChatDiff::Set { index, value } => {
+                    if index >= self.store.n_items() as usize {
+                        continue;
+                    }
                     let old = self
                         .store
                         .item(index as u32)
@@ -318,7 +327,11 @@ impl AppState {
                         self.remove_chat((n - 1) as usize);
                     }
                 }
-                ChatDiff::Remove { index } => self.remove_chat(index),
+                ChatDiff::Remove { index } => {
+                    if index < self.store.n_items() as usize {
+                        self.remove_chat(index);
+                    }
+                }
                 ChatDiff::Truncate { length } => {
                     let n = self.store.n_items();
                     if (length as u32) < n {

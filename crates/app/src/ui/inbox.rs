@@ -331,7 +331,7 @@ impl InboxRow {
         let members = d.member_names.clone();
         let avatar_key = d.avatar_url.as_ref().map(|mxc| {
             state.ensure_avatar(mxc, 42);
-            format!("{mxc}@84")
+            format!("avatar:{mxc}@84")
         });
         let textures = state.textures.clone();
         parts.avatar.set_draw_func(move |_a, cr, w, h| {

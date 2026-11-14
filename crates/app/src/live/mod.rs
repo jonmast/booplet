@@ -57,6 +57,7 @@ pub struct LiveState {
     pub sync: Option<Arc<SyncService>>,
     pub room_list: Option<Arc<RoomListService>>,
     pub known_bridges: Vec<String>,
+    pub accounts: Vec<AccountData>,
     pub direct_rooms: HashSet<matrix_sdk::ruma::OwnedRoomId>,
     pub started: bool,
     pub account_name: String,
@@ -87,7 +88,6 @@ pub struct MatrixBackend {
     events: RefCell<Option<Receiver<BackendEvent>>>,
     auth: std::sync::Arc<auth::AuthFlow>,
     account_name: String,
-    accounts: Vec<AccountData>,
     live: bool,
 }
 
@@ -132,7 +132,6 @@ impl MatrixBackend {
             events: RefCell::new(Some(rx)),
             auth,
             account_name: String::new(),
-            accounts: Vec::new(),
             live: true,
         });
 
@@ -204,6 +203,7 @@ pub async fn begin_session(shared: Arc<Shared>, record: SessionRecord, client: C
         st.client = Some(client.clone());
         st.record = Some(record.clone());
         st.known_bridges = inventory.bridge_ids();
+        st.accounts = accounts.clone();
         st.direct_rooms = direct_rooms;
         st.account_name = account_name.clone();
     }
@@ -284,6 +284,9 @@ fn spawn_account_refresh(shared: Arc<Shared>, client: Client) {
                 st.known_bridges = known;
             }
             let accounts = accounts_from_inventory(&inventory);
+            if let Ok(mut st) = shared.state.lock() {
+                st.accounts = accounts.clone();
+            }
             let _ = shared.tx.send(BackendEvent::Accounts(accounts));
             return;
         }
@@ -407,11 +410,11 @@ impl Backend for MatrixBackend {
     }
 
     fn accounts(&self) -> Vec<AccountObject> {
-        self.accounts
-            .iter()
-            .cloned()
-            .map(AccountObject::new)
-            .collect()
+        let accounts = {
+            let st = self.shared.state.lock().unwrap();
+            st.accounts.clone()
+        };
+        accounts.into_iter().map(AccountObject::new).collect()
     }
 
     fn chats(&self) -> Vec<ChatSummary> {
@@ -463,7 +466,7 @@ impl Backend for MatrixBackend {
         if mxc.is_empty() {
             return;
         }
-        let key = format!("{mxc}@{}", px * 2);
+        let key = format!("avatar:{mxc}@{}", px * 2);
         if self.shared.inflight.lock().unwrap().contains(&key) {
             return;
         }
@@ -479,7 +482,7 @@ impl Backend for MatrixBackend {
         let Some(spec) = spec else {
             return;
         };
-        let key = format!("{media_id}@{}", px * 2);
+        let key = format!("media:{media_id}@{}", px * 2);
         self.request_spec(key, spec, px * 2);
     }
 

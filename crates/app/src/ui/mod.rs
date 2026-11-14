@@ -192,16 +192,28 @@ fn pump_events(state: &Rc<AppState>) -> glib::ControlFlow {
                             // channel; this is only a safety net.
                         }
                         BackendEvent::MediaReady { key, bytes } => {
+                            state.texture_requests.borrow_mut().remove(&key);
                             let texture = decode_texture(&bytes);
-                            if let Some(texture) = texture {
-                                state.textures.borrow_mut().insert(key, texture);
+                            let cache = if key.starts_with("media:") {
+                                state.media_textures.clone()
                             } else {
-                                state.textures.borrow_mut().mark_failed(key);
+                                state.textures.clone()
+                            };
+                            if let Some(texture) = texture {
+                                cache.borrow_mut().insert(key, texture);
+                            } else {
+                                cache.borrow_mut().mark_failed(key);
                             }
                             queue_redraw(state);
                         }
                         BackendEvent::MediaFailed { key } => {
-                            state.textures.borrow_mut().mark_failed(key);
+                            state.texture_requests.borrow_mut().remove(&key);
+                            let cache = if key.starts_with("media:") {
+                                state.media_textures.clone()
+                            } else {
+                                state.textures.clone()
+                            };
+                            cache.borrow_mut().mark_failed(key);
                             queue_redraw(state);
                         }
                         BackendEvent::Toast(text) => state.flash_toast(text),
