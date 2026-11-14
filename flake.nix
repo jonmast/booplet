@@ -50,6 +50,9 @@
         shellHook = ''
           export CARGO_TARGET_DIR="$PWD/target"
           export PATH="$CARGO_TARGET_DIR/debug:$PATH"
+          # Incremental compilation multiplies target/ size; rebuilds are
+          # cheap without it (PLAN.md disk rule).
+          export CARGO_INCREMENTAL=0
           export RUST_BACKTRACE="''${RUST_BACKTRACE:-1}"
           # GStreamer plugins for voice notes / GtkVideo (nix store paths).
           export GST_PLUGIN_SYSTEM_PATH_1_0="${
