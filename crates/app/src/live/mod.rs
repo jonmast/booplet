@@ -428,7 +428,8 @@ impl Backend for MatrixBackend {
     }
 
     fn request_avatar(&self, mxc: &str, px: u32) {
-        if mxc.is_empty() {
+        // Debug hook kept for RSS bisection (`BEEPER_NO_AVATARS=1`).
+        if mxc.is_empty() || std::env::var_os("BEEPER_NO_AVATARS").is_some() {
             return;
         }
         let key = format!("avatar:{mxc}@{}", px * 2);

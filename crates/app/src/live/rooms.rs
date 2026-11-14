@@ -112,11 +112,13 @@ pub async fn run_inbox(shared: Arc<Shared>, mut list: beeper_lite_core::roomlist
     let mut mapper = InboxMapper::new(shared);
     let cached = list.load_cached();
     if !cached.is_empty() {
-        crate::util::trace("inbox cache loaded");
+        let rows: usize = cached.iter().map(RoomDiff::len).sum();
+        crate::util::trace(&format!("inbox cache loaded ({rows} rows)"));
         mapper.handle(RoomListEvent::Diffs(cached));
     }
     let store = list.reconcile_store().await;
     if !store.is_empty() {
+        crate::util::trace(&format!("inbox store reconcile ({} changes)", store.len()));
         mapper.handle(RoomListEvent::Diffs(store));
     }
     list.run(move |event| mapper.handle(event)).await;

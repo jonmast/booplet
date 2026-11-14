@@ -34,6 +34,15 @@ tracing.workspace = true
 qrcode = { version = "0.14", default-features = false }
 # Blurhash placeholders for timeline media (small, pure Rust).
 blurhash = "0.2"
+# Beeper media is often returned at full resolution even when a thumbnail is
+# requested; decoding and downscaling before the texture cache keeps idle RSS
+# bounded (see live/timeline.rs).
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "webp",
+    "gif",
+] }
 # Voice-note playback; pipelines are created lazily and released on stop.
 gstreamer = "0.25"
 gstreamer-app = "0.25"

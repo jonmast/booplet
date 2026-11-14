@@ -86,11 +86,15 @@ impl MediaSpec {
             source,
             format: MediaFormat::Thumbnail(settings),
         };
-        client
+        let bytes = client
             .media()
             .get_media_content(&params, true)
             .await
-            .context("fetching media")
+            .context("fetching media")?;
+        // hungryserv often returns the original image even for a thumbnail
+        // request. Decode + downscale here (off the GTK thread) so the texture
+        // cache holds display-sized images rather than multi-megapixel ones.
+        Ok(downscale_image(bytes, width, height))
     }
 
     /// Fetch the original file (matrix-sdk decrypts encrypted media) for
@@ -121,6 +125,25 @@ impl MediaSpec {
 }
 
 use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
+
+/// Downscale image bytes to fit `width`×`height`. Returns the original bytes
+/// when the image is already small enough or cannot be decoded.
+fn downscale_image(bytes: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
+    use image::imageops::FilterType;
+    let Ok(image) = image::load_from_memory(&bytes) else {
+        return bytes;
+    };
+    let (w, h) = (width.max(1), height.max(1));
+    if image.width() <= w && image.height() <= h {
+        return bytes;
+    }
+    let resized = image.resize(w, h, FilterType::Triangle);
+    let mut out = std::io::Cursor::new(Vec::new());
+    match resized.write_to(&mut out, image::ImageFormat::Png) {
+        Ok(()) => out.into_inner(),
+        Err(_) => bytes,
+    }
+}
 
 /// A live timeline feed for the chat pane. Dropping it cancels the task.
 pub struct LiveTimeline {
