@@ -32,6 +32,8 @@ mod row_imp {
         pub mute: gtk::DrawingArea,
         pub actions: gtk::Box,
         pub archive_btn: gtk::Button,
+        pub archive_icon: gtk::DrawingArea,
+        pub unarchive_icon: gtk::DrawingArea,
         pub pin_btn: gtk::Button,
         pub unread_bar: gtk::Box,
     }
@@ -43,6 +45,7 @@ mod row_imp {
         pub state: RefCell<Option<std::rc::Weak<AppState>>>,
         pub archive_handler: RefCell<Option<glib::SignalHandlerId>>,
         pub pin_handler: RefCell<Option<glib::SignalHandlerId>>,
+        pub changed_handler: RefCell<Option<glib::SignalHandlerId>>,
     }
 
     #[glib::object_subclass]
@@ -131,9 +134,11 @@ mod row_imp {
             main.append(&content);
 
             // hover actions overlay
+            let archive_icon = paint::icon_themed(Glyph::Archive, 17);
+            let unarchive_icon = paint::icon_themed(Glyph::Inbox, 17);
             let archive_btn = gtk::Button::new();
             archive_btn.add_css_class("bp-rowaction");
-            archive_btn.set_child(Some(&paint::icon_themed(Glyph::Archive, 17)));
+            archive_btn.set_child(Some(&archive_icon));
             archive_btn.set_tooltip_text(Some("Archive"));
 
             let pin_btn = gtk::Button::new();
@@ -183,7 +188,7 @@ mod row_imp {
                     let chat = imp.chat.borrow().clone();
                     let state = imp.state.borrow().as_ref().and_then(|w| w.upgrade());
                     if let (Some(chat), Some(state)) = (chat, state) {
-                        state.archive(&chat);
+                        state.toggle_archive(&chat);
                     }
                 }
             });
@@ -208,6 +213,8 @@ mod row_imp {
                 mute,
                 actions,
                 archive_btn,
+                archive_icon,
+                unarchive_icon,
                 pin_btn,
                 unread_bar,
             });
@@ -269,29 +276,25 @@ impl InboxRow {
         parts.ticks.set_css_classes(&["bp-tick", tick_class]);
         parts.ticks.set_visible(!tick_text.is_empty());
 
-        // unread indicator
-        if d.unread > 1 {
+        // unread indicator. Muted chats never show a count pill: ux-spec §3.4
+        // asks for a single quiet grey dot (mentions included) and no noise.
+        parts.pill.set_visible(false);
+        parts.dot.set_visible(false);
+        parts.dot.remove_css_class("unread");
+        parts.dot.remove_css_class("mention");
+        parts.pill.remove_css_class("muted");
+        if d.muted && d.unread > 0 {
+            parts.dot.add_css_class("mention");
+            parts.dot.set_visible(true);
+        } else if d.unread > 1 {
             parts.pill.set_label(&d.unread.to_string());
-            parts.pill.remove_css_class("mention");
             parts.pill.set_visible(true);
-            parts.dot.set_visible(false);
         } else if d.unread == 1 {
-            parts.pill.set_visible(false);
-            parts.dot.remove_css_class("mention");
             parts.dot.add_css_class("unread");
             parts.dot.set_visible(true);
         } else if d.mention {
-            parts.pill.set_visible(false);
             parts.dot.add_css_class("mention");
             parts.dot.set_visible(true);
-        } else {
-            parts.pill.set_visible(false);
-            parts.dot.set_visible(false);
-        }
-        if d.muted && d.unread > 0 {
-            parts.pill.add_css_class("muted");
-        } else {
-            parts.pill.remove_css_class("muted");
         }
 
         // state classes
@@ -354,11 +357,26 @@ impl InboxRow {
         if let Some(id) = imp.archive_handler.borrow_mut().take() {
             parts.archive_btn.disconnect(id);
         }
+        // Archive / Move to Inbox: the same affordance flips direction with the
+        // row's space, so the Archive view is not a dead end.
+        parts.archive_btn.set_child(Some(if d.archived {
+            &parts.unarchive_icon
+        } else {
+            &parts.archive_icon
+        }));
+        parts.archive_btn.set_tooltip_text(Some(if d.archived {
+            "Move to Inbox  ·  Ctrl+E"
+        } else {
+            "Archive  ·  Ctrl+E"
+        }));
         let (chat_c, state_c) = (chat.clone(), state.clone());
         let id = parts.archive_btn.connect_clicked(move |_| {
-            state_c.archive(&chat_c);
+            state_c.toggle_archive(&chat_c);
         });
         *imp.archive_handler.borrow_mut() = Some(id);
+
+        // Hover actions are Inbox-only apart from the unarchive action.
+        parts.pin_btn.set_visible(!d.archived);
 
         if let Some(id) = imp.pin_handler.borrow_mut().take() {
             parts.pin_btn.disconnect(id);
@@ -371,6 +389,23 @@ impl InboxRow {
 
         *imp.chat.borrow_mut() = Some(chat.clone());
         *imp.state.borrow_mut() = Some(Rc::downgrade(state));
+
+        // Refresh in place when the row's chat data changes. ListView keeps a
+        // widget with its item on reorder, so an items-changed signal alone can
+        // leave stale labels after a send/mute/read change.
+        if let Some(id) = imp.changed_handler.borrow_mut().take() {
+            chat.disconnect(id);
+        }
+        let weak_row = self.downgrade();
+        let chat_c = chat.clone();
+        let state_c = state.clone();
+        let id = chat.connect_local("changed", false, move |_| {
+            if let Some(row) = weak_row.upgrade() {
+                row.bind(&chat_c, &state_c);
+            }
+            None
+        });
+        *imp.changed_handler.borrow_mut() = Some(id);
         let _ = self_ref;
     }
 
@@ -381,6 +416,11 @@ impl InboxRow {
         }
         if let Some(id) = imp.pin_handler.borrow_mut().take() {
             self.parts().pin_btn.disconnect(id);
+        }
+        if let Some(id) = imp.changed_handler.borrow_mut().take() {
+            if let Some(chat) = imp.chat.borrow().as_ref() {
+                chat.disconnect(id);
+            }
         }
         *imp.chat.borrow_mut() = None;
     }
@@ -403,6 +443,83 @@ fn highlight_mentions(text: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Fixed-width pane container
+// ---------------------------------------------------------------------------
+
+mod fixed_imp {
+    use super::*;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    pub struct FixedWidth {
+        pub child: RefCell<Option<gtk::Widget>>,
+        pub width: Cell<i32>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for FixedWidth {
+        const NAME: &'static str = "BpFixedWidth";
+        type Type = super::FixedWidth;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for FixedWidth {
+        fn dispose(&self) {
+            if let Some(child) = self.child.borrow_mut().take() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for FixedWidth {
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            if orientation == gtk::Orientation::Horizontal {
+                // Minimum *and* natural are the requested width: no child can
+                // make the pane wider than this.
+                let w = self.width.get();
+                (w, w, -1, -1)
+            } else if let Some(child) = self.child.borrow().as_ref() {
+                child.measure(orientation, for_size)
+            } else {
+                (0, 0, -1, -1)
+            }
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            if let Some(child) = self.child.borrow().as_ref() {
+                child.allocate(width, height, baseline, None);
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    pub struct FixedWidth(ObjectSubclass<fixed_imp::FixedWidth>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl FixedWidth {
+    fn new(width: i32, child: &impl IsA<gtk::Widget>) -> Self {
+        let obj: Self = glib::Object::new();
+        obj.imp().width.set(width);
+        let child = child.clone().upcast::<gtk::Widget>();
+        child.set_parent(&obj);
+        obj.imp().child.replace(Some(child));
+        obj
+    }
+
+    fn set_width(&self, width: i32) {
+        self.imp().width.set(width);
+        self.queue_resize();
+    }
+
+    fn width(&self) -> i32 {
+        self.imp().width.get()
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Inbox pane
 // ---------------------------------------------------------------------------
 
@@ -410,6 +527,9 @@ pub struct InboxPane {
     pub root: gtk::Box,
     pub search_btn: gtk::Button,
     pub compose_btn: gtk::Button,
+    /// Caps both the minimum and natural width (spec §12.2: 360 default,
+    /// 260–480 via the splitter in the shell).
+    fixed: FixedWidth,
     title: gtk::Label,
     net_icon: gtk::Box,
     clear_filter: gtk::Button,
@@ -419,7 +539,6 @@ pub struct InboxPane {
     favorites_revealer: gtk::Revealer,
     list_view: gtk::ListView,
     scroller: gtk::ScrolledWindow,
-    empty: gtk::Box,
     stack: gtk::Stack,
     model: gtk::SortListModel,
     state: Rc<AppState>,
@@ -434,7 +553,17 @@ impl InboxPane {
     pub fn new(state: &Rc<AppState>) -> Rc<InboxPane> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("bp-inbox");
-        root.set_width_request(348);
+        // Spec §12.2: 360 px default. A fixed-width container caps the pane's
+        // *natural* width as well as its minimum, so previews, the favourites
+        // strip or a long attention banner can never grow the pane and squeeze
+        // the chat.
+        root.set_width_request(360);
+        let inner = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        inner.set_vexpand(true);
+        inner.set_hexpand(true);
+        let fixed = FixedWidth::new(360, &inner);
+        fixed.set_vexpand(true);
+        root.append(&fixed);
 
         // ---- header ------------------------------------------------------
         let header = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -529,7 +658,7 @@ impl InboxPane {
         header.append(&title_row);
         header.append(&chips);
         header.append(&favorites_revealer);
-        root.append(&header);
+        inner.append(&header);
 
         // ---- account attention banner ------------------------------------
         let alert_box = gtk::Box::new(gtk::Orientation::Horizontal, 9);
@@ -542,6 +671,10 @@ impl InboxPane {
         alert_label.set_wrap(true);
         alert_label.set_xalign(0.0);
         alert_label.set_hexpand(true);
+        // Wrap within the pane: do not report the unwrapped line as the label's
+        // natural width, which used to inflate the whole inbox to ~634 px.
+        alert_label.set_natural_wrap_mode(gtk::NaturalWrapMode::None);
+        alert_label.set_max_width_chars(30);
         let alert_side = gtk::Box::new(gtk::Orientation::Vertical, 5);
         alert_side.set_valign(gtk::Align::Center);
         let alert_action = gtk::Button::with_label("Reconnect");
@@ -558,7 +691,7 @@ impl InboxPane {
         alert.set_transition_duration(160);
         alert.set_child(Some(&alert_box));
         alert.set_reveal_child(false);
-        root.append(&alert);
+        inner.append(&alert);
 
         // ---- list --------------------------------------------------------
         let factory = gtk::SignalListItemFactory::new();
@@ -632,12 +765,13 @@ impl InboxPane {
         stack.add_named(&empty, Some("empty"));
         stack.set_vexpand(true);
 
-        root.append(&stack);
+        inner.append(&stack);
 
         let pane = Rc::new(InboxPane {
             root,
             search_btn,
             compose_btn,
+            fixed: fixed.clone(),
             title,
             net_icon,
             clear_filter,
@@ -647,7 +781,6 @@ impl InboxPane {
             favorites_revealer,
             list_view,
             scroller: scroller.clone(),
-            empty,
             stack,
             model: state.sort_model.clone(),
             state: state.clone(),
@@ -728,19 +861,26 @@ impl InboxPane {
         }
         pane.refresh_header();
 
-        // keep the empty state honest
-        let stack_weak = pane.stack.downgrade();
-        pane.model.connect_items_changed(move |m, _, _, _| {
-            if let Some(stack) = stack_weak.upgrade() {
-                if m.n_items() == 0 {
-                    stack.set_visible_child_name("empty");
-                } else {
-                    stack.set_visible_child_name("list");
-                }
+        // keep the empty state honest: items_changed does not fire for a model
+        // that was already empty when bound, and space/filter changes that leave
+        // it at zero items produce no signal at all.
+        let pane_weak = Rc::downgrade(&pane);
+        pane.model.connect_items_changed(move |_, _, _, _| {
+            if let Some(pane) = pane_weak.upgrade() {
+                pane.update_empty();
             }
         });
+        pane.update_empty();
 
         pane
+    }
+
+    /// Switch the list stack to the empty state whenever the filtered model has
+    /// no rows. Called on bind, every items-changed and every space/filter change.
+    fn update_empty(&self) {
+        let empty = self.model.n_items() == 0;
+        self.stack
+            .set_visible_child_name(if empty { "empty" } else { "list" });
     }
 
     /// Show the inline banner for the account that most needs attention.
@@ -782,16 +922,17 @@ impl InboxPane {
     }
 
     pub fn update_counts(&self, counts: &crate::state::Counts) {
-        let mut unread = match self.state.space.get() {
+        let space = self.state.space.get();
+        let mut unread = match space {
             Space::Inbox => counts.inbox,
             Space::Archive => counts.archive,
             Space::LowPriority => counts.low,
         };
         if let Some(net) = self.state.network.get() {
             if let Some(idx) = Network::ALL.iter().position(|n| *n == net) {
-                if self.state.space.get() == Space::Inbox {
-                    unread = counts.network[idx];
-                }
+                // The header count is the active space filtered down to the
+                // selected network, not a separate total.
+                unread = counts.network_for(space)[idx];
             }
         }
         if unread > 0 {
@@ -807,14 +948,14 @@ impl InboxPane {
         self.favorites_revealer
             .set_reveal_child(space == Space::Inbox);
         self.chips.set_visible(space == Space::Inbox);
-        self.empty
-            .set_visible(space != Space::Inbox || self.model.n_items() == 0);
+        self.update_empty();
         self.rebuild_favorites();
     }
 
     pub fn set_network_filter(&self, _network: Option<Network>) {
         self.rebuild_favorites();
         self.refresh_header();
+        self.update_empty();
     }
 
     /// Title area reflects both the space and the active network filter.
@@ -913,6 +1054,18 @@ impl InboxPane {
 
     pub fn focus_list(&self) {
         self.list_view.grab_focus();
+    }
+
+    /// Resize the pane from the shell's splitter. Clamped to the spec range so
+    /// a drag can never squeeze the chat below its 300 px minimum.
+    pub fn set_width(&self, width: i32) {
+        let width = width.clamp(260, 480);
+        self.root.set_width_request(width);
+        self.fixed.set_width(width);
+    }
+
+    pub fn width(&self) -> i32 {
+        self.fixed.width()
     }
 
     pub fn queue_draw(&self) {

@@ -224,17 +224,26 @@ impl Spacebar {
             };
             set_badge(badge, n);
         }
+        // A network badge breaks down the *active space* badge; it must never
+        // add to it (the old counts summed the whole Inbox for every network and
+        // could read 320 next to an Inbox badge of 289).
+        let space = self
+            .state
+            .upgrade()
+            .map(|s| s.space.get())
+            .unwrap_or(Space::Inbox);
+        let nets = counts.network_for(space);
         for (network, badge) in self.net_badges.borrow().iter() {
             let idx = Network::ALL.iter().position(|n| n == network).unwrap_or(0);
-            set_badge(badge, counts.network[idx]);
+            set_badge(badge, nets[idx]);
         }
         for (network, btn) in self.net_buttons.borrow().iter() {
             let idx = Network::ALL.iter().position(|n| n == network).unwrap_or(0);
-            let unread = counts.network[idx];
+            let unread = nets[idx];
             let line = if unread > 0 {
-                format!("{unread} unread")
+                format!("{unread} unread in {}", space.title())
             } else {
-                "all caught up".to_string()
+                format!("all caught up in {}", space.title())
             };
             btn.set_tooltip_text(Some(&format!(
                 "{}\n{}\n{}",
@@ -280,12 +289,9 @@ fn set_badge(label: &gtk::Label, count: u32) {
     if count == 0 {
         label.set_visible(false);
     } else {
-        let text = if count > 99 {
-            "99+".to_string()
-        } else {
-            count.to_string()
-        };
-        label.set_label(&text);
+        // Beeper shows the real unread-chat count on the space badge; the old
+        // `99+` cap disagreed with the header count on the same screen.
+        label.set_label(&count.to_string());
         label.set_visible(true);
     }
 }

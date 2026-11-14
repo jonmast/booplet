@@ -106,7 +106,47 @@ pub struct Counts {
     pub inbox: u32,
     pub archive: u32,
     pub low: u32,
-    pub network: [u32; 6],
+    /// Unread chats per network, partitioned by space. The sums never exceed
+    /// the matching space count (no double counting): a network badge is a
+    /// breakdown of the space badge, not an additional count.
+    pub network_inbox: [u32; 6],
+    pub network_archive: [u32; 6],
+    pub network_low: [u32; 6],
+}
+
+impl Counts {
+    /// Count one chat. `counts()` feeds every store row through this.
+    pub fn add(&mut self, d: &ChatData) {
+        if d.hidden || d.unread == 0 {
+            return;
+        }
+        let idx = Network::ALL.iter().position(|n| *n == d.network);
+        if !d.archived && !d.low_priority {
+            self.inbox += 1;
+            if let Some(idx) = idx {
+                self.network_inbox[idx] += 1;
+            }
+        } else if d.archived {
+            self.archive += 1;
+            if let Some(idx) = idx {
+                self.network_archive[idx] += 1;
+            }
+        } else {
+            self.low += 1;
+            if let Some(idx) = idx {
+                self.network_low[idx] += 1;
+            }
+        }
+    }
+
+    /// Per-network unread counts for the space whose badge they break down.
+    pub fn network_for(&self, space: Space) -> &[u32; 6] {
+        match space {
+            Space::Inbox => &self.network_inbox,
+            Space::Archive => &self.network_archive,
+            Space::LowPriority => &self.network_low,
+        }
+    }
 }
 
 pub struct AppState {
@@ -667,20 +707,7 @@ impl AppState {
             else {
                 continue;
             };
-            let d = chat.data();
-            if d.hidden || d.unread == 0 {
-                continue;
-            }
-            if !d.archived && !d.low_priority {
-                c.inbox += 1;
-                if let Some(idx) = Network::ALL.iter().position(|n| *n == d.network) {
-                    c.network[idx] += 1;
-                }
-            } else if d.archived {
-                c.archive += 1;
-            } else {
-                c.low += 1;
-            }
+            c.add(&chat.data());
         }
         c
     }
@@ -855,7 +882,9 @@ impl AppState {
     pub fn toggle_pin(&self, chat: &ChatSummary) {
         let pinned = !chat.data().pinned;
         chat.modify(|c| c.pinned = pinned);
-        self.refresh();
+        // Pins sort first, so the row must move immediately (a filter change
+        // alone leaves the sort model stale).
+        self.refresh_order();
         self.flash_toast(if pinned { "Pinned" } else { "Unpinned" });
     }
 
@@ -891,6 +920,54 @@ mod tests {
         AppState::new(crate::backend::mock_backend(chats))
     }
 
+    /// Badge arithmetic: a network badge is a breakdown of the active space
+    /// badge, so the per-network counts can never add up to more than the space
+    /// count (`320` next to `289` was the reported bug).
+    #[test]
+    fn counts_partition_spaces_and_networks_without_double_counting() {
+        let mut counts = Counts::default();
+        let mut wa = ChatData::new("a", "A", Network::WhatsApp);
+        wa.unread = 3;
+        counts.add(&wa);
+        let mut wa_archived = ChatData::new("b", "B", Network::WhatsApp);
+        wa_archived.unread = 1;
+        wa_archived.archived = true;
+        counts.add(&wa_archived);
+        let mut signal_low = ChatData::new("c", "C", Network::Signal);
+        signal_low.unread = 1;
+        signal_low.low_priority = true;
+        counts.add(&signal_low);
+        // Unread chat on a network without a rail icon: counted in Inbox, not in
+        // any network badge.
+        let mut other = ChatData::new("d", "D", Network::Other);
+        other.unread = 1;
+        counts.add(&other);
+        // Hidden chats never count anywhere.
+        let mut hidden = ChatData::new("e", "E", Network::IMessage);
+        hidden.unread = 5;
+        hidden.hidden = true;
+        counts.add(&hidden);
+        // Read chats do not count either.
+        counts.add(&ChatData::new("f", "F", Network::Discord));
+
+        assert_eq!((counts.inbox, counts.archive, counts.low), (2, 1, 1));
+        assert_eq!(counts.network_inbox.iter().sum::<u32>(), 1);
+        assert_eq!(counts.network_archive.iter().sum::<u32>(), 1);
+        assert_eq!(counts.network_low.iter().sum::<u32>(), 1);
+        let totals = [
+            (Space::Inbox, counts.inbox),
+            (Space::Archive, counts.archive),
+            (Space::LowPriority, counts.low),
+        ];
+        for (space, total) in totals {
+            let nets: u32 = counts.network_for(space).iter().sum();
+            assert!(
+                nets <= total,
+                "{space:?} network badges ({nets}) exceed the space badge ({total})"
+            );
+        }
+    }
+
     fn chat_where(state: &AppState, pred: impl Fn(&ChatData) -> bool) -> ChatSummary {
         for i in 0..state.store.n_items() {
             if let Some(chat) = state
@@ -903,6 +980,44 @@ mod tests {
             }
         }
         panic!("mock dataset has a matching chat")
+    }
+
+    /// P1 regression: pinning must move the row to the pinned block and show
+    /// the pin glyph without waiting for an unrelated rebind.
+    #[gtk::test]
+    #[ignore = "needs a GTK display; run with --ignored under scripts/qa"]
+    fn pinning_moves_the_row_and_updates_the_glyph() {
+        let st = state(60);
+        let chat = chat_where(&st, |c| !c.pinned && !c.favorite && !c.archived);
+        let id = chat.data().id.clone();
+        assert!(!chat.data().pinned);
+
+        st.toggle_pin(&chat);
+        assert!(chat.data().pinned, "pin flag");
+        // The sort model is what the list shows; the pinned chat must be in the
+        // pinned block (before every non-pinned row).
+        let first_unpinned = (0..st.sort_model.n_items()).find(|i| {
+            st.sort_model
+                .item(*i)
+                .and_then(|o| o.downcast::<ChatSummary>().ok())
+                .is_some_and(|c| !c.data().pinned && !c.data().favorite)
+        });
+        let position = (0..st.sort_model.n_items()).find(|i| {
+            st.sort_model
+                .item(*i)
+                .and_then(|o| o.downcast::<ChatSummary>().ok())
+                .is_some_and(|c| c.data().id == id)
+        });
+        assert!(position.is_some(), "chat stayed in the model");
+        if let (Some(pos), Some(first_plain)) = (position, first_unpinned) {
+            assert!(
+                pos < first_plain,
+                "pinned row at {pos} must sort before the first unpinned row {first_plain}"
+            );
+        }
+
+        st.toggle_pin(&chat);
+        assert!(!chat.data().pinned, "unpin");
     }
 
     /// P0-1 regression: archiving from a UI control must not re-enter
