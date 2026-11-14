@@ -349,42 +349,56 @@ fn account_label(record: &SessionRecord) -> String {
 
 fn accounts_from_inventory(inv: &BridgeInventory) -> Vec<AccountData> {
     let mut out = Vec::new();
-    for network in Network::ALL {
-        let accounts: Vec<_> = inv
+    for bridge in &inv.bridges {
+        let network = Network::from_bridge_id(&bridge.network);
+        let logins: Vec<_> = inv
             .accounts
             .iter()
-            .filter(|a| Network::from_bridge_id(&a.network) == network)
+            .filter(|a| a.bridge_id == bridge.bridge_id)
             .collect();
-        let bridge = inv
-            .bridges
-            .iter()
-            .find(|b| Network::from_bridge_id(&b.network) == network);
-        let state = if !accounts.is_empty() {
-            if accounts.iter().all(|a| a.state == "CONNECTED") {
-                AccountState::Connected
-            } else {
-                AccountState::Disconnected
+        if logins.is_empty() {
+            // The bridge exists but exposes no usable login. A RUNNING bridge
+            // with no logins is a deliberately logged-out account; any other
+            // bridge state is the bridge itself being down.
+            let mut state = AccountState::from_bridge(&bridge.state);
+            if state == AccountState::Connected {
+                state = AccountState::LoggedOut;
             }
-        } else if bridge.is_some() {
-            // The bridge is known but exposes no usable login (logged out or
-            // unreachable): show it as disconnected rather than hiding it.
-            AccountState::Disconnected
-        } else {
+            let mut account = AccountData::new(network, bridge.network_display.clone(), state);
+            account.bridge_id = bridge.bridge_id.clone();
+            account.raw_state = bridge.state.clone();
+            out.push(account);
             continue;
-        };
-        let display = accounts
-            .iter()
-            .find_map(|a| a.display_name.clone().or_else(|| a.username.clone()))
-            .unwrap_or_else(|| network.label().to_owned());
-        out.push(AccountData {
-            network,
-            display,
-            state,
-        });
+        }
+        for login in logins {
+            let mut account = AccountData::new(
+                network,
+                login
+                    .display_name
+                    .clone()
+                    .or_else(|| login.username.clone())
+                    .unwrap_or_else(|| login.network_display.clone()),
+                AccountState::from_bridge(&login.state),
+            );
+            account.bridge_id = login.bridge_id.clone();
+            account.login_id = login.login_id.clone();
+            account.username = login.username.clone();
+            account.avatar_url = login.avatar_url.clone();
+            account.user_action = login.user_action.as_deref().and_then(UserAction::from_wire);
+            account.message = login.message.clone();
+            account.raw_state = login.state.clone();
+            out.push(account);
+        }
     }
     if out.is_empty() {
         accounts_from_known(&[])
     } else {
+        out.sort_by_key(|a| {
+            Network::ALL
+                .iter()
+                .position(|n| *n == a.network)
+                .unwrap_or(Network::ALL.len())
+        });
         out
     }
 }
@@ -392,10 +406,15 @@ fn accounts_from_inventory(inv: &BridgeInventory) -> Vec<AccountData> {
 fn accounts_from_known(_known: &[String]) -> Vec<AccountData> {
     Network::ALL
         .into_iter()
-        .map(|network| AccountData {
-            network,
-            display: network.label().to_owned(),
-            state: AccountState::Connecting,
+        .map(|network| {
+            let mut account = AccountData::new(
+                network,
+                network.label().to_owned(),
+                AccountState::Connecting,
+            );
+            account.raw_state = "CONNECTING".into();
+            account.message = Some("Waiting for bridge state…".into());
+            account
         })
         .collect()
 }
@@ -496,6 +515,72 @@ impl Backend for MatrixBackend {
 
     fn takes_room_diffs(&self) -> bool {
         true
+    }
+
+    fn request_media_file(&self, media_id: &str) -> bool {
+        let spec = {
+            let media = self.shared.media.lock().unwrap();
+            media.get(media_id).cloned()
+        };
+        let Some(spec) = spec else {
+            return false;
+        };
+        let key = format!("file:{media_id}");
+        {
+            let mut inflight = self.shared.inflight.lock().unwrap();
+            if !inflight.insert(key.clone()) {
+                return true;
+            }
+        }
+        let shared = self.shared.clone();
+        self.shared.rt.spawn(async move {
+            let result = spec.fetch_full(shared.clone()).await;
+            shared.inflight.lock().unwrap().remove(&key);
+            match result {
+                Ok(bytes) => {
+                    let staged = match spec.kind {
+                        crate::model::MediaKind::Voice | crate::model::MediaKind::File => {
+                            crate::media::stage_audio(&key, &bytes)
+                        }
+                        _ => crate::media::stage_video(&key, &bytes),
+                    };
+                    match staged {
+                        Some(path) => {
+                            let _ = shared.tx.send(BackendEvent::MediaFileReady {
+                                key,
+                                path: path.to_string_lossy().to_string(),
+                            });
+                        }
+                        None => {
+                            let _ = shared.tx.send(BackendEvent::MediaFailed { key });
+                        }
+                    }
+                }
+                Err(_) => {
+                    let _ = shared.tx.send(BackendEvent::MediaFailed { key });
+                }
+            }
+        });
+        true
+    }
+
+    fn provisioner(&self) -> Option<Rc<dyn beeper_lite_core::provision::Provisioning>> {
+        #[cfg(feature = "live-send")]
+        {
+            let (base, token) = {
+                let st = self.shared.state.lock().unwrap();
+                let token = st.record.as_ref()?.access_token.clone();
+                let base = std::env::var("BEEPER_PROVISION_BASE").ok()?;
+                (base, token)
+            };
+            let provisioner =
+                beeper_lite_core::provision::HttpProvisioner::new(base, token).ok()?;
+            return Some(Rc::new(provisioner));
+        }
+        #[cfg(not(feature = "live-send"))]
+        {
+            None
+        }
     }
 }
 

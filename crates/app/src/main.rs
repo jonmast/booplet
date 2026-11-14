@@ -7,6 +7,7 @@
 
 mod backend;
 mod live;
+mod media;
 mod media_cache;
 mod model;
 mod paint;
@@ -19,6 +20,15 @@ use gtk::prelude::*;
 use libadwaita as adw;
 
 fn main() -> glib::ExitCode {
+    // Out-of-process voice playback helper (see ui/voice.rs): keeps GStreamer
+    // and its buffers out of the client's RSS.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(index) = args.iter().position(|a| a == "--voice-player")
+        && let Some(path) = args.get(index + 1)
+    {
+        return glib::ExitCode::from(media::voice_player_main(path) as u8);
+    }
+
     util::trace_start();
     let app = adw::Application::builder()
         .application_id("io.github.beeperlite.BeeperLite")
@@ -30,6 +40,11 @@ fn main() -> glib::ExitCode {
             ui::apply_theme(adw::StyleManager::default().is_dark());
         }
         let state = ui::build(app);
+
+        if std::env::var("BEEPER_PREVIEW").as_deref() == Ok("bench-media") {
+            ui::bench_media(&state, app);
+            return;
+        }
 
         if std::env::var("BEEPER_BENCH").is_ok() {
             ui::bench_scroll(&state);

@@ -1,0 +1,11 @@
+{
+  "login_id": "fixture-login",
+  "step_id": "fi.mau.whatsapp.pairing",
+  "txn_id": "txn-display-code",
+  "type": "display_and_wait",
+  "instructions": "Type this pairing code on your phone.",
+  "display_and_wait": {
+    "type": "code",
+    "data": "ABCD-EFGH"
+  }
+}

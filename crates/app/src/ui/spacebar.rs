@@ -73,8 +73,16 @@ impl Spacebar {
         root.append(&spacer);
 
         // bottom: settings + own avatar
-        let settings = paint::icon_button(Glyph::Sliders, 19, "Accounts & settings");
+        let settings = paint::icon_button(Glyph::Sliders, 19, "Accounts & settings  ·  Ctrl+,");
         settings.set_halign(gtk::Align::Center);
+        {
+            let weak = Rc::downgrade(state);
+            settings.connect_clicked(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    crate::ui::accounts::open(&state);
+                }
+            });
+        }
         root.append(&settings);
 
         let account_name = state.account_name.borrow().clone();
@@ -96,6 +104,14 @@ impl Spacebar {
             30,
         );
         me.set_child(Some(&avatar));
+        {
+            let weak = Rc::downgrade(state);
+            me.connect_clicked(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    crate::ui::accounts::open(&state);
+                }
+            });
+        }
         me.set_halign(gtk::Align::Center);
         me.set_margin_top(4);
         me.set_margin_bottom(12);
@@ -126,26 +142,34 @@ impl Spacebar {
         let Some(state) = self.state.upgrade() else {
             return;
         };
-        for data in state.accounts() {
-            let network = data.network;
-            let disconnected = data.state == AccountState::Disconnected;
-            let connecting = data.state == AccountState::Connecting;
+        let accounts = state.accounts();
+        for network in Network::ALL {
+            if !accounts.iter().any(|a| a.network == network) {
+                continue;
+            }
+            let state_now = state
+                .network_state(network)
+                .unwrap_or(AccountState::Connected);
+            let disconnected = state_now.needs_attention();
+            let connecting = state_now.is_pending();
+            let subtitle = accounts
+                .iter()
+                .find(|a| a.network == network)
+                .map(|a| a.display.clone())
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| network.account_label().to_owned());
 
             let btn = gtk::Button::new();
             btn.add_css_class("bp-railbtn");
-            let subtitle = if data.display.trim().is_empty() {
-                network.account_label().to_owned()
-            } else {
-                data.display.clone()
-            };
             btn.set_tooltip_text(Some(&format!(
-                "{}  ·  {}{}",
+                "{}  ·  {}\n{}{}",
                 network.label(),
                 subtitle,
-                if connecting {
-                    "  ·  connecting…"
-                } else if disconnected {
-                    "  ·  disconnected"
+                state_now.chip_label(),
+                if disconnected {
+                    "  ·  click Accounts to reconnect"
+                } else if connecting {
+                    "  ·  working…"
                 } else {
                     ""
                 }

@@ -249,6 +249,11 @@ pub enum BackendEvent {
     MediaFailed {
         key: String,
     },
+    /// A full-size (decrypted) media file was written to disk for playback.
+    MediaFileReady {
+        key: String,
+        path: String,
+    },
     /// Timeline diffs for the currently open room.
     Timeline(TimelineDiff),
     /// Non-blocking status text for the window's toast.

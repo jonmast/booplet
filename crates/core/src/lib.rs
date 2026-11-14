@@ -10,6 +10,7 @@ pub mod classify;
 pub mod config;
 pub mod inbox;
 pub mod matrix;
+pub mod provision;
 pub mod report;
 pub mod secrets;
 pub mod session;

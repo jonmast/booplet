@@ -1,0 +1,11 @@
+{
+  "login_id": "fixture-login",
+  "step_id": "fi.mau.whatsapp.error",
+  "txn_id": "txn-error",
+  "type": "complete",
+  "instructions": "Login failed.",
+  "error": {
+    "code": "FI.MAU.BRIDGE.LOGIN_TIMED_OUT",
+    "message": "This login took too long and expired. Start again to reconnect."
+  }
+}

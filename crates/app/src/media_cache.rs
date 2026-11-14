@@ -62,6 +62,26 @@ impl<T> BoundedCache<T> {
         self.evict();
     }
 
+    pub fn remove(&mut self, key: &str) -> Option<T> {
+        self.order.retain(|k| k != key);
+        self.map.remove(key)
+    }
+
+    /// Drop every entry whose key starts with `prefix` (used by the viewer to
+    /// release its full-size textures when it closes).
+    pub fn remove_prefix(&mut self, prefix: &str) -> usize {
+        let keys: Vec<String> = self
+            .map
+            .keys()
+            .filter(|k| k.starts_with(prefix))
+            .cloned()
+            .collect();
+        for key in &keys {
+            self.remove(key);
+        }
+        keys.len()
+    }
+
     fn touch(&mut self, key: &str) {
         if let Some(pos) = self.order.iter().position(|k| k == key) {
             if let Some(k) = self.order.remove(pos) {

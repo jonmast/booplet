@@ -6,6 +6,12 @@ license.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[features]
+default = []
+# Enables the real bridgev2 provisioning HTTP client. Off by default: starting a
+# login mutates the live account.
+live-send = []
+
 [dependencies]
 anyhow.workspace = true
 thiserror.workspace = true

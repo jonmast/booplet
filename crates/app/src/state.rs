@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use gtk::gio;
 use gtk::prelude::*;
+use libadwaita as adw;
 
 use crate::backend::Backend;
 use crate::live::proto::ChatDiff;
@@ -143,6 +144,21 @@ pub struct AppState {
     pub shell_first_batch: Cell<bool>,
     pub events: RefCell<Option<std::sync::mpsc::Receiver<crate::live::proto::BackendEvent>>>,
     pub onboarding: RefCell<Option<Rc<crate::ui::onboarding::Onboarding>>>,
+
+    /// Settings popout + add-network wizard (one each; reused if reopened).
+    pub accounts_window: RefCell<Option<gtk::Window>>,
+    pub wizard: RefCell<Option<gtk::Window>>,
+    /// Right-hand Chat Info panel.
+    pub info_split: RefCell<Option<adw::OverlaySplitView>>,
+    /// Full media files staged for playback (live downloads + mock assets).
+    pub media_files: RefCell<HashMap<String, std::path::PathBuf>>,
+    pub media_file_requests: RefCell<HashSet<String>>,
+    /// One process-wide voice player: switching notes stops the old pipeline.
+    pub voice: Rc<crate::ui::voice::VoicePlayer>,
+    /// Inbox alert banners the user dismissed for the current account state.
+    pub alerts_dismissed: RefCell<HashSet<String>>,
+    /// The open image/video viewer (owned here so closing frees its textures).
+    pub viewer: RefCell<Option<Rc<crate::ui::viewer::Viewer>>>,
 }
 
 impl AppState {
@@ -220,6 +236,14 @@ impl AppState {
             shell_first_batch: Cell::new(false),
             events: RefCell::new(None),
             onboarding: RefCell::new(None),
+            accounts_window: RefCell::new(None),
+            wizard: RefCell::new(None),
+            info_split: RefCell::new(None),
+            media_files: RefCell::new(HashMap::new()),
+            media_file_requests: RefCell::new(HashSet::new()),
+            voice: Rc::new(crate::ui::voice::VoicePlayer::new()),
+            alerts_dismissed: RefCell::new(HashSet::new()),
+            viewer: RefCell::new(None),
         })
     }
 
@@ -233,6 +257,152 @@ impl AppState {
         *self.accounts.borrow_mut() = accounts;
         if !name.is_empty() {
             *self.account_name.borrow_mut() = name;
+        }
+        self.alerts_dismissed.borrow_mut().clear();
+        if let Some(spacebar) = &*self.spacebar.borrow() {
+            spacebar.rebuild_networks();
+        }
+        if let Some(inbox) = &*self.inbox.borrow() {
+            inbox.refresh_alerts();
+        }
+        if let Some(window) = &*self.accounts_window.borrow() {
+            crate::ui::accounts::refresh(window);
+        }
+    }
+
+    /// Accounts grouped by network, in rail order with `Other` last.
+    pub fn accounts_by_network(&self) -> Vec<(Network, Vec<AccountData>)> {
+        let accounts = self.accounts.borrow();
+        let mut out: Vec<(Network, Vec<AccountData>)> = Vec::new();
+        for network in Network::ALL {
+            let group: Vec<AccountData> = accounts
+                .iter()
+                .filter(|a| a.network == network)
+                .cloned()
+                .collect();
+            if !group.is_empty() {
+                out.push((network, group));
+            }
+        }
+        let other: Vec<AccountData> = accounts
+            .iter()
+            .filter(|a| a.network == Network::Other)
+            .cloned()
+            .collect();
+        if !other.is_empty() {
+            out.push((Network::Other, other));
+        }
+        out
+    }
+
+    /// Worst state for a network: an error beats a pending state, which beats
+    /// connected. Used for the rail ✕ and the per-network tooltip.
+    pub fn network_state(&self, network: Network) -> Option<AccountState> {
+        let accounts = self.accounts.borrow();
+        let mut rank = 0;
+        let mut worst: Option<AccountState> = None;
+        for a in accounts.iter().filter(|a| a.network == network) {
+            let r = if a.state.needs_attention() {
+                3
+            } else if a.state.is_pending() {
+                2
+            } else {
+                1
+            };
+            if r > rank {
+                rank = r;
+                worst = Some(a.state);
+            }
+        }
+        worst
+    }
+
+    /// Account needing the loudest banner (error first, then pending).
+    pub fn attention_account(&self) -> Option<AccountData> {
+        let dismissed = self.alerts_dismissed.borrow();
+        let accounts = self.accounts.borrow();
+        accounts
+            .iter()
+            .filter(|a| a.state.needs_attention())
+            .find(|a| !dismissed.contains(&format!("{}:{}", a.bridge_id, a.login_id)))
+            .cloned()
+            .or_else(|| {
+                accounts
+                    .iter()
+                    .filter(|a| a.state == AccountState::TransientDisconnect)
+                    .find(|a| !dismissed.contains(&format!("{}:{}", a.bridge_id, a.login_id)))
+                    .cloned()
+            })
+    }
+
+    pub fn dismiss_alert(&self, account: &AccountData) {
+        self.alerts_dismissed
+            .borrow_mut()
+            .insert(format!("{}:{}", account.bridge_id, account.login_id));
+        if let Some(inbox) = &*self.inbox.borrow() {
+            inbox.refresh_alerts();
+        }
+    }
+
+    /// Wizard completion for the mock backend: add/refresh a connected login.
+    pub fn add_connected_account(&self, network: Network, display: &str) {
+        let mut accounts = self.accounts.borrow_mut();
+        if let Some(existing) = accounts
+            .iter_mut()
+            .find(|a| a.network == network && a.state.needs_attention())
+        {
+            existing.state = AccountState::Connected;
+            existing.raw_state = "CONNECTED".into();
+            existing.message = None;
+            existing.user_action = None;
+            existing.display = display.to_owned();
+        } else {
+            let mut account = AccountData::new(network, display, AccountState::Connected);
+            account.raw_state = "CONNECTED".into();
+            account.bridge_id = network.id().to_owned();
+            account.login_id = format!("{}-new", network.id());
+            accounts.push(account);
+        }
+        drop(accounts);
+        if let Some(spacebar) = &*self.spacebar.borrow() {
+            spacebar.rebuild_networks();
+        }
+        if let Some(inbox) = &*self.inbox.borrow() {
+            inbox.refresh_alerts();
+        }
+        if let Some(window) = &*self.accounts_window.borrow() {
+            crate::ui::accounts::refresh(window);
+        }
+        self.flash_toast(format!("{} connected", network.label()));
+    }
+
+    /// A local playable file for `media_id`, requesting a download if needed.
+    pub fn media_file(&self, media_id: &str) -> Option<std::path::PathBuf> {
+        if let Some(path) = self.media_files.borrow().get(&format!("file:{media_id}")) {
+            return Some(path.clone());
+        }
+        if let Some(path) = self.backend.media_file(media_id) {
+            self.media_files
+                .borrow_mut()
+                .insert(format!("file:{media_id}"), path.clone());
+            return Some(path);
+        }
+        let key = format!("file:{media_id}");
+        if self.media_file_requests.borrow_mut().insert(key.clone()) {
+            if !self.backend.request_media_file(media_id) {
+                self.media_file_requests.borrow_mut().remove(&key);
+            }
+        }
+        None
+    }
+
+    pub fn note_media_file(&self, key: String, path: String) {
+        self.media_file_requests.borrow_mut().remove(&key);
+        self.media_files
+            .borrow_mut()
+            .insert(key, std::path::PathBuf::from(path));
+        if let Some(chat) = &*self.chat.borrow() {
+            chat.queue_draw();
         }
     }
 

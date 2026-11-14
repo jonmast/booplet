@@ -16,6 +16,8 @@ use crate::model::*;
 use crate::paint::{self, Glyph};
 use crate::state::AppState;
 use crate::ui::composer::Composer;
+use crate::ui::info::ChatInfoPanel;
+use crate::ui::{blur, viewer, voice};
 use crate::util;
 
 // ---------------------------------------------------------------------------
@@ -39,6 +41,8 @@ mod row_imp {
         pub body: gtk::Label,
         pub media: gtk::DrawingArea,
         pub voice: gtk::Box,
+        pub voice_play: gtk::DrawingArea,
+        pub voice_wave: gtk::DrawingArea,
         pub voice_len: gtk::Label,
         pub file: gtk::Box,
         pub file_name: gtk::Label,
@@ -58,6 +62,12 @@ mod row_imp {
         pub parts: OnceCell<Parts>,
         pub bound: RefCell<Option<(TimelineItem, MessageObject)>>,
         pub status_handler: RefCell<Option<glib::SignalHandlerId>>,
+        pub gallery: RefCell<Vec<GalleryItem>>,
+        pub state: RefCell<Option<std::rc::Weak<AppState>>>,
+        pub voice_wave_handler: RefCell<Option<glib::SignalHandlerId>>,
+        pub voice_wave_ctrl: RefCell<Option<gtk::GestureDrag>>,
+        pub voice_play_ctrl: RefCell<Option<gtk::GestureClick>>,
+        pub voice_listener: Cell<Option<u64>>,
     }
 
     #[glib::object_subclass]
@@ -143,9 +153,11 @@ mod row_imp {
             let voice = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             voice.add_css_class("bp-voice");
             let play = paint::icon(Glyph::Play, 18, (1.0, 1.0, 1.0), 1.0);
+            play.set_cursor_from_name(Some("pointer"));
             let wave_area = gtk::DrawingArea::new();
             wave_area.set_content_width(132);
             wave_area.set_content_height(22);
+            wave_area.set_cursor_from_name(Some("pointer"));
             wave_area.set_draw_func(|_a, cr, w, h| {
                 let n = 26;
                 for i in 0..n {
@@ -160,10 +172,45 @@ mod row_imp {
             wave_area.set_valign(gtk::Align::Center);
             let voice_len = gtk::Label::new(Some("0:42"));
             voice_len.add_css_class("bp-voicelen");
+            voice_len.set_tooltip_text(Some("Voice message"));
             voice.append(&play);
             voice.append(&wave_area);
             voice.append(&voice_len);
             voice.set_visible(false);
+
+            // image / gallery click → full viewer
+            let media_click = gtk::GestureClick::new();
+            let weak_obj = obj.downgrade();
+            media_click.connect_released(move |gesture, _, x, y| {
+                let Some(obj) = weak_obj.upgrade() else {
+                    return;
+                };
+                let imp = obj.imp();
+                let items = imp.gallery.borrow().clone();
+                let state = imp.state.borrow().as_ref().and_then(|w| w.upgrade());
+                let Some(state) = state else {
+                    return;
+                };
+                if items.is_empty() {
+                    return;
+                }
+                let (w, h) = gesture
+                    .widget()
+                    .map(|w| (w.width() as f64, w.height() as f64))
+                    .unwrap_or((238.0, 134.0));
+                let cols = if items.len() <= 2 {
+                    items.len().max(1)
+                } else {
+                    2
+                };
+                let rows = items.len().div_ceil(cols).max(1);
+                let col = ((x / (w / cols as f64)) as usize).min(cols - 1);
+                let row = ((y / (h / rows as f64)) as usize).min(rows - 1);
+                let index = (row * cols + col).min(items.len() - 1);
+                viewer::open(&state, items, index);
+            });
+            media.add_controller(media_click);
+            media.set_cursor_from_name(Some("pointer"));
 
             let file = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             file.add_css_class("bp-filecard");
@@ -252,6 +299,8 @@ mod row_imp {
                 body,
                 media,
                 voice,
+                voice_play: play,
+                voice_wave: wave_area,
                 voice_len,
                 file,
                 file_name,
@@ -292,12 +341,30 @@ impl TimelineRow {
     }
 
     pub fn unbind(&self) {
-        if let Some(id) = self.imp().status_handler.borrow_mut().take() {
-            if let Some((_, m)) = &*self.imp().bound.borrow() {
+        let imp = self.imp();
+        if let Some(id) = imp.status_handler.borrow_mut().take() {
+            if let Some((_, m)) = &*imp.bound.borrow() {
                 m.disconnect(id);
             }
         }
-        *self.imp().bound.borrow_mut() = None;
+        if let Some(id) = imp.voice_wave_handler.borrow_mut().take() {
+            self.parts().voice_wave.disconnect(id);
+        }
+        if let Some(controller) = imp.voice_wave_ctrl.borrow_mut().take() {
+            self.parts().voice_wave.remove_controller(&controller);
+        }
+        if let Some(controller) = imp.voice_play_ctrl.borrow_mut().take() {
+            self.parts().voice_play.remove_controller(&controller);
+        }
+        if let Some(id) = imp.voice_listener.take() {
+            // The player lives in AppState; rows unsubscribe when recycled.
+            if let Some(state) = imp.state.borrow().as_ref().and_then(|w| w.upgrade()) {
+                state.voice.unlisten(id);
+            }
+        }
+        imp.gallery.borrow_mut().clear();
+        *imp.state.borrow_mut() = None;
+        *imp.bound.borrow_mut() = None;
     }
 
     pub fn bind(
@@ -306,12 +373,14 @@ impl TimelineRow {
         state: &Rc<AppState>,
         first_in_group: bool,
         last_in_group: bool,
+        gallery: Vec<GalleryItem>,
+        collapse: bool,
     ) {
         let p = self.parts();
         let d = item.data();
         let imp = self.imp();
         self.unbind();
-        self.set_visible(true);
+        self.set_visible(!collapse);
 
         // reset
         p.divider.set_visible(false);
@@ -340,12 +409,15 @@ impl TimelineRow {
         p.bubble.remove_css_class("sticker");
         p.divider.remove_css_class("accent");
 
-        if d.kind == Some(TimelineKind::Hidden) {
+        if d.kind == Some(TimelineKind::Hidden) || collapse {
             // The source timeline item is consumed by the mapper (e.g. a Beeper
-            // delivery report). Collapse the row completely.
+            // delivery report), or this row is part of a gallery drawn by the
+            // first media row.
             self.set_visible(false);
             return;
         }
+        *imp.gallery.borrow_mut() = gallery.clone();
+        *imp.state.borrow_mut() = Some(Rc::downgrade(state));
 
         match d.kind {
             Some(TimelineKind::Divider) => {
@@ -437,64 +509,237 @@ impl TimelineRow {
                     p.reply.set_visible(true);
                 }
 
-                // media
+                // media (single image/video or a grid gallery)
                 match md.media {
                     MediaKind::Image | MediaKind::Video => {
                         p.media.set_visible(true);
-                        let seed = md.id as u64 ^ md.ts as u64;
-                        let video = md.media == MediaKind::Video;
-                        let media_id = md.media_id.clone();
-                        if let Some(id) = &media_id {
-                            state.ensure_media(id, 238);
+                        let items = if gallery.is_empty() {
+                            md.gallery_item().into_iter().collect::<Vec<_>>()
+                        } else {
+                            gallery.clone()
+                        };
+                        let n = items.len().max(1);
+                        let cols = if n <= 2 { n } else { 2 };
+                        let rows = n.div_ceil(cols);
+                        p.media.set_content_height(if rows > 1 { 238 } else { 134 });
+                        let mut keys = Vec::new();
+                        let mut placeholders = Vec::new();
+                        for item in &items {
+                            if let Some(id) = &item.media_id {
+                                state.ensure_media(id, 238);
+                                keys.push(Some(format!("media:{id}@476")));
+                            } else {
+                                keys.push(None);
+                            }
+                            placeholders.push(
+                                item.blurhash
+                                    .as_deref()
+                                    .and_then(|h| blur::decode(h, 36, 27))
+                                    .map(Rc::new),
+                            );
                         }
-                        let texture_key = media_id.map(|id| format!("media:{id}@476"));
                         let textures = state.media_textures.clone();
                         p.media.set_draw_func(move |_a, cr, w, h| {
                             let (wf, hf) = (w as f64, h as f64);
-                            if let Some(key) = &texture_key
-                                && let Some(texture) = textures.borrow_mut().get(key)
-                            {
-                                paint::draw_texture_cover(cr, 0.0, 0.0, wf, hf, texture, 12.0);
-                                if video {
+                            let gap = if n > 1 { 3.0 } else { 0.0 };
+                            let cw = (wf - gap * (cols - 1) as f64) / cols as f64;
+                            let ch = (hf - gap * (rows - 1) as f64) / rows as f64;
+                            for (i, item) in items.iter().enumerate() {
+                                let col = i % cols;
+                                let row = i / cols;
+                                let x = col as f64 * (cw + gap);
+                                let y = row as f64 * (ch + gap);
+                                cr.save();
+                                paint::round_rect(cr, x, y, cw, ch, if n > 1 { 8.0 } else { 12.0 });
+                                cr.clip();
+                                let mut drawn = false;
+                                if let Some(key) = &keys[i]
+                                    && let Some(texture) = textures.borrow_mut().get(key)
+                                {
+                                    paint::draw_texture_cover(cr, x, y, cw, ch, texture, 8.0);
+                                    drawn = true;
+                                }
+                                if !drawn {
+                                    if let Some(p) = &placeholders[i] {
+                                        blur::draw_cover(cr, x, y, cw, ch, 8.0, p);
+                                    } else {
+                                        let c = util::avatar_color(util::color_index(item.seed));
+                                        paint::set_source(cr, c, 0.55);
+                                        cr.rectangle(x, y, cw, ch);
+                                        let _ = cr.fill();
+                                        let g =
+                                            gtk::cairo::LinearGradient::new(x, y, x + cw, y + ch);
+                                        g.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.16);
+                                        g.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.12);
+                                        let _ = cr.set_source(&g);
+                                        cr.rectangle(x, y, cw, ch);
+                                        let _ = cr.fill();
+                                    }
+                                }
+                                cr.restore();
+                                if item.video || (!drawn && n == 1) {
+                                    let gsz = if item.video { 34.0 } else { 28.0 };
                                     cr.save();
-                                    let gsz = 34.0;
-                                    cr.translate((wf - gsz) / 2.0, (hf - gsz) / 2.0);
-                                    paint::glyph(cr, Glyph::Play, gsz, (1.0, 1.0, 1.0), 0.92);
+                                    cr.translate(x + (cw - gsz) / 2.0, y + (ch - gsz) / 2.0);
+                                    paint::glyph(
+                                        cr,
+                                        if item.video {
+                                            Glyph::Play
+                                        } else {
+                                            Glyph::Photo
+                                        },
+                                        gsz,
+                                        (1.0, 1.0, 1.0),
+                                        0.92,
+                                    );
                                     cr.restore();
                                 }
-                                return;
                             }
-                            let c = util::avatar_color(util::color_index(seed));
-                            cr.save();
-                            paint::round_rect(cr, 0.0, 0.0, wf, hf, 12.0);
-                            cr.clip();
-                            paint::set_source(cr, c, 0.55);
-                            cr.rectangle(0.0, 0.0, wf, hf);
-                            let _ = cr.fill();
-                            // soft diagonal highlight
-                            let g = gtk::cairo::LinearGradient::new(0.0, 0.0, wf, hf);
-                            g.add_color_stop_rgba(0.0, 1.0, 1.0, 1.0, 0.16);
-                            g.add_color_stop_rgba(1.0, 0.0, 0.0, 0.0, 0.12);
-                            let _ = cr.set_source(&g);
-                            cr.rectangle(0.0, 0.0, wf, hf);
-                            let _ = cr.fill();
-                            cr.restore();
-                            let gsz = if video { 34.0 } else { 30.0 };
-                            cr.save();
-                            cr.translate((wf - gsz) / 2.0, (hf - gsz) / 2.0);
-                            paint::glyph(
-                                cr,
-                                if video { Glyph::Play } else { Glyph::Photo },
-                                gsz,
-                                (1.0, 1.0, 1.0),
-                                0.92,
-                            );
-                            cr.restore();
                         });
                     }
                     MediaKind::Voice => {
                         p.voice.set_visible(true);
                         p.voice_len.set_label(&duration_label(md.media_duration_ms));
+                        if let Some(media_id) = md.media_id.clone() {
+                            let duration = md.media_duration_ms;
+                            let total = duration_label(duration);
+                            let key = media_id.clone();
+                            let player = state.voice.clone();
+                            let wave = p.voice_wave.clone();
+                            let play = p.voice_play.clone();
+                            let len = p.voice_len.clone();
+                            let progress = Rc::new(Cell::new(0.0f64));
+                            let elapsed = Rc::new(Cell::new(0u64));
+                            let wave_key = key.clone();
+                            let progress_draw = progress.clone();
+                            let own = md.is_me;
+                            wave.set_draw_func(move |_a, cr, w, h| {
+                                let n = 26;
+                                let p = progress_draw.get();
+                                for i in 0..n {
+                                    let x = i as f64 * (w as f64 / n as f64);
+                                    let amp = ((i * 37 + (wave_key.len() * 11)) % 11) as f64 / 11.0;
+                                    let bh = 3.0 + amp * (h as f64 - 6.0);
+                                    let frac = i as f64 / n as f64;
+                                    if frac <= p {
+                                        if own {
+                                            paint::set_source(cr, (1.0, 1.0, 1.0), 0.98);
+                                        } else {
+                                            paint::set_source(cr, paint::accent(), 0.95);
+                                        }
+                                    } else if own {
+                                        paint::set_source(cr, (1.0, 1.0, 1.0), 0.38);
+                                    } else {
+                                        paint::set_source(cr, paint::ink(), 0.38);
+                                    }
+                                    cr.rectangle(x, (h as f64 - bh) / 2.0, 2.0, bh);
+                                    let _ = cr.fill();
+                                }
+                            });
+                            // progress callback
+                            let progress_cb = progress.clone();
+                            let elapsed_cb = elapsed.clone();
+                            let wave_cb = wave.clone();
+                            let play_cb = play.clone();
+                            let len_cb = len.clone();
+                            let total_cb = total.clone();
+                            let key_cb = key.clone();
+                            let player_cb = player.clone();
+                            let callback: Rc<dyn Fn(voice::Playback)> =
+                                Rc::new(move |pb: voice::Playback| {
+                                    let active = player_cb.key().as_deref() == Some(&key_cb);
+                                    if active {
+                                        progress_cb.set(pb.position as f64);
+                                    } else {
+                                        progress_cb.set(0.0);
+                                    }
+                                    elapsed_cb.set(pb.elapsed_ms);
+                                    wave_cb.queue_draw();
+                                    let playing = active && pb.playing;
+                                    let key_c = key_cb.clone();
+                                    play_cb.set_draw_func(move |_a, cr, w, h| {
+                                        let s = w.min(h) as f64;
+                                        paint::glyph(
+                                            cr,
+                                            if playing { Glyph::Pause } else { Glyph::Play },
+                                            s,
+                                            if own { (1.0, 1.0, 1.0) } else { paint::ink() },
+                                            1.0,
+                                        );
+                                        let _ = key_c;
+                                    });
+                                    play_cb.queue_draw();
+                                    let label = if active && pb.elapsed_ms > 0 {
+                                        format!(
+                                            "{} / {}",
+                                            duration_label(Some(pb.elapsed_ms)),
+                                            total_cb
+                                        )
+                                    } else {
+                                        total_cb.clone()
+                                    };
+                                    len_cb.set_label(&label);
+                                });
+                            // Subscribe to the process-wide player so the row
+                            // reflects playback that started before it was
+                            // bound (and progress for every tick after).
+                            if let Some(old) = imp.voice_listener.take() {
+                                player.unlisten(old);
+                            }
+                            let listener = player.listen(&key, callback.clone());
+                            imp.voice_listener.set(Some(listener));
+                            if let Some((fraction, elapsed_ms)) = player.progress(&key) {
+                                callback(voice::Playback {
+                                    playing: player.is_playing(&key),
+                                    position: fraction,
+                                    elapsed_ms,
+                                });
+                            }
+                            {
+                                if let Some(old) = imp.voice_play_ctrl.borrow_mut().take() {
+                                    play.remove_controller(&old);
+                                }
+                                let callback = callback.clone();
+                                let media_id = media_id.clone();
+                                let player = player.clone();
+                                let state2 = state.clone();
+                                let click = gtk::GestureClick::new();
+                                click.connect_released(move |_, _, _, _| {
+                                    if let Some(path) = state2.media_file(&media_id) {
+                                        player.toggle(
+                                            media_id.clone(),
+                                            path,
+                                            duration,
+                                            callback.clone(),
+                                        );
+                                    } else {
+                                        state2.flash_toast("Loading voice message…");
+                                        voice::play_when_ready(
+                                            &state2,
+                                            &media_id,
+                                            duration,
+                                            callback.clone(),
+                                        );
+                                    }
+                                });
+                                play.add_controller(click.clone());
+                                *imp.voice_play_ctrl.borrow_mut() = Some(click);
+                            }
+                            {
+                                if let Some(old) = imp.voice_wave_ctrl.borrow_mut().take() {
+                                    p.voice_wave.remove_controller(&old);
+                                }
+                                let player = player.clone();
+                                let wave2 = p.voice_wave.clone();
+                                let drag = gtk::GestureDrag::new();
+                                drag.connect_drag_update(move |_, x, _| {
+                                    let w = wave2.width().max(1) as f64;
+                                    player.seek((x / w) as f32);
+                                });
+                                p.voice_wave.add_controller(drag.clone());
+                                *imp.voice_wave_ctrl.borrow_mut() = Some(drag);
+                            }
+                        }
                     }
                     MediaKind::File => {
                         p.file.set_visible(true);
@@ -614,6 +859,57 @@ fn grouping(model: &gio::ListStore, pos: u32, current: &TimelineItem) -> (bool, 
     (first, last)
 }
 
+/// Consecutive image/video messages from the same sender on the same day form
+/// a gallery: the first row draws a grid and the rest collapse. Returns the
+/// grid items for the run leader and whether this row should collapse.
+fn gallery_at(model: &gio::ListStore, pos: u32) -> (Vec<GalleryItem>, bool) {
+    fn media_item(model: &gio::ListStore, pos: u32) -> Option<(GalleryItem, String, bool, i64)> {
+        let item = model
+            .item(pos)
+            .and_then(|o| o.downcast::<TimelineItem>().ok())?;
+        let data = item.data();
+        if data.kind != Some(TimelineKind::Message) {
+            return None;
+        }
+        let message = data.message.as_ref()?;
+        let md = message.data();
+        let gallery = md.gallery_item()?;
+        Some((gallery, md.sender.clone(), md.is_me, md.ts))
+    }
+
+    let Some((_, _sender, _is_me, ts)) = media_item(model, pos) else {
+        return (Vec::new(), false);
+    };
+    let day = util::day_key(ts);
+    // Back-to-back media is a gallery even when different people posted it
+    // (common in group chats); the day boundary still breaks the run.
+    let same = |p: u32| media_item(model, p).is_some_and(|(_, _, _, t)| util::day_key(t) == day);
+    let mut start = pos;
+    let mut guard = 0;
+    while start > 0 && guard < 4 && same(start - 1) {
+        start -= 1;
+        guard += 1;
+    }
+    let mut items = Vec::new();
+    let mut p = start;
+    let mut guard = 0;
+    while p < model.n_items() && guard < 4 && same(p) {
+        if let Some((item, _, _, _)) = media_item(model, p) {
+            items.push(item);
+        }
+        p += 1;
+        guard += 1;
+    }
+    if items.len() < 2 {
+        return (Vec::new(), false);
+    }
+    if pos == start {
+        (items, false)
+    } else {
+        (Vec::new(), true)
+    }
+}
+
 /// The nearest row that participates in grouping; consumed (hidden) rows are
 /// skipped so a delivery report between two messages does not break the group.
 fn visible_neighbor(model: &gio::ListStore, pos: u32) -> Option<TimelineItem> {
@@ -678,6 +974,8 @@ pub struct ChatPane {
     state: std::rc::Weak<AppState>,
     generation: Cell<u64>,
     pub back_btn: gtk::Button,
+    pub info_btn: gtk::Button,
+    pub info: Rc<ChatInfoPanel>,
     live: RefCell<Option<LiveTimeline>>,
     live_events: RefCell<HashMap<String, MessageObject>>,
 }
@@ -750,7 +1048,8 @@ impl ChatPane {
                 return;
             };
             let (first, last) = grouping(&bind_store, item.position(), &ti);
-            row.bind(&ti, &bind_state, first, last);
+            let (gallery, collapse) = gallery_at(&bind_store, item.position());
+            row.bind(&ti, &bind_state, first, last, gallery, collapse);
         });
         factory.connect_unbind(|_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
@@ -860,6 +1159,7 @@ impl ChatPane {
         root.add_named(&chat_page, Some("chat"));
         root.set_visible_child_name("empty");
 
+        let info = ChatInfoPanel::new(state);
         let pane = Rc::new(ChatPane {
             root,
             composer: composer.clone(),
@@ -876,9 +1176,48 @@ impl ChatPane {
             state: Rc::downgrade(state),
             generation: Cell::new(0),
             back_btn,
+            info_btn: info_btn.clone(),
+            info: info.clone(),
             live: RefCell::new(None),
             live_events: RefCell::new(HashMap::new()),
         });
+
+        // Chat Info: header `i` toggles the OverlaySplitView sidebar.
+        {
+            let weak = Rc::downgrade(&pane);
+            info_btn.connect_clicked(move |_| {
+                let Some(pane) = weak.upgrade() else {
+                    return;
+                };
+                let Some(state) = pane.state.upgrade() else {
+                    return;
+                };
+                let show = state
+                    .info_split
+                    .borrow()
+                    .as_ref()
+                    .map(|split| !split.shows_sidebar())
+                    .unwrap_or(false);
+                if let Some(split) = &*state.info_split.borrow() {
+                    split.set_show_sidebar(show);
+                }
+                if show {
+                    if let Some(chat) = state.current_chat.borrow().clone() {
+                        pane.info.refresh(&chat);
+                    }
+                }
+            });
+        }
+        {
+            let weak_state = Rc::downgrade(state);
+            info.close_btn.connect_clicked(move |_| {
+                if let Some(state) = weak_state.upgrade()
+                    && let Some(split) = &*state.info_split.borrow()
+                {
+                    split.set_show_sidebar(false);
+                }
+            });
+        }
 
         pane.wire_composer();
         pane.composer.set_read_only(!state.backend.can_send());
@@ -1144,6 +1483,12 @@ impl ChatPane {
 
         self.generation.set(self.generation.get() + 1);
         *self.current.borrow_mut() = Some(chat.clone());
+        self.info.refresh(chat);
+        if let Some(split) = &*state.info_split.borrow()
+            && split.shows_sidebar()
+        {
+            split.set_show_sidebar(true);
+        }
 
         // Opening a room drops the previous live timeline and its subscription.
         *self.live.borrow_mut() = None;
@@ -1305,6 +1650,50 @@ impl ChatPane {
 
     pub fn focus_composer(&self) {
         self.composer.focus();
+    }
+
+    /// Screenshot/bench helper: the last voice note's media id.
+    pub fn last_voice_id(&self) -> Option<String> {
+        for i in (0..self.store.n_items()).rev() {
+            let Some(item) = self
+                .store
+                .item(i)
+                .and_then(|o| o.downcast::<TimelineItem>().ok())
+            else {
+                continue;
+            };
+            let data = item.data();
+            let Some(message) = &data.message else {
+                continue;
+            };
+            let md = message.data();
+            if md.media == MediaKind::Voice
+                && let Some(id) = md.media_id.clone()
+            {
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// Screenshot/bench helper: scroll to the last voice note.
+    pub fn scroll_to_last_voice(&self) {
+        for i in (0..self.store.n_items()).rev() {
+            let Some(item) = self
+                .store
+                .item(i)
+                .and_then(|o| o.downcast::<TimelineItem>().ok())
+            else {
+                continue;
+            };
+            if item.data().message.as_ref().is_some_and(|m| {
+                let md = m.data();
+                md.media == MediaKind::Voice && md.media_id.is_some()
+            }) {
+                self.list.scroll_to(i, gtk::ListScrollFlags::NONE, None);
+                return;
+            }
+        }
     }
 
     pub fn list(&self) -> &gtk::ListView {

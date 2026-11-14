@@ -1,11 +1,17 @@
 //! Window assembly: boot/onboarding/shell, live event pump, shortcuts, theme.
 
+pub mod accounts;
+pub mod blur;
 pub mod chat;
 pub mod composer;
 pub mod inbox;
+pub mod info;
 pub mod onboarding;
 pub mod quick;
 pub mod spacebar;
+pub mod viewer;
+pub mod voice;
+pub mod wizard;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -114,6 +120,7 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
         }
         state.refresh_counts();
         open_first_chat(&state);
+        schedule_preview(&state);
     }
 
     window.present();
@@ -169,6 +176,7 @@ fn pump_events(state: &Rc<AppState>) -> glib::ControlFlow {
                                 root.set_visible_child_name("main");
                             }
                             state.refresh_counts();
+                            schedule_preview(state);
                         }
                         BackendEvent::Chats(diffs) => {
                             if !state.shell_first_batch.replace(true) {
@@ -215,6 +223,9 @@ fn pump_events(state: &Rc<AppState>) -> glib::ControlFlow {
                             };
                             cache.borrow_mut().mark_failed(key);
                             queue_redraw(state);
+                        }
+                        BackendEvent::MediaFileReady { key, path } => {
+                            state.note_media_file(key, path);
                         }
                         BackendEvent::Toast(text) => state.flash_toast(text),
                         BackendEvent::SyncWarning(text) => {
@@ -391,6 +402,18 @@ fn install_shell(state: &Rc<AppState>) {
 
     menu_box.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
+    let accounts_btn = gtk::Button::with_label("Accounts & networks");
+    accounts_btn.add_css_class("bp-menubtn");
+    menu_box.append(&accounts_btn);
+    {
+        let weak = Rc::downgrade(state);
+        accounts_btn.connect_clicked(move |_| {
+            if let Some(state) = weak.upgrade() {
+                crate::ui::accounts::open(&state);
+            }
+        });
+    }
+
     let about = gtk::Label::new(Some(if state.backend.is_live() {
         "Connected to your Beeper account. Read-only test build: nothing is sent."
     } else {
@@ -457,6 +480,18 @@ fn install_shell(state: &Rc<AppState>) {
     *state.inbox.borrow_mut() = Some(inbox.clone());
     *state.chat.borrow_mut() = Some(chat.clone());
 
+    // ---- chat + Chat Info side panel ------------------------------------
+    let info_split = adw::OverlaySplitView::new();
+    info_split.set_sidebar(Some(&chat.info.root));
+    info_split.set_content(Some(&chat.root));
+    info_split.set_show_sidebar(false);
+    info_split.set_sidebar_position(gtk::PackType::End);
+    info_split.set_min_sidebar_width(286.0);
+    info_split.set_max_sidebar_width(330.0);
+    info_split.set_enable_show_gesture(false);
+    info_split.add_css_class("bp-infosplit");
+    *state.info_split.borrow_mut() = Some(info_split.clone());
+
     let rail_revealer = gtk::Revealer::new();
     rail_revealer.set_transition_type(gtk::RevealerTransitionType::SlideRight);
     rail_revealer.set_transition_duration(160);
@@ -468,7 +503,7 @@ fn install_shell(state: &Rc<AppState>) {
     main.add_css_class("bp-main");
     main.append(&rail_revealer);
     main.append(&inbox.root);
-    main.append(&chat.root);
+    main.append(&info_split);
 
     let quick = QuickSwitcher::new(state);
     let overlay = gtk::Overlay::new();
@@ -550,7 +585,6 @@ fn install_shell(state: &Rc<AppState>) {
     let s = state.clone();
     let q = quick.clone();
     let rr = rail_revealer.clone();
-    let app_menu = menu.clone();
     let theme_toggle = {
         let sm = style_manager.clone();
         move || {
@@ -625,8 +659,21 @@ fn install_shell(state: &Rc<AppState>) {
                 theme_toggle();
                 glib::Propagation::Stop
             }
-            (gtk::gdk::Key::comma, true, _) => {
-                app_menu.popup();
+            (gtk::gdk::Key::comma, true, false) | (gtk::gdk::Key::comma, true, true) => {
+                crate::ui::accounts::open(&s);
+                glib::Propagation::Stop
+            }
+            (gtk::gdk::Key::i, true, _) | (gtk::gdk::Key::I, true, _) => {
+                if let Some(split) = &*s.info_split.borrow() {
+                    let show = !split.shows_sidebar();
+                    split.set_show_sidebar(show);
+                    if show
+                        && let Some(chat) = s.current_chat.borrow().clone()
+                        && let Some(pane) = &*s.chat.borrow()
+                    {
+                        pane.info.refresh(&chat);
+                    }
+                }
                 glib::Propagation::Stop
             }
             (gtk::gdk::Key::_1, true, false) => {
@@ -699,6 +746,243 @@ fn open_first_chat(state: &Rc<AppState>) {
             }
         });
     }
+}
+
+/// Screenshot / dev hook (mirrors `BEEPER_AUTH_PREVIEW`).
+pub fn schedule_preview(state: &Rc<AppState>) {
+    let Ok(key) = std::env::var("BEEPER_PREVIEW") else {
+        return;
+    };
+    if key == "bench-media" || key.is_empty() {
+        return;
+    }
+    let weak = Rc::downgrade(state);
+    glib::timeout_add_local_once(std::time::Duration::from_millis(850), move || {
+        if let Some(state) = weak.upgrade() {
+            preview(&state, &key);
+        }
+    });
+}
+
+fn media_chats(
+    state: &Rc<AppState>,
+) -> Vec<(ChatSummary, Vec<crate::model::GalleryItem>, Vec<String>)> {
+    let mut out = Vec::new();
+    for i in 0..state.store.n_items().min(90) {
+        let Some(chat) = state
+            .store
+            .item(i)
+            .and_then(|o| o.downcast::<ChatSummary>().ok())
+        else {
+            continue;
+        };
+        let messages = state.backend.messages(&chat.data().id);
+        let items: Vec<_> = messages
+            .iter()
+            .filter_map(|m| m.data().gallery_item())
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        let voices: Vec<String> = messages
+            .iter()
+            .filter_map(|m| {
+                let d = m.data();
+                (d.media == crate::model::MediaKind::Voice)
+                    .then(|| d.media_id.clone())
+                    .flatten()
+            })
+            .collect();
+        out.push((chat, items, voices));
+        if out.len() >= 12 {
+            break;
+        }
+    }
+    out
+}
+
+fn preview(state: &Rc<AppState>, key: &str) {
+    if key.starts_with("wizard-") {
+        crate::ui::wizard::preview(state, key);
+        return;
+    }
+    match key {
+        "accounts" => crate::ui::accounts::open(state),
+        "info" => {
+            if let Some(chat) = open_media_chat(state, false) {
+                state.open_chat(&chat);
+                if let Some(split) = &*state.info_split.borrow() {
+                    split.set_show_sidebar(true);
+                }
+                if let Some(pane) = &*state.chat.borrow() {
+                    pane.info.refresh(&chat);
+                }
+            }
+        }
+        "viewer" => {
+            if let Some(chat) = open_media_chat(state, false) {
+                state.open_chat(&chat);
+                if let Some((_, items, _)) = media_chats(state)
+                    .into_iter()
+                    .find(|(c, _, _)| c.data().id == chat.data().id)
+                {
+                    crate::ui::viewer::open(state, items, 0);
+                }
+            }
+        }
+        "gallery" => {
+            if let Some(chat) = open_media_chat(state, true) {
+                state.open_chat(&chat);
+            }
+        }
+        "video" => {
+            let entry = media_chats(state)
+                .into_iter()
+                .find(|(_, items, _)| items.iter().any(|i| i.video));
+            if let Some((chat, items, _)) = entry {
+                state.open_chat(&chat);
+                let index = items.iter().position(|i| i.video).unwrap_or(0);
+                crate::ui::viewer::open(state, items, index);
+            }
+        }
+        "voice" => {
+            let entry = media_chats(state)
+                .into_iter()
+                .find(|(_, _, voices)| !voices.is_empty());
+            if let Some((chat, _, voices)) = entry {
+                state.open_chat(&chat);
+                let weak = Rc::downgrade(state);
+                glib::timeout_add_local_once(std::time::Duration::from_millis(350), move || {
+                    let Some(state) = weak.upgrade() else {
+                        return;
+                    };
+                    let id = state
+                        .chat
+                        .borrow()
+                        .as_ref()
+                        .and_then(|pane| pane.last_voice_id())
+                        .or_else(|| voices.first().cloned());
+                    if let Some(id) = id
+                        && let Some(path) = state.media_file(&id)
+                    {
+                        state.voice.toggle(id, path, Some(20_000), Rc::new(|_| {}));
+                        // Scroll after playback starts so the row binds with the
+                        // live pause glyph and progress.
+                        let weak2 = weak.clone();
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(120),
+                            move || {
+                                if let Some(state) = weak2.upgrade()
+                                    && let Some(pane) = &*state.chat.borrow()
+                                {
+                                    pane.scroll_to_last_voice();
+                                }
+                            },
+                        );
+                    }
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Find a chat with media; `need_run` requires two adjacent images so the
+/// timeline renders its gallery grid.
+fn open_media_chat(state: &Rc<AppState>, need_run: bool) -> Option<ChatSummary> {
+    for (chat, _, _) in media_chats(state) {
+        if !need_run {
+            return Some(chat);
+        }
+        let messages = state.backend.messages(&chat.data().id);
+        let mut run = 0;
+        for m in &messages {
+            if m.data().gallery_item().is_some() {
+                run += 1;
+                if run >= 2 {
+                    return Some(chat);
+                }
+            } else {
+                run = 0;
+            }
+        }
+    }
+    media_chats(state).into_iter().next().map(|(c, _, _)| c)
+}
+
+/// Open the viewer, play a voice note, close both, and report RSS at each
+/// stage (used for the phase-4 memory number in docs/STATUS.md).
+pub fn bench_media(state: &Rc<AppState>, app: &adw::Application) {
+    let all = media_chats(state);
+    let Some((chat, items, voices)) = all
+        .iter()
+        .find(|(_, _, v)| !v.is_empty())
+        .cloned()
+        .or_else(|| all.into_iter().next())
+    else {
+        eprintln!("BENCH media: no media chats");
+        app.quit();
+        return;
+    };
+    state.open_chat(&chat);
+    let photo = items.iter().position(|i| !i.video).unwrap_or(0);
+
+    // Let the newly opened chat finish painting before taking the baseline;
+    // otherwise the timeline's own first-paint allocations look like a leak.
+    let weak = Rc::downgrade(state);
+    let app = app.clone();
+    glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
+        let Some(state) = weak.upgrade() else {
+            return;
+        };
+        let baseline = read_rss_kb();
+        crate::ui::viewer::open(&state, items, photo);
+        let after_open = read_rss_kb();
+
+        let voice_id = voices.first().cloned();
+        let started = Rc::new(std::cell::Cell::new(false));
+        if std::env::var("BEEPER_BENCH_NO_VOICE").is_ok() {
+            eprintln!("BENCH media: voice skipped");
+        } else if let Some(id) = &voice_id
+            && let Some(path) = state.media_file(id)
+        {
+            started.set(true);
+            state
+                .voice
+                .toggle(id.clone(), path, Some(18_000), Rc::new(|_| {}));
+        }
+        let peak = read_peak_kb();
+
+        let weak2 = Rc::downgrade(&state);
+        let app2 = app.clone();
+        let started_flag = started.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(4200), move || {
+            let Some(state) = weak2.upgrade() else {
+                return;
+            };
+            let playing = read_rss_kb();
+            state.voice.stop();
+            let viewer = state.viewer.borrow().clone();
+            if let Some(viewer) = viewer {
+                viewer.close();
+            }
+            let weak3 = Rc::downgrade(&state);
+            let app3 = app2.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1800), move || {
+                if let Some(_state) = weak3.upgrade() {
+                    eprintln!(
+                        "BENCH media: baseline_kb={baseline} after_viewer_kb={after_open} \
+                         playing_kb={playing} peak_kb={peak} after_close_kb={} \
+                         voice_started={} voice={:?}",
+                        read_rss_kb(),
+                        started_flag.get(),
+                        voice_id
+                    );
+                    app3.quit();
+                }
+            });
+        });
+    });
 }
 
 /// Debug helper: scroll the whole inbox once, then report RSS (see docs/STATUS.md).

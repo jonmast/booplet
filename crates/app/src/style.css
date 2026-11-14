@@ -1206,3 +1206,587 @@ scrollbar.vertical slider {
 .bp-composer.bp-ro .bp-input {
   opacity: 0.8;
 }
+
+/* ---------------------------------------------------- phase 4: accounts -- */
+
+window.bp-settings-window {
+  background-color: @bp_bg;
+  color: @bp_text;
+}
+
+.bp-settings-title {
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.bp-settings-add {
+  border-radius: 8px;
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.bp-settings-body {
+  padding: 16px 20px 28px 20px;
+}
+
+.bp-settings-profile {
+  padding: 12px 14px;
+  background-color: @bp_card;
+  border: 1px solid @bp_line;
+  border-radius: 14px;
+  margin-bottom: 18px;
+}
+
+.bp-settings-name {
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.bp-settings-sub {
+  color: @bp_text_dim;
+  font-size: 11.5px;
+}
+
+.bp-settings-section {
+  margin: 4px 2px 10px 2px;
+}
+
+.bp-settings-section-title {
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.3px;
+  color: @bp_text_dim;
+  text-transform: uppercase;
+}
+
+.bp-settings-count {
+  color: @bp_text_faint;
+  font-size: 11px;
+}
+
+.bp-account-group {
+  background-color: @bp_card;
+  border: 1px solid @bp_line;
+  border-radius: 14px;
+  margin-bottom: 12px;
+  padding: 4px 0;
+}
+
+.bp-account-group-head {
+  padding: 9px 14px 6px 14px;
+}
+
+.bp-account-group-title {
+  font-weight: 700;
+  font-size: 12.5px;
+  color: @bp_text_dim;
+}
+
+.bp-account-row {
+  padding: 9px 14px;
+  border-top: 1px solid @bp_line_soft;
+}
+
+.bp-account-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.bp-account-sub {
+  color: @bp_text_dim;
+  font-size: 11px;
+}
+
+.bp-statechip {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.2px;
+  border-radius: 999px;
+  padding: 2px 8px;
+  margin-top: 2px;
+}
+
+.bp-statechip.ok { color: #1f9d55; background-color: alpha(#2ecc71, 0.14); }
+.bp-statechip.pending { color: @bp_accent; background-color: alpha(@bp_accent, 0.14); }
+.bp-statechip.warn { color: #c98a12; background-color: alpha(#e5a50a, 0.16); }
+.bp-statechip.error { color: @bp_danger; background-color: alpha(@bp_danger, 0.14); }
+
+.bp-account-action {
+  font-size: 11.5px;
+  border-radius: 8px;
+  min-height: 26px;
+  padding: 0 10px;
+  background-image: none;
+  border: 1px solid @bp_line;
+  background-color: alpha(@bp_text, 0.03);
+}
+
+.bp-account-action.accent {
+  color: @bp_on_accent;
+  background-color: @bp_accent;
+  border-color: transparent;
+}
+
+.bp-account-gear {
+  min-width: 26px;
+  min-height: 26px;
+  border-radius: 8px;
+}
+
+.bp-settings-empty,
+.bp-settings-foot {
+  color: @bp_text_faint;
+  font-size: 11px;
+  margin-top: 12px;
+}
+
+/* ------------------------------------------------------- phase 4: banner -- */
+
+.bp-alert {
+  margin: 0 10px 8px 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background-color: alpha(@bp_danger, 0.10);
+  border: 1px solid alpha(@bp_danger, 0.30);
+  color: @bp_text;
+}
+
+.bp-alert.warn {
+  background-color: alpha(#e5a50a, 0.12);
+  border-color: alpha(#e5a50a, 0.35);
+}
+
+.bp-alert-text {
+  font-size: 11.5px;
+}
+
+.bp-alert-action {
+  font-size: 11px;
+  font-weight: 700;
+  color: @bp_danger;
+  background: none;
+  border: none;
+  box-shadow: none;
+  padding: 0 4px;
+  min-height: 20px;
+}
+
+.bp-alert-close {
+  min-width: 20px;
+  min-height: 20px;
+  opacity: 0.6;
+}
+
+/* ------------------------------------------------------- phase 4: wizard -- */
+
+window.bp-wizard-window {
+  background-color: @bp_bg;
+  color: @bp_text;
+}
+
+.bp-wizard-head {
+  padding: 10px 12px;
+  border-bottom: 1px solid @bp_line;
+}
+
+.bp-wizard-title {
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.bp-wizard-body {
+  padding: 18px 22px 28px 22px;
+}
+
+.bp-wizard-intro {
+  color: @bp_text_dim;
+  font-size: 12px;
+  margin-bottom: 14px;
+}
+
+.bp-network-list {
+  margin-top: 2px;
+}
+
+.bp-network-row {
+  padding: 9px 10px;
+  border-radius: 11px;
+  background: none;
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+
+.bp-network-row:hover {
+  background-color: alpha(@bp_text, 0.045);
+  border-color: @bp_line;
+}
+
+.bp-network-name {
+  font-weight: 600;
+  font-size: 13px;
+}
+
+.bp-network-blurb {
+  color: @bp_text_dim;
+  font-size: 11px;
+}
+
+.bp-flow-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background-color: @bp_card;
+  border: 1px solid @bp_line;
+  box-shadow: none;
+  margin-bottom: 8px;
+}
+
+.bp-flow-card:hover {
+  border-color: alpha(@bp_accent, 0.6);
+}
+
+.bp-flow-name {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.bp-flow-desc {
+  color: @bp_text_dim;
+  font-size: 11.5px;
+}
+
+.bp-wizard-kicker {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.9px;
+  color: @bp_accent;
+  margin-top: 4px;
+}
+
+.bp-wizard-heading {
+  font-size: 18px;
+  font-weight: 700;
+  margin: 2px 0 4px 0;
+}
+
+.bp-wizard-instructions {
+  color: @bp_text_dim;
+  font-size: 12px;
+  margin-bottom: 12px;
+}
+
+.bp-wizard-hint {
+  color: @bp_text_faint;
+  font-size: 11px;
+  margin-top: 10px;
+}
+
+.bp-form {
+  margin-top: 8px;
+}
+
+.bp-field-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: @bp_text_dim;
+}
+
+.bp-field {
+  border-radius: 9px;
+  min-height: 34px;
+}
+
+.bp-field-hint {
+  color: @bp_text_faint;
+  font-size: 10.5px;
+  margin-top: -4px;
+}
+
+.bp-field entry,
+.bp-field {
+  background-color: @bp_card;
+}
+
+.bp-wizard-primary {
+  border-radius: 9px;
+  min-height: 34px;
+  font-weight: 700;
+  background-image: none;
+  background-color: @bp_accent;
+  color: @bp_on_accent;
+  border: none;
+  padding: 0 14px;
+}
+
+.bp-wizard-primary:hover {
+  background-color: shade(@bp_accent, 1.08);
+}
+
+.bp-wizard-secondary {
+  border-radius: 9px;
+  min-height: 30px;
+  font-size: 12px;
+  margin-top: 7px;
+  background-image: none;
+  background: none;
+  border: 1px solid @bp_line;
+  color: @bp_text_dim;
+}
+
+.bp-qr-card {
+  padding: 10px;
+  background-color: #ffffff;
+  border-radius: 18px;
+  margin: 4px 0 4px 0;
+  box-shadow: 0 6px 24px alpha(#000000, 0.28);
+}
+
+.bp-pair-card {
+  background-color: @bp_card;
+  border: 1px solid @bp_line;
+  border-radius: 14px;
+  padding: 18px 16px;
+  margin: 4px 0;
+}
+
+.bp-pair-code {
+  font-family: monospace;
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: 5px;
+  color: @bp_text;
+}
+
+.bp-emoji-code {
+  font-size: 44px;
+  margin: 10px 0;
+}
+
+.bp-waiting {
+  margin-top: 16px;
+}
+
+.bp-waiting-label {
+  color: @bp_text_dim;
+  font-size: 11.5px;
+}
+
+.bp-expiry {
+  color: @bp_text_faint;
+  font-size: 10.5px;
+  margin-top: 14px;
+}
+
+.bp-cookie-warning {
+  padding: 9px 10px;
+  border-radius: 10px;
+  background-color: alpha(#e5a50a, 0.12);
+  border: 1px solid alpha(#e5a50a, 0.35);
+  margin-bottom: 12px;
+  font-size: 11.5px;
+}
+
+.bp-cookie-url {
+  font-family: monospace;
+  font-size: 11px;
+  color: @bp_text_dim;
+  margin-bottom: 8px;
+}
+
+.bp-cookie-paste-scroll {
+  border: 1px solid @bp_line;
+  border-radius: 9px;
+  background-color: @bp_card;
+}
+
+.bp-cookie-paste {
+  padding: 7px;
+  font-family: monospace;
+  font-size: 11px;
+}
+
+.bp-wizard-done {
+  margin-top: 26px;
+}
+
+.bp-done-halo {
+  min-width: 48px;
+  min-height: 48px;
+  border-radius: 33px;
+  background-color: #2ecc71;
+  padding: 14px;
+}
+
+.bp-wizard-error-inline {
+  color: @bp_danger;
+  font-size: 11.5px;
+  margin-top: 9px;
+}
+
+/* ------------------------------------------------------- phase 4: viewer -- */
+
+window.bp-viewer {
+  background-color: #08070b;
+  color: #f2f0f7;
+}
+
+.bp-viewer-head {
+  padding: 8px 12px;
+  background-color: alpha(#ffffff, 0.045);
+  border-bottom: 1px solid alpha(#ffffff, 0.08);
+}
+
+.bp-viewer-title {
+  font-size: 12px;
+  color: alpha(#ffffff, 0.8);
+}
+
+.bp-zoomlabel {
+  font-size: 11px;
+  color: alpha(#ffffff, 0.75);
+  min-width: 34px;
+}
+
+.bp-filmstrip-wrap {
+  background-color: alpha(#ffffff, 0.03);
+}
+
+.bp-filmstrip {
+  padding: 7px 10px;
+}
+
+.bp-thumb {
+  border-radius: 8px;
+  padding: 2px;
+  background: none;
+  border: 1px solid transparent;
+  box-shadow: none;
+}
+
+.bp-thumb.active {
+  border-color: @bp_accent;
+}
+
+.bp-viewer-hint {
+  color: alpha(#ffffff, 0.75);
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------- phase 4: info ---- */
+
+.bp-infosplit > .sidebar {
+  background-color: @bp_pane;
+  border-left: 1px solid @bp_line;
+}
+
+.bp-info {
+  background-color: @bp_pane;
+}
+
+.bp-info-head {
+  padding: 11px 12px 8px 14px;
+  border-bottom: 1px solid @bp_line_soft;
+}
+
+.bp-info-title {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.bp-info-profile {
+  padding: 16px 14px 12px 14px;
+}
+
+.bp-info-name {
+  font-weight: 700;
+  font-size: 15px;
+}
+
+.bp-info-sub {
+  color: @bp_text_dim;
+  font-size: 11.5px;
+}
+
+.bp-info-section {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.7px;
+  color: @bp_text_faint;
+  text-transform: uppercase;
+  padding: 12px 14px 4px 14px;
+}
+
+.bp-info-sectionbody {
+  padding: 2px 14px 8px 14px;
+}
+
+.bp-info-network {
+  font-size: 11.5px;
+  color: @bp_text_dim;
+}
+
+.bp-info-actions {
+  padding: 0 8px;
+}
+
+.bp-info-toggle {
+  padding: 6px 8px;
+  border-radius: 8px;
+}
+
+.bp-info-toggle:hover {
+  background-color: alpha(@bp_text, 0.04);
+}
+
+.bp-info-toggle-label {
+  font-size: 12px;
+}
+
+.bp-info-people {
+  padding: 0 14px;
+}
+
+.bp-person {
+  padding: 3px 0;
+}
+
+.bp-person-name {
+  font-size: 12px;
+}
+
+.bp-info-media {
+  margin-top: 2px;
+}
+
+.bp-media-cell {
+  border-radius: 8px;
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+
+.bp-info-empty {
+  color: @bp_text_faint;
+  font-size: 11px;
+  padding: 4px 0;
+}
+
+.bp-info-more {
+  color: @bp_text_dim;
+  font-size: 11px;
+  padding: 6px 2px 0 2px;
+}
+
+/* voice progress uses accent bars; ensure the bubble contrast survives */
+.bp-voice {
+  color: alpha(#ffffff, 0.9);
+}
+
+.bp-voice {
+  color: @bp_text;
+}
+
+.bp-voice.own {
+  color: alpha(#ffffff, 0.92);
+}

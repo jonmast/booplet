@@ -14,7 +14,8 @@ path = "src/main.rs"
 default = []
 # Outgoing messages are intentionally not implemented in this phase. Keep the
 # gate here so a future sending pass is opt-in and cannot be enabled by accident.
-live-send = []
+# It also enables the real bridge provisioning HTTP client in core.
+live-send = ["beeper-lite-core/live-send"]
 
 [dependencies]
 gtk = { package = "gtk4", version = "0.11", features = ["v4_10", "v4_12"] }
@@ -28,5 +29,13 @@ matrix-sdk-ui.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+
+# Native QR rendering for bridgev2 QR / pairing-code steps (no image deps).
+qrcode = { version = "0.14", default-features = false }
+# Blurhash placeholders for timeline media (small, pure Rust).
+blurhash = "0.2"
+# Voice-note playback; pipelines are created lazily and released on stop.
+gstreamer = "0.25"
+gstreamer-app = "0.25"
 
 beeper-lite-core = { path = "../core" }

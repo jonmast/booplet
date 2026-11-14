@@ -516,3 +516,209 @@ Under `docs/screenshots/` (captured from this build under Hyprland, 1340×860):
    wired); they update when a later event or timeline open retries keys.
 8. Threads, permalinks, search-in-chat, notifications and tray are unchanged
    from the earlier shell.
+
+---
+
+# Accounts, provisioning, rich media and Chat Info (Phase 4, mock-verified)
+
+Last updated: 2026-11-14
+Agent: Phase 4 implementation agent (`crates/app` + `crates/core`)
+
+Built and verified against `MockBackend` only. No live bridge login/logout, no
+message/media/account-data writes were performed; the live account still has no
+session. All new write paths (real provisioning, sending) stay behind the
+default-off `live-send` feature.
+
+## What is built
+
+### Accounts screen (settings popout, `Ctrl+,` / rail gear)
+
+```
+crates/app/src/ui/accounts.rs
+```
+
+- A real settings popout window (`Settings` title, Esc closes) with the profile
+  card and **Connected accounts grouped by network**. Each bridge login is its
+  own row, so multi-login bridges (WhatsApp personal + old phone, Slack
+  workspaces) stay distinct.
+- Rows carry the remote profile name, username, avatar (matrix-sdk media or
+  initials) and a state chip for the complete `com.beeper.bridge_state`
+  vocabulary: `CONNECTED`/`RUNNING`, `CONNECTING`, `BACKFILLING`,
+  `TRANSIENT_DISCONNECT`, `BAD_CREDENTIALS`, `LOGGED_OUT`, `UNKNOWN_ERROR`,
+  `BRIDGE_UNREACHABLE` (plus `STARTING`/`UNCONFIGURED`). The tooltip keeps the
+  raw state string.
+- Bridge CTAs come from `user_action` (`RELOGIN` → **Reconnect**, `RESTART` →
+  **Restart**, `OPEN_NATIVE` → **Open native app**), with state-derived
+  fallbacks. Reconnect opens the provisioning wizard pre-bound to the existing
+  `login_id` (`POST /v3/login/start/{flow}?login_id=…`).
+- Inline inbox banner for the loudest account needing attention, with the same
+  CTA, plus a dismiss button. Rail network icons switch to the red ✕ when the
+  worst login for that network needs attention, and pending states animate the
+  connecting treatment.
+
+### Add / reconnect network wizard (generic bridgev2 step machine)
+
+```
+crates/core/src/provision.rs              steps, LoginSession, MockProvisioner,
+                                          HTTP client behind live-send
+crates/core/tests/provision.rs            step-machine tests
+crates/core/tests/fixtures/provisioning/  one JSON fixture per step type
+crates/app/src/ui/wizard.rs               renderer
+```
+
+- Flow list → `login/start` → the generic step loop:
+  - `user_input` forms, typed fields (email/phone/2FA/password/text) with
+    required-field validation.
+  - `display_and_wait`: QR codes rendered natively by the small `qrcode` crate
+    (no image dependency), pairing codes in large type with copy-to-clipboard,
+    emoji verification, and 2 s polling for the next step.
+  - `cookies`: explanation, per-cookie inputs and a “paste a Cookie header”
+    parser; a visible **“Web login is not supported yet in this build — paste
+    the cookies instead”** note because there is no embedded webview.
+  - `complete` success screen (adds/refreshes the mock account) and error
+    screens with Try again / Close.
+  - cancel, back, and the 30-minute `FI.MAU.BRIDGE.LOGIN_TIMED_OUT` timeout with
+    a live “expires in mm:ss” hint.
+- Network priorities: WhatsApp (QR **and** phone-number pairing code), Signal
+  (QR), Google Messages (QR), iMessage (Apple ID + password → 6-digit 2FA;
+  Beeper's cloud iMessage bridge is an Apple-ID login, local bridges differ),
+  Telegram (phone + code), Discord (QR), Slack (workspace form → cookies).
+- The real HTTP client (`HttpProvisioner`) implements the documented routes and
+  maps `FI.MAU.BRIDGE.TOO_MANY_LOGINS` / `LOGIN_CANCELLED` / `LOGIN_TIMED_OUT` /
+  `LOGIN_ALREADY_FINISHED` / `M_NOT_FOUND`. It is compiled only with
+  `live-send` (off by default) because starting a login writes to the account;
+  `cargo check -p beeper-lite-core --features live-send` passes.
+
+### Rich media in the timeline
+
+```
+crates/app/src/ui/viewer.rs    viewer + gallery + video (GStreamer appsink)
+crates/app/src/ui/voice.rs     single-active voice player (out-of-process)
+crates/app/src/ui/blur.rs      blurhash placeholders
+crates/app/src/media.rs        mock tone/video assets, audio staging, helper
+```
+
+- Image viewer overlay/window: fit/zoom (buttons, wheel, `+`/`-`, double-click),
+  drag-pan, gallery filmstrip, arrow-key navigation, `Esc` closes. Full-size
+  textures are requested only while it is open and removed from the shared
+  cache on close.
+- Galleries: consecutive image/video messages on the same day render as a
+  2-up/2×2 grid in the timeline; clicking a cell opens the viewer at that item.
+- Blurhash placeholders paint immediately while thumbnails/full images load
+  (decoded at 36×27, negligible memory).
+- Voice notes: play/pause, deterministic waveform, progress fill and scrubbing
+  on the waveform, elapsed/total label, and a pause glyph while playing. Only
+  one note is active. Decoding runs in a short-lived helper process
+  (`beeper-lite --voice-player <file>`) using gstreamer-rs `playbin`; when the
+  note stops or the app exits the pipeline is set to `NULL` and the child exits,
+  so GStreamer's registry/audio buffers never accumulate in the client.
+- Video: thumbnail card plus playback in the viewer through GStreamer
+  (`playbin` → `appsink` → Cairo frames), created only when a video page is
+  opened and torn down with the window/page. Encrypted media still goes through
+  matrix-sdk's `MediaSource::Encrypted` (thumbnails and full file staging);
+  live audio/video downloads are staged under `/tmp/opencode/beeper-lite`.
+- `Backend` gained `media_file`, `request_media_file`, `participants`,
+  `shared_media` and `provisioner`; live media full-file fetches reuse the
+  existing matrix-sdk media cache, and the mock synthesises a 12 s WAV plus a
+  VP8/WebM test clip once.
+
+### Chat Info right panel
+
+```
+crates/app/src/ui/info.rs  (hosted in an AdwOverlaySplitView on the chat pane)
+```
+
+- `i` button in the chat header, or `Ctrl+I`, toggles a right sidebar with:
+  network + account line; participants loaded lazily on idle (with
+  “+ N other members”); shared media grid loaded lazily from the timeline with
+  thumbnails and viewer opening; mute / pin / archive toggles.
+- Toggles are **disabled with a “Read-only test build” tooltip on the live
+  backend**; the mock updates its in-memory state. `Esc`/close hides the panel.
+
+## Tests / checks
+
+```
+cargo test --workspace                    app 16 + core 33 + provisioning 8 passed
+cargo test -p beeper-lite-core --test provision  8 passed
+cargo clippy --workspace --all-targets     no errors (pre-existing style warnings)
+scripts/check-readonly.sh                  OK
+cargo check -p beeper-lite-core --features live-send   OK (real provisioner compiles)
+```
+
+New tests cover the provisioning machine end to end (fixture JSON for
+user_input, QR, pairing code, cookies, complete, error), validation, back/cancel,
+terminal behaviour and the 30-minute deadline, plus bridge-state → chip/CTA
+mapping and account subtitle rules. Existing app tests still cover diffs,
+previews, send status, per-message profiles, link previews and cache bounds.
+
+## Screenshots
+
+`docs/screenshots/phase4-*.png`, captured from this build under Hyprland
+(`grim`, light + dark):
+
+- `accounts-light/dark` — grouped accounts, full state chips, Reconnect CTA
+- `wizard-qr-light/dark` — native WhatsApp QR + 30-minute expiry
+- `wizard-pairing-light/dark` — WhatsApp pairing code + copy
+- `wizard-cookies-light/dark` — cookies step with the no-webview notice
+- `viewer-light/dark` — image viewer with gallery filmstrip and zoom fit
+- `gallery-light/dark` — 2-up gallery grid in the timeline
+- `chat-info-light/dark` — Chat Info panel with participants and shared media
+- `voice-light/dark` — playing voice note: pause glyph, waveform progress,
+  `0:02 / 0:12`
+
+Dev hooks used for them (kept for future screenshots):
+`BEEPER_PREVIEW=accounts|wizard-whatsapp-qr|wizard-whatsapp-pair|wizard-cookies|
+wizard-imessage-form|wizard-complete|viewer|gallery|info|voice|video|bench-media`.
+
+## Measurements
+
+`BEEPER_MOCK=1 BEEPER_PREVIEW=bench-media` (debug build, 1000-chat mock, chat
+open, image viewer opened, voice note played, both closed):
+
+| Stage | RSS |
+|---|---|
+| baseline (chat settled, no viewer/player) | **148,408 KB ≈ 145.0 MB** |
+| after opening the viewer | 148,480 KB |
+| while the voice note plays | 149,280 KB |
+| peak (`VmHWM`) | 149,256 KB |
+| 1.8 s after close + stop | **149,464 KB ≈ 146.0 MB** |
+
+Net +1.1 MB (+0.7 %) over baseline: viewer textures are removed from the cache,
+the video page was never created, and the voice pipeline exited with its helper
+process. The earlier in-process implementation cost 74 MB that never returned,
+which is why playback is out-of-process.
+
+Verified separately: `--voice-player` reports positions (`pos 512 12000` for the
+12 s mock tone) and exits on stdin EOF; the video page decodes and paints the
+test clip without keeping GtkVideo/GStreamer in the photo path.
+
+## Disk / build
+
+- `target/` is now **8.6 GB** (includes gstreamer-rs + gstreamer-app and the
+  `qrcode`/`blurhash` crates added this phase; shared with all crates).
+- Root filesystem: **25 GB free (88 % used)** after the build.
+- New devshell packages: `gst_all_1.gstreamer`, `gst-plugins-base`,
+  `gst-plugins-good`, plus `GST_PLUGIN_SYSTEM_PATH_1_0` so runtime playback
+  finds the plugins. Built only via `nix develop -c cargo …`.
+
+## Open issues / next steps
+
+1. **No live session yet**, so bridge state / provisioning / media downloads
+   against the real account are unverified. The mock exercises every state and
+   step type; the real HTTP client is feature-gated and untested live.
+2. iMessage is assumed to be Beeper's cloud Apple-ID + 2FA flow. Local/on-device
+   iMessage bridges use different provisioning (and may need a web login), which
+   is not covered.
+3. `webauthn` and `client_http` steps surface a clear “not supported in this
+   build” error rather than being implemented.
+4. Chat Info participants come from `Backend::participants`; the live backend
+   returns an empty list until a room-member API is wired, so it shows the
+   “member list appears after the room finishes syncing” empty state.
+5. Shared media in Chat Info is built from the mock timeline; the live backend
+   needs a room-media pagination pass before it can populate that grid.
+6. Video playback uses GStreamer appsink (not `GtkVideo`) because the GtkVideo
+   media backend in this environment aborted on teardown. It is created lazily
+   and released per page, but a video session does keep GStreamer in-process
+   while open (not part of the viewer+voice measurement above).
+7. Account/notification per-account settings (sound, previews) and “delete
+   account” remain UI-only toasts; nothing is sent to the live account.

@@ -160,11 +160,141 @@ pub struct LinkPreview {
     pub seed: u64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// The full `com.beeper.bridge_state` vocabulary a client has to render
+/// (docs/research/02-beeper-protocol.md §2.3), collapsed only where two states
+/// mean the same thing to a person (`CONNECTED` and `RUNNING`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum AccountState {
+    #[default]
     Connected,
     Connecting,
-    Disconnected,
+    Backfilling,
+    TransientDisconnect,
+    BadCredentials,
+    LoggedOut,
+    UnknownError,
+    BridgeUnreachable,
+    Starting,
+    Unconfigured,
+}
+
+impl AccountState {
+    pub fn from_bridge(raw: &str) -> Self {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "CONNECTED" | "RUNNING" => AccountState::Connected,
+            "CONNECTING" => AccountState::Connecting,
+            "BACKFILLING" => AccountState::Backfilling,
+            "TRANSIENT_DISCONNECT" => AccountState::TransientDisconnect,
+            "BAD_CREDENTIALS" => AccountState::BadCredentials,
+            "LOGGED_OUT" | "DELETED" => AccountState::LoggedOut,
+            "BRIDGE_UNREACHABLE" => AccountState::BridgeUnreachable,
+            "STARTING" => AccountState::Starting,
+            "UNCONFIGURED" => AccountState::Unconfigured,
+            _ => AccountState::UnknownError,
+        }
+    }
+
+    /// Chip text on the Accounts screen.
+    pub fn chip_label(self) -> &'static str {
+        match self {
+            AccountState::Connected => "Connected",
+            AccountState::Connecting => "Connecting…",
+            AccountState::Backfilling => "Backfilling…",
+            AccountState::TransientDisconnect => "Temporary disconnect",
+            AccountState::BadCredentials => "Reconnect required",
+            AccountState::LoggedOut => "Logged out",
+            AccountState::UnknownError => "Needs attention",
+            AccountState::BridgeUnreachable => "Bridge unreachable",
+            AccountState::Starting => "Starting…",
+            AccountState::Unconfigured => "Not set up",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            AccountState::Connected => "Messages are flowing normally.",
+            AccountState::Connecting => "Reaching the network.",
+            AccountState::Backfilling => "Importing older messages.",
+            AccountState::TransientDisconnect => "The network blipped; this retries automatically.",
+            AccountState::BadCredentials => "The network signed this account out.",
+            AccountState::LoggedOut => "This network is no longer linked.",
+            AccountState::UnknownError => "The bridge reported an unexpected error.",
+            AccountState::BridgeUnreachable => "Beeper's bridge for this network is down.",
+            AccountState::Starting => "The bridge is starting.",
+            AccountState::Unconfigured => "This bridge has not been configured yet.",
+        }
+    }
+
+    /// Red/amber "something is wrong" state for the rail ✕ and inbox banner.
+    pub fn needs_attention(self) -> bool {
+        matches!(
+            self,
+            AccountState::BadCredentials
+                | AccountState::LoggedOut
+                | AccountState::UnknownError
+                | AccountState::BridgeUnreachable
+        )
+    }
+
+    pub fn is_pending(self) -> bool {
+        matches!(
+            self,
+            AccountState::Connecting
+                | AccountState::Backfilling
+                | AccountState::Starting
+                | AccountState::TransientDisconnect
+        )
+    }
+
+    pub fn dot_class(self) -> &'static str {
+        match self {
+            AccountState::Connected => "ok",
+            AccountState::Connecting | AccountState::Backfilling | AccountState::Starting => {
+                "pending"
+            }
+            AccountState::TransientDisconnect | AccountState::Unconfigured => "warn",
+            AccountState::BadCredentials
+            | AccountState::LoggedOut
+            | AccountState::UnknownError
+            | AccountState::BridgeUnreachable => "error",
+        }
+    }
+
+    /// CTA offered by the bridge (`user_action`) for this state.
+    pub fn default_action(self) -> Option<UserAction> {
+        match self {
+            AccountState::BadCredentials | AccountState::LoggedOut => Some(UserAction::Reconnect),
+            AccountState::UnknownError => Some(UserAction::Restart),
+            AccountState::BridgeUnreachable => Some(UserAction::OpenNative),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UserAction {
+    Reconnect,
+    Restart,
+    OpenNative,
+}
+
+impl UserAction {
+    pub fn from_wire(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "RELOGIN" | "RECONNECT" => Some(UserAction::Reconnect),
+            "RESTART" => Some(UserAction::Restart),
+            "OPEN_NATIVE" => Some(UserAction::OpenNative),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            UserAction::Reconnect => "Reconnect",
+            UserAction::Restart => "Restart",
+            UserAction::OpenNative => "Open native app",
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -290,6 +420,22 @@ pub struct MsgData {
     pub media_duration_ms: Option<u64>,
     /// Sender avatar (per-message profile or room member), `mxc://`.
     pub avatar_url: Option<String>,
+    /// `info.blurhash` from the media event: a tiny placeholder while loading.
+    pub blurhash: Option<String>,
+    /// `info.w/h` aspect (height / width); the card and viewer use it.
+    pub media_aspect: Option<f32>,
+}
+
+/// One entry in a gallery: consecutive image/video messages are shown as a
+/// grid and opened together in the viewer.
+#[derive(Clone, Debug)]
+pub struct GalleryItem {
+    pub media_id: Option<String>,
+    pub seed: u64,
+    pub video: bool,
+    pub duration_ms: Option<u64>,
+    pub blurhash: Option<String>,
+    pub aspect: f32,
 }
 
 impl MsgData {
@@ -315,6 +461,22 @@ impl MsgData {
             media_id: None,
             media_duration_ms: None,
             avatar_url: None,
+            blurhash: None,
+            media_aspect: None,
+        }
+    }
+
+    pub fn gallery_item(&self) -> Option<GalleryItem> {
+        match self.media {
+            MediaKind::Image | MediaKind::Video => Some(GalleryItem {
+                media_id: self.media_id.clone(),
+                seed: self.id ^ self.ts as u64,
+                video: self.media == MediaKind::Video,
+                duration_ms: self.media_duration_ms,
+                blurhash: self.blurhash.clone(),
+                aspect: self.media_aspect.unwrap_or(0.72),
+            }),
+            _ => None,
         }
     }
 }
@@ -453,6 +615,50 @@ pub struct AccountData {
     pub network: Network,
     pub display: String,
     pub state: AccountState,
+    /// Bridge ID (`whatsapp`, `whatsappgo`, `slackgo.TEAM-USER`, …).
+    pub bridge_id: String,
+    /// Remote login ID used by provisioning reconnect (`login_id`).
+    pub login_id: String,
+    pub username: Option<String>,
+    /// Remote profile avatar (`mxc://`).
+    pub avatar_url: Option<String>,
+    /// The bridge's CTA, if it sent one.
+    pub user_action: Option<UserAction>,
+    /// Human error/detail text from `remoteState.message`.
+    pub message: Option<String>,
+    /// Raw bridge state string, kept for the "as reported" tooltip.
+    pub raw_state: String,
+}
+
+impl AccountData {
+    pub fn new(network: Network, display: impl Into<String>, state: AccountState) -> Self {
+        Self {
+            network,
+            display: display.into(),
+            state,
+            bridge_id: String::new(),
+            login_id: String::new(),
+            username: None,
+            avatar_url: None,
+            user_action: None,
+            message: None,
+            raw_state: String::new(),
+        }
+    }
+
+    pub fn action(&self) -> Option<UserAction> {
+        self.user_action.or_else(|| self.state.default_action())
+    }
+
+    pub fn subtitle(&self) -> String {
+        match (&self.username, &self.message) {
+            (Some(user), _) if !user.trim().is_empty() => {
+                format!("@{}", user.trim_start_matches('@'))
+            }
+            (_, Some(msg)) if !msg.trim().is_empty() => msg.clone(),
+            _ => self.network.account_label().to_owned(),
+        }
+    }
 }
 
 glib::wrapper! {
@@ -474,6 +680,80 @@ impl AccountObject {
 // ---------------------------------------------------------------------------
 // Subclass implementations
 // ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bridge_state_vocabulary_maps_to_chips_and_actions() {
+        let cases = [
+            ("RUNNING", AccountState::Connected, None),
+            ("CONNECTED", AccountState::Connected, None),
+            ("CONNECTING", AccountState::Connecting, None),
+            ("BACKFILLING", AccountState::Backfilling, None),
+            (
+                "TRANSIENT_DISCONNECT",
+                AccountState::TransientDisconnect,
+                None,
+            ),
+            (
+                "BAD_CREDENTIALS",
+                AccountState::BadCredentials,
+                Some(UserAction::Reconnect),
+            ),
+            (
+                "LOGGED_OUT",
+                AccountState::LoggedOut,
+                Some(UserAction::Reconnect),
+            ),
+            (
+                "UNKNOWN_ERROR",
+                AccountState::UnknownError,
+                Some(UserAction::Restart),
+            ),
+            (
+                "BRIDGE_UNREACHABLE",
+                AccountState::BridgeUnreachable,
+                Some(UserAction::OpenNative),
+            ),
+        ];
+        for (raw, state, action) in cases {
+            assert_eq!(AccountState::from_bridge(raw), state, "{raw}");
+            assert_eq!(state.default_action(), action, "{raw}");
+            assert!(!state.chip_label().is_empty());
+        }
+        assert!(AccountState::BadCredentials.needs_attention());
+        assert!(AccountState::TransientDisconnect.is_pending());
+        assert!(!AccountState::Connected.needs_attention());
+    }
+
+    #[test]
+    fn bridge_user_action_wire_names() {
+        assert_eq!(
+            UserAction::from_wire("RELOGIN"),
+            Some(UserAction::Reconnect)
+        );
+        assert_eq!(UserAction::from_wire("RESTART"), Some(UserAction::Restart));
+        assert_eq!(
+            UserAction::from_wire("OPEN_NATIVE"),
+            Some(UserAction::OpenNative)
+        );
+        assert_eq!(UserAction::from_wire(""), None);
+    }
+
+    #[test]
+    fn account_subtitle_prefers_username_then_message() {
+        let mut a = AccountData::new(Network::WhatsApp, "Jon", AccountState::Connected);
+        assert!(!a.subtitle().is_empty());
+        a.username = Some("@jonalvarez".into());
+        assert_eq!(a.subtitle(), "@jonalvarez");
+        a.message = Some("Reconnect".into());
+        assert_eq!(a.subtitle(), "@jonalvarez");
+        a.username = None;
+        assert_eq!(a.subtitle(), "Reconnect");
+    }
+}
 
 mod imp {
     use super::*;
@@ -553,11 +833,7 @@ mod imp {
 
     impl Default for AccountData {
         fn default() -> Self {
-            AccountData {
-                network: Network::Sms,
-                display: String::new(),
-                state: AccountState::Connected,
-            }
+            AccountData::new(Network::Sms, String::new(), AccountState::Connected)
         }
     }
 }

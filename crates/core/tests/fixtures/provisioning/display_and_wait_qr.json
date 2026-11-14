@@ -1,0 +1,11 @@
+{
+  "login_id": "fixture-login",
+  "step_id": "fi.mau.whatsapp.qr",
+  "txn_id": "txn-display-qr",
+  "type": "display_and_wait",
+  "instructions": "Scan this QR code with WhatsApp on your phone.",
+  "display_and_wait": {
+    "type": "qr",
+    "data": "https://wa.me/qr/FIXTURE-TOKEN"
+  }
+}

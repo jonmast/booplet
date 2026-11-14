@@ -41,6 +41,8 @@ pub struct MediaSpec {
     /// `true` for avatars (square crop); images use `aspect = height / width`.
     pub avatar: bool,
     pub aspect: f32,
+    /// What the media is for: thumbnail vs full-file staging.
+    pub kind: MediaKind,
 }
 
 impl MediaSpec {
@@ -50,6 +52,7 @@ impl MediaSpec {
             encrypted: None,
             avatar: true,
             aspect: 1.0,
+            kind: MediaKind::Image,
         }
     }
 
@@ -88,6 +91,32 @@ impl MediaSpec {
             .get_media_content(&params, true)
             .await
             .context("fetching media")
+    }
+
+    /// Fetch the original file (matrix-sdk decrypts encrypted media) for
+    /// voice/video playback.
+    pub async fn fetch_full(&self, shared: Arc<Shared>) -> Result<Vec<u8>> {
+        let client = {
+            let st = shared.state.lock().unwrap();
+            st.client.clone()
+        }
+        .ok_or_else(|| anyhow!("not connected"))?;
+        let source = match &self.encrypted {
+            Some(file) => MediaSource::Encrypted(Box::new(
+                serde_json::from_value::<EncryptedFile>(file.clone())
+                    .context("parsing encrypted media")?,
+            )),
+            None => MediaSource::Plain(OwnedMxcUri::from(self.mxc.clone())),
+        };
+        let params = MediaRequestParameters {
+            source,
+            format: MediaFormat::File,
+        };
+        client
+            .media()
+            .get_media_content(&params, true)
+            .await
+            .context("fetching media file")
     }
 }
 
@@ -500,6 +529,8 @@ impl Mapper {
                     msg.media = media;
                     msg.media_id = media_id;
                     msg.media_duration_ms = duration;
+                    msg.blurhash = media_blurhash(&content_json);
+                    msg.media_aspect = media_aspect(&content_json);
                     msg.show_sender = !is_me;
                     msg.status = self.status_for(&event_id, is_me, has_read);
                     msg.reactions = reactions(&msglike.reactions, &self.me);
@@ -526,6 +557,8 @@ impl Mapper {
                     msg.sender_seed = sender_seed;
                     msg.media = media;
                     msg.media_id = media_id;
+                    msg.blurhash = media_blurhash(&content_json);
+                    msg.media_aspect = media_aspect(&content_json);
                     msg.show_sender = !is_me;
                     msg.avatar_url = sender_avatar.clone();
                     msg.status = self.status_for(&event_id, is_me, has_read);
@@ -599,7 +632,7 @@ impl Mapper {
         content: &Value,
         kind: MediaKind,
     ) -> (Option<String>, MediaKind) {
-        if matches!(kind, MediaKind::None | MediaKind::File | MediaKind::Voice) {
+        if matches!(kind, MediaKind::None | MediaKind::File) {
             return (None, kind);
         }
         let Some(spec) = media_spec(content, kind) else {
@@ -845,13 +878,27 @@ fn media_spec(content: &Value, kind: MediaKind) -> Option<MediaSpec> {
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as f32;
     let aspect = if w > 0.0 && h > 0.0 { h / w } else { 0.75 };
-    let _ = kind;
     Some(MediaSpec {
         mxc: url,
         encrypted,
         avatar: false,
         aspect: aspect.clamp(0.2, 2.5),
+        kind,
     })
+}
+
+fn media_blurhash(content: &Value) -> Option<String> {
+    content
+        .pointer("/info/blurhash")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+}
+
+fn media_aspect(content: &Value) -> Option<f32> {
+    let info = content.get("info")?;
+    let w = info.get("w").and_then(|v| v.as_u64()).unwrap_or(0) as f32;
+    let h = info.get("h").and_then(|v| v.as_u64()).unwrap_or(0) as f32;
+    (w > 0.0 && h > 0.0).then(|| (h / w).clamp(0.2, 2.5))
 }
 
 #[cfg(test)]

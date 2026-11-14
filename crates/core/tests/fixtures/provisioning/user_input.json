@@ -1,0 +1,23 @@
+{
+  "login_id": "fixture-login",
+  "step_id": "fi.mau.whatsapp.phone",
+  "txn_id": "txn-user-input",
+  "type": "user_input",
+  "instructions": "Enter the phone number linked to WhatsApp.",
+  "user_input": {
+    "fields": [
+      {
+        "id": "phone",
+        "type": "phone",
+        "label": "Phone number",
+        "placeholder": "+1 415 555 0100"
+      },
+      {
+        "id": "code",
+        "type": "2fa",
+        "label": "Two-step verification code",
+        "optional": true
+      }
+    ]
+  }
+}

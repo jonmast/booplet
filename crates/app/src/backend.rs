@@ -5,9 +5,12 @@
 //! sync/inbox model later means implementing `Backend` once — no widget changes.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
+
+use beeper_lite_core::provision::Provisioning;
 
 use crate::live::auth::AuthFlow;
 use crate::live::proto::BackendEvent;
@@ -72,6 +75,34 @@ pub trait Backend {
     /// Incremental room-list diffs are the live backend's only source; the
     /// snapshot is used by `AppState::new` (empty for live).
     fn takes_room_diffs(&self) -> bool {
+        false
+    }
+
+    /// bridgev2 provisioning client for add/reconnect flows. The live client
+    /// only exists with `live-send`; the mock is always available.
+    fn provisioner(&self) -> Option<Rc<dyn Provisioning>> {
+        None
+    }
+
+    /// Participants for the Chat Info panel (lazily called when it opens).
+    fn participants(&self, _chat_id: &str) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Shared images/videos for the Chat Info media grid.
+    fn shared_media(&self, _chat_id: &str) -> Vec<GalleryItem> {
+        Vec::new()
+    }
+
+    /// A local file for voice/video playback when one is available without a
+    /// network round-trip (mock assets). `None` means ask `request_media_file`.
+    fn media_file(&self, _media_id: &str) -> Option<PathBuf> {
+        None
+    }
+
+    /// Fetch a full (not thumbnail) encrypted/plain media file for playback.
+    /// Returns false when this backend cannot do downloads.
+    fn request_media_file(&self, _media_id: &str) -> bool {
         false
     }
 }
@@ -443,6 +474,16 @@ const LINKS: &[(&str, &str, &str)] = &[
 
 const REACTIONS: &[&str] = &["❤️", "😂", "👍", "🎉", "🔥", "😮", "🙏", "👀"];
 
+/// Plausible `info.blurhash` values for mock photo/video cards; they decode to
+/// soft gradients painted while the (synthetic) image is "loading".
+const BLURHASHES: &[&str] = &[
+    "LEHV6nWB2yk8pyo0adR*.7kCMdnj",
+    "L6PZfSi_.AyE_3t7t7R**0o#DgR4",
+    "LKO2?U%2Tw=w]~RBVZRi};RPxuwH",
+    "L5H2EC=PM+yV0g-mq.wG9c010J}I",
+    "L8I}4~?b00Rj~qofM{of00t7IUof",
+];
+
 // ---------------------------------------------------------------------------
 // MockBackend
 // ---------------------------------------------------------------------------
@@ -451,6 +492,7 @@ pub struct MockBackend {
     chats: Vec<ChatSummary>,
     by_id: HashMap<String, ChatSummary>,
     accounts: Vec<AccountObject>,
+    provisioner: Rc<dyn Provisioning>,
     next_id: std::cell::Cell<u64>,
 }
 
@@ -636,43 +678,132 @@ impl MockBackend {
             by_id.insert(chat.data().id.clone(), chat.clone());
         }
 
-        let accounts = vec![
-            AccountObject::new(AccountData {
-                network: Network::IMessage,
-                display: "iMessage".into(),
-                state: AccountState::Connected,
-            }),
-            AccountObject::new(AccountData {
-                network: Network::Sms,
-                display: "SMS".into(),
-                state: AccountState::Connected,
-            }),
-            AccountObject::new(AccountData {
-                network: Network::WhatsApp,
-                display: "WhatsApp".into(),
-                state: AccountState::Connected,
-            }),
-            AccountObject::new(AccountData {
-                network: Network::Signal,
-                display: "Signal".into(),
-                state: AccountState::Connected,
-            }),
-            AccountObject::new(AccountData {
-                network: Network::Telegram,
-                display: "Telegram".into(),
-                state: AccountState::Connecting,
-            }),
-            AccountObject::new(AccountData {
-                network: Network::Discord,
-                display: "Discord".into(),
-                state: AccountState::Disconnected,
-            }),
-        ];
+        // One row per bridge login, with the full bridge_state vocabulary so the
+        // Accounts screen and its state chips can be exercised without a login.
+        let mut accounts = Vec::new();
+        let mut add = |network: Network,
+                       display: &str,
+                       state: AccountState,
+                       bridge_id: &str,
+                       login_id: &str,
+                       username: Option<&str>,
+                       message: Option<&str>| {
+            let mut account = AccountData::new(network, display, state);
+            account.bridge_id = bridge_id.into();
+            account.login_id = login_id.into();
+            account.username = username.map(str::to_owned);
+            account.message = message.map(str::to_owned);
+            account.raw_state = match state {
+                AccountState::Connected => "CONNECTED",
+                AccountState::Connecting => "CONNECTING",
+                AccountState::Backfilling => "BACKFILLING",
+                AccountState::TransientDisconnect => "TRANSIENT_DISCONNECT",
+                AccountState::BadCredentials => "BAD_CREDENTIALS",
+                AccountState::LoggedOut => "LOGGED_OUT",
+                AccountState::UnknownError => "UNKNOWN_ERROR",
+                AccountState::BridgeUnreachable => "BRIDGE_UNREACHABLE",
+                AccountState::Starting => "STARTING",
+                AccountState::Unconfigured => "UNCONFIGURED",
+            }
+            .into();
+            accounts.push(AccountObject::new(account));
+        };
+        add(
+            Network::IMessage,
+            "Jon's iPhone",
+            AccountState::Connected,
+            "imessagego",
+            "imessage-1",
+            Some("jon@icloud.com"),
+            None,
+        );
+        add(
+            Network::Sms,
+            "(415) 555-0142",
+            AccountState::Connected,
+            "gmessages",
+            "gmessages-1",
+            None,
+            None,
+        );
+        add(
+            Network::WhatsApp,
+            "Jon Alvarez",
+            AccountState::Connected,
+            "whatsapp",
+            "wa-1",
+            Some("jonalvarez"),
+            None,
+        );
+        add(
+            Network::WhatsApp,
+            "Jon (old phone)",
+            AccountState::BadCredentials,
+            "whatsapp",
+            "wa-2",
+            Some("jon.old"),
+            Some("WhatsApp signed this device out. Reconnect to keep receiving messages."),
+        );
+        add(
+            Network::Signal,
+            "Jon · linked device",
+            AccountState::TransientDisconnect,
+            "signal",
+            "signal-1",
+            Some("jon.42"),
+            Some("Temporary network blip — retrying automatically."),
+        );
+        add(
+            Network::Telegram,
+            "Jon",
+            AccountState::Backfilling,
+            "telegram",
+            "tg-1",
+            Some("jon"),
+            Some("Importing the last 6 months of history."),
+        );
+        add(
+            Network::Discord,
+            "jon#4021",
+            AccountState::BridgeUnreachable,
+            "discordgo",
+            "dc-1",
+            Some("jon"),
+            Some("Beeper's Discord bridge is unreachable right now."),
+        );
+        add(
+            Network::Telegram,
+            "Jon (work)",
+            AccountState::Connecting,
+            "telegram",
+            "tg-2",
+            Some("jon_work"),
+            Some("Reaching Telegram…"),
+        );
+        add(
+            Network::Other,
+            "Work Slack",
+            AccountState::UnknownError,
+            "slackgo.TEAM-USER",
+            "slack-1",
+            Some("work"),
+            Some("Slack returned an unexpected error. Restart the bridge to retry."),
+        );
+        add(
+            Network::Other,
+            "Instagram",
+            AccountState::LoggedOut,
+            "instagramgo",
+            "ig-1",
+            Some("jon.photos"),
+            Some("This account was logged out."),
+        );
 
         Rc::new(MockBackend {
             chats,
             by_id,
             accounts,
+            provisioner: Rc::new(beeper_lite_core::provision::MockProvisioner::new()),
             next_id: std::cell::Cell::new(1_000_000),
         })
     }
@@ -811,12 +942,16 @@ impl Backend for MockBackend {
                 });
             }
 
-            let media = if preview.is_none() && rng.chance(0.06) {
+            // Near "now" the mock skews towards photos so the timeline has a
+            // consecutive-media gallery to exercise (and screenshot).
+            let near_end = ts > now - 900;
+            let media = if preview.is_none() && (rng.chance(0.06) || (near_end && rng.chance(0.72)))
+            {
                 match rng.below(4) {
                     0 => MediaKind::Image,
                     1 => MediaKind::Voice,
                     2 => MediaKind::Video,
-                    _ => MediaKind::Sticker,
+                    _ => MediaKind::Image,
                 }
             } else {
                 MediaKind::None
@@ -835,6 +970,31 @@ impl Backend for MockBackend {
             msg.id = self.next_msg_id();
             msg.link_preview = preview;
             msg.media = media;
+            if matches!(
+                media,
+                MediaKind::Image | MediaKind::Video | MediaKind::Voice
+            ) {
+                let kind = match media {
+                    MediaKind::Image => "image",
+                    MediaKind::Video => "video",
+                    _ => "voice",
+                };
+                msg.media_id = Some(format!("mock-{kind}-{}", msg.id));
+            }
+            if matches!(media, MediaKind::Image | MediaKind::Video) {
+                let pick = rng.below(BLURHASHES.len() as u64) as usize;
+                msg.blurhash = Some(BLURHASHES[pick].to_string());
+                msg.media_aspect = Some(if media == MediaKind::Video {
+                    9.0 / 16.0
+                } else {
+                    0.72
+                });
+            }
+            if media == MediaKind::Voice {
+                // Matches the generated 12-second mock tone, so the waveform
+                // progress and the duration label agree.
+                msg.media_duration_ms = Some(12_000);
+            }
             msg.reply_to = reply_to;
             msg.show_sender = is_group;
             if mine {
@@ -870,6 +1030,10 @@ impl Backend for MockBackend {
                         msg.status = prev_data.status;
                         msg.link_preview = prev_data.link_preview.clone();
                         msg.media = prev_data.media;
+                        msg.media_id = prev_data.media_id.clone();
+                        msg.media_duration_ms = prev_data.media_duration_ms;
+                        msg.blurhash = prev_data.blurhash.clone();
+                        msg.media_aspect = prev_data.media_aspect;
                         msg.show_sender = prev_data.show_sender;
                         MessageObject::new(msg)
                     };
@@ -888,6 +1052,21 @@ impl Backend for MockBackend {
                 day += 1;
                 ts += 86_400;
                 let _ = day;
+            }
+        }
+
+        // Guarantee a back-to-back photo run near the tail so the gallery grid
+        // is always exercised (and screenshot-able).
+        if out.len() >= 8 {
+            for offset in [7usize, 6usize] {
+                let i = out.len() - offset;
+                let mut d = out[i].data().clone();
+                d.media = MediaKind::Image;
+                d.media_id = Some(format!("mock-image-g{}-{i}", d.id));
+                d.blurhash = Some(BLURHASHES[i % BLURHASHES.len()].to_string());
+                d.media_aspect = Some(0.72);
+                d.body = String::new();
+                out[i] = MessageObject::new(d);
             }
         }
 
@@ -912,6 +1091,10 @@ impl Backend for MockBackend {
             m.reply_to = d.reply_to.clone();
             m.link_preview = d.link_preview.clone();
             m.media = d.media;
+            m.media_id = d.media_id.clone();
+            m.media_duration_ms = d.media_duration_ms;
+            m.blurhash = d.blurhash.clone();
+            m.media_aspect = d.media_aspect;
             m.show_sender = d.show_sender;
             m.status = if own {
                 match data.send_status {
@@ -965,6 +1148,43 @@ impl Backend for MockBackend {
         let chat = self.by_id.get(chat_id)?;
         let data = chat.data();
         Some(pick_typing_member(&data, chat_id))
+    }
+
+    fn provisioner(&self) -> Option<Rc<dyn Provisioning>> {
+        Some(self.provisioner.clone())
+    }
+
+    fn participants(&self, chat_id: &str) -> Vec<String> {
+        let Some(chat) = self.by_id.get(chat_id) else {
+            return Vec::new();
+        };
+        let data = chat.data();
+        if data.member_names.is_empty() {
+            vec![data.name.clone()]
+        } else {
+            data.member_names.clone()
+        }
+    }
+
+    fn shared_media(&self, chat_id: &str) -> Vec<GalleryItem> {
+        let mut out: Vec<GalleryItem> = self
+            .messages(chat_id)
+            .iter()
+            .filter_map(|m| m.data().gallery_item())
+            .collect();
+        out.reverse();
+        out.truncate(18);
+        out
+    }
+
+    fn media_file(&self, media_id: &str) -> Option<PathBuf> {
+        if media_id.starts_with("mock-voice") {
+            crate::media::mock_voice_file()
+        } else if media_id.starts_with("mock-video") {
+            crate::media::mock_video_file()
+        } else {
+            None
+        }
     }
 }
 

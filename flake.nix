@@ -37,6 +37,12 @@
           adwaita-icon-theme
           gobject-introspection
 
+          # Media: voice-note playback (playbin) and GtkVideo. Plugins must be
+          # on GST_PLUGIN_SYSTEM_PATH below for the app's pool.
+          gst_all_1.gstreamer
+          gst_all_1.gst-plugins-base
+          gst_all_1.gst-plugins-good
+
           git
         ];
 
@@ -45,6 +51,14 @@
           export CARGO_TARGET_DIR="$PWD/target"
           export PATH="$CARGO_TARGET_DIR/debug:$PATH"
           export RUST_BACKTRACE="''${RUST_BACKTRACE:-1}"
+          # GStreamer plugins for voice notes / GtkVideo (nix store paths).
+          export GST_PLUGIN_SYSTEM_PATH_1_0="${
+            pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (with pkgs.gst_all_1; [
+              gstreamer
+              gst-plugins-base
+              gst-plugins-good
+            ])
+          }"
           # `bl` is a workspace binary in the shared target dir; build it on
           # first entry so `nix develop -c bl ...` works from a fresh clone.
           if [[ ! -x "$CARGO_TARGET_DIR/debug/bl" ]]; then

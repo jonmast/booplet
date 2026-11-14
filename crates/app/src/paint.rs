@@ -104,11 +104,14 @@ pub enum Glyph {
     Check,
     ChevronDown,
     Close,
+    ChevronLeft,
+    ChevronRight,
     Sun,
     Moon,
     Info,
     Photo,
     Play,
+    Pause,
     File,
     Reply,
     Sliders,
@@ -297,6 +300,20 @@ pub fn glyph(cr: &Context, kind: Glyph, size: f64, color: Rgb, alpha: f64) {
             cr.line_to(6.4, 17.6);
             stroke(cr);
         }
+        Glyph::ChevronLeft => {
+            cr.new_path();
+            cr.move_to(14.6, 6.6);
+            cr.line_to(9.2, 12.0);
+            cr.line_to(14.6, 17.4);
+            stroke(cr);
+        }
+        Glyph::ChevronRight => {
+            cr.new_path();
+            cr.move_to(9.4, 6.6);
+            cr.line_to(14.8, 12.0);
+            cr.line_to(9.4, 17.4);
+            stroke(cr);
+        }
         Glyph::Sun => {
             cr.arc(12.0, 12.0, 4.2, 0.0, std::f64::consts::TAU);
             stroke(cr);
@@ -349,6 +366,12 @@ pub fn glyph(cr: &Context, kind: Glyph, size: f64, color: Rgb, alpha: f64) {
             cr.line_to(19.4, 12.0);
             cr.line_to(8.0, 19.2);
             cr.close_path();
+            fill(cr);
+        }
+        Glyph::Pause => {
+            round_rect(cr, 7.6, 5.4, 3.2, 13.2, 0.9);
+            fill(cr);
+            round_rect(cr, 13.2, 5.4, 3.2, 13.2, 0.9);
             fill(cr);
         }
         Glyph::File => {

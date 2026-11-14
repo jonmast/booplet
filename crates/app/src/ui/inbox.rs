@@ -423,6 +423,11 @@ pub struct InboxPane {
     stack: gtk::Stack,
     model: gtk::SortListModel,
     state: Rc<AppState>,
+    alert: gtk::Revealer,
+    alert_label: gtk::Label,
+    alert_action: gtk::Button,
+    alert_close: gtk::Button,
+    alert_account: RefCell<Option<crate::model::AccountData>>,
 }
 
 impl InboxPane {
@@ -526,6 +531,35 @@ impl InboxPane {
         header.append(&favorites_revealer);
         root.append(&header);
 
+        // ---- account attention banner ------------------------------------
+        let alert_box = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+        alert_box.add_css_class("bp-alert");
+        let alert_icon = paint::icon_themed(Glyph::Info, 15);
+        alert_icon.set_valign(gtk::Align::Start);
+        alert_icon.set_margin_top(2);
+        let alert_label = gtk::Label::new(None);
+        alert_label.add_css_class("bp-alert-text");
+        alert_label.set_wrap(true);
+        alert_label.set_xalign(0.0);
+        alert_label.set_hexpand(true);
+        let alert_side = gtk::Box::new(gtk::Orientation::Vertical, 5);
+        alert_side.set_valign(gtk::Align::Center);
+        let alert_action = gtk::Button::with_label("Reconnect");
+        alert_action.add_css_class("bp-alert-action");
+        let alert_close = paint::icon_button(Glyph::Close, 11, "Dismiss");
+        alert_close.add_css_class("bp-alert-close");
+        alert_side.append(&alert_action);
+        alert_box.append(&alert_icon);
+        alert_box.append(&alert_label);
+        alert_box.append(&alert_side);
+        alert_box.append(&alert_close);
+        let alert = gtk::Revealer::new();
+        alert.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+        alert.set_transition_duration(160);
+        alert.set_child(Some(&alert_box));
+        alert.set_reveal_child(false);
+        root.append(&alert);
+
         // ---- list --------------------------------------------------------
         let factory = gtk::SignalListItemFactory::new();
         let f_state = state.clone();
@@ -617,9 +651,70 @@ impl InboxPane {
             stack,
             model: state.sort_model.clone(),
             state: state.clone(),
+            alert,
+            alert_label,
+            alert_action,
+            alert_close,
+            alert_account: RefCell::new(None),
         });
 
         pane.rebuild_favorites();
+        pane.refresh_alerts();
+
+        {
+            let weak_pane = Rc::downgrade(&pane);
+            let weak_state = Rc::downgrade(state);
+            pane.alert_action.connect_clicked(move |_| {
+                let Some(pane) = weak_pane.upgrade() else {
+                    return;
+                };
+                let Some(account) = pane.alert_account.borrow().clone() else {
+                    return;
+                };
+                let Some(state) = weak_state.upgrade() else {
+                    return;
+                };
+                match account.action() {
+                    Some(crate::model::UserAction::Reconnect)
+                        if state.backend.provisioner().is_some() =>
+                    {
+                        crate::ui::wizard::open(
+                            &state,
+                            Some(account.network),
+                            Some(account.login_id.clone()),
+                        );
+                    }
+                    Some(crate::model::UserAction::Restart) => {
+                        state.flash_toast(if state.backend.is_live() {
+                            "Restart is disabled in the read-only build"
+                        } else {
+                            "Bridge restart requested (mock)"
+                        });
+                    }
+                    Some(crate::model::UserAction::OpenNative) => {
+                        state.flash_toast(
+                            "Open the native app on your phone to finish reconnecting",
+                        );
+                    }
+                    _ => crate::ui::accounts::open(&state),
+                }
+            });
+        }
+        {
+            let weak_pane = Rc::downgrade(&pane);
+            let weak_state = Rc::downgrade(state);
+            pane.alert_close.connect_clicked(move |_| {
+                let Some(pane) = weak_pane.upgrade() else {
+                    return;
+                };
+                let Some(account) = pane.alert_account.borrow().clone() else {
+                    return;
+                };
+                if let Some(state) = weak_state.upgrade() {
+                    state.dismiss_alert(&account);
+                }
+            });
+        }
 
         {
             let st = state.clone();
@@ -646,6 +741,44 @@ impl InboxPane {
         });
 
         pane
+    }
+
+    /// Show the inline banner for the account that most needs attention.
+    pub fn refresh_alerts(&self) {
+        if self.state.space.get() != Space::Inbox {
+            self.alert.set_reveal_child(false);
+            return;
+        }
+        let Some(account) = self.state.attention_account() else {
+            self.alert.set_reveal_child(false);
+            *self.alert_account.borrow_mut() = None;
+            return;
+        };
+        let line = crate::ui::accounts::attention_line(&account);
+        let markup = format!(
+            "<b>{}</b>\n<span size=\"small\">{}</span>",
+            gtk::glib::markup_escape_text(&line),
+            gtk::glib::markup_escape_text(
+                &account
+                    .message
+                    .clone()
+                    .unwrap_or_else(|| account.state.description().to_owned())
+            )
+        );
+        self.alert_label.set_markup(&markup);
+        self.alert_action
+            .set_label(account.action().map(|a| a.label()).unwrap_or("Details"));
+        if let Some(child) = self.alert.child() {
+            child.remove_css_class("error");
+            child.remove_css_class("warn");
+            child.add_css_class(if account.state.needs_attention() {
+                "error"
+            } else {
+                "warn"
+            });
+        }
+        *self.alert_account.borrow_mut() = Some(account);
+        self.alert.set_reveal_child(true);
     }
 
     pub fn update_counts(&self, counts: &crate::state::Counts) {

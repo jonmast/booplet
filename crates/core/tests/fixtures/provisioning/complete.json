@@ -1,0 +1,11 @@
+{
+  "login_id": "fixture-login",
+  "step_id": "fi.mau.whatsapp.complete",
+  "txn_id": "txn-complete",
+  "type": "complete",
+  "instructions": "You're connected.",
+  "complete": {
+    "login_id": "fixture-login",
+    "remote_id": "15551234567@s.whatsapp.net"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "login_id": "fixture-login",
+  "step_id": "fi.mau.slack.cookies",
+  "txn_id": "txn-cookies",
+  "type": "cookies",
+  "instructions": "Sign in to Slack in a browser, then paste the session cookies.",
+  "cookies": {
+    "url": "https://app.slack.com/client",
+    "expectedFinalURLRegex": "^https://app\\.slack\\.com/",
+    "userAgent": "Mozilla/5.0 (beeper-lite)",
+    "fields": [
+      { "id": "d", "name": "d", "type": "cookie" },
+      { "id": "d-s", "name": "d-s", "type": "cookie" }
+    ]
+  }
+}
