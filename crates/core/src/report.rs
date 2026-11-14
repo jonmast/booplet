@@ -234,7 +234,11 @@ async fn ensure_bridge_metadata(client: &Client, timeout: Duration) -> (bool, bo
         }
     };
     let meta = matrix_sdk::SlidingSyncList::builder(META_LIST_NAME)
-        .sync_mode(matrix_sdk::SlidingSyncMode::new_selective().add_range(0..=META_MAX_ROOMS))
+        // Cover the whole account, with headroom, but avoid an absurd range.
+        .sync_mode(
+            matrix_sdk::SlidingSyncMode::new_selective()
+                .add_range(0..=(total as u32).saturating_add(50).clamp(100, META_MAX_ROOMS)),
+        )
         .timeline_limit(0)
         .required_state(vec![
             // m.bridge/uk.half-shot.bridge use the protocol ID as state key.

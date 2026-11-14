@@ -31,8 +31,9 @@ api.beeper.com/whoami      401 without a token (reachable)
     that are still undecryptable (read-only GETs).
 - **Disk**: one shared `CARGO_TARGET_DIR=/home/jon/beeper-lite/target`
   (`debug = "line-tables-only"`, `incremental = false`, dependency debuginfo
-  off). After build: `target/` **1.8 GB**, `~/.cargo/registry` **598 MB**,
-  root filesystem **33 GB free (84 % used)**.
+  off). After build: `target/` **4.5 GB** (shared with the concurrently developed
+  GTK `crates/app` crate; phase-1 core+CLI alone was 1.8 GB),
+  `~/.cargo/registry` **624 MB**, root filesystem **30 GB free (86 % used)**.
 - **Secrets**: session record (access token + encrypted-store passphrase) is
   stored in `org.freedesktop.secrets` (verified working on this host: ksecretd,
   round-trip test passed). File fallback is 0600. Recovery codes and email codes
@@ -158,3 +159,10 @@ bl sync-report           # second (warm-start) run for cache timing
 - `PLAN.md`, `docs/research/02-beeper-protocol.md`,
   `docs/research/03-tech-stack.md`
 - matrix-sdk / matrix-sdk-ui 0.19.1, matrix-sdk-base 0.19.1, secret-service 5.2.
+
+## Notes on concurrent work
+
+Another agent added `crates/app` (GTK shell) and `docs/design/ux-spec.md` while
+this phase was in progress. They are intentionally **not** part of the phase-1
+commit; the workspace now lists `crates/app` as a member (added by that agent).
+The shared target dir and disk numbers above include that crate.
