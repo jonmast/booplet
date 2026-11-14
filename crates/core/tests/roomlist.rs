@@ -107,6 +107,20 @@ fn an_update_without_preview_keeps_the_cached_one() {
 }
 
 #[test]
+fn a_store_rebuild_without_a_name_keeps_the_cached_name() {
+    let mut model = RoomListModel::new();
+    model.seed(fixture());
+    let mut row = model.get("!plain:beeper.local").unwrap().clone();
+    // A store read that only has the room id must not replace "Alex Doe".
+    row.name = row.room_id.clone();
+    row.preview = None;
+    let diffs = model.upsert([row]);
+    // Merging restores the cached name/preview, so nothing changed on screen.
+    assert!(diffs.is_empty(), "unexpected diff: {diffs:?}");
+    assert_eq!(model.get("!plain:beeper.local").unwrap().name, "Alex Doe");
+}
+
+#[test]
 fn utd_replaces_a_stale_body_with_a_quiet_state() {
     let mut model = RoomListModel::new();
     model.seed(fixture());

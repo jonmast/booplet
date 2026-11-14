@@ -30,7 +30,6 @@ use matrix_sdk::deserialized_responses::{TimelineEvent, TimelineEventKind};
 use matrix_sdk::ruma::api::client::filter::LazyLoadOptions;
 use matrix_sdk::ruma::api::client::filter::FilterDefinition;
 use matrix_sdk::ruma::api::client::sync::sync_events::v3::Filter;
-use matrix_sdk::ruma::events::room::message::MessageType;
 use matrix_sdk::ruma::presence::PresenceState;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId};
 use matrix_sdk::sync::SyncResponse;
@@ -142,7 +141,7 @@ impl RoomRow {
     /// never erases a known preview/name/network.
     fn merge(mut self, old: &RoomRow) -> RoomRow {
         self.ts_ms = self.ts_ms.max(old.ts_ms);
-        if self.name.trim().is_empty() {
+        if self.name.trim().is_empty() || (self.name == self.room_id && old.name != old.room_id) {
             self.name = old.name.clone();
         }
         if self.avatar_url.is_none() {
@@ -636,9 +635,6 @@ impl ClassicRoomList {
     /// One read-only `/sync` request. Warm starts use the stored token, so this
     /// is incremental.
     pub async fn sync_once(&mut self) -> Result<SyncOutcome> {
-        // Feed the event cache so `room.latest_event()` (decrypted latest
-        // messages) and the open-room timeline keep working without SSS.
-        let _ = self.client.event_cache().subscribe();
         let response = self
             .client
             .sync_once(self.settings())
@@ -712,7 +708,17 @@ impl ClassicRoomList {
                 rows.push(self.build_row(&room, None).await);
             }
         }
+        if !rows.is_empty() {
+            debug!(
+                rooms = rows.len(),
+                names = ?rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+                "sync response rooms"
+            );
+        }
         outcome.diffs = self.model.upsert(rows);
+        if !outcome.diffs.is_empty() {
+            debug!(changes = outcome.diffs.len(), "room list diff from sync");
+        }
         for room_id in response.rooms.left.keys() {
             if let Some(diff) = self.model.remove(room_id.as_str()) {
                 outcome.diffs.push(diff);
@@ -786,6 +792,11 @@ impl ClassicRoomList {
     where
         F: FnMut(RoomListEvent) + Send,
     {
+        // The event cache is deliberately NOT subscribed here: it retains every
+        // sync timeline event for every room, which cost ~60 MB on a 245-room
+        // account. The inbox previews come from the sync response itself.
+        // matrix-sdk-ui's TimelineBuilder subscribes on demand when a room is
+        // opened, which is also what feeds that room's live timeline.
         let mut backoff = Duration::from_secs(1);
         let mut first_batch = true;
         let mut last_warning: Option<Instant> = None;
@@ -1044,19 +1055,5 @@ pub fn network_counts(rows: &[RoomRow]) -> Vec<(String, usize)> {
     out
 }
 
-/// Message type helper kept for callers that want a raw-event preview.
-pub fn message_type_preview(msgtype: &MessageType) -> String {
-    match msgtype {
-        MessageType::Text(t) => t.body.clone(),
-        MessageType::Emote(t) => format!("* {}", t.body),
-        MessageType::Notice(t) => t.body.clone(),
-        MessageType::Image(m) => format!("[image] {}", m.body),
-        MessageType::File(m) => format!("[file] {}", m.body),
-        MessageType::Audio(m) => format!("[audio] {}", m.body),
-        MessageType::Video(m) => format!("[video] {}", m.body),
-        MessageType::Location(m) => format!("[location] {}", m.body),
-        _ => "[non-text message]".to_owned(),
-    }
-}
 
 

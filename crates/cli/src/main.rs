@@ -94,6 +94,10 @@ enum Command {
         /// the first screen and the sample.
         #[arg(long)]
         preview_all: bool,
+        /// Open a matrix-sdk-ui Timeline for the newest sampled room (read-only)
+        /// to prove the open-room timeline works without sliding sync.
+        #[arg(long)]
+        timeline: bool,
         /// Print machine-readable JSON on stdout.
         #[arg(long)]
         json: bool,
@@ -138,8 +142,9 @@ async fn main() -> Result<()> {
             idle,
             fresh,
             preview_all,
+            timeline,
             json,
-        } => cmd_inbox_report(process_start, sample, idle, fresh, preview_all, json).await,
+        } => cmd_inbox_report(process_start, sample, idle, fresh, preview_all, timeline, json).await,
     }
 }
 
@@ -500,6 +505,7 @@ async fn cmd_inbox_report(
     idle: u64,
     fresh: bool,
     preview_all: bool,
+    timeline_check: bool,
     json: bool,
 ) -> Result<()> {
     use beeper_lite_core::roomlist::{ClassicRoomList, RoomDiff, RoomRow};
@@ -594,6 +600,32 @@ async fn cmd_inbox_report(
     });
     samples.truncate(sample);
 
+    // Prove matrix-sdk-ui's Timeline still works without SSS: build a live
+    // timeline for the newest sampled room, back-page once, and count rows.
+    // No receipts/typing are sent (receipt tracking is off in this builder).
+    let mut timeline_rows: Option<(usize, usize)> = None;
+    if timeline_check
+        && let Some(row) = samples.first()
+        && let Ok(room_id) = matrix_sdk::ruma::RoomId::parse(&row.room_id)
+        && let Some(room) = opened.client.get_room(&room_id)
+        && let Ok(timeline) = matrix_sdk_ui::timeline::TimelineBuilder::new(&room)
+            .build()
+            .await
+    {
+        use futures_util::StreamExt;
+        let (items, mut stream) = timeline.subscribe().await;
+        let initial = items.len();
+        let _ = timeline.paginate_backwards(20).await;
+        let mut after = initial;
+        if let Ok(Some(diffs)) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await
+        {
+            after += diffs.iter().map(timeline_diff_len).sum::<usize>();
+        }
+        timeline_rows = Some((initial, after));
+        drop(timeline);
+    }
+
     let rss = proc_rss_kb();
     let total_ms = process_start.elapsed().as_millis() as u64;
 
@@ -633,6 +665,10 @@ async fn cmd_inbox_report(
                 "sync_changes": sync_diffs,
                 "preview_changes": preview_changes,
             },
+            "timeline_rows": timeline_rows.map(|(initial, after)| serde_json::json!({
+                "initial": initial,
+                "after_back_page": after,
+            })),
             "rss_kb": rss.map(|(rss, _)| rss),
             "peak_rss_kb": rss.map(|(_, peak)| peak),
             "sample": samples.iter().map(|row| serde_json::json!({
@@ -702,6 +738,12 @@ async fn cmd_inbox_report(
         for (network, count) in &networks {
             println!("  {:<18} {:>4} rooms", network, count);
         }
+        if let Some((initial, after)) = timeline_rows {
+            println!();
+            println!(
+                "Timeline (newest sample): {initial} initial rows, {after} after one back-page"
+            );
+        }
         println!();
         println!("Sample rows");
         for (index, row) in samples.iter().enumerate() {
@@ -745,6 +787,18 @@ async fn cmd_inbox_report(
         }
     }
     Ok(())
+}
+
+fn timeline_diff_len<T>(diff: &matrix_sdk_ui::eyeball_im::VectorDiff<T>) -> usize {
+    use matrix_sdk_ui::eyeball_im::VectorDiff;
+    match diff {
+        VectorDiff::Append { values } | VectorDiff::Reset { values } => values.len(),
+        VectorDiff::PushFront { .. }
+        | VectorDiff::PushBack { .. }
+        | VectorDiff::Insert { .. }
+        | VectorDiff::Set { .. } => 1,
+        _ => 0,
+    }
 }
 
 fn preview_state(row: &beeper_lite_core::roomlist::RoomRow) -> &'static str {

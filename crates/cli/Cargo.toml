@@ -12,7 +12,10 @@ path = "src/main.rs"
 
 [dependencies]
 beeper-lite-core = { path = "../core" }
+matrix-sdk.workspace = true
+matrix-sdk-ui.workspace = true
 anyhow.workspace = true
+futures-util.workspace = true
 clap.workspace = true
 rpassword.workspace = true
 serde_json.workspace = true
