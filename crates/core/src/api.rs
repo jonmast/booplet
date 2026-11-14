@@ -145,16 +145,22 @@ impl BeeperApi {
         })
     }
 
-    /// `GET /whoami` — server-side view of bridges. Used only as a fallback when
-    /// `com.beeper.bridge_state` account data has not arrived.
-    pub async fn whoami(&self, access_token: &str) -> Result<Option<BridgeStateContent>, ApiError> {
+    /// `GET /whoami` — raw server-side view (diagnostics only; never print the
+    /// token). Includes userInfo.hungryUrl / useHungryserv.
+    pub async fn whoami_raw(&self, access_token: &str) -> Result<Value, ApiError> {
         let resp = self
             .http
             .get(format!("{}/whoami", self.base))
             .bearer_auth(access_token)
             .send()
             .await?;
-        let value = parse_json(resp).await?;
+        parse_json(resp).await
+    }
+
+    /// `GET /whoami` — server-side view of bridges. Used only as a fallback when
+    /// `com.beeper.bridge_state` account data has not arrived.
+    pub async fn whoami(&self, access_token: &str) -> Result<Option<BridgeStateContent>, ApiError> {
+        let value = self.whoami_raw(access_token).await?;
         let bridges = value
             .get("user")
             .and_then(|u| u.get("bridges"))
@@ -352,6 +358,190 @@ async fn read_body(resp: reqwest::Response) -> Result<(u16, String), ApiError> {
 /// Beeper API answers `POST /user/login/email` with 200/204 and no body).
 /// Non-2xx responses become [`ApiError::Status`] carrying the status plus the
 /// truncated response body.
+/// Read-only probes against one Matrix base URL (used by diagnostics to compare
+/// the roomserv front door with the per-user hungryserv URL).
+#[derive(Debug, Clone, Default)]
+pub struct MatrixHttpProbe {
+    pub base: String,
+    pub versions_status: Option<u16>,
+    pub simplified_sliding_sync: bool,
+    pub joined_rooms: Option<usize>,
+    pub joined_rooms_error: Option<String>,
+    pub sss_status: Option<u16>,
+    pub sss_room_count: Option<u64>,
+    pub sss_error: Option<String>,
+    pub classic_join: Option<usize>,
+    pub classic_invite: Option<usize>,
+    pub classic_leave: Option<usize>,
+    pub classic_bridge_state: bool,
+    pub classic_error: Option<String>,
+}
+
+pub async fn matrix_http_probe(base: &str, access_token: &str) -> Result<MatrixHttpProbe> {
+    let base = base.trim_end_matches('/');
+    let http = reqwest::Client::builder()
+        .user_agent(format!("beeper-lite/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(20))
+        .build()?;
+    let mut out = MatrixHttpProbe {
+        base: base.to_owned(),
+        ..Default::default()
+    };
+
+    if let Ok(resp) = http
+        .get(format!("{base}/_matrix/client/versions"))
+        .send()
+        .await
+    {
+        out.versions_status = Some(resp.status().as_u16());
+        if let Ok(value) = resp.json::<Value>().await {
+            out.simplified_sliding_sync = value
+                .get("unstable_features")
+                .and_then(|f| f.get("org.matrix.simplified_msc3575"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+        }
+    }
+
+    match http
+        .get(format!("{base}/_matrix/client/v3/joined_rooms"))
+        .bearer_auth(access_token)
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            if status.is_success() {
+                match serde_json::from_str::<Value>(&body) {
+                    Ok(value) => {
+                        out.joined_rooms = value
+                            .get("joined_rooms")
+                            .and_then(Value::as_array)
+                            .map(|a| a.len());
+                    }
+                    Err(e) => out.joined_rooms_error = Some(format!("bad JSON: {e}")),
+                }
+            } else {
+                out.joined_rooms_error = Some(format!("HTTP {}: {}", status.as_u16(), clip(&body)));
+            }
+        }
+        Err(e) => out.joined_rooms_error = Some(e.to_string()),
+    }
+
+    let body = serde_json::json!({
+        "lists": {
+            "probe": {
+                "ranges": [[0, 20]],
+                "required_state": [["m.room.name", ""]],
+                "timeline_limit": 0
+            }
+        }
+    });
+    match http
+        .post(format!(
+            "{base}/_matrix/client/unstable/org.matrix.simplified_msc3575/sync"
+        ))
+        .bearer_auth(access_token)
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            out.sss_status = Some(status.as_u16());
+            if status.is_success() {
+                if let Ok(value) = serde_json::from_str::<Value>(&body) {
+                    out.sss_room_count = value
+                        .get("lists")
+                        .and_then(|l| l.get("probe"))
+                        .and_then(|p| p.get("count"))
+                        .and_then(Value::as_u64);
+                } else {
+                    out.sss_error = Some("bad JSON".into());
+                }
+            } else {
+                out.sss_error = Some(format!("HTTP {}: {}", status.as_u16(), clip(&body)));
+            }
+        }
+        Err(e) => out.sss_error = Some(e.to_string()),
+    }
+
+    Ok(out)
+}
+
+/// Classic `/sync` probe (read-only): total rooms per membership and whether
+/// `com.beeper.bridge_state` is present. Timelines and presence are filtered
+/// out so the response stays small.
+pub async fn classic_sync_probe(base: &str, access_token: &str) -> Result<MatrixHttpProbe> {
+    let base = base.trim_end_matches('/');
+    let http = reqwest::Client::builder()
+        .user_agent(format!("beeper-lite/{}", env!("CARGO_PKG_VERSION")))
+        .timeout(Duration::from_secs(60))
+        .build()?;
+    let mut out = MatrixHttpProbe {
+        base: base.to_owned(),
+        ..Default::default()
+    };
+    let filter = serde_json::json!({
+        "presence": {"types": []},
+        "room": {
+            "timeline": {"limit": 1},
+            "state": {"lazy_load_members": true},
+            "ephemeral": {"types": []},
+            "account_data": {"types": ["m.tag", "com.beeper.inbox.done", "m.marked_unread", "com.beeper.mute", "com.beeper.exclude_from_timeline"]}
+        }
+    })
+    .to_string();
+    let mut url = reqwest::Url::parse(&format!("{base}/_matrix/client/v3/sync"))?;
+    url.query_pairs_mut()
+        .append_pair("timeout", "0")
+        .append_pair("filter", &filter);
+    match http.get(url).bearer_auth(access_token).send().await {
+        Ok(resp) => {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            if !status.is_success() {
+                out.classic_error = Some(format!("HTTP {}: {}", status.as_u16(), clip(&body)));
+                return Ok(out);
+            }
+            match serde_json::from_str::<Value>(&body) {
+                Ok(value) => {
+                    let count = |key: &str| {
+                        value
+                            .get("rooms")
+                            .and_then(|r| r.get(key))
+                            .and_then(Value::as_object)
+                            .map(|m| m.len())
+                    };
+                    out.classic_join = count("join");
+                    out.classic_invite = count("invite");
+                    out.classic_leave = count("leave");
+                    out.classic_bridge_state = value
+                        .get("account_data")
+                        .and_then(|a| a.get("events"))
+                        .and_then(Value::as_array)
+                        .is_some_and(|events| {
+                            events.iter().any(|e| {
+                                e.get("type").and_then(Value::as_str)
+                                    == Some("com.beeper.bridge_state")
+                            })
+                        });
+                }
+                Err(e) => out.classic_error = Some(format!("bad JSON: {e}")),
+            }
+        }
+        Err(e) => out.classic_error = Some(e.to_string()),
+    }
+    Ok(out)
+}
+
+fn clip(s: &str) -> String {
+    let collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed.chars().take(300).collect()
+}
+
 async fn parse_json(resp: reqwest::Response) -> Result<Value, ApiError> {
     let (status, text) = read_body(resp).await?;
     let trimmed = text.trim();

@@ -32,14 +32,14 @@ use tracing::{debug, info, warn};
 
 use crate::api::BeeperApi;
 use crate::bridges::{
-    BRIDGE_STATE_EVENT, BridgeAccount, BridgeInventory, BridgeStateSource, BridgeSummary,
-    parse_bridge_state,
+    BRIDGE_STATE_EVENT, BridgeAccount, BridgeInventory, BridgeStateContent, BridgeStateSource,
+    BridgeSummary, parse_bridge_state,
 };
 use crate::classify::{ChatType, HiddenReason, RoomClassification, RoomFacts, classify};
 use crate::inbox::{InboxDoneContent, MarkedUnreadContent, MuteContent, TagEventContent};
 use crate::matrix::{OpenedSession, live_room_count};
 use crate::session::SessionRecord;
-use crate::util::{now_ms, preview_body, proc_rss_kb};
+use crate::util::{looks_like_service_user, now_ms, preview_body, proc_rss_kb};
 
 const META_LIST_NAME: &str = "beeper_meta";
 /// Upper bound for the metadata list's selective range. The server returns at
@@ -47,10 +47,50 @@ const META_LIST_NAME: &str = "beeper_meta";
 const META_MAX_ROOMS: u32 = 5000;
 const PREVIEW_CHARS: usize = 40;
 
+/// Sync mechanism. Beeper's native Simplified Sliding Sync currently returns
+/// only Synapse-backed rooms (12) while classic `/sync` returns the full account
+/// (245 incl. `:beeper.local` hungryserv rooms), so classic is the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncMode {
+    Classic,
+    SlidingSync,
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct ReportOptions {
     pub timeout: Duration,
     pub sample: usize,
+    pub mode: SyncMode,
+    /// Drop the stored classic-sync token first, forcing a full initial sync
+    /// (local-only reset; useful for cold measurements).
+    pub fresh: bool,
+}
+
+/// Remove the persisted classic-sync token so the next `sync_once` is a full
+/// initial sync. Local-only; no server state is touched.
+pub async fn reset_classic_sync_token(client: &Client) -> Result<()> {
+    use matrix_sdk::store::StateStoreDataKey;
+    client
+        .state_store()
+        .remove_kv_data(StateStoreDataKey::SyncToken)
+        .await?;
+    Ok(())
+}
+
+/// Classic `/sync` filter: lazy-loaded members, full state (needed for
+/// m.bridge / m.room.create / member scans), and enough timeline to see the
+/// latest message past bridge metadata events.
+fn classic_sync_filter() -> matrix_sdk::ruma::api::client::filter::FilterDefinition {
+    use matrix_sdk::ruma::api::client::filter::LazyLoadOptions;
+
+    let mut filter = matrix_sdk::ruma::api::client::filter::FilterDefinition::default();
+    // Beeper bridges append non-message events (com.beeper.room_features) after
+    // messages, so a limit of 1 would hide the latest real message.
+    filter.room.timeline.limit = Some(20u32.into());
+    filter.room.state.lazy_load_options = LazyLoadOptions::Enabled {
+        include_redundant_members: false,
+    };
+    filter
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,6 +98,8 @@ pub struct Timings {
     /// Process start -> client built and cached rooms visible.
     pub cache_ready_ms: u64,
     pub cached_rooms: usize,
+    /// Process start -> E2EE setup (device keys/backup) finished.
+    pub e2ee_ready_ms: Option<u64>,
     /// Process start -> sliding sync started.
     pub sync_start_ms: u64,
     /// Process start -> first room-list batch available.
@@ -70,6 +112,7 @@ pub struct Timings {
     /// Process start -> status-collection finished.
     pub total_ms: u64,
     pub restarts: u32,
+    pub mode: &'static str,
 }
 
 impl Timings {
@@ -77,6 +120,7 @@ impl Timings {
         Self {
             cache_ready_ms: millis(process_start),
             cached_rooms,
+            e2ee_ready_ms: None,
             sync_start_ms: millis(process_start),
             first_batch_ms: None,
             all_rooms_ms: None,
@@ -84,6 +128,7 @@ impl Timings {
             metadata_sync_ran: false,
             total_ms: 0,
             restarts: 0,
+            mode: "classic",
         }
     }
 }
@@ -119,6 +164,7 @@ pub struct RoomCounts {
     pub group: usize,
     pub space: usize,
     pub unknown: usize,
+    pub hidden_by_reason: BTreeMap<String, usize>,
     pub by_network: BTreeMap<String, NetworkCounts>,
 }
 
@@ -439,40 +485,139 @@ pub async fn collect_report(
         timings.cache_ready_ms as f64 / 1000.0
     ));
 
-    let running = start_sync(client).await?;
-    timings.sync_start_ms = millis(process_start);
+    // Finish the one-shot E2EE setup (device keys, recovery/backup state) before
+    // syncing. This also makes sure the runtime is never dropped with those
+    // tasks in flight (which produced "query aborted" / failed /versions).
+    progress("waiting for encryption setup…".to_owned());
+    let _ = crate::matrix::settle_e2ee(client).await;
+    timings.e2ee_ready_ms = Some(millis(process_start));
     progress(format!(
-        "sync started at {:.2}s",
-        timings.sync_start_ms as f64 / 1000.0
+        "encryption ready at {:.2}s",
+        millis(process_start) as f64 / 1000.0
     ));
 
-    let outcome = wait_until_ready(client, &running, process_start, opts.timeout, progress).await?;
-    timings.first_batch_ms = outcome.first_batch_ms;
-    timings.all_rooms_ms = outcome.all_rooms_ms;
-    timings.restarts = outcome.restarts;
-    if !outcome.fully_loaded {
-        warnings.push(format!(
-            "room list was not fully loaded within {}s (partial report)",
-            opts.timeout.as_secs()
-        ));
-    }
+    timings.sync_start_ms = millis(process_start);
+    let mut running: Option<RunningSync> = None;
 
-    // m.bridge is not part of RoomListService's required state; fetch it with a
-    // short extra read-only pass on cold stores.
-    let (metadata_ran, metadata_ok, metadata_elapsed) =
-        ensure_bridge_metadata(client, Duration::from_secs(60)).await;
-    timings.metadata_sync_ran = metadata_ran;
-    if metadata_ran {
-        timings.metadata_sync_ms = Some(millis(process_start));
-        progress(format!(
-            "bridge metadata pass finished in {:.1}s (ok={metadata_ok})",
-            metadata_elapsed.as_secs_f64()
-        ));
-    }
-    if metadata_ran && !metadata_ok {
-        warnings
-            .push("bridge metadata sync did not fully load; some networks may be unknown".into());
-    }
+    let fully_loaded = match opts.mode {
+        SyncMode::Classic => {
+            timings.mode = "classic";
+            if opts.fresh {
+                match reset_classic_sync_token(client).await {
+                    Ok(()) => progress("classic sync token reset (full initial sync)".to_owned()),
+                    Err(e) => warnings.push(format!("could not reset sync token: {e}")),
+                }
+            }
+            progress(format!(
+                "classic /sync started at {:.2}s",
+                timings.sync_start_ms as f64 / 1000.0
+            ));
+            let mut settings = matrix_sdk::config::SyncSettings::default()
+                .timeout(Duration::ZERO)
+                .filter(
+                    matrix_sdk::ruma::api::client::sync::sync_events::v3::Filter::FilterDefinition(
+                        classic_sync_filter(),
+                    ),
+                );
+            if opts.fresh {
+                // Removing the stored token is not enough: Client caches it in
+                // memory. NoToken forces a true initial sync.
+                settings = settings.token(matrix_sdk::config::SyncToken::NoToken);
+            }
+            // Feed the event cache so latest events can be resolved lazily.
+            let _ = client.event_cache().subscribe();
+            let response = client
+                .sync_once(settings)
+                .await
+                .context("classic /sync failed")?;
+            let join = response.rooms.joined.len();
+            let invite = response.rooms.invited.len();
+            let leave = response.rooms.left.len();
+            let timeline_lengths: Vec<usize> = response
+                .rooms
+                .joined
+                .values()
+                .map(|room| room.timeline.events.len())
+                .collect();
+            let max_timeline = timeline_lengths.iter().copied().max().unwrap_or(0);
+            let total_events: usize = timeline_lengths.iter().sum();
+            info!(
+                rooms = join,
+                max_timeline,
+                avg_timeline = total_events / join.max(1),
+                "classic sync timeline sizes"
+            );
+            if let Some((room_id, room)) = response
+                .rooms
+                .joined
+                .iter()
+                .max_by_key(|(_, r)| r.timeline.events.len())
+            {
+                let types = room
+                    .timeline
+                    .events
+                    .iter()
+                    .rev()
+                    .take(6)
+                    .filter_map(|e| {
+                        serde_json::to_value(e)
+                            .ok()
+                            .and_then(|v| v.get("type").and_then(|t| t.as_str()).map(str::to_owned))
+                    })
+                    .collect::<Vec<_>>();
+                info!(%room_id, ?types, "sample timeline event types (newest first)");
+            }
+            timings.first_batch_ms = Some(millis(process_start));
+            timings.all_rooms_ms = Some(millis(process_start));
+            progress(format!(
+                "classic sync returned {join} joined / {invite} invited / {leave} left at {:.2}s",
+                millis(process_start) as f64 / 1000.0
+            ));
+            if join == 0 && live_room_count(client) == 0 {
+                warnings.push("classic /sync returned no joined rooms".into());
+            }
+            true
+        }
+        SyncMode::SlidingSync => {
+            timings.mode = "sliding_sync";
+            let started = start_sync(client).await?;
+            progress(format!(
+                "sliding sync started at {:.2}s",
+                millis(process_start) as f64 / 1000.0
+            ));
+            let outcome =
+                wait_until_ready(client, &started, process_start, opts.timeout, progress).await?;
+            timings.first_batch_ms = outcome.first_batch_ms;
+            timings.all_rooms_ms = outcome.all_rooms_ms;
+            timings.restarts = outcome.restarts;
+            if !outcome.fully_loaded {
+                warnings.push(format!(
+                    "room list was not fully loaded within {}s (partial report)",
+                    opts.timeout.as_secs()
+                ));
+            }
+            running = Some(started);
+
+            // m.bridge is not part of RoomListService's required state; fetch it
+            // with a short extra read-only pass on cold stores.
+            let (metadata_ran, metadata_ok, metadata_elapsed) =
+                ensure_bridge_metadata(client, Duration::from_secs(60)).await;
+            timings.metadata_sync_ran = metadata_ran;
+            if metadata_ran {
+                timings.metadata_sync_ms = Some(millis(process_start));
+                progress(format!(
+                    "bridge metadata pass finished in {:.1}s (ok={metadata_ok})",
+                    metadata_elapsed.as_secs_f64()
+                ));
+            }
+            if metadata_ran && !metadata_ok {
+                warnings.push(
+                    "bridge metadata sync did not fully load; some networks may be unknown".into(),
+                );
+            }
+            outcome.fully_loaded
+        }
+    };
 
     // Let OneShot key-backup download/decryption settle before sampling bodies.
     let backup_steady = tokio::time::timeout(
@@ -522,14 +667,30 @@ pub async fn collect_report(
         let class = classify(&facts, &known_bridges, now);
         tally(&mut rooms, &mut inbox, &class);
 
-        let latest = latest_message(&room);
         if class.in_inbox() {
-            let ts = latest.as_ref().and_then(|l| l.timestamp_ms).unwrap_or(0);
+            // For a DM without a bridge-supplied name, prefer the human member's
+            // profile name over Matrix's "X and N others" hero calculation.
+            let mut name = facts.name.clone();
+            if class.is_dm
+                && name.as_deref().is_none_or(|n| n.ends_with("others"))
+                && let Some(member_name) = facts
+                    .members
+                    .iter()
+                    .filter(|m| !m.is_self && !looks_like_service_user(&m.user_id))
+                    .find_map(|m| m.display_name.clone())
+            {
+                name = Some(member_name);
+            }
+            let ts = room
+                .recency_stamp()
+                .map(u64::from)
+                .or_else(|| room.latest_event_timestamp().map(|t| u64::from(t.0)))
+                .unwrap_or(0);
             sample_candidates.push((
                 ts,
                 SampleRoom {
                     room_id: facts.room_id.clone(),
-                    name: facts.name.clone(),
+                    name,
                     network: class.network.clone(),
                     network_display: class.network_display.clone(),
                     chat_type: class.chat_type,
@@ -537,7 +698,7 @@ pub async fn collect_report(
                     marked_unread: class.inbox.marked_unread,
                     pinned: class.inbox.pinned,
                     muted: class.inbox.muted,
-                    latest,
+                    latest: None,
                 },
             ));
         }
@@ -549,17 +710,25 @@ pub async fn collect_report(
         ));
     }
 
-    sample_candidates.sort_by_key(|(ts, _)| std::cmp::Reverse(*ts));
+    // Prefer real bridged chats with a known recency; empty/system rooms have
+    // timestamps from membership events but are not interesting for the sample.
+    sample_candidates.sort_by_key(|(ts, room)| {
+        (
+            std::cmp::Reverse(room.network.is_some()),
+            std::cmp::Reverse(*ts),
+        )
+    });
     let mut sample: Vec<SampleRoom> = sample_candidates
         .into_iter()
         .take(opts.sample)
         .map(|(_, room)| room)
         .collect();
 
-    // Latest events stored before the recovery code was entered can still be
-    // UTD. Refetch only the sampled events (<= `sample` GETs, read-only) so the
-    // report reflects whether decryption now works.
+    // Beeper's initial sync returns exactly one (often non-message) event per
+    // room, so fetch a small history window for just the sampled rooms. This is
+    // a read-only GET /rooms/{id}/messages and gives the real latest message.
     for room in &mut sample {
+        room.latest = history_latest_message(client, &room.room_id).await;
         refresh_latest_if_utd(client, room).await;
     }
 
@@ -573,14 +742,17 @@ pub async fn collect_report(
 
     timings.total_ms = millis(process_start);
 
-    // Stop the sync loop cleanly; this process is about to exit anyway.
-    running.service.stop().await;
+    // Stop the sliding-sync loop cleanly if one was started. Classic sync is a
+    // single request and needs no shutdown.
+    if let Some(running) = &running {
+        running.service.stop().await;
+    }
 
     Ok(SyncReport {
         user_id: opened.record.user_id.clone(),
         device_id: opened.record.device_id.clone(),
         homeserver: opened.record.homeserver.clone(),
-        fully_loaded: outcome.fully_loaded,
+        fully_loaded,
         timings,
         memory,
         rooms,
@@ -604,6 +776,12 @@ fn tally(rooms: &mut RoomCounts, inbox: &mut InboxCounts, class: &RoomClassifica
     }
     if class.hidden {
         rooms.hidden += 1;
+        if let Some(reason) = class.hidden_reason {
+            *rooms
+                .hidden_by_reason
+                .entry(reason.as_str().to_owned())
+                .or_default() += 1;
+        }
     } else {
         rooms.visible += 1;
     }
@@ -673,11 +851,20 @@ pub async fn room_facts(
         .map(ToString::to_string)
         .unwrap_or_default();
     let room_id = room.room_id().to_string();
-    let name = room
-        .name()
-        .or_else(|| room.cached_display_name().map(|n| n.to_string()));
-
     let (bridge, bridge_legacy) = load_bridge_info(room).await;
+
+    // Bridges publish the remote chat/group name in m.bridge.channel; that is
+    // the canonical Beeper name. m.room.name is only set for some DM portals, and
+    // Matrix's display-name algorithm otherwise produces "X and N others"
+    // because bridge bots count as heroes.
+    let bridge_name = bridge
+        .as_ref()
+        .and_then(|b| b.channel.as_ref())
+        .and_then(|c| c.displayname.clone())
+        .filter(|n| !n.trim().is_empty());
+    let name = bridge_name
+        .or_else(|| room.name())
+        .or_else(|| room.cached_display_name().map(|n| n.to_string()));
 
     let members = room
         .members_no_sync(RoomMemberships::JOIN)
@@ -686,6 +873,7 @@ pub async fn room_facts(
         .into_iter()
         .map(|m| crate::classify::MemberFacts {
             user_id: m.user_id().to_string(),
+            display_name: m.display_name().map(str::to_owned),
             is_self: m.user_id().as_str() == me,
             membership: "join".to_owned(),
         })
@@ -816,10 +1004,11 @@ pub async fn load_direct_rooms(client: &Client) -> HashSet<OwnedRoomId> {
         Ok(Some(raw)) => raw,
         _ => return out,
     };
+    // account_data_raw returns the *content* (not the full event).
     let Ok(value) = serde_json::to_value(&raw) else {
         return out;
     };
-    let Some(content) = value.get("content").and_then(|v| v.as_object()) else {
+    let Some(content) = value.as_object() else {
         return out;
     };
     for rooms in content.values() {
@@ -837,20 +1026,26 @@ pub async fn load_direct_rooms(client: &Client) -> HashSet<OwnedRoomId> {
     out
 }
 
+/// `com.beeper.bridge_state` from the local store (no network). The account-data
+/// API returns the event *content* directly, not a `{type, content}` envelope.
+pub async fn load_cached_bridge_state(client: &Client) -> Option<BridgeStateContent> {
+    let raw = client
+        .account()
+        .account_data_raw(GlobalAccountDataEventType::from(BRIDGE_STATE_EVENT))
+        .await
+        .ok()
+        .flatten()?;
+    let value = serde_json::to_value(&raw).ok()?;
+    parse_bridge_state(&value)
+}
+
 /// Account-data-first bridge inventory (needs a live client).
 pub async fn load_bridge_inventory_for_client(
     client: &Client,
     record: &SessionRecord,
 ) -> (BridgeInventory, Vec<String>) {
     let mut warnings = Vec::new();
-    if let Ok(Some(raw)) = client
-        .account()
-        .account_data_raw(GlobalAccountDataEventType::from(BRIDGE_STATE_EVENT))
-        .await
-        && let Ok(value) = serde_json::to_value(&raw)
-        && let Some(content) = value.get("content")
-        && let Some(parsed) = parse_bridge_state(content)
-    {
+    if let Some(parsed) = load_cached_bridge_state(client).await {
         let inv = BridgeInventory::from_content(&parsed, BridgeStateSource::AccountData);
         if !inv.bridges.is_empty() || inv.matrix.is_some() {
             return (inv, warnings);
@@ -883,11 +1078,59 @@ pub async fn load_bridge_inventory_for_client(
     }
 }
 
-fn latest_message(room: &Room) -> Option<LatestMessageReport> {
-    let LatestEventValue::Remote(event) = room.latest_event() else {
-        return None;
+/// Latest *message-like* event from a short backward history page. Read-only.
+async fn history_latest_message(client: &Client, room_id: &str) -> Option<LatestMessageReport> {
+    let room_id = RoomId::parse(room_id).ok()?;
+    let room = client.get_room(&room_id)?;
+    let mut options = matrix_sdk::room::MessagesOptions::backward();
+    options.limit = 40u32.into();
+    let messages = match room.messages(options).await {
+        Ok(messages) => messages,
+        Err(e) => {
+            debug!(%e, %room_id, "could not fetch latest message history");
+            return None;
+        }
     };
-    Some(summarize_event(&event))
+    for event in messages.chunk {
+        let is_message = match &event.kind {
+            // An undecryptable event is almost certainly a message; show it as UTD.
+            TimelineEventKind::UnableToDecrypt { .. } => true,
+            kind => matches!(
+                kind.raw().deserialize(),
+                Ok(AnySyncTimelineEvent::MessageLike(
+                    AnySyncMessageLikeEvent::RoomMessage(_)
+                ))
+            ),
+        };
+        if is_message {
+            return Some(summarize_event(&event));
+        }
+    }
+    None
+}
+
+/// Latest event for a room, via RoomInfo when available (sliding sync) and
+/// otherwise via `LatestEvents`/the event cache (classic sync).
+async fn latest_for_room(client: &Client, room_id: &str) -> Option<LatestMessageReport> {
+    let room_id = RoomId::parse(room_id).ok()?;
+    let room = client.get_room(&room_id)?;
+    if let LatestEventValue::Remote(event) = room.latest_event() {
+        return Some(summarize_event(&event));
+    }
+
+    let latest_events = client.latest_events().await;
+    let subscriber = latest_events
+        .listen_and_subscribe_to_room(&room_id)
+        .await
+        .ok()
+        .flatten()?;
+    for _ in 0..25 {
+        if let LatestEventValue::Remote(event) = subscriber.get().await {
+            return Some(summarize_event(&event));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    None
 }
 
 /// Re-fetch a single latest event if it was stored as undecryptable. Uses
@@ -991,7 +1234,7 @@ pub fn render_text(report: &SyncReport) -> String {
         }
     );
     let _ = writeln!(out);
-    let _ = writeln!(out, "Timings");
+    let _ = writeln!(out, "Timings ({} sync)", report.timings.mode);
     let _ = writeln!(
         out,
         "  cache ready      {:>8.2} s  ({} rooms already stored)",
@@ -1000,6 +1243,9 @@ pub fn render_text(report: &SyncReport) -> String {
     );
     if let Some(ms) = report.timings.first_batch_ms {
         let _ = writeln!(out, "  first batch      {:>8.2} s", ms as f64 / 1000.0);
+    }
+    if let Some(ms) = report.timings.e2ee_ready_ms {
+        let _ = writeln!(out, "  e2ee ready       {:>8.2} s", ms as f64 / 1000.0);
     }
     if let Some(ms) = report.timings.all_rooms_ms {
         let _ = writeln!(out, "  all rooms        {:>8.2} s", ms as f64 / 1000.0);
@@ -1038,6 +1284,15 @@ pub fn render_text(report: &SyncReport) -> String {
         r.dm, r.group_dm, r.group, r.space, r.unknown
     );
     let _ = writeln!(out, "  visible {}  hidden {}", r.visible, r.hidden);
+    if !r.hidden_by_reason.is_empty() {
+        let reasons = r
+            .hidden_by_reason
+            .iter()
+            .map(|(reason, count)| format!("{reason} {count}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "  hidden by: {reasons}");
+    }
     let _ = writeln!(out);
     let _ = writeln!(out, "By network");
     let mut networks: Vec<_> = r.by_network.iter().collect();
@@ -1192,4 +1447,118 @@ pub fn render_text(report: &SyncReport) -> String {
 /// Hidden reasons are currently only used in tests/debug output.
 pub fn hidden_reason_label(reason: HiddenReason) -> &'static str {
     reason.as_str()
+}
+
+/// Counts of Beeper inbox account-data events across all rooms, for diagnostics.
+pub async fn account_data_stats(client: &Client) -> Vec<String> {
+    let mut tag = 0usize;
+    let mut done = 0usize;
+    let mut marked = 0usize;
+    let mut mute = 0usize;
+    let mut samples = Vec::new();
+    for room in client.rooms() {
+        if !matches!(room.state(), RoomState::Joined | RoomState::Invited) {
+            continue;
+        }
+        let t = room_account_data(&room, "m.tag").await;
+        let d = room_account_data(&room, crate::inbox::INBOX_DONE_EVENT).await;
+        let m = room_account_data(&room, crate::inbox::MARKED_UNREAD_EVENT).await;
+        let mu = room_account_data(&room, crate::inbox::MUTE_EVENT).await;
+        tag += usize::from(t.is_some());
+        done += usize::from(d.is_some());
+        marked += usize::from(m.is_some());
+        mute += usize::from(mu.is_some());
+        if (mu.is_some() || d.is_some()) && samples.len() < 8 {
+            samples.push(format!("{} done={:?} mute={:?}", room.room_id(), d, mu));
+        }
+    }
+    let mut out = vec![format!(
+        "account data: m.tag={tag} inbox.done={done} marked_unread={marked} mute={mute}"
+    )];
+    out.extend(samples.into_iter().map(|s| format!("  {s}")));
+    out
+}
+
+/// Read-only diagnostic dump of the locally known rooms (name classification,
+/// timestamps, membership). Used by `bl inspect` to validate naming.
+pub async fn dump_rooms(client: &Client, limit: usize) -> Vec<String> {
+    let direct_rooms = load_direct_rooms(client).await;
+    let known = load_cached_bridge_state(client)
+        .await
+        .map(|content| BridgeInventory::from_content(&content, BridgeStateSource::AccountData))
+        .map(|inv| inv.bridge_ids())
+        .unwrap_or_default();
+    let mut rooms: Vec<_> = client
+        .rooms()
+        .into_iter()
+        .filter(|r| matches!(r.state(), RoomState::Joined | RoomState::Invited))
+        .collect();
+    rooms.sort_by_key(|r| {
+        std::cmp::Reverse(
+            r.recency_stamp()
+                .map(u64::from)
+                .or_else(|| r.latest_event_timestamp().map(|t| u64::from(t.0)))
+                .unwrap_or(0),
+        )
+    });
+
+    let now = now_ms();
+    let mut out = Vec::new();
+    for room in rooms.into_iter().take(limit) {
+        let facts = room_facts(client, &room, &direct_rooms).await;
+        let class = classify(&facts, &known, now);
+        let latest = latest_for_room(client, room.room_id().as_str()).await;
+        let members = facts
+            .members
+            .iter()
+            .take(4)
+            .map(|m| {
+                format!(
+                    "{}{}{}",
+                    m.user_id,
+                    m.display_name
+                        .as_deref()
+                        .map(|n| format!(" ({n})"))
+                        .unwrap_or_default(),
+                    if m.is_self { " [self]" } else { "" }
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (cache_count, cache_last) = match client.event_cache().room(room.room_id()).await {
+            Ok((cache, _)) => match cache.events().await {
+                Ok(events) => (
+                    events.len(),
+                    events.last().map(|e| format!("{e:?}")).unwrap_or_default(),
+                ),
+                Err(_) => (0, String::new()),
+            },
+            Err(_) => (0, String::new()),
+        };
+        out.push(format!(
+            "{} | state={:?} | net={:?} | type={:?} | hidden={:?} | recency={:?} | latest={:?} | roominfo_latest={:?} | cache_events={cache_count} | cache_last={cache_last} | members={} | name={:?} | bridge_name={:?} | members=[{members}] | done={:?} unread={:?} mute={:?} tags={:?}",
+            room.room_id(),
+            room.state(),
+            class.network,
+            class.chat_type,
+            class.hidden_reason,
+            room.recency_stamp().map(u64::from),
+            latest
+                .as_ref()
+                .map(|l| (l.encryption, l.timestamp_ms, l.preview.clone())),
+            room.latest_event(),
+            room.joined_members_count(),
+            facts.name,
+            facts
+                .bridge
+                .as_ref()
+                .and_then(|b| b.channel.as_ref())
+                .and_then(|c| c.displayname.clone()),
+            facts.inbox_done,
+            facts.marked_unread,
+            facts.mute,
+            facts.tag_event.as_ref().map(|t| &t.tags),
+        ));
+    }
+    out
 }

@@ -10,7 +10,7 @@ use crate::inbox::{
     InboxDoneContent, InboxState, MarkedUnreadContent, MuteContent, TagEventContent, TagsFacts,
     compute,
 };
-use crate::util::localpart;
+use crate::util::{localpart, looks_like_service_user};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct BridgeSection {
@@ -59,6 +59,8 @@ impl BridgeInfo {
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct MemberFacts {
     pub user_id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
     #[serde(default)]
     pub is_self: bool,
     /// Joined members only; invites/leaves are filtered out before this point.
@@ -144,6 +146,8 @@ pub enum HiddenReason {
     BridgeBotDm,
     /// Explicitly excluded from timelines via `com.beeper.exclude_from_timeline`.
     ExcludedFromTimeline,
+    /// A leftover single-member room with no name ("Empty Room").
+    EmptyRoom,
 }
 
 impl HiddenReason {
@@ -152,6 +156,7 @@ impl HiddenReason {
             HiddenReason::Space => "space",
             HiddenReason::BridgeBotDm => "bridge_bot_dm",
             HiddenReason::ExcludedFromTimeline => "excluded_from_timeline",
+            HiddenReason::EmptyRoom => "empty_room",
         }
     }
 }
@@ -200,6 +205,9 @@ pub fn classify(facts: &RoomFacts, known_bridges: &[String], now_ms: i64) -> Roo
                 ChatType::Space
             }
             _ if facts.direct_from_account_data => ChatType::Dm,
+            // Some bridges omit com.beeper.room_type.v2. A bridged room with a
+            // single human counterpart (plus the bridge bot and self) is a DM.
+            _ if plausible_dm(facts) => ChatType::Dm,
             _ if !facts.room_id.is_empty() => ChatType::Group,
             _ => ChatType::Unknown,
         }
@@ -211,6 +219,8 @@ pub fn classify(facts: &RoomFacts, known_bridges: &[String], now_ms: i64) -> Roo
         Some(HiddenReason::ExcludedFromTimeline)
     } else if is_bridge_bot_room(facts) {
         Some(HiddenReason::BridgeBotDm)
+    } else if is_empty_room(facts) {
+        Some(HiddenReason::EmptyRoom)
     } else {
         None
     };
@@ -249,9 +259,43 @@ fn is_bridge_bot_room(facts: &RoomFacts) -> bool {
     if others.is_empty() {
         return false;
     }
-    others.iter().all(|m| {
-        Some(m.user_id.as_str()) == bridge_bot || crate::util::looks_like_bridge_bot(&m.user_id)
-    })
+    let all_service = others.iter().all(|m| {
+        Some(m.user_id.as_str()) == bridge_bot || looks_like_service_user(&m.user_id)
+    });
+    if !all_service {
+        return false;
+    }
+    // Beeper's own system rooms have no bridge. A bridged room backed only by the
+    // bridge bot can still be a real chat (e.g. a WhatsApp channel), so only hide
+    // it when the bridge did not publish a remote chat name.
+    let has_bridge_channel_name = facts
+        .bridge
+        .as_ref()
+        .and_then(|b| b.channel.as_ref())
+        .and_then(|c| c.displayname.as_deref())
+        .is_some_and(|n| !n.trim().is_empty());
+    facts.bridge.is_none() || !has_bridge_channel_name
+}
+
+fn plausible_dm(facts: &RoomFacts) -> bool {
+    if facts.bridge.is_none() || facts.joined_members > 3 {
+        return false;
+    }
+    let humans = facts
+        .members
+        .iter()
+        .filter(|m| !m.is_self && !looks_like_service_user(&m.user_id))
+        .count();
+    humans == 1
+}
+
+/// A leftover shell room: explicitly named "Empty Room" (Beeper creates these
+/// for aborted DM portals) or a nameless room with only the user in it.
+fn is_empty_room(facts: &RoomFacts) -> bool {
+    if facts.name.as_deref() == Some("Empty Room") {
+        return true;
+    }
+    facts.name.is_none() && facts.joined_members <= 1 && facts.members.iter().all(|m| m.is_self)
 }
 
 /// Resolve the network from (in order): `m.bridge.protocol.id`, ghost user IDs,
@@ -458,6 +502,25 @@ mod tests {
     }
 
     #[test]
+    fn bot_only_channel_with_remote_name_is_not_hidden() {
+        let f = facts(json!({
+            "room_id": "!nyt:beeper.local",
+            "bridge": {
+                "bridgebot": "@whatsappbot:beeper.local",
+                "protocol": {"id": "whatsapp"},
+                "channel": {"displayname": "News Digest"}
+            },
+            "members": [
+                {"user_id": "@me:beeper.com", "is_self": true},
+                {"user_id": "@whatsappbot:beeper.local"}
+            ]
+        }));
+        let c = classify(&f, &known(), NOW);
+        assert!(!c.hidden);
+        assert_eq!(c.network.as_deref(), Some("whatsapp"));
+    }
+
+    #[test]
     fn normal_dm_with_ghost_is_not_hidden() {
         let f = facts(json!({
             "room_id": "!d:beeper.local",
@@ -517,5 +580,60 @@ mod tests {
     #[test]
     fn unknown_network_display_falls_back_to_capitalised_id() {
         assert_eq!(network_display_name("zulip"), "Zulip");
+    }
+
+    #[test]
+    fn beeper_service_rooms_are_hidden() {
+        // Beeper system rooms are DMs with the hungryserv bot (`@:beeper.local`).
+        let f = facts(json!({
+            "room_id": "!reminders:beeper.local",
+            "name": "Reminders",
+            "members": [
+                {"user_id": "@jonmast:beeper.com", "is_self": true},
+                {"user_id": "@:beeper.local", "display_name": "Hungry bot"}
+            ],
+            "joined_members": 2
+        }));
+        let c = classify(&f, &known(), NOW);
+        assert_eq!(c.hidden_reason, Some(HiddenReason::BridgeBotDm));
+    }
+
+    #[test]
+    fn empty_shell_rooms_are_hidden_but_note_to_self_is_not() {
+        let empty = facts(json!({
+            "room_id": "!shell:beeper.com",
+            "name": "Empty Room",
+            "joined_members": 1,
+            "members": [{"user_id": "@me:beeper.com", "is_self": true}]
+        }));
+        assert_eq!(
+            classify(&empty, &known(), NOW).hidden_reason,
+            Some(HiddenReason::EmptyRoom)
+        );
+
+        let note = facts(json!({
+            "room_id": "!note:beeper.com",
+            "name": "Note to self",
+            "joined_members": 1,
+            "members": [{"user_id": "@me:beeper.com", "is_self": true}]
+        }));
+        assert!(!classify(&note, &known(), NOW).hidden);
+    }
+
+    #[test]
+    fn bridged_one_to_one_without_room_type_is_a_dm() {
+        let f = facts(json!({
+            "room_id": "!li:beeper.local",
+            "bridge": {"protocol": {"id": "linkedin"}, "channel": {"displayname": "Alex Doe"}},
+            "joined_members": 3,
+            "members": [
+                {"user_id": "@me:beeper.com", "is_self": true},
+                {"user_id": "@linkedinbot:beeper.local"},
+                {"user_id": "@linkedin_14084:beeper.local", "display_name": "Alex Doe"}
+            ]
+        }));
+        let c = classify(&f, &known(), NOW);
+        assert_eq!(c.chat_type, ChatType::Dm);
+        assert_eq!(c.network.as_deref(), Some("linkedin"));
     }
 }

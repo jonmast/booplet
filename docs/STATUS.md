@@ -3,6 +3,10 @@
 Last updated: 2026-11-14 (Phase 1 spike; Phase 2/3 live-backend section appended below)
 Agent: implementation agent (Phase 1), then integration agent (live backend + auth)
 
+> **Live go/no-go (2026-11-14):** native Simplified Sliding Sync returns only 12
+> of 245 rooms on this Beeper account. `bl sync-report` now uses classic `/sync`;
+> see the final section for evidence, measurements and the app impact.
+
 ## TL;DR
 
 Phase 1 is built and green up to the point where the user's secrets are needed.
@@ -722,3 +726,127 @@ test clip without keeping GtkVideo/GStreamer in the photo path.
    while open (not part of the viewer+voice measurement above).
 7. Account/notification per-account settings (sound, previews) and “delete
    account” remain UI-only toasts; nothing is sent to the live account.
+
+---
+
+# Live go/no-go — real account (2026-11-14, Phase 1 completion)
+
+Agent: Phase 1 implementation agent. Account: `@jonmast:beeper.com`, device
+`beeperlite_63748b78`. All probes/reports below are read-only.
+
+## Headline: native Simplified Sliding Sync is incomplete on Beeper
+
+Same access token, same homeserver (`https://matrix.beeper.com`), measured with
+`bl inspect` and raw probes:
+
+| Probe | Result |
+|---|---|
+| `GET /_matrix/client/v3/joined_rooms` | **245** |
+| `POST .../org.matrix.simplified_msc3575/sync` (range 0..20) | 200, `lists.probe.count = **12**` |
+| `GET /_matrix/client/v3/sync` (filtered, timeout=0) | **245 joined**, `com.beeper.bridge_state` present |
+| RoomListService / SSS | 12 Synapse rooms; the 233 `:beeper.local` hungryserv rooms are absent |
+
+The 12 rooms are Synapse-backed shells ("Empty Room", "Note to self"); every
+bridged chat lives on the per-user hungryserv and is invisible to native SSS on
+this account. `whoami.hungryUrl` is `https://matrix.beeper.com`;
+`hungryUrlDirect` is an IP URL with a self-signed certificate and is not usable
+as a client base URL.
+
+**Decision:** `bl sync-report` now uses classic `/sync` by default. `--sss`
+remains for comparison, and `--fresh` drops the stored classic token and forces
+a full initial sync (local-only). **App impact:** `crates/app` still drives its
+inbox from `RoomListService`/SSS, so a live app run would show only 12 rooms.
+The classic-sync room-list fallback is the next required engineering task.
+
+## Bugs fixed in this pass
+
+1. **E2EE initialization / runtime-shutdown race.** `build_client` spawned
+   device-key/backup/recovery setup tasks, then `bl login` read state as
+   `Unknown` and dropped the tokio runtime (`SqliteFailure OperationAborted`,
+   failed `/versions`, "Couldn't setup and resume recovery"). Added
+   `matrix::settle_e2ee()` (awaits `wait_for_e2ee_initialization_tasks`, waits
+   for recovery/verification to leave `Unknown`, short backup steady wait) and
+   call it from `bl login`, `bl status`, `bl sync-report`, `bl recover`, and the
+   app's post-login recovery hint. States are now real: `recovery: Incomplete`,
+   `device: Unverified` before the recovery code.
+2. **Global account data parsing.** `Account::account_data_raw()` returns the
+   event *content*, not a `{type, content}` envelope. Bridge state and `m.direct`
+   were therefore always empty; `com.beeper.bridge_state` now comes from local
+   account data (5 RUNNING bridges), and `m.direct` DM detection works.
+3. **Room names.** Prefer `m.bridge.channel.displayname` (the bridge's remote
+   chat/group name), then `m.room.name`; for DMs with no bridge name fall back to
+   the human member's profile name instead of "X and 2 others". Verified names
+   include "Family Group", "Cousins Group", Signal groups, "News Digest".
+4. **Infrastructure hiding.** Added Beeper service-user detection
+   (`@:beeper.local`), hid left-over "Empty Room" shells, and kept the management
+   room rule. A bot-only bridged room that has a remote channel name (e.g. a
+   WhatsApp channel) is **not** hidden.
+5. **DM heuristic.** Some bridges omit `com.beeper.room_type.v2`; a bridged room
+   with one human counterpart (plus bridge bot + self) is classified as a DM.
+6. **Latest message.** Beeper's initial `/sync` returns exactly one event per
+   room (often `com.beeper.room_features`), so `sync-report` now fetches a
+   40-event backward history page for the 10 sampled rooms only
+   (`GET /rooms/{id}/messages`, read-only) and picks the latest message-like
+   event.
+7. **Google Messages.** Normalise `gmessages-sms` / `gmessages-rcs` to
+   `gmessages` (79 rooms; "Google Messages").
+8. Incremental sync returning 0 new rooms no longer reports a false warning.
+
+## Measurements (debug build, 245-room account)
+
+| Metric | Cold (empty store) | Warm (cached) |
+|---|---|---|
+| Rooms cached at start | 0 | 245 |
+| Cache ready | 0.10 s | 0.21 s |
+| E2EE setup ready | 0.70 s | 0.59 s |
+| First sync (full initial vs incremental) | **6.69 s** | **0.82 s** |
+| Report total (incl. 10 history GETs) | **9.43 s** | **3.28 s** |
+| Peak RSS | **123.2 MB** | **79.6 MB** |
+
+Cold was measured with an empty `BEEPERLITE_DATA_DIR` and a full initial sync.
+Warm used the persisted classic sync token. Disk: `target/` **8.9 GB** (shared
+with the GTK app), root filesystem **24 GB free (89 %)**. Memory is well inside
+the 150 MB stretch target for this account size.
+
+## Classification snapshot (final warm run)
+
+- **245 joined** rooms (`REST /joined_rooms` also 245). Fractal's 923 rows include
+  historical/left rooms from its cache, not current joins.
+- Networks: Google Messages 79, LinkedIn 81, WhatsApp 31, Discord 16, Signal 13,
+  unknown 19.
+- Types: DM 199, group DM 11, group 29, space 6.
+- Hidden 22: space 6, empty room 11, bridge-bot/service room 5. Visible 223.
+- Inbox: archived **9** (raw 14; marked-unread precedence verified), low priority
+  0, pinned 1, muted **0**, marked unread 0, unread rooms 6, unread messages 6.
+- Bridge state source: `com.beeper.bridge_state` account data. All five bridges
+  RUNNING, one CONNECTED login each: discordgo, gmessages, linkedin, signal,
+  whatsapp (5 accounts).
+- 19 rooms have no `m.bridge`; 16 are hidden system/empty rooms, 3 are native
+  rooms (e.g. "Note to self").
+- Sample: 10 real bridged inbox rooms; every latest message is **UTD**
+  (`MissingMegolmSession`) before recovery, as expected. Bodies display
+  `[m.room.encrypted]` until the recovery key is imported.
+
+`mute=0` is truthful at the account-data level: across all rooms there are 0
+`com.beeper.mute` events (`m.tag=4`, `inbox.done=15`, `m.marked_unread=126`).
+Either this account has no mutes or Beeper stores them only in push rules; worth
+a read-only cross-check against Beeper Desktop.
+
+## Read-only confirmation
+
+`scripts/check-readonly.sh` passes. The new diagnostics (`bl inspect`,
+`bl inspect --rooms`), `/joined_rooms`, SSS/classic probes and the 10
+`GET /rooms/{id}/messages` calls are all read-only. No messages, receipts,
+typing, edits, redactions or account-data writes were made.
+
+## Next
+
+1. **User runs `bl recover`** (interactive, hidden input). The session and device
+   are valid; this imports cross-signing + the key-backup key and verifies the
+   device. `bl recover` now waits for the backup download to reach a steady state
+   (up to 300 s) before exiting.
+2. Re-run `bl sync-report` (warm). The same 10 sample rows should change from
+   `utd` to `decrypted` with real 40-char bodies; old history should decrypt.
+3. Decide the app's room-list fallback: replace `RoomListService`/SSS with a
+   classic-sync room list (Fractal-style), or keep SSS only for the 12 Synapse
+   rooms and drive the inbox from classic sync.

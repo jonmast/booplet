@@ -269,6 +269,7 @@ fn fast_network(sender: &str, known: &[String]) -> Option<Network> {
         room_id: String::new(),
         members: vec![MemberFacts {
             user_id: sender.to_owned(),
+            display_name: None,
             is_self: false,
             membership: "join".to_owned(),
         }],

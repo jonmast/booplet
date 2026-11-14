@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use beeper_lite_core::api::{ApiError, BeeperApi, matrix_login};
-use beeper_lite_core::matrix::{build_client, recovery_status, unlock_with_recovery_code};
+use beeper_lite_core::matrix::{build_client, settle_e2ee, unlock_with_recovery_code};
 use beeper_lite_core::util::new_device_id;
 use beeper_lite_core::{SessionRecord, record_from_login, session};
 use matrix_sdk::Client;
@@ -154,7 +154,8 @@ impl AuthFlow {
                     return;
                 }
             };
-            let status = recovery_status(&client).await;
+            // Wait for E2EE setup so the recovery hint is real, not Unknown.
+            let status = settle_e2ee(&client).await;
             let recovery_enabled = status.recovery_state == "Enabled";
             *this.step.lock().unwrap() = Step::WaitingForRecovery { record, client };
             this.send(AuthEvent::NeedsRecovery { recovery_enabled });

@@ -75,6 +75,13 @@ pub fn looks_like_bridge_bot(user_id: &str) -> bool {
     lp.ends_with("bot")
 }
 
+/// Service accounts used by Beeper itself (`@:beeper.local`, `@...bot`, ...).
+/// The empty localpart is a real user ID emitted by hungryserv for its bot.
+pub fn looks_like_service_user(user_id: &str) -> bool {
+    let lp = localpart(user_id).to_ascii_lowercase();
+    lp.is_empty() || lp.ends_with("bot") || lp.ends_with("service")
+}
+
 /// Accept a Beeper recovery code in its display form (12 groups of 4) or raw
 /// base58 form. A real Matrix recovery key is 48 base58 characters; anything
 /// else is treated as a passphrase and passed through unchanged.

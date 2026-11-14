@@ -13,6 +13,7 @@ use matrix_sdk::{
     authentication::matrix::MatrixSession,
     encryption::{
         BackupDownloadStrategy, EncryptionSettings, VerificationState, backups::BackupState,
+        recovery::RecoveryState,
     },
     ruma::{OwnedDeviceId, OwnedUserId},
 };
@@ -166,6 +167,56 @@ pub async fn recovery_status(client: &Client) -> RecoveryStatus {
     }
 }
 
+/// Let matrix-sdk's one-shot E2EE initialisation finish before reading recovery
+/// state or dropping the runtime.
+///
+/// `build_client`/`restore_session` spawn tasks that upload device keys, fetch
+/// the own-device state and resume key backup. Reading `recovery_state()` and
+/// `verification_state()` immediately yields `Unknown`, and exiting the process
+/// aborts those tasks (SQLite "query aborted", failed `/versions` request). This
+/// helper awaits the setup task and gives the observable states a bounded window
+/// to leave `Unknown`, so CLI/app status is real rather than `Unknown`.
+pub async fn settle_e2ee(client: &Client) -> RecoveryStatus {
+    let init = tokio::time::timeout(
+        Duration::from_secs(30),
+        client.encryption().wait_for_e2ee_initialization_tasks(),
+    )
+    .await;
+    if init.is_err() {
+        warn!("E2EE initialisation did not finish within 30s");
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let recovery = client.encryption().recovery().state();
+        let verification = client.encryption().verification_state().get();
+        if !matches!(recovery, RecoveryState::Unknown)
+            && !matches!(verification, VerificationState::Unknown)
+        {
+            break;
+        }
+        if Instant::now() >= deadline {
+            debug!(
+                ?recovery,
+                ?verification,
+                "E2EE state still unknown after settling window"
+            );
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // If a backup is active (e.g. after recovery), let its short setup step
+    // finish; an unknown/disabled backup returns immediately.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        client.encryption().backups().wait_for_steady_state(),
+    )
+    .await;
+
+    recovery_status(client).await
+}
+
 pub struct UnlockReport {
     pub status: RecoveryStatus,
     pub device_verified: bool,
@@ -213,11 +264,19 @@ pub async fn unlock_with_recovery_code(client: &Client, code: &str) -> Result<Un
     }
 
     // With OneShot backup download, the client downloads all room keys after the
-    // key is imported. Wait for steady state so `bl recover` reports the truth.
+    // key is imported. First let the backup state become known (it is set by the
+    // async setup task), then wait for Enabling/Downloading to reach Enabled.
+    // This must finish before the CLI exits, otherwise the download is aborted.
+    let known_deadline = Instant::now() + Duration::from_secs(30);
+    while matches!(client.encryption().backups().state(), BackupState::Unknown)
+        && Instant::now() < known_deadline
+    {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     let backup_steady = match client.encryption().backups().state() {
         BackupState::Unknown => false,
         _ => match tokio::time::timeout(
-            Duration::from_secs(120),
+            Duration::from_secs(300),
             client.encryption().backups().wait_for_steady_state(),
         )
         .await
@@ -266,6 +325,14 @@ pub fn live_room_count(client: &Client) -> usize {
         .into_iter()
         .filter(|r| matches!(r.state(), RoomState::Joined | RoomState::Invited))
         .count()
+}
+
+/// Authoritative server-side joined room list (`GET /joined_rooms`, read-only).
+/// Used by diagnostics to compare against the sliding-sync view.
+pub async fn rest_joined_room_ids(client: &Client) -> Result<Vec<matrix_sdk::ruma::OwnedRoomId>> {
+    let request = matrix_sdk::ruma::api::client::membership::joined_rooms::v3::Request::new();
+    let response = client.send(request).await?;
+    Ok(response.joined_rooms)
 }
 
 #[cfg(test)]

@@ -22,13 +22,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use beeper_lite_core::bridges::{
-    BRIDGE_STATE_EVENT, BridgeInventory, BridgeStateSource, parse_bridge_state,
-};
+use beeper_lite_core::bridges::{BridgeInventory, BridgeStateSource};
 use beeper_lite_core::matrix::build_client;
 use beeper_lite_core::{Config, SessionRecord, session};
 use matrix_sdk::Client;
-use matrix_sdk::ruma::events::GlobalAccountDataEventType;
 use matrix_sdk_ui::RoomListService;
 use matrix_sdk_ui::sync_service::{State as SyncState, SyncService};
 use tokio::runtime::{Builder, Runtime};
@@ -245,20 +242,7 @@ pub async fn begin_session(shared: Arc<Shared>, record: SessionRecord, client: C
 
 /// `com.beeper.bridge_state` from the local store (no network fallback).
 async fn load_cached_inventory(client: &Client) -> BridgeInventory {
-    let Ok(Some(raw)) = client
-        .account()
-        .account_data_raw(GlobalAccountDataEventType::from(BRIDGE_STATE_EVENT))
-        .await
-    else {
-        return BridgeInventory::default();
-    };
-    let Ok(value) = serde_json::to_value(&raw) else {
-        return BridgeInventory::default();
-    };
-    let Some(content) = value.get("content") else {
-        return BridgeInventory::default();
-    };
-    match parse_bridge_state(content) {
+    match beeper_lite_core::report::load_cached_bridge_state(client).await {
         Some(parsed) => BridgeInventory::from_content(&parsed, BridgeStateSource::AccountData),
         None => BridgeInventory::default(),
     }

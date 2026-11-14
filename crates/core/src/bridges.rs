@@ -258,6 +258,8 @@ pub fn normalize_network_id(raw: &str) -> String {
         "facebookgo" => "facebook",
         "instagramgo" => "instagram",
         "imessagego" | "imessagecloud" => "imessage",
+        // Google Messages exposes separate SMS and RCS bridge instances.
+        "gmessages-sms" | "gmessages-rcs" => "gmessages",
         "hungryserv" => "beeper",
         "twittergo" => "twitter",
         other => other,
