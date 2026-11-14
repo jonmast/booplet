@@ -857,3 +857,183 @@ typing, edits, redactions or account-data writes were made.
 3. Decide the app's room-list fallback: replace `RoomListService`/SSS with a
    classic-sync room list (Fractal-style), or keep SSS only for the 12 Synapse
    rooms and drive the inbox from classic sync.
+
+---
+
+# Classic-sync inbox — app integration (2026-11-14, integration agent)
+
+Follow-up to the go/no-go above: the GTK app's live inbox no longer uses
+`RoomListService`/Simplified Sliding Sync. It is driven by classic `/sync`
+through a new reusable core module, so the 233 `:beeper.local` bridged rooms are
+visible.
+
+## What changed
+
+### core: `crates/core/src/roomlist.rs`
+
+- **`ClassicRoomList`** — classic `/sync` driver (`sync_stream`), 20-event room
+  timelines, lazy-loaded members, `include_leave`, and
+  `set_presence=offline` so a test build does not mark the real account online.
+  Errors restart the stream with 1 s → 60 s exponential backoff. The sync token
+  lives in the matrix-sdk store, so a warm start is incremental (measured 0.21 s
+  and 0 new rooms).
+- **`RoomListModel`** — pure diff engine: `Reset` once, then `Added` /
+  `Updated` / `Removed` only for rows that changed. Ordering is pinned first,
+  then latest event timestamp (Beeper semantics); archive/low-priority/hidden
+  flags come from the existing `classify` + `inbox` logic.
+- **Warm-start row cache** (`inbox-rows-v1.json`, 0600, atomic rename) — paints
+  the inbox before any network or store round-trip. A store reconcile then
+  merges cached previews/names into fresh rows (a partial store read never
+  erases them).
+- **Previews** — newest message-like event from the sync timeline (already
+  decrypted by matrix-sdk), reaction/membership/bridge metadata skipped, edits
+  use `m.new_content`, redactions show "Message deleted" only when they target
+  the newest message. UTD rows carry a quiet state (the UI renders "Waiting for
+  message keys"). Rows whose sync window has no message get a read-only
+  `GET /rooms/{id}/messages` (40 events, concurrency 3) after the first batch:
+  the first screen immediately, then the rest once. `preview_checked` is
+  persisted, so each room is fetched at most once.
+- **Accounts** — `com.beeper.bridge_state` and `m.direct` are parsed from each
+  sync response's account data; the rail updates over the same channel.
+
+### app: `crates/app/src/live`
+
+- `MatrixBackend` starts `ClassicRoomList` after the session is ready. It paints
+  the cached rows first, reconciles the store, then runs the sync loop.
+- `live/rooms.rs` is now a thin adapter: it mirrors the GTK store order so
+  `Remove` diffs can carry an index, and maps `RoomRow` → `ChatData` (network,
+  preview text, unread/pin/mute/archive flags, member initials). No full
+  rebuild per sync.
+- `live/timeline.rs` no longer subscribes a sliding-sync room. matrix-sdk-ui's
+  `TimelineBuilder` subscribes the event cache on demand, which is what feeds
+  the open room's live timeline under classic sync.
+- Downloaded media is decoded and downscaled to the requested display size
+  (`image` crate, off the GTK thread). Beeper returns full-resolution images
+  even for thumbnail requests; this cut live idle RSS by ~45 MB.
+- `BEEPER_APP_ID` overrides the GApplication id, so a live verification run can
+  coexist with a mock instance on the same session bus. `BEEPER_NO_AVATARS=1`
+  remains as an RSS-bisection hook.
+
+## Evidence (live account, read-only)
+
+`bl inbox-report` drives the same core code headlessly (no GTK). Warm run
+(stored classic token, row cache present):
+
+```
+Rooms: 245 rows  214 visible inbox (223 not hidden)  22 hidden  9 archived
+       0 low priority  1 pinned  6 unread
+Previews (visible): 11 body  171 utd  32 missing (checked, no message-like event)
+bridges: 5 bridges / 5 accounts [discord, gmessages, linkedin, signal, whatsapp
+         all RUNNING] from com.beeper.bridge_state
+
+Timings
+  open session      0.21–0.35 s
+  cache load        0.00 s   (245 rows) -> first paint 0.56–0.81 s
+  store reconcile   0.75–1.14 s (0 changes)
+  first sync        0.21–5.2 s (0–1 changes; 5 s test timeout)
+  preview fill      0.8 s (0 changes; all rows already checked)
+  total             3.4–7.8 s
+Memory
+  RSS               93–100 MB headless (no GTK)
+```
+
+Cold path, forced full initial sync (`bl inbox-report --fresh`, local token reset):
+
+```
+first sync   8.98 s  (237 incremental row diffs on a 245-row model)
+bridge_state account data present in the sync response: yes
+RSS          133.4 MB peak (headless)
+```
+
+The 237 `Updated` rows were applied to the already-painted cached inbox; the
+model was not rebuilt. A following warm run syncs in 0.2–5.2 s with 0 diffs.
+
+Networks (Inbox section): Google Messages 79, LinkedIn 78, WhatsApp 27,
+Discord 15, Signal 12, unknown 3. (`223 not hidden` matches the earlier
+`sync-report` "visible 223": 214 inbox + 9 archived.)
+
+Ten sample rows (top of the inbox; recovery is still pending, so most are UTD):
+
+```
+ 1. News Digest   whatsapp   none       2 unread
+ 2. Contact A        gmessages  utd
+ 3.(555) 555-0142       gmessages  none       1 unread
+ 4.(555) 555-0144       gmessages  utd
+ 5. 55502                gmessages  plaintext  Message deleted
+ 6. 55503               gmessages  plaintext  Message deleted
+ 7. Project Group       signal     utd
+ 8.(555) 555-0145       gmessages  utd
+ 9.(555) 555-0146       gmessages  utd
+10. Contact D    linkedin   utd
+```
+
+`--preview-all` on the first run filled all 214 inbox previews in ~15 s
+(11 decrypted/plaintext bodies, 171 UTD, 32 rooms with no message-like event).
+Rows with no preview are WhatsApp channels/rooms whose only recent events are
+bridge metadata.
+
+**Open-room timeline without SSS**: `bl inbox-report --timeline` builds a
+matrix-sdk-ui `Timeline` for the newest sample room: **3 initial rows, 25 after
+one back-page**. No receipts or typing are sent.
+
+**GUI warm start** (`BEEPER_STARTUP_TRACE=1`, real display, debug build):
+
+```
+session record loaded      208 ms
+matrix client built        535 ms
+inbox cache loaded (245)   543 ms
+first inbox batch applied  563 ms   <- visible inbox, target < 1 s
+```
+
+**GUI RSS** (debug build, live account, 245 rooms): **220 MB after load,
+219 MB after 2 min idle** (VmHWM 220 MB; RssAnon 76 MB, RssFile 144 MB). Mock
+UI baseline on the same binary is 142 MB (RssAnon 44 MB / RssFile 98 MB), and
+the headless core is ~95 MB. The file-backed part is dominated by the debug
+binary's code pages (175 MB on disk) which the live matrix stack touches; the
+data cost is the ~76 MB anonymous heap. The earlier 145 MB figure was a mock
+run in the same debug build. Release-build RSS was not measured (disk).
+
+## Diffs, not rebuilds
+
+The only `Reset` is the warm-start cache (once). Subsequent syncs emit
+`Added`/`Updated`/`Removed`: a warm incremental sync with no changes emits
+**zero** diffs, and the preview fill emitted 23 `Updated` rows in one batch.
+The GTK list model is spliced/set in place; indices come from the adapter's
+mirror of the store order.
+
+## Read-only confirmation
+
+- `scripts/check-readonly.sh` passes.
+- `/sync` uses `set_presence=offline`; preview fills are `GET
+  /rooms/{id}/messages`; no receipts/typing/account-data writes.
+- The CLI sets umask 0077; the row cache is 0600 and contains only local inbox
+  metadata (names/previews) already present in the encrypted Matrix store.
+- Live screenshots (if any) stay out of git via
+  `docs/screenshots/live-*.png` in `.gitignore`.
+
+## Tests
+
+- `cargo test -p beeper-lite-core --test roomlist` (11 fixture-driven tests):
+  pinned/recency ordering, inbox filtering, incremental/idempotent upserts,
+  cached-preview preservation, UTD replacement, name preservation, removals,
+  preview parsing (text/media/voice/sticker/edit/redaction, skipped
+  non-messages).
+- `cargo test -p beeper-lite-app --bins` covers the row→`ChatData` preview
+  formatting (`You:`, DM body, group sender prefix, UTD placeholder).
+
+## Notes / open issues
+
+1. Preview fill is "first screen, then the rest once", not scroll-driven: the
+   inbox has no viewport hook exposed to the backend. Each room is fetched at
+   most once (`preview_checked` persisted), bounded concurrency 3. On a fresh
+   store this is ~214 read-only GETs in ~15 s; later starts cost none.
+2. Rooms whose recent events are only bridge metadata show a blank preview
+   (32/214 here); Beeper Desktop may render its own placeholder.
+3. The debug-build RSS is above the 150 MB stretch target (220 MB) but below the
+   250 MB hard cap. A release build should cut the 144 MB of file-backed code
+   pages substantially; measure when disk allows a release build.
+4. Recovery is still pending, so 171/214 previews are UTD by design. After
+   `bl recover`, the same code will decrypt where keys exist; UTD rows keep the
+   quiet placeholder.
+5. `bl recover` remains the next user step; the timeline/tick behaviour for
+   read receipts is unchanged (tracking only, never sending).

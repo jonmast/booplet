@@ -512,6 +512,9 @@ pub struct ClassicOptions {
     pub timeline_limit: u32,
     /// Long-poll timeout for one `/sync` request.
     pub sync_timeout: Duration,
+    /// Force a full initial sync (`SyncToken::NoToken`) instead of the stored
+    /// token. Local-only; used by cold-start measurements.
+    pub force_initial_sync: bool,
     /// How many rows get an on-demand history preview.
     pub preview_rows: usize,
     pub preview_concurrency: usize,
@@ -522,6 +525,7 @@ impl Default for ClassicOptions {
         Self {
             timeline_limit: 20,
             sync_timeout: SYNC_TIMEOUT,
+            force_initial_sync: false,
             preview_rows: FIRST_SCREEN_ROWS,
             preview_concurrency: PREVIEW_CONCURRENCY,
         }
@@ -640,7 +644,11 @@ impl ClassicRoomList {
             .sync_once(self.settings())
             .await
             .context("classic /sync failed")?;
-        Ok(self.handle_response(&response).await)
+        let outcome = self.handle_response(&response).await;
+        if !outcome.diffs.is_empty() {
+            self.persist();
+        }
+        Ok(outcome)
     }
 
     pub fn settings(&self) -> SyncSettings {
@@ -651,12 +659,19 @@ impl ClassicRoomList {
         };
         // Needed so a room left elsewhere disappears from the inbox.
         filter.room.include_leave = true;
-        SyncSettings::new()
+        let settings = SyncSettings::new()
             .timeout(self.options.sync_timeout)
             .ignore_timeout_on_first_sync(true)
             // A test build must not advertise the user as online.
             .set_presence(PresenceState::Offline)
-            .filter(Filter::FilterDefinition(filter))
+            .filter(Filter::FilterDefinition(filter));
+        if self.options.force_initial_sync {
+            // Removing the stored token is not enough: the client keeps it in
+            // memory after opening the store.
+            settings.token(matrix_sdk::config::SyncToken::NoToken)
+        } else {
+            settings
+        }
     }
 
     /// Rebuild the rooms present in one sync response and diff them in.
