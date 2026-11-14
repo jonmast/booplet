@@ -89,6 +89,13 @@ pub enum VerifyUpdate {
     Hint(String),
     /// Cross-signing and/or backup secrets arrived over secret gossip.
     SecretsReceived,
+    /// Still waiting for the other device to provide the secrets and/or for the
+    /// key backup; `seconds` is the elapsed wait.
+    WaitingForSecrets {
+        seconds: u64,
+        recovery: String,
+        backup: String,
+    },
     /// The key backup became enabled and started downloading room keys.
     BackupEnabled,
     /// Running count of room keys imported while waiting for the backup.
@@ -786,6 +793,8 @@ async fn wait_for_secrets_and_backup(
     let mut last_key_at = Instant::now();
     let mut last_report_at = Instant::now();
     let mut last_reported_count = 0usize;
+    let wait_started = Instant::now();
+    let mut last_wait_report: Option<Instant> = None;
     let deadline = Instant::now() + options.backup_timeout;
 
     loop {
@@ -827,6 +836,19 @@ async fn wait_for_secrets_and_backup(
         if status.backup_enabled && !backup_reported {
             backup_reported = true;
             let _ = updates.send(VerifyUpdate::BackupEnabled);
+        }
+
+        // Say something every 15 s while waiting, so a quiet gossip round trip
+        // does not look like a hang.
+        if last_wait_report.is_none_or(|at| at.elapsed() >= Duration::from_secs(15))
+            && !(status.recovery_state == "Enabled" && status.backup_enabled)
+        {
+            last_wait_report = Some(Instant::now());
+            let _ = updates.send(VerifyUpdate::WaitingForSecrets {
+                seconds: wait_started.elapsed().as_secs(),
+                recovery: status.recovery_state.clone(),
+                backup: status.backup_state.clone(),
+            });
         }
 
         // Enabled (not Enabling/Downloading), the device signature accepted,

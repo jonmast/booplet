@@ -390,6 +390,16 @@ async fn cmd_verify(timeout: u64, incoming: bool) -> Result<()> {
             VerifyUpdate::SecretsReceived => {
                 println!("Cross-signing / backup secrets received; importing them…");
             }
+            VerifyUpdate::WaitingForSecrets {
+                seconds,
+                recovery,
+                backup,
+            } => {
+                println!(
+                    "Waiting for the other device to send secrets… \
+                     ({seconds}s; recovery {recovery}, backup {backup})"
+                );
+            }
             VerifyUpdate::BackupEnabled => {
                 println!("Key backup enabled; downloading room keys from the backup…");
             }
