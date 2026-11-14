@@ -1039,3 +1039,141 @@ mirror of the store order.
    quiet placeholder.
 5. `bl recover` remains the next user step; the timeline/tick behaviour for
    read receipts is unchanged (tracking only, never sending).
+
+---
+
+# Emoji (SAS) self-verification — `bl verify` (2026-11-14)
+
+Agent: verification agent (`crates/core/src/verify.rs`, `crates/cli`).
+
+The recovery-code path is blocked because the user cannot find the Beeper
+recovery code. This adds the other standard way to unlock a new session: verify
+it interactively against an already-verified device (Fractal 14.1 is logged in
+and verified on this machine; the Beeper app may be available on the phone).
+A successful self-verification makes matrix-sdk request the cross-signing
+private keys and `m.megolm_backup.v1` over secret gossip automatically, then
+enables the key backup and downloads room keys — no recovery code needed.
+
+## What is built
+
+### core: `crates/core/src/verify.rs`
+
+- `run_verification(client, VerifyOptions, updates, decisions, cancel)` drives
+  the whole flow without any UI dependency:
+  - sends `UserIdentity::request_verification_with_methods([SasV1])` to all own
+    devices (emoji only; no QR), and also accepts an incoming to-device
+    `m.key.verification.request` (captured with a
+    `ToDeviceKeyVerificationRequestEvent` handler + `get_verification_request`).
+    If both sides start one, the incoming request wins; matrix-sdk cancels the
+    duplicate pair.
+  - runs a classic `/sync` loop (`set_presence=Offline`, 30 s long-poll) for the
+    whole flow, so to-device events arrive and outgoing crypto requests are
+    flushed. It is stopped and flushed once more before returning.
+  - accepts the request (SAS only), starts/accepts SAS, exposes the seven emoji
+    (symbol + English name) and decimals, takes Confirm/Mismatch/Cancel, then
+    waits for `Done`.
+  - after `Done`, subscribes to `room_keys_received_stream` before the backup
+    download, waits for secret gossip (`recovery == Enabled`), the device
+    signature to be accepted (`device_verification == Verified`), the backup to
+    reach `Enabled`/quiet, and counts distinct `(room_id, session_id)` keys
+    imported.
+  - timeouts: request 180 s (then a hint + another 180 s), SAS 180 s,
+    confirmation 300 s, secrets/backup 300 s. Ctrl+C is a clean cancel.
+  - always finishes with `settle_e2ee()` plus a final `sync_once(timeout=0)`
+    flush, so the CLI/app never exits while E2EE setup/backup tasks are in
+    flight (the old sqlite/`Unknown` shutdown race). If a backup download is
+    still running at cancellation time, it is given up to 60 s to finish.
+- Pure, unit-tested pieces: `FlowState::action()` (request/SAS transition
+  table), `render_emoji()`, `parse_match_answer()` (`[y/N]`, empty = no), and
+  the instruction/hint text.
+
+### CLI: `bl verify [--timeout N] [--incoming]`
+
+- Prints user/device/current states, then clear instructions; sends the request
+  (default) or waits for one started elsewhere (`--incoming`).
+- Shows the emoji one per line with the English name (plus decimals when the
+  other device shows numbers) and asks `Do they match? [y/N]`.
+- Prints the final states: device verified, cross-signing master/self/user
+  signing, recovery, key backup, and the number of room keys imported.
+- Ctrl+C cancels the verification and still performs the E2EE cleanup.
+- On no response it prints `FRACTAL_HINT`, which was written against Fractal
+  14.1's source (`/nix/store/...-source/src/account_settings/encryption_page`,
+  `identity_verification_view/`): **avatar → Account Settings → Encryption →
+  “Crypto Identity Incomplete” → Verify… → “Compare Emoji”**. Incoming requests
+  from Fractal are accepted too, so this path works even when the outgoing
+  request is not visible there.
+
+## Read-only safety
+
+`scripts/check-readonly.sh` now documents the verification exception and
+asserts that verification uses to-device events only (no in-room
+`MessageType::VerificationRequest`). The only writes are the same category as
+login/recovery: `m.key.verification.*` to-device events between our own
+devices, the own-device signature upload made by the cross-signing self-signing
+key, and `m.secret.request`/`m.secret.send` gossip. Nothing targets a room; no
+messages, receipts, typing, edits, redactions or account-data writes. Sync runs
+with `set_presence=offline`.
+
+## Tests / checks (this pass)
+
+```
+cargo test -p beeper-lite-core --lib               62 passed (12 new verify tests)
+cargo clippy -p beeper-lite-core -p beeper-lite-cli --all-targets   clean for new code
+scripts/check-readonly.sh                          OK
+bl verify --help                                   shows the new command
+bl 0.1.0 / cargo build -p beeper-lite-cli          OK
+```
+
+The live emoji comparison was **not** run by the agent (it needs the user to
+compare emoji in Fractal); only `--help`, unit tests, compilation and the
+read-only guard were exercised.
+
+## User steps (exact)
+
+1. Quit beeper-lite if it is running (it shares this encrypted store), keep
+   Fractal open.
+2. `cd /home/jon/beeper-lite && nix develop`
+3. `bl verify`
+4. In Fractal 14.1: the request appears as **Login Request** under
+   **Verifications** in the left sidebar → open it → **Verify**. The emoji then
+   appear in both places.
+5. Compare all seven emoji in the same order; type `y` + Enter in the terminal
+   if they match (anything else / Enter means they do not match).
+6. Wait for `Verification result`: device verified, cross-signing complete,
+   key backup Enabled, room keys imported. Old messages should decrypt on the
+   next `bl inbox-report` / app start.
+
+If Fractal shows nothing: run `bl verify --incoming`, then start it from
+Fractal (Account Settings → Encryption → Verify… → Compare Emoji). Keep the
+terminal open; it accepts incoming requests.
+
+## App API for the later in-app step
+
+Do not wire it yet (the app is being edited concurrently). The intended API is:
+
+```rust
+let (tx, rx) = mpsc::unbounded_channel();       // VerifyUpdate -> UI
+let (dtx, drx) = mpsc::channel(4);              // UI -> VerifyDecision
+let (ctx, crx) = watch::channel(false);         // Cancel
+tokio::spawn(run_verification(client, VerifyOptions::default(), tx, drx, crx));
+```
+
+`VerifyUpdate::Emoji { emojis, decimals }` is UI-ready (symbols + English names;
+no matrix-sdk types leak), and `VerifyOutcome` carries the final states and the
+imported-key count. An onboarding screen can render the list and send
+`VerifyDecision::Confirm`/`Mismatch`/`Cancel`.
+
+## Open issues
+
+1. Real verification against Fractal/Beeper is unverified live (agent cannot
+   compare emoji). The transition table, formatting and answer parsing are unit
+   tested; the SDK calls are the documented 0.19.1 API.
+2. Secret gossip is automatic in matrix-sdk 0.19 (`mark_identity_as_verified`
+   → `request_missing_secrets`); there is no public “request secrets” API to
+   call as a fallback. If the other device does not hold the secrets, the CLI
+   reports cross-signing incomplete and `bl recover` remains the fallback.
+3. `bl verify` must not run while beeper-lite is using the same store; stop the
+   app first. Fractal has its own store and can stay open.
+4. Starting a verification from both sides at once makes matrix-sdk cancel the
+   duplicate pair; the CLI prefers the incoming request, but the easiest path
+   is to let the CLI send it and only accept in Fractal.

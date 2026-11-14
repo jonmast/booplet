@@ -39,4 +39,29 @@ if ! rg -q 'cfg!\(feature = "live-send"\)' crates/app/src; then
   exit 1
 fi
 
-echo "read-only guard: OK (core + app: no message/receipt/typing/account-data writes; receipt tracking is observation-only; live-send off)"
+# Verification writes (allowed, by design). One interactive device
+# verification inherently needs:
+#   * m.key.verification.{request,ready,start,accept,key,mac,done,cancel}
+#     to-device events between our own devices,
+#   * an upload of this device's ed25519 signature made by the cross-signing
+#     self-signing key (the thing that makes the session "verified"), and
+#   * m.secret.request / m.secret.send gossip, so the cross-signing private keys
+#     and the m.megolm_backup.v1 key can move from an already-verified device.
+# These live in crates/core/src/verify.rs (driven by `bl verify`) and are
+# to-device/crypto only: they never target a room and never touch account data,
+# receipts, typing or message content. The forbidden-API scan above still
+# applies to that file.
+if ! rg -q 'request_verification_with_methods' crates/core/src/verify.rs; then
+  echo "ERROR: crates/core/src/verify.rs is missing the self-verification request." >&2
+  exit 1
+fi
+# Self-verification must be to-device only, never an in-room verification
+# message (which would post an event into a room).
+if rg -n --glob '*.rs' \
+  'MessageType::VerificationRequest|KeyVerificationRequestEventContent::new' \
+  crates/core/src/verify.rs crates/cli/src/main.rs; then
+  echo "ERROR: verification must use to-device requests only (no in-room verification messages)." >&2
+  exit 1
+fi
+
+echo "read-only guard: OK (core + app: no message/receipt/typing/account-data writes; receipt tracking is observation-only; live-send off; device verification is to-device/crypto only)"

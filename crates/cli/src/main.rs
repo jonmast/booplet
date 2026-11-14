@@ -291,7 +291,10 @@ async fn cmd_verify(timeout: u64, incoming: bool) -> Result<()> {
 
     println!("beeper-lite session verification");
     println!("user:    {}", opened.record.user_id);
-    println!("device:  {} (beeper-lite on Linux)", opened.record.device_id);
+    println!(
+        "device:  {} (beeper-lite on Linux)",
+        opened.record.device_id
+    );
     println!(
         "now:     device {} / recovery {} / backup {}",
         status.device_verification, status.recovery_state, status.backup_state
@@ -423,7 +426,11 @@ fn print_verify_outcome(outcome: &verify::VerifyOutcome) {
     println!("Verification result");
     println!(
         "  this device:   {} ({})",
-        if outcome.device_verified { "verified" } else { "NOT verified" },
+        if outcome.device_verified {
+            "verified"
+        } else {
+            "NOT verified"
+        },
         outcome.device_id.as_deref().unwrap_or("unknown device")
     );
     if let Some(reason) = &outcome.cancelled {
@@ -456,7 +463,9 @@ fn print_verify_outcome(outcome: &verify::VerifyOutcome) {
              old history can be decrypted."
         );
     } else {
-        println!("This session is still not verified. Re-run `bl verify` when the other device is online.");
+        println!(
+            "This session is still not verified. Re-run `bl verify` when the other device is online."
+        );
         if !outcome.status.backup_enabled {
             println!(
                 "If the other device also cannot provide the secrets, the Beeper recovery code \
