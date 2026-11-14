@@ -1,0 +1,1076 @@
+/* beeper-lite — structure and polish. All colours come from theme_*.css.
+ *
+ * Class map (stable for power users / custom CSS):
+ *   .bp-rail .bp-inbox .bp-chat .bp-row .bp-bubble .bp-pill .bp-tick .bp-badge
+ */
+
+window.bp-window {
+  background-color: @bp_bg;
+  color: @bp_text;
+  font-size: 13px;
+}
+
+.bp-toolbar,
+.bp-header {
+  background-color: @bp_pane;
+  color: @bp_text;
+  border-bottom: 1px solid @bp_line;
+  box-shadow: none;
+}
+
+.bp-header {
+  min-height: 42px;
+  padding: 0 8px;
+}
+
+.bp-header windowcontrols > button {
+  min-width: 24px;
+  min-height: 24px;
+  border-radius: 8px;
+}
+
+.bp-brand {
+  margin-left: 4px;
+}
+
+.bp-wordmark {
+  font-size: 13.5px;
+  color: @bp_text;
+  letter-spacing: -0.2px;
+}
+
+.bp-mockchip {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.8px;
+  color: @bp_text_faint;
+  background-color: alpha(@bp_text, 0.05);
+  border-radius: 6px;
+  padding: 2px 6px;
+  margin: 0 6px;
+}
+
+.bp-quickbtn {
+  background-color: alpha(@bp_text, 0.045);
+  background-image: none;
+  border: 1px solid @bp_line;
+  border-radius: 10px;
+  box-shadow: none;
+  padding: 0 10px;
+  min-height: 28px;
+  transition: background-color 140ms ease;
+}
+
+.bp-quickbtn:hover {
+  background-color: alpha(@bp_text, 0.08);
+}
+
+.bp-quickbtn-label {
+  font-size: 11.5px;
+  color: @bp_text_dim;
+}
+
+/* app menu popover */
+popover.bp-menu {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  margin-top: 4px;
+}
+
+popover.bp-menu > contents {
+  background-color: @bp_pane;
+  border: 1px solid @bp_line;
+  border-radius: 14px;
+  box-shadow: 0 18px 50px alpha(#000000, 0.32);
+  padding: 12px;
+  min-width: 240px;
+}
+
+.bp-menubox {
+  padding: 2px;
+}
+
+.bp-menuro {
+  padding: 4px 4px 2px 4px;
+}
+
+.bp-menulabel {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: @bp_text;
+}
+
+.bp-menuhint {
+  font-size: 10.5px;
+  color: @bp_text_dim;
+  padding: 2px 4px 10px 4px;
+}
+
+.bp-menubtn {
+  margin-top: 6px;
+  font-size: 11.5px;
+  border-radius: 8px;
+}
+
+/* ---------------------------------------------------------------- rail -- */
+
+.bp-rail {
+  background-color: @bp_rail;
+  border-right: 1px solid @bp_line;
+  padding: 2px 0;
+}
+
+.bp-newchat {
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 13px;
+  padding: 0;
+  border: none;
+  box-shadow: 0 6px 16px alpha(@bp_accent, 0.32);
+  background-image: linear-gradient(135deg, @bp_accent, @bp_accent2);
+  transition: transform 140ms ease, box-shadow 140ms ease;
+}
+
+.bp-newchat:hover {
+  box-shadow: 0 8px 22px alpha(@bp_accent, 0.45);
+}
+
+.bp-railbtn {
+  min-width: 40px;
+  min-height: 40px;
+  border-radius: 14px;
+  padding: 0;
+  margin: 4px 0;
+  border: none;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  transition: background-color 140ms ease;
+}
+
+.bp-railbtn:hover {
+  background-color: alpha(@bp_text, 0.07);
+}
+
+.bp-railbtn.active {
+  background-color: alpha(@bp_accent, 0.22);
+  box-shadow: inset 0 0 0 1px alpha(@bp_accent, 0.35);
+}
+
+.bp-railbtn.connecting {
+  opacity: 0.72;
+}
+
+.bp-rail-sep {
+  background-color: @bp_line;
+  min-height: 1px;
+  margin: 0 18px;
+}
+
+.bp-badge {
+  background-color: @bp_accent;
+  color: @bp_on_accent;
+  font-size: 8px;
+  font-weight: 800;
+  border-radius: 8px;
+  padding: 0 4px;
+  min-height: 12px;
+  min-width: 8px;
+  box-shadow: 0 0 0 2px @bp_rail;
+}
+
+.bp-me {
+  min-width: 34px;
+  min-height: 34px;
+  padding: 0;
+  border-radius: 17px;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
+
+.bp-me:hover {
+  background-color: alpha(@bp_text, 0.06);
+}
+
+/* --------------------------------------------------------------- inbox -- */
+
+.bp-inbox {
+  background-color: @bp_pane;
+  border-right: 1px solid @bp_line;
+}
+
+.bp-inbox-header {
+  padding-bottom: 2px;
+}
+
+.bp-pane-title {
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: -0.4px;
+  color: @bp_text;
+}
+
+.bp-clearfilter {
+  min-width: 18px;
+  min-height: 18px;
+  border-radius: 6px;
+  background-color: alpha(@bp_text, 0.06);
+}
+
+.bp-clearfilter:hover {
+  background-color: alpha(@bp_text, 0.12);
+}
+
+.bp-count {
+  font-size: 10.5px;
+  font-weight: 800;
+  color: @bp_accent;
+  background-color: alpha(@bp_accent, 0.13);
+  border-radius: 8px;
+  padding: 1px 7px;
+  margin-left: 2px;
+}
+
+.bp-iconbtn {
+  min-width: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: 10px;
+  border: none;
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  transition: background-color 130ms ease;
+}
+
+.bp-iconbtn:hover {
+  background-color: alpha(@bp_text, 0.07);
+}
+
+.bp-iconbtn:active {
+  background-color: alpha(@bp_text, 0.12);
+}
+
+.bp-chip {
+  min-height: 23px;
+  padding: 2px 11px;
+  border-radius: 9px;
+  border: none;
+  box-shadow: none;
+  background-color: transparent;
+  background-image: none;
+  color: @bp_text_dim;
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.bp-chip:hover {
+  background-color: alpha(@bp_text, 0.05);
+  color: @bp_text;
+}
+
+.bp-chip:checked {
+  background-color: alpha(@bp_accent, 0.14);
+  color: @bp_accent;
+}
+
+.bp-favscroll {
+  background: transparent;
+}
+
+.bp-fav {
+  min-width: 46px;
+  padding: 3px;
+  border-radius: 14px;
+  border: none;
+  box-shadow: none;
+  background-color: transparent;
+  background-image: none;
+  transition: background-color 130ms ease;
+}
+
+.bp-fav:hover {
+  background-color: alpha(@bp_text, 0.06);
+}
+
+.bp-fav.unread {
+  background-color: alpha(@bp_accent, 0.10);
+}
+
+.bp-fav-name {
+  font-size: 9.5px;
+  color: @bp_text_dim;
+}
+
+/* rows */
+
+.bp-list {
+  background: transparent;
+}
+
+.bp-list > row {
+  background: transparent;
+  padding: 0;
+}
+
+.bp-row {
+  padding: 8px 10px;
+  margin: 1px 8px;
+  border-radius: 12px;
+  min-height: 46px;
+  transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.bp-row:active {
+  background-color: alpha(@bp_accent, 0.11);
+}
+
+.bp-row.unread {
+  background-color: alpha(@bp_accent, 0.05);
+}
+
+.bp-row:hover {
+  background-color: alpha(@bp_text, 0.045);
+}
+
+.bp-row.selected {
+  background-color: alpha(@bp_accent, 0.16);
+  box-shadow: inset 2px 0 0 0 @bp_accent, inset 0 0 0 1px alpha(@bp_accent, 0.12);
+}
+
+.bp-row:focus {
+  outline: none;
+}
+
+.bp-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: @bp_text;
+}
+
+.bp-row.unread .bp-name {
+  font-weight: 800;
+}
+
+.bp-row.muted .bp-name {
+  color: @bp_text_dim;
+}
+
+.bp-preview {
+  font-size: 12px;
+  color: @bp_text_dim;
+}
+
+.bp-preview.draft {
+  color: @bp_danger;
+  font-style: italic;
+}
+
+.bp-time {
+  font-size: 10px;
+  color: @bp_text_faint;
+  margin-top: 1px;
+  letter-spacing: 0.1px;
+}
+
+.bp-tick {
+  font-size: 10px;
+  font-weight: 800;
+  color: @bp_text_faint;
+  letter-spacing: -1.5px;
+  margin-right: 1px;
+}
+
+.bp-tick.read {
+  color: @bp_accent;
+}
+
+.bp-tick.delivered {
+  color: @bp_text_dim;
+}
+
+.bp-tick.failed {
+  color: @bp_danger;
+  letter-spacing: 0;
+}
+
+.bp-pill {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: @bp_on_accent;
+  background-color: @bp_accent;
+  border-radius: 9px;
+  padding: 0 6px;
+  min-height: 16px;
+  min-width: 9px;
+}
+
+.bp-pill.muted {
+  background-color: alpha(@bp_text, 0.3);
+  color: @bp_pane;
+}
+
+.bp-dot {
+  font-size: 12px;
+  color: @bp_accent;
+}
+
+.bp-dot.unread {
+  color: @bp_accent;
+}
+
+.bp-dot.mention {
+  color: @bp_text_faint;
+}
+
+.bp-unreadbar {
+  background-color: @bp_accent;
+  border-radius: 2px;
+  margin: 13px 0;
+}
+
+.bp-rowactions {
+  opacity: 0;
+  transition: opacity 120ms ease;
+  margin-right: 2px;
+}
+
+.bp-row.hovered .bp-rowactions {
+  opacity: 1;
+}
+
+.bp-row.hovered .bp-time,
+.bp-row.hovered .bp-pill,
+.bp-row.hovered .bp-dot,
+.bp-row.hovered .bp-tick {
+  opacity: 0;
+}
+
+.bp-rowaction {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid @bp_line;
+  background-color: @bp_pane;
+  background-image: none;
+  box-shadow: 0 1px 3px alpha(@bp_text, 0.06);
+}
+
+.bp-rowaction:hover {
+  background-color: @bp_pane_soft;
+}
+
+/* empty state */
+
+.bp-empty {
+  padding: 30px;
+}
+
+.bp-empty-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: @bp_text;
+}
+
+.bp-empty-sub {
+  font-size: 11.5px;
+  color: @bp_text_dim;
+}
+
+/* ---------------------------------------------------------------- chat -- */
+
+.bp-chat {
+  background-color: @bp_bg;
+  background-image: radial-gradient(circle at 15% -15%, alpha(@bp_accent, 0.13), transparent 55%);
+}
+
+.bp-chathead {
+  min-height: 54px;
+  padding: 0 14px;
+  border-bottom: 1px solid @bp_line;
+  background-color: alpha(@bp_pane, 0.55);
+}
+
+.bp-chatname {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: @bp_text;
+  letter-spacing: -0.1px;
+}
+
+.bp-chatsub {
+  font-size: 10.5px;
+  color: @bp_text_dim;
+}
+
+.bp-timeline-scroll {
+  background: transparent;
+}
+
+.bp-timeline {
+  background: transparent;
+  padding: 4px 0 6px 0;
+}
+
+.bp-timeline > row {
+  background: transparent;
+  padding: 0;
+}
+
+.bp-trow {
+  padding: 0;
+}
+
+.bp-bubble {
+  background-color: @bp_bubble;
+  border-radius: 15px;
+  padding: 7px 11px;
+  border: 1px solid alpha(@bp_text, 0.04);
+}
+
+.bp-bubble.tail {
+  border-bottom-left-radius: 5px;
+}
+
+.bp-bubble.cont {
+  border-top-left-radius: 6px;
+}
+
+.bp-bubble.own.cont {
+  border-top-left-radius: 15px;
+  border-top-right-radius: 6px;
+}
+
+.bp-bubble.own {
+  background-color: @bp_accent;
+  background-image: linear-gradient(150deg, @bp_accent 0%, @bp_accent2 100%);
+  border: 1px solid alpha(#ffffff, 0.12);
+  box-shadow: 0 6px 18px alpha(@bp_accent, 0.26), inset 0 1px 0 alpha(#ffffff, 0.16);
+}
+
+.bp-bubble.own.tail {
+  border-bottom-left-radius: 15px;
+  border-bottom-right-radius: 5px;
+}
+
+.bp-bubble.sticker {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+}
+
+.bp-body {
+  font-size: 13.5px;
+  color: @bp_text;
+}
+
+.bp-bubble.own .bp-body {
+  color: #ffffff;
+}
+
+.bp-body.sticker {
+  font-size: 46px;
+}
+
+.bp-msgsender {
+  font-size: 11px;
+  margin-left: 3px;
+  margin-bottom: 1px;
+}
+
+.bp-msgmeta {
+  margin-top: 3px;
+  margin-left: 10px;
+}
+
+.bp-msgtime {
+  font-size: 9px;
+  color: alpha(@bp_text, 0.42);
+}
+
+.bp-bubble.own .bp-msgtime {
+  color: alpha(#ffffff, 0.62);
+}
+
+.bp-bubble.own .bp-tick {
+  color: alpha(#ffffff, 0.78);
+}
+
+.bp-bubble.own .bp-tick.read {
+  color: #ffffff;
+}
+
+.bp-trow.own .bp-msgmeta {
+  margin-right: 4px;
+}
+
+.bp-daylabel {
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.5px;
+  color: @bp_text_faint;
+  background-color: alpha(@bp_text, 0.05);
+  border-radius: 8px;
+  padding: 3px 10px;
+}
+
+.bp-daylabel.accent {
+  color: @bp_accent;
+  background-color: alpha(@bp_accent, 0.14);
+}
+
+.bp-notice {
+  font-size: 10.5px;
+  color: @bp_text_faint;
+  font-style: italic;
+}
+
+.bp-quote {
+  background-color: alpha(@bp_text, 0.055);
+  border-radius: 8px;
+  padding: 4px 7px;
+}
+
+.bp-bubble.own .bp-quote {
+  background-color: alpha(#ffffff, 0.16);
+}
+
+.bp-quotebar {
+  background-color: @bp_accent;
+  border-radius: 2px;
+}
+
+.bp-bubble.own .bp-quotebar {
+  background-color: alpha(#ffffff, 0.75);
+}
+
+.bp-quotesender {
+  font-size: 10px;
+  font-weight: 700;
+  color: @bp_accent;
+}
+
+.bp-bubble.own .bp-quotesender {
+  color: #ffffff;
+}
+
+.bp-quoteexcerpt {
+  font-size: 10.5px;
+  color: @bp_text_dim;
+}
+
+.bp-bubble.own .bp-quoteexcerpt {
+  color: alpha(#ffffff, 0.82);
+}
+
+.bp-reactions {
+  margin-top: 2px;
+}
+
+.bp-reaction {
+  font-size: 10px;
+  background-color: alpha(@bp_text, 0.07);
+  border-radius: 8px;
+  padding: 1px 6px;
+  border: 1px solid alpha(@bp_text, 0.05);
+  color: @bp_text;
+}
+
+.bp-bubble.own .bp-reaction {
+  background-color: alpha(#ffffff, 0.2);
+  border-color: alpha(#ffffff, 0.18);
+  color: #ffffff;
+}
+
+.bp-reaction.mine {
+  border-color: @bp_accent;
+}
+
+.bp-bubble.own .bp-reaction.mine {
+  border-color: alpha(#ffffff, 0.9);
+}
+
+.bp-linkcard {
+  background-color: alpha(@bp_text, 0.05);
+  border-radius: 10px;
+  padding: 6px;
+}
+
+.bp-bubble.own .bp-linkcard {
+  background-color: alpha(#ffffff, 0.16);
+}
+
+.bp-linktitle {
+  font-size: 11px;
+  font-weight: 700;
+  color: @bp_text;
+}
+
+.bp-bubble.own .bp-linktitle {
+  color: #ffffff;
+}
+
+.bp-linkdesc {
+  font-size: 10px;
+  color: @bp_text_dim;
+}
+
+.bp-bubble.own .bp-linkdesc {
+  color: alpha(#ffffff, 0.78);
+}
+
+.bp-linkdomain {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  color: @bp_accent;
+}
+
+.bp-bubble.own .bp-linkdomain {
+  color: alpha(#ffffff, 0.85);
+}
+
+.bp-voice {
+  background-color: alpha(@bp_accent, 0.9);
+  border-radius: 11px;
+  padding: 7px 10px;
+}
+
+.bp-voicelen {
+  font-size: 10px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.bp-filecard {
+  background-color: alpha(@bp_text, 0.05);
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+
+.bp-bubble.own .bp-filecard {
+  background-color: alpha(#ffffff, 0.16);
+}
+
+.bp-filename {
+  font-size: 11px;
+  color: @bp_text;
+}
+
+.bp-bubble.own .bp-filename {
+  color: #ffffff;
+}
+
+.bp-media {
+  margin: 2px 0;
+}
+
+/* typing */
+
+.bp-typing {
+  background-color: @bp_bubble;
+  border-radius: 13px;
+  padding: 7px 11px;
+  margin: 0 0 4px 16px;
+}
+
+.bp-typing-name {
+  font-size: 10.5px;
+  color: @bp_text_dim;
+}
+
+.bp-typing-dot {
+  background-color: @bp_text_dim;
+  border-radius: 3px;
+  animation: bp-pulse 1.2s ease-in-out infinite;
+}
+
+.bp-typing-dot.d1 {
+  animation-delay: 0ms;
+}
+
+.bp-typing-dot.d2 {
+  animation-delay: 160ms;
+}
+
+.bp-typing-dot.d3 {
+  animation-delay: 320ms;
+}
+
+@keyframes bp-pulse {
+  0% { opacity: 0.25; }
+  50% { opacity: 1.0; }
+  100% { opacity: 0.25; }
+}
+
+/* composer */
+
+.bp-composer-area {
+  padding: 12px 16px 14px 16px;
+  border-top: 1px solid alpha(@bp_line, 0.8);
+}
+
+.bp-composer {
+  background-color: @bp_pane;
+  border: 1px solid @bp_line;
+  border-radius: 16px;
+  padding: 4px 6px 4px 10px;
+  box-shadow: 0 6px 20px alpha(@bp_text, 0.05);
+  transition: border-color 160ms ease, box-shadow 160ms ease;
+}
+
+.bp-composer:hover {
+  border-color: alpha(@bp_text, 0.16);
+}
+
+.bp-input {
+  background: transparent;
+  background-color: transparent;
+  font-size: 13px;
+  color: @bp_text;
+  padding: 0;
+}
+
+.bp-input > text {
+  background: transparent;
+  background-color: transparent;
+}
+
+.bp-input:focus {
+  outline: none;
+}
+
+.bp-placeholder {
+  font-size: 13px;
+  color: @bp_text_faint;
+}
+
+.bp-replybar {
+  background-color: @bp_pane;
+  border: 1px solid @bp_line;
+  border-radius: 12px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+}
+
+.bp-replybar-accent {
+  background-color: @bp_accent;
+  border-radius: 2px;
+}
+
+.bp-replybar-sender {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: @bp_accent;
+}
+
+.bp-replybar-excerpt {
+  font-size: 11px;
+  color: @bp_text_dim;
+}
+
+.bp-compbtn {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+
+.bp-compbtn:hover {
+  background-color: alpha(@bp_text, 0.07);
+}
+
+.bp-sendbtn {
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0;
+  border-radius: 12px;
+  border: none;
+  box-shadow: 0 4px 12px alpha(@bp_accent, 0.3);
+  background-color: @bp_accent;
+  background-image: linear-gradient(135deg, @bp_accent, @bp_accent2);
+  transition: opacity 160ms ease;
+}
+
+.bp-sendbtn.is-empty {
+  opacity: 0.45;
+  box-shadow: none;
+}
+
+.bp-sendbtn:disabled {
+  opacity: 0.4;
+  box-shadow: none;
+}
+
+.bp-composer-hint {
+  font-size: 9.5px;
+  color: @bp_text_faint;
+}
+
+.bp-composer-foot {
+  font-size: 9.5px;
+  color: @bp_text_faint;
+  margin-left: 2px;
+}
+
+.bp-composer-account {
+  margin-right: 4px;
+}
+
+/* hero / empty chat */
+
+.bp-chat-empty {
+  padding: 40px;
+  background-image: radial-gradient(circle at 50% 30%, alpha(@bp_accent, 0.10), transparent 60%);
+}
+
+.bp-halo {
+  min-width: 88px;
+  min-height: 88px;
+  border-radius: 28px;
+  background-image: linear-gradient(135deg, @bp_accent, @bp_accent2);
+  box-shadow: 0 16px 44px alpha(@bp_accent, 0.38);
+  margin-bottom: 24px;
+}
+
+.bp-hero-title {
+  font-size: 22px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+  color: @bp_text;
+}
+
+.bp-hero-sub {
+  font-size: 12px;
+  color: @bp_text_dim;
+  margin-top: 6px;
+}
+
+.bp-keyhint {
+  background-color: alpha(@bp_text, 0.035);
+  border: 1px solid @bp_line;
+  border-radius: 9px;
+  padding: 5px 8px;
+}
+
+.bp-key {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: @bp_text_dim;
+  background-color: alpha(@bp_text, 0.06);
+  border: 1px solid @bp_line;
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+
+.bp-keylabel {
+  font-size: 10px;
+  color: @bp_text_dim;
+}
+
+/* quick switcher */
+
+.bp-scrim {
+  background-color: alpha(#000000, 0.5);
+  transition: opacity 140ms ease;
+}
+
+.bp-quickcard {
+  background-color: @bp_pane;
+  border: 1px solid @bp_line;
+  border-radius: 18px;
+  box-shadow: 0 24px 70px alpha(#000000, 0.45);
+  padding: 6px;
+}
+
+.bp-quickentry,
+.bp-quickentry:focus,
+.bp-quickentry:focus-within {
+  background: transparent;
+  border: none;
+  outline: none;
+  box-shadow: none;
+  font-size: 15px;
+  min-height: 42px;
+}
+
+.bp-quickentry > text,
+.bp-quickentry > text:focus {
+  background: transparent;
+  outline: none;
+  box-shadow: none;
+}
+
+.bp-quicksep {
+  background-color: @bp_line;
+  min-height: 1px;
+  margin: 2px 10px 6px 10px;
+}
+
+.bp-quicklist {
+  background: transparent;
+}
+
+.bp-quickrow {
+  border-radius: 10px;
+}
+
+.bp-quickrow:hover {
+  background-color: alpha(@bp_text, 0.06);
+}
+
+.bp-quickname {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: @bp_text;
+}
+
+.bp-quickmeta {
+  font-size: 10px;
+  color: @bp_text_dim;
+}
+
+/* toast */
+
+.bp-toast {
+  background-color: @bp_text;
+  color: @bp_bg;
+  border-radius: 10px;
+  padding: 7px 14px;
+  font-size: 11.5px;
+  font-weight: 600;
+  box-shadow: 0 10px 30px alpha(#000000, 0.3);
+}
+
+/* scrollbars */
+
+scrollbar {
+  background: transparent;
+  border: none;
+}
+
+scrollbar slider {
+  background-color: alpha(@bp_text, 0.18);
+  border-radius: 4px;
+  min-width: 7px;
+  min-height: 7px;
+}
+
+scrollbar slider:hover {
+  background-color: alpha(@bp_text, 0.3);
+}
+
+scrollbar.vertical slider {
+  min-width: 8px;
+  min-height: 24px;
+}

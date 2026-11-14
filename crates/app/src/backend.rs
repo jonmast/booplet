@@ -1,0 +1,915 @@
+//! The `Backend` boundary plus a deterministic `MockBackend` that fabricates a
+//! realistic 1000-chat Beeper account (six networks, plausible timelines).
+//!
+//! The UI only ever talks to the trait, so wiring the real `beeper-lite-core`
+//! sync/inbox model later means implementing `Backend` once — no widget changes.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use crate::model::*;
+use crate::util::{self, hash64};
+
+// ---------------------------------------------------------------------------
+// Trait
+// ---------------------------------------------------------------------------
+
+pub trait Backend {
+    fn account_name(&self) -> &str;
+    fn accounts(&self) -> Vec<AccountObject>;
+    fn chats(&self) -> Vec<ChatSummary>;
+    fn messages(&self, chat_id: &str) -> Vec<MessageObject>;
+    /// Send a message; the returned object starts as `Sending` and is moved to
+    /// `Delivered` by the mock. Real backends would hand back a pending event id.
+    fn send(&self, chat_id: &str, body: &str) -> MessageObject;
+    /// Canned auto-reply used by the mock to make the demo feel alive.
+    fn auto_reply(&self, chat_id: &str) -> (String, String);
+    fn typing_after_send(&self, chat_id: &str) -> Option<String>;
+    /// Display name of a participant who can be "typing" in this chat: never the
+    /// group title itself.
+    fn typing_member(&self, chat_id: &str) -> Option<String>;
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic PRNG
+// ---------------------------------------------------------------------------
+
+struct Rng(u64);
+
+impl Rng {
+    fn new(seed: u64) -> Self {
+        Rng(seed ^ 0x9e37_79b9_7f4a_7c15)
+    }
+
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        if n == 0 { 0 } else { self.next() % n }
+    }
+
+    fn range(&mut self, lo: i64, hi: i64) -> i64 {
+        if hi <= lo {
+            lo
+        } else {
+            lo + (self.next() % ((hi - lo) as u64)) as i64
+        }
+    }
+
+    fn chance(&mut self, p: f64) -> bool {
+        (self.next() as f64 / u64::MAX as f64) < p
+    }
+
+    fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T {
+        &v[self.below(v.len() as u64) as usize]
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Mock data pools
+// ---------------------------------------------------------------------------
+
+const FIRST: &[&str] = &[
+    "Maya", "Daniel", "Priya", "Tom", "Sofia", "Liam", "Noor", "Ethan", "Amara", "Jonas", "Elena",
+    "Marcus", "Yuki", "Ines", "Omar", "Clara", "Felix", "Rosa", "Hugo", "Nadia", "Sam", "Leah",
+    "Ben", "Anika", "Diego", "Freya", "Kai", "Zoe", "Ravi", "Mila", "Oskar", "Tess", "Andre",
+    "Lina", "Noah", "Ivy", "Kofi", "Ruth", "Viktor", "Hana", "Miles", "Nora", "Pablo", "Sana",
+    "Eli", "Greta", "Jae", "Lucia", "Theo", "Wren",
+];
+
+const LAST: &[&str] = &[
+    "Chen",
+    "Okafor",
+    "Bauer",
+    "Silva",
+    "Kowalski",
+    "Nakamura",
+    "Haddad",
+    "Larsen",
+    "Moreau",
+    "Rossi",
+    "Novak",
+    "Fischer",
+    "Reyes",
+    "Walter",
+    "Ibrahim",
+    "Sato",
+    "Klein",
+    "Duarte",
+    "Meyer",
+    "Ali",
+    "Berger",
+    "Costa",
+    "Nguyen",
+    "Olsen",
+    "Petrov",
+    "Quinn",
+    "Rahman",
+    "Varga",
+    "Weiss",
+    "Lindqvist",
+    "Osei",
+    "Ferreira",
+    "Hartmann",
+    "Yilmaz",
+    "Kim",
+    "Dubois",
+    "Bianchi",
+    "Andersen",
+];
+
+const GROUP_NAMES: &[(Network, &[&str])] = &[
+    (
+        Network::IMessage,
+        &[
+            "Sunday Hikers",
+            "Family",
+            "Apartment 4B",
+            "Book Club",
+            "Cabin Trip 🏔️",
+            "Soccer Parents",
+            "Maya & Tom",
+            "Roomies",
+            "Thanksgiving Plans",
+            "Neighborhood Watch",
+            "D&D Tuesdays",
+        ],
+    ),
+    (
+        Network::WhatsApp,
+        &[
+            "Familia ❤️",
+            "München Crew",
+            "Flat 12",
+            "Choir Practice",
+            "Ravi's Wedding",
+            "Neighbours",
+            "CS Study Group",
+            "Lisbon Trip",
+            "Cousins",
+            "Wine & Cheese",
+            "Football ⚽",
+        ],
+    ),
+    (
+        Network::Signal,
+        &[
+            "Privacy Book Club",
+            "Node Ops",
+            "Trail Running",
+            "Crypto Tea",
+            "Local Mesh",
+            "Board Games",
+            "Bike Repair",
+            "Alice & Bob",
+        ],
+    ),
+    (
+        Network::Telegram,
+        &[
+            "Rust Daily · Updates",
+            "Frontend Weekly",
+            "Berlin Meetups",
+            "Design Critique",
+            "Cookbook Club",
+            "Home Automation",
+            "Photo Walks",
+            "Type Nerdery",
+            "Local First",
+        ],
+    ),
+    (
+        Network::Discord,
+        &[
+            "general — Rust Guild",
+            "design-system",
+            "gaming-night",
+            "frontend-help",
+            "MEE6",
+            "Dyno",
+            "Carl-bot",
+            "release-plz",
+            "off-topic",
+        ],
+    ),
+    (
+        Network::Sms,
+        &[
+            "Soccer carpool",
+            "Family texts",
+            "Book club",
+            "Neighbours",
+            "Work standup",
+        ],
+    ),
+];
+
+const INCOMING: &[&str] = &[
+    "see you at 7 then",
+    "haha that's amazing",
+    "did you see the game last night?",
+    "ok, sending it over now",
+    "we should do this again soon",
+    "totally forgot about that 😅",
+    "can you pick up some oat milk on the way?",
+    "just landed, will text when I'm out",
+    "the new place looks great btw",
+    "no way, really?",
+    "I'll be there in 10",
+    "yeah that works for me",
+    "@you can you look at the doc before standup?",
+    "running a bit late, sorry!",
+    "have you tried the new coffee place on 4th?",
+    "that photo is incredible 📸",
+    "Let me check and get back to you",
+    "ok I'm convinced",
+    "we're outside whenever you're ready",
+    "guess who I just ran into",
+    "the build is green again 🎉",
+    "can we move it to Thursday?",
+    "This is the best thing I've read all week",
+    "sounds good 👍",
+];
+
+const OWN: &[&str] = &[
+    "on my way",
+    "haha yes",
+    "sounds good, see you then",
+    "I'll take a look after lunch",
+    "just sent you the file",
+    "perfect, thanks!",
+    "I can do Thursday",
+    "that's wild 😂",
+    "let me know how it goes",
+    "grabbing coffee, want anything?",
+    "I think we're overthinking it",
+    "OK — booking it now",
+    "will be there in 5",
+    "sure thing",
+    "let's talk about it tomorrow",
+    "nice work on this 🎉",
+    "adding it to the list",
+    "good call",
+];
+
+const DISCORD_BODIES: &[&str] = &[
+    "anyone around for a game later?",
+    "pushed a fix to main",
+    "this crate is so nice to use",
+    "lol",
+    "does anyone have the link to the design file?",
+    "CI is failing on windows again",
+    "making some coffee, back in 10",
+    "that's a skill issue",
+    "the new renderer is buttery smooth",
+    "who's reviewing #482?",
+    "gg",
+    "I'll take a look after work",
+    "we hit 1000 stars ⭐",
+    "the type inference here is wild",
+];
+
+const TELEGRAM_BODIES: &[&str] = &[
+    "📌 Weekly digest: 12 new crates, 3 releases",
+    "the meetup is on the 21st, RSVP in the pinned message",
+    "found a great article on incremental rendering",
+    "does the venue have parking?",
+    "photos from Saturday are up 📷",
+    "we still need one more speaker",
+    "new beta is out, feedback welcome",
+    "who's coming to the workshop?",
+    "the slides are in the shared folder",
+    "great turnout last night 🎉",
+];
+
+const WA_BODIES: &[&str] = &[
+    "did you get the invite?",
+    "we're all set for Sunday",
+    "send me the address please",
+    "the kids had such a good time",
+    "I'll bring dessert 🍰",
+    "is everyone ok with 6pm?",
+    "look at this view 😍",
+    "I've booked the table",
+    "traffic is awful, running late",
+    "can someone grab ice?",
+    "the photos are in the album",
+    "congrats!! 🎉🎉",
+];
+
+const SIGNAL_BODIES: &[&str] = &[
+    "moved the keys to the shared vault",
+    "new device linked, all good",
+    "the mesh node is back up",
+    "can we do the call on the 1st?",
+    "reviewed the patch, one nit inline",
+    "the trail is muddy but passable",
+    "I'd rather not put that in email",
+    "rotated the credentials just now",
+    "call me when you get a chance",
+    "the audit came back clean",
+];
+
+const SMS_BODIES: &[&str] = &[
+    "Your verification code is 481-902. Do not share it.",
+    "Your package will be delivered today between 2–4pm.",
+    "Appointment confirmed for Tue 10:30. Reply C to cancel.",
+    "Hey it's Sam — new number, save this one",
+    "at the gate, can you buzz me in?",
+    "prescription is ready for pickup",
+    "Your ride is 3 minutes away.",
+    "running 10 min late, start without me",
+];
+
+const IMESSAGE_BODIES: &[&str] = &[
+    "did mom tell you about the cabin?",
+    "I'm on the train, be there soon",
+    "can you send me that recipe?",
+    "look at this sunset 🌅",
+    "the dog did something hilarious",
+    "picking up groceries, need anything?",
+    "I booked the tickets 🎟️",
+    "how did the interview go?",
+];
+
+const LINKS: &[(&str, &str, &str)] = &[
+    (
+        "beeper-lite: a lighter Beeper client",
+        "github.com",
+        "GTK4 + libadwaita shell with a virtualized inbox and 6 bridged networks.",
+    ),
+    (
+        "The case for local-first software",
+        "inkandswitch.com",
+        "Seven ideals for software that keeps working when the network doesn't.",
+    ),
+    (
+        "Rust 1.99 release notes",
+        "blog.rust-lang.org",
+        "Async closures stabilise, faster incremental builds, and more.",
+    ),
+    (
+        "A field guide to Wayland",
+        "drewdevault.com",
+        "What compositors actually do, and why your screenshot tool needs a portal.",
+    ),
+    (
+        "Recipe: 30-minute miso ramen",
+        "seriouseats.com",
+        "A weeknight bowl with a broth that tastes like it took all day.",
+    ),
+    (
+        "Hyprland 0.57: Lua config lands",
+        "hyprland.org",
+        "Dispatch syntax, per-monitor rules, and a new animation engine.",
+    ),
+];
+
+const REACTIONS: &[&str] = &["❤️", "😂", "👍", "🎉", "🔥", "😮", "🙏", "👀"];
+
+// ---------------------------------------------------------------------------
+// MockBackend
+// ---------------------------------------------------------------------------
+
+pub struct MockBackend {
+    chats: Vec<ChatSummary>,
+    by_id: HashMap<String, ChatSummary>,
+    accounts: Vec<AccountObject>,
+    next_id: std::cell::Cell<u64>,
+}
+
+impl MockBackend {
+    pub fn new(count: usize) -> Rc<MockBackend> {
+        let mut rng = Rng::new(0xB33F_E12A_9D5C_0042);
+        let now = util::now_secs();
+        let mut chats: Vec<ChatSummary> = Vec::with_capacity(count);
+        let mut used_names: HashMap<String, u32> = HashMap::new();
+
+        let networks = [
+            (Network::WhatsApp, 29),
+            (Network::IMessage, 22),
+            (Network::Telegram, 16),
+            (Network::Sms, 14),
+            (Network::Signal, 13),
+            (Network::Discord, 6),
+        ];
+
+        for i in 0..count {
+            // pick a network from the weighted distribution
+            let mut roll = rng.below(100) as u32;
+            let mut network = Network::WhatsApp;
+            for (n, w) in networks {
+                if roll < w {
+                    network = n;
+                    break;
+                }
+                roll -= w;
+            }
+
+            let is_group = rng.chance(0.34);
+            let name = if is_group {
+                let pool = GROUP_NAMES
+                    .iter()
+                    .find(|(n, _)| *n == network)
+                    .map(|(_, v)| *v)
+                    .unwrap_or(&["Group"][..]);
+                let named_after_member = rng.chance(0.25);
+                let base = if named_after_member {
+                    format!("{} {}", rng.pick(FIRST), rng.pick(LAST))
+                } else {
+                    rng.pick(pool).to_string()
+                };
+                // keep group titles distinguishable within a network: fall back
+                // to another name from the pool before numbering anything
+                let count = {
+                    let entry = used_names.entry(format!("{network:?}{base}")).or_insert(0);
+                    *entry += 1;
+                    *entry
+                };
+                if count == 1 {
+                    base
+                } else if network == Network::Sms {
+                    format!("{}, and {} others", phone(&mut rng), rng.range(2, 6))
+                } else if named_after_member {
+                    format!("{base} & {}", rng.pick(FIRST))
+                } else {
+                    let start = rng.below(pool.len() as u64) as usize;
+                    let fresh = (0..pool.len())
+                        .map(|step| pool[(start + step) % pool.len()])
+                        .find(|candidate| {
+                            used_names
+                                .get(&format!("{network:?}{candidate}"))
+                                .copied()
+                                .unwrap_or(0)
+                                == 0
+                        });
+                    match fresh {
+                        Some(candidate) => {
+                            used_names.insert(format!("{network:?}{candidate}"), 1);
+                            candidate.to_string()
+                        }
+                        None => format!("{base} · {}", rng.pick(FIRST)),
+                    }
+                }
+            } else {
+                let name = format!("{} {}", rng.pick(FIRST), rng.pick(LAST));
+                let entry = used_names.entry(format!("{network:?}{name}")).or_insert(0);
+                *entry += 1;
+                if *entry > 1 {
+                    format!("{name} {}", *entry + 1)
+                } else {
+                    name
+                }
+            };
+
+            let name = if network == Network::Sms && !is_group && rng.chance(0.55) {
+                phone(&mut rng)
+            } else {
+                name
+            };
+
+            let id = format!("chat-{i:04}");
+            let mut chat = ChatData::new(id.clone(), name, network);
+            chat.is_dm = !is_group;
+            chat.members = if is_group { rng.range(3, 42) as u32 } else { 2 };
+            if is_group {
+                chat.member_names = group_members(&id, chat.members);
+            }
+            chat.avatar_seed = hash64(&format!("{}{}", chat.name, i % 7));
+
+            // recency: strictly decreasing, dense at the top and spreading out
+            let i = i as i64;
+            let minutes = 3 + i * 23 + (i * i) / 34 + rng.range(0, 240);
+            chat.ts = now - minutes * 60;
+
+            let unread = if i < 12 {
+                rng.range(1, 4) as u32
+            } else if rng.chance(0.31) {
+                let r = rng.next();
+                if r % 7 == 0 {
+                    rng.range(8, 30) as u32
+                } else if r % 3 == 0 {
+                    1
+                } else {
+                    rng.range(2, 7) as u32
+                }
+            } else {
+                0
+            };
+            chat.unread = unread;
+
+            chat.archived = rng.chance(0.11);
+            chat.low_priority = !chat.archived && rng.chance(0.045);
+            chat.muted = rng.chance(0.13);
+            chat.pinned = !chat.archived && rng.chance(0.018);
+            chat.favorite = !chat.archived && rng.chance(0.012);
+            chat.draft = !chat.archived && rng.chance(0.09);
+            chat.mention = unread > 0 && rng.chance(0.14);
+
+            // preview + last sender
+            let own = rng.chance(0.32);
+            let group_sender = if is_group {
+                Some(format!("{}", rng.pick(FIRST)))
+            } else {
+                None
+            };
+            let base_body = pick_body(&mut rng, network);
+            chat.preview = if chat.draft {
+                format!("Draft: {}", rng.pick(OWN))
+            } else if own {
+                format!("You: {}", base_body)
+            } else if let Some(s) = &group_sender {
+                if rng.chance(0.55) {
+                    format!("{s}: {base_body}")
+                } else {
+                    base_body.to_string()
+                }
+            } else {
+                base_body.to_string()
+            };
+            chat.last_sender = group_sender.unwrap_or_else(|| chat.name.clone());
+
+            chat.send_status = if own {
+                match network {
+                    Network::Discord => SendStatus::None,
+                    Network::Sms => SendStatus::Sent,
+                    _ if rng.chance(0.4) => SendStatus::Read,
+                    _ => SendStatus::Delivered,
+                }
+            } else {
+                SendStatus::None
+            };
+
+            // a couple of deliberately disconnected-style low priority rows
+            chats.push(ChatSummary::new(chat));
+        }
+
+        // favourites float to the top of the grid and are recent
+        let mut fav_seen = 0;
+        for chat in &chats {
+            if chat.data().favorite {
+                fav_seen += 1;
+                if fav_seen > 8 {
+                    chat.modify(|c| c.favorite = false);
+                }
+            }
+        }
+
+        let mut by_id = HashMap::new();
+        for chat in &chats {
+            by_id.insert(chat.data().id.clone(), chat.clone());
+        }
+
+        let accounts = vec![
+            AccountObject::new(AccountData {
+                network: Network::IMessage,
+                display: "iMessage".into(),
+                state: AccountState::Connected,
+            }),
+            AccountObject::new(AccountData {
+                network: Network::Sms,
+                display: "SMS".into(),
+                state: AccountState::Connected,
+            }),
+            AccountObject::new(AccountData {
+                network: Network::WhatsApp,
+                display: "WhatsApp".into(),
+                state: AccountState::Connected,
+            }),
+            AccountObject::new(AccountData {
+                network: Network::Signal,
+                display: "Signal".into(),
+                state: AccountState::Connected,
+            }),
+            AccountObject::new(AccountData {
+                network: Network::Telegram,
+                display: "Telegram".into(),
+                state: AccountState::Connecting,
+            }),
+            AccountObject::new(AccountData {
+                network: Network::Discord,
+                display: "Discord".into(),
+                state: AccountState::Disconnected,
+            }),
+        ];
+
+        Rc::new(MockBackend {
+            chats,
+            by_id,
+            accounts,
+            next_id: std::cell::Cell::new(1_000_000),
+        })
+    }
+
+    fn next_msg_id(&self) -> u64 {
+        let id = self.next_id.get();
+        self.next_id.set(id + 1);
+        id
+    }
+}
+
+fn phone(rng: &mut Rng) -> String {
+    let area = [415, 510, 646, 954, 312, 206, 787, 833][rng.below(8) as usize];
+    format!("({area}) {}-{:04}", 555 + rng.below(100), rng.below(10_000))
+}
+
+/// Deterministic participant list for a group chat, used by composite avatars,
+/// the timeline and the typing indicator so all three agree.
+fn group_members(chat_id: &str, count: u32) -> Vec<String> {
+    let mut rng = Rng::new(hash64(&format!("members-{chat_id}")));
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut guard = 0;
+    while names.len() < count.min(5) as usize && guard < 60 {
+        guard += 1;
+        let name = format!("{} {}", rng.pick(FIRST), rng.pick(LAST));
+        if seen.insert(name.clone()) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+fn pick_body(rng: &mut Rng, network: Network) -> &'static str {
+    match network {
+        Network::Discord => rng.pick(DISCORD_BODIES),
+        Network::Telegram => rng.pick(TELEGRAM_BODIES),
+        Network::WhatsApp => rng.pick(WA_BODIES),
+        Network::Signal => rng.pick(SIGNAL_BODIES),
+        Network::Sms => rng.pick(SMS_BODIES),
+        Network::IMessage => rng.pick(IMESSAGE_BODIES),
+    }
+}
+
+impl Backend for MockBackend {
+    fn account_name(&self) -> &str {
+        "Jon"
+    }
+
+    fn accounts(&self) -> Vec<AccountObject> {
+        self.accounts.clone()
+    }
+
+    fn chats(&self) -> Vec<ChatSummary> {
+        self.chats.clone()
+    }
+
+    fn messages(&self, chat_id: &str) -> Vec<MessageObject> {
+        let Some(chat) = self.by_id.get(chat_id) else {
+            return Vec::new();
+        };
+        let data = chat.data();
+        let now = util::now_secs();
+        let mut rng = Rng::new(hash64(chat_id));
+        let network = data.network;
+        let is_group = !data.is_dm;
+        let me = "You";
+        let contact = data.name.clone();
+
+        // group participants (stored at generation time so avatars agree)
+        let members: Vec<String> = data.member_names.clone();
+
+        let mut out: Vec<MessageObject> = Vec::new();
+        let mut ts = now - 3 * 86_400 + rng.range(0, 5000);
+        let mut last_sender: Option<String> = None;
+        let mut last_body: Option<String> = None;
+        let mut day = 0;
+
+        while ts < now - 120 {
+            // 30% chance of a system notice in group chats at the start of a day
+            if is_group && rng.chance(0.12) {
+                let who = members
+                    .get(rng.below(members.len().max(1) as u64) as usize)
+                    .cloned()
+                    .unwrap_or_else(|| rng.pick(FIRST).to_string());
+                let action = match rng.below(4) {
+                    0 => "joined the chat",
+                    1 => "changed the subject",
+                    2 => "added a photo to the album",
+                    _ => "pinned a message",
+                };
+                out.push(MessageObject::new(MsgData::text(
+                    "System",
+                    format!("{who} {action}"),
+                    ts,
+                    false,
+                )));
+            }
+
+            let mine = rng.chance(if is_group { 0.34 } else { 0.42 });
+            let sender = if mine {
+                me.to_string()
+            } else if is_group {
+                let i = rng.below(members.len().max(1) as u64) as usize;
+                members.get(i).cloned().unwrap_or_else(|| contact.clone())
+            } else if network == Network::Sms && contact.starts_with('(') {
+                contact.clone()
+            } else {
+                contact.clone()
+            };
+
+            let mut body = if matches!(network, Network::Discord) {
+                rng.pick(DISCORD_BODIES).to_string()
+            } else if mine {
+                rng.pick(OWN).to_string()
+            } else if rng.chance(0.35) {
+                pick_body(&mut rng, network).to_string()
+            } else {
+                rng.pick(INCOMING).to_string()
+            };
+
+            // occasionally attach a link preview
+            let mut preview = None;
+            if rng.chance(0.055) {
+                let (title, domain, desc) = LINKS[rng.below(LINKS.len() as u64) as usize];
+                body = if mine {
+                    format!("{body} — https://{domain}")
+                } else {
+                    format!("look at this https://{domain}")
+                };
+                preview = Some(LinkPreview {
+                    title: title.into(),
+                    domain: domain.into(),
+                    description: desc.into(),
+                    seed: rng.next(),
+                });
+            }
+
+            let media = if preview.is_none() && rng.chance(0.06) {
+                match rng.below(4) {
+                    0 => MediaKind::Image,
+                    1 => MediaKind::Voice,
+                    2 => MediaKind::Video,
+                    _ => MediaKind::Sticker,
+                }
+            } else {
+                MediaKind::None
+            };
+
+            let reply_to = if last_body.is_some() && rng.chance(0.16) {
+                Some(ReplyRef {
+                    sender: last_sender.clone().unwrap_or_else(|| contact.clone()),
+                    excerpt: last_body.clone().unwrap_or_default(),
+                })
+            } else {
+                None
+            };
+
+            let mut msg = MsgData::text(sender.clone(), body.clone(), ts, mine);
+            msg.id = self.next_msg_id();
+            msg.link_preview = preview;
+            msg.media = media;
+            msg.reply_to = reply_to;
+            msg.show_sender = is_group;
+            if mine {
+                msg.status = match network {
+                    Network::Discord => SendStatus::None,
+                    Network::Sms => SendStatus::Sent,
+                    _ if ts < now - 3600 => SendStatus::Read,
+                    _ => SendStatus::Delivered,
+                };
+            }
+
+            let obj = MessageObject::new(msg);
+
+            // reactions land on the previous message
+            if network.supports_reactions() && rng.chance(0.14) {
+                if let Some(prev) = out.last().cloned() {
+                    let rebuilt = {
+                        let prev_data = prev.data();
+                        let mut msg = MsgData::text(
+                            prev_data.sender.clone(),
+                            prev_data.body.clone(),
+                            prev_data.ts,
+                            prev_data.is_me,
+                        );
+                        msg.id = prev_data.id;
+                        msg.reactions = prev_data.reactions.clone();
+                        msg.reactions.push(Reaction {
+                            emoji: rng.pick(REACTIONS).to_string(),
+                            count: rng.range(1, 4) as u32,
+                            mine: rng.chance(0.4),
+                        });
+                        msg.reply_to = prev_data.reply_to.clone();
+                        msg.status = prev_data.status;
+                        msg.link_preview = prev_data.link_preview.clone();
+                        msg.media = prev_data.media;
+                        msg.show_sender = prev_data.show_sender;
+                        MessageObject::new(msg)
+                    };
+                    let n = out.len();
+                    out[n - 1] = rebuilt;
+                }
+            }
+
+            last_sender = Some(sender);
+            last_body = Some(body);
+            out.push(obj);
+
+            // advance time, occasionally jumping a day
+            ts += rng.range(90, 2600);
+            if rng.chance(0.06) {
+                day += 1;
+                ts += 86_400;
+                let _ = day;
+            }
+        }
+
+        // Make the timeline agree with the inbox preview.
+        if let Some(last) = out.last().cloned() {
+            let d = last.data();
+            let preview = data.preview.clone();
+            let own = preview.starts_with("You: ");
+            let body = preview
+                .strip_prefix("You: ")
+                .or_else(|| preview.strip_prefix("Draft: "))
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| preview.clone());
+            let sender = if own {
+                "You".to_string()
+            } else {
+                data.last_sender.clone()
+            };
+            let mut m = MsgData::text(sender, body, last.ts(), own);
+            m.id = d.id;
+            m.reactions = d.reactions.clone();
+            m.reply_to = d.reply_to.clone();
+            m.link_preview = d.link_preview.clone();
+            m.media = d.media;
+            m.show_sender = d.show_sender;
+            m.status = if own {
+                match data.send_status {
+                    SendStatus::None => SendStatus::Sent,
+                    s => s,
+                }
+            } else {
+                SendStatus::None
+            };
+            let n = out.len();
+            out[n - 1] = MessageObject::new(m);
+        }
+
+        out
+    }
+
+    fn send(&self, _chat_id: &str, body: &str) -> MessageObject {
+        let mut msg = MsgData::text("You", body, util::now_secs(), true);
+        msg.id = self.next_msg_id();
+        msg.show_sender = false;
+        msg.status = SendStatus::Sending;
+        MessageObject::new(msg)
+    }
+
+    fn auto_reply(&self, chat_id: &str) -> (String, String) {
+        let Some(chat) = self.by_id.get(chat_id) else {
+            return ("Them".into(), "👍".into());
+        };
+        let data = chat.data();
+        let mut rng = Rng::new(hash64(chat_id) ^ util::now_secs() as u64);
+        let sender = if data.is_dm {
+            data.name.clone()
+        } else {
+            format!("{} {}", rng.pick(FIRST), rng.pick(LAST))
+        };
+        let body = rng.pick(INCOMING).to_string();
+        (sender, body)
+    }
+
+    fn typing_after_send(&self, chat_id: &str) -> Option<String> {
+        let chat = self.by_id.get(chat_id)?;
+        let data = chat.data();
+        let mut rng = Rng::new(hash64(chat_id) ^ 0x7f);
+        if rng.chance(0.15) {
+            return None;
+        }
+        Some(pick_typing_member(&data, chat_id))
+    }
+
+    fn typing_member(&self, chat_id: &str) -> Option<String> {
+        let chat = self.by_id.get(chat_id)?;
+        let data = chat.data();
+        Some(pick_typing_member(&data, chat_id))
+    }
+}
+
+/// The person who is "typing": a real participant, never the group title.
+fn pick_typing_member(data: &ChatData, chat_id: &str) -> String {
+    if data.is_dm {
+        return data.name.clone();
+    }
+    if !data.member_names.is_empty() {
+        let idx = (hash64(chat_id) as usize) % data.member_names.len();
+        return data.member_names[idx].clone();
+    }
+    data.last_sender.clone()
+}
+
+pub fn mock_backend(count: usize) -> Rc<dyn Backend> {
+    MockBackend::new(count)
+}
