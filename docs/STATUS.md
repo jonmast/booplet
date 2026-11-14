@@ -1251,3 +1251,10 @@ imported-key count. An onboarding screen can render the list and send
 4. Starting a verification from both sides at once makes matrix-sdk cancel the
    duplicate pair; the CLI prefers the incoming request, but the easiest path
    is to let the CLI send it and only accept in Fractal.
+5. Operational note: the session record in `org.freedesktop.secrets` is keyed
+   only by application name, not by `BEEPERLITE_DATA_DIR`. A throwaway data dir
+   therefore still opens the real account; do not use one for live smoke tests.
+   A read-only `/keys/query` after the one accidental smoke run confirmed the
+   server-side ed25519/curve25519 device keys still match the local store, and
+   the verification request (if it was sent before the run was stopped) expired
+   after the protocol timeout.
