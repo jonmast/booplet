@@ -36,22 +36,52 @@ impl std::fmt::Display for Storage {
 #[derive(Debug, Clone)]
 pub struct SecretStore {
     dir: PathBuf,
+    /// Data-dir scope for Secret Service attributes. Two stores with different
+    /// data dirs must never see each other's session record.
+    scope: String,
+    /// A pre-scoping record exists only for the default data dir; nothing else
+    /// may adopt (or delete) it.
+    allow_legacy: bool,
 }
 
 impl SecretStore {
     pub fn new(config: &Config) -> Self {
         Self {
             dir: config.data_dir.clone(),
+            scope: config.data_dir_scope(),
+            allow_legacy: config.is_default_data_dir(),
         }
     }
 
-    /// Load a secret by key. Tries the Secret Service first, then the file.
+    /// Load a secret by key. Tries the data-dir-scoped Secret Service item
+    /// first, then (only for the normal store) the legacy unscoped item, then
+    /// the file fallback.
     pub async fn load(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        match self.load_service(key).await {
+        match self.load_service(key, true).await {
             Ok(Some(secret)) => return Ok(Some(secret)),
             Ok(None) => {}
             Err(e) => debug!(%e, "Secret Service unavailable; trying file fallback"),
         }
+
+        // Adopt a record written before the scope attribute existed. This is
+        // only allowed for the default data dir, so a throwaway store can never
+        // pick up the real account.
+        if self.allow_legacy {
+            match self.load_service(key, false).await {
+                Ok(Some(secret)) => {
+                    debug!("migrating legacy session record to a data-dir-scoped key");
+                    if let Err(e) = self.save_service(key, &secret).await {
+                        warn!(%e, "could not migrate the session record");
+                    } else {
+                        let _ = self.delete_service(key, false).await;
+                    }
+                    return Ok(Some(secret));
+                }
+                Ok(None) => {}
+                Err(e) => debug!(%e, "legacy Secret Service lookup failed"),
+            }
+        }
+
         self.load_file(key)
     }
 
@@ -62,6 +92,10 @@ impl SecretStore {
                 debug!("secret `{key}` stored in Secret Service");
                 // A stale file fallback must not shadow the fresh service entry.
                 let _ = self.remove_file(key);
+                // Keep exactly one Secret Service record for this store.
+                if self.allow_legacy {
+                    let _ = self.delete_service(key, false).await;
+                }
                 Ok(Storage::SecretService)
             }
             Err(e) => {
@@ -73,8 +107,13 @@ impl SecretStore {
     }
 
     pub async fn delete(&self, key: &str) -> Result<()> {
-        if let Err(e) = self.delete_service(key).await {
+        if let Err(e) = self.delete_service(key, true).await {
             debug!(%e, "could not delete Secret Service item");
+        }
+        if self.allow_legacy
+            && let Err(e) = self.delete_service(key, false).await
+        {
+            debug!(%e, "could not delete legacy Secret Service item");
         }
         self.remove_file(key)?;
         Ok(())
@@ -124,8 +163,8 @@ impl SecretStore {
         }
     }
 
-    async fn load_service(&self, key: &str) -> Result<Option<Vec<u8>>> {
-        let attrs = service_attrs(key);
+    async fn load_service(&self, key: &str, scoped: bool) -> Result<Option<Vec<u8>>> {
+        let attrs = self.service_attrs(key, scoped);
         let fut = async move {
             let ss = SecretService::connect(EncryptionType::Dh).await?;
             let collection = ss.get_default_collection().await?;
@@ -147,7 +186,7 @@ impl SecretStore {
     }
 
     async fn save_service(&self, key: &str, secret: &[u8]) -> Result<()> {
-        let attrs = service_attrs(key);
+        let attrs = self.service_attrs(key, true);
         let label = format!("beeper-lite {key}");
         let secret = secret.to_vec();
         let fut = async move {
@@ -172,8 +211,8 @@ impl SecretStore {
         }
     }
 
-    async fn delete_service(&self, key: &str) -> Result<()> {
-        let attrs = service_attrs(key);
+    async fn delete_service(&self, key: &str, scoped: bool) -> Result<()> {
+        let attrs = self.service_attrs(key, scoped);
         let fut = async move {
             let ss = SecretService::connect(EncryptionType::Dh).await?;
             let found = ss.search_items(attrs).await?;
@@ -188,11 +227,20 @@ impl SecretStore {
             Err(_) => Err(anyhow::anyhow!("Secret Service timed out")),
         }
     }
-}
 
-fn service_attrs(key: &str) -> HashMap<&str, &str> {
-    // Keys must borrow from `key`; the HashMap is rebuilt per call.
-    HashMap::from([("application", APP_ATTR), ("key", key)])
+    fn service_attrs<'a>(&'a self, key: &'a str, scoped: bool) -> HashMap<&'a str, &'a str> {
+        // Keys and the scope must borrow from `self`/`key`; the map is rebuilt
+        // per call and only lives for the duration of the request.
+        if scoped {
+            HashMap::from([
+                ("application", APP_ATTR),
+                ("key", key),
+                ("dir", self.scope.as_str()),
+            ])
+        } else {
+            HashMap::from([("application", APP_ATTR), ("key", key)])
+        }
+    }
 }
 
 #[cfg(unix)]

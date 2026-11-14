@@ -38,6 +38,27 @@ impl Config {
         }
     }
 
+    /// The data dir used when `BEEPERLITE_DATA_DIR` is not set.
+    pub fn default_data_dir() -> Option<PathBuf> {
+        dirs_data_dir().map(|d| d.join(APP_DIR_NAME))
+    }
+
+    /// Stable identifier for this store, used to scope Secret Service items.
+    ///
+    /// The session record must never be shared between two data dirs: opening a
+    /// throwaway store with the real account's token creates a second Olm
+    /// account for the same device id and can replace that device's server-side
+    /// keys. Canonicalising also keeps symlinked paths consistent.
+    pub fn data_dir_scope(&self) -> String {
+        scope_of(&self.data_dir)
+    }
+
+    /// Is this the normal store (and therefore allowed to adopt a legacy,
+    /// unscoped Secret Service record)?
+    pub fn is_default_data_dir(&self) -> bool {
+        Self::default_data_dir().is_some_and(|default| scope_of(&default) == self.data_dir_scope())
+    }
+
     pub fn homeserver(&self) -> String {
         format!("https://matrix.{}", self.domain)
     }
@@ -97,6 +118,21 @@ fn dirs_data_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| Path::new(&h).join(".local").join("share"))
 }
 
+fn scope_of(path: &Path) -> String {
+    std::fs::canonicalize(path)
+        .unwrap_or_else(|_| {
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(path))
+                    .unwrap_or_else(|_| path.to_path_buf())
+            }
+        })
+        .to_string_lossy()
+        .into_owned()
+}
+
 #[cfg(unix)]
 fn set_private_dir(path: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -109,4 +145,20 @@ fn set_private_dir(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn set_private_dir(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_dir_scope_distinguishes_stores() {
+        let a = Config::for_test("/tmp/beeper-lite-scope-a");
+        let b = Config::for_test("/tmp/beeper-lite-scope-b");
+        assert_eq!(a.data_dir_scope(), a.data_dir_scope());
+        assert_ne!(a.data_dir_scope(), b.data_dir_scope());
+        // A throwaway store must never be allowed to adopt the real session.
+        assert!(!a.is_default_data_dir());
+        assert!(!b.is_default_data_dir());
+    }
 }
