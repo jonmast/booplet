@@ -120,11 +120,16 @@ async fn cmd_login(email: Option<String>) -> Result<()> {
         .context("requesting the login code")?;
     println!("A 6-digit code was sent to {email}.");
 
+    let mut attempts = 0u32;
     let token = loop {
+        attempts += 1;
         let code = prompt_line("6-digit code: ")?;
         match api.submit_code(&request, &code).await {
             Ok(token) => break token,
             Err(ApiError::CodeRejected { retries }) => {
+                if retries.trim() == "0" || attempts >= 5 {
+                    bail!("too many failed code attempts; run `bl login` again later");
+                }
                 eprintln!("That code was not accepted ({retries} retries). Try again.");
             }
             Err(e) => return Err(e).context("submitting the login code"),
