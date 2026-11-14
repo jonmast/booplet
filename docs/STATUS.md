@@ -1369,3 +1369,64 @@ Headless QA (`scripts/qa/session.sh`, mock, 1340×860 dark + light):
   rejects at startup; compact-mode agent's CSS, left untouched.
 - Inbox content is 360 px; the measured 366 includes the compact agent's 5 px
   splitter handle.
+
+---
+
+# Incident: clobbered device keys → fresh login required (2026-11-14, verification agent)
+
+## Diagnosis (confirmed read-only)
+
+`/keys/query` returns for device `beeperlite_63748b78`:
+
+- server ed25519 `vFnYN+OmV76jjGxs9NEIW/hPmqkaop7LxtR06vO7DwY`
+- local store ed25519 `y3iCMvXlDWEjlYXQgzAMNK3991Brfg/+d8vwmiNp2Ao`
+
+The earlier throwaway-`BEEPERLITE_DATA_DIR` run opened the real session
+(Secret Service was keyed only by app name), created a second Olm account for
+the same device id and uploaded `vFnY…`. The local store later rejected the
+incoming server update with `SigningKeyChanged` and kept `y3iC…`, which is why
+an earlier `get_own_device()` comparison misleadingly matched: it read the
+cached (old) key. Fractal sees `vFnY…`, while this client signs with `y3iC…`;
+encrypted SAS events are addressed to `vFnY…` and cannot be decrypted here, so
+verification reports "SAS started" and then appears stuck (the other side's
+cancel/key event never arrives).
+
+## Fixes
+
+1. **Secret Service is scoped to the data dir** (`4c63b6d`): item attributes are
+   `application`, `key`, `dir` (canonical data dir). Only the default data dir
+   may adopt/delete a legacy unscoped record, so throwaway stores can never see
+   the real session again. `57084ff` fixes the migration's legacy cleanup: it
+   checks each item's attributes and skips anything carrying `dir`.
+2. **`bl verify` preflight** (`0b1b270`): compares the local ed25519 key with
+   `/keys/query`; on mismatch it prints both keys and refuses to start, telling
+   the user to log out/in instead of hanging.
+3. **SAS UX** (`0b1b270`): "SAS started; waiting for Fractal…", a "still
+   waiting (Ns; state)" line every 15 s, and cancellation reasons are surfaced.
+4. **Store wipe** (`9c6daf7`): matrix-sdk 0.19 stores are directories, so the
+   old `remove_file` never removed them; `remove_stores` now handles dirs and
+   files (unit-tested). `bl login` also removes a leftover store when there is
+   no session record (`57084ff`), because the old passphrase is gone.
+5. `bl logout` now fails with an actionable message if the session cannot be
+   opened (e.g. a running `bl verify` holds the store) instead of silently
+   deleting only the local record.
+
+## State / recovery
+
+The migration bug briefly deleted the legacy Secret Service item, so the old
+store passphrase and access token are gone. That device was already unusable
+(its server keys were replaced). `bl logout` can no longer remove it
+server-side; remove `beeperlite_63748b78` from Fractal → **Account Settings →
+Sessions → Other Active Sessions** instead.
+
+```console
+# stop beeper-lite and any `bl verify` first
+cd /home/jon/beeper-lite
+nix develop
+bl login          # wipes the leftover (now unreadable) store, new device id
+bl verify         # verify the new device with Fractal (emoji)
+```
+
+The device-key preflight in `bl verify` verifies consistency before any
+verification event is sent. A stale `Login Request` from the broken device can
+be declined/ignored; the broken device should be signed out from Fractal.
