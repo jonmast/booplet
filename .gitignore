@@ -25,3 +25,6 @@ session.json
 
 # Logs and reports
 *.log
+
+# Live-account screenshots must stay local (may contain real contacts/messages).
+docs/screenshots/live-*.png

@@ -22,7 +22,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -81,6 +80,9 @@ pub struct RoomRow {
     pub hidden: bool,
     #[serde(default)]
     pub members: u32,
+    /// Joined members (non-self, displayed names) for composite avatars.
+    #[serde(default)]
+    pub member_names: Vec<String>,
     /// Recency used for sorting (latest event timestamp, ms).
     #[serde(default)]
     pub ts_ms: i64,
@@ -153,11 +155,15 @@ impl RoomRow {
         if self.members == 0 {
             self.members = old.members;
         }
+        if self.member_names.is_empty() {
+            self.member_names = old.member_names.clone();
+        }
         // No preview information in this update: keep the cached one.
         if self.preview.is_none() && !self.preview_utd {
             self.preview = old.preview.clone();
             self.preview_sender = old.preview_sender.clone();
             self.preview_own = old.preview_own;
+            self.preview_utd = old.preview_utd;
             self.preview_deleted = old.preview_deleted;
             self.preview_decrypted = old.preview_decrypted;
             self.preview_ts_ms = old.preview_ts_ms;
@@ -288,10 +294,37 @@ pub struct MessagePreview {
 /// Newest message-like event in `events` (oldest → newest). Reactions, edits'
 /// relation events, membership and bridge metadata events are skipped.
 pub fn preview_from_events(events: &[TimelineEvent], me: &str) -> Option<MessagePreview> {
-    events
-        .iter()
-        .rev()
-        .find_map(|event| preview_from_event(event, me))
+    // A redaction is newer than the message it deletes, but it only changes the
+    // inbox preview when it targets the newest message. Scan past redactions
+    // and mark the preview deleted only if the target matches.
+    let mut redacted: Option<String> = None;
+    for event in events.iter().rev() {
+        if let Ok(raw) = serde_json::to_value(event.kind.raw())
+            && is_redaction(&raw)
+        {
+            if redacted.is_none() {
+                redacted = raw
+                    .get("content")
+                    .and_then(|content| content.get("redacts"))
+                    .and_then(|target| target.as_str())
+                    .map(str::to_owned);
+            }
+            continue;
+        }
+        let Some(mut preview) = preview_from_event(event, me) else {
+            continue;
+        };
+        if let Some(target) = redacted.as_deref()
+            && event
+                .event_id()
+                .is_some_and(|id| id.as_str() == target)
+        {
+            preview.body = "Message deleted".to_owned();
+            preview.deleted = true;
+        }
+        return Some(preview);
+    }
+    None
 }
 
 /// Latest message preview for one event, or `None` when the event should not
@@ -478,6 +511,8 @@ pub struct ClassicOptions {
     /// Events per room timeline in `/sync` (messages may be followed by bridge
     /// metadata, so 1 is not enough).
     pub timeline_limit: u32,
+    /// Long-poll timeout for one `/sync` request.
+    pub sync_timeout: Duration,
     /// How many rows get an on-demand history preview.
     pub preview_rows: usize,
     pub preview_concurrency: usize,
@@ -487,6 +522,7 @@ impl Default for ClassicOptions {
     fn default() -> Self {
         Self {
             timeline_limit: 20,
+            sync_timeout: SYNC_TIMEOUT,
             preview_rows: FIRST_SCREEN_ROWS,
             preview_concurrency: PREVIEW_CONCURRENCY,
         }
@@ -620,7 +656,7 @@ impl ClassicRoomList {
         // Needed so a room left elsewhere disappears from the inbox.
         filter.room.include_leave = true;
         SyncSettings::new()
-            .timeout(SYNC_TIMEOUT)
+            .timeout(self.options.sync_timeout)
             .ignore_timeout_on_first_sync(true)
             // A test build must not advertise the user as online.
             .set_presence(PresenceState::Offline)
@@ -746,7 +782,10 @@ impl ClassicRoomList {
 
     /// Long-running classic sync with restart/backoff. The token is persisted by
     /// matrix-sdk, so a restart resumes incrementally.
-    pub async fn run(mut self, tx: Sender<RoomListEvent>) {
+    pub async fn run<F>(mut self, mut emit: F)
+    where
+        F: FnMut(RoomListEvent) + Send,
+    {
         let mut backoff = Duration::from_secs(1);
         let mut first_batch = true;
         let mut last_warning: Option<Instant> = None;
@@ -768,29 +807,26 @@ impl ClassicRoomList {
                             let mut diffs = self.reconcile_store().await;
                             if !diffs.is_empty() {
                                 self.persist();
-                                let _ = tx.send(RoomListEvent::Diffs(std::mem::take(&mut diffs)));
+                                emit(RoomListEvent::Diffs(std::mem::take(&mut diffs)));
                             }
                         }
                         if !outcome.diffs.is_empty() {
                             self.persist();
-                            let _ = tx.send(RoomListEvent::Diffs(outcome.diffs));
+                            emit(RoomListEvent::Diffs(outcome.diffs));
                         }
                         if let Some(inventory) = outcome.inventory {
-                            let _ = tx.send(RoomListEvent::Accounts(inventory));
+                            emit(RoomListEvent::Accounts(inventory));
                         }
                         if first_batch {
                             first_batch = false;
-                            let diffs = self.prefetch_previews(self.options.preview_rows).await;
-                            if !diffs.is_empty() {
-                                let _ = tx.send(RoomListEvent::Diffs(diffs));
-                            }
+                            self.fill_previews(&mut emit).await;
                         }
                     }
                     Err(e) => {
                         let suppressed = last_warning.is_some_and(|t| t.elapsed() < Duration::from_secs(30));
                         if !suppressed {
                             warn!(%e, "classic /sync error; retrying with backoff");
-                            let _ = tx.send(RoomListEvent::Warning(format!(
+                            emit(RoomListEvent::Warning(format!(
                                 "sync error ({e}); retrying in {}s",
                                 backoff.as_secs()
                             )));
@@ -805,6 +841,31 @@ impl ClassicRoomList {
             }
             tokio::time::sleep(backoff).await;
             backoff = (backoff * 2).min(Duration::from_secs(60));
+        }
+    }
+
+    /// Fill previews for inbox rows that have no message in their sync window.
+    ///
+    /// Runs after the first sync batch: the first screen is fetched immediately,
+    /// then the rest in small batches with bounded concurrency. Progress is
+    /// persisted (`preview_checked`), so this only happens once per room; later
+    /// starts cost no history requests. Doing it before the long-running sync
+    /// loop keeps `/sync` long-polls from being cancelled mid-request.
+    async fn fill_previews<F>(&mut self, emit: &mut F)
+    where
+        F: FnMut(RoomListEvent),
+    {
+        let first = self.prefetch_previews(self.options.preview_rows).await;
+        if !first.is_empty() {
+            emit(RoomListEvent::Diffs(first));
+        }
+        loop {
+            let diffs = self.prefetch_previews(16).await;
+            if diffs.is_empty() {
+                break;
+            }
+            emit(RoomListEvent::Diffs(diffs));
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
     }
 
@@ -858,6 +919,14 @@ impl ClassicRoomList {
             is_space: class.chat_type == ChatType::Space,
             hidden: class.hidden,
             members: facts.joined_members.max(1) as u32,
+            member_names: facts
+                .members
+                .iter()
+                .filter(|member| !member.is_self)
+                .filter_map(|member| member.display_name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .take(5)
+                .collect(),
             ts_ms,
             preview: None,
             preview_sender: None,

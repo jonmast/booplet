@@ -240,13 +240,9 @@ async fn run_timeline(
     at_start: Arc<AtomicBool>,
     timeline_slot: Arc<Mutex<Option<Arc<Timeline>>>>,
 ) -> Result<()> {
-    let room_list = { shared.state.lock().unwrap().room_list.clone() };
-    if let Some(room_list) = room_list {
-        // Ask sliding sync for this room's timeline while it is open.
-        room_list
-            .reset_and_add_room_subscriptions(&[room.room_id()])
-            .await;
-    }
+    // Classic `/sync` feeds every joined room, and the event cache is
+    // subscribed by the inbox driver, so the live timeline receives updates
+    // without a sliding-sync room subscription.
     let timeline = TimelineBuilder::new(&room)
         .with_focus(matrix_sdk_ui::timeline::TimelineFocus::Live {
             hide_threaded_events: false,

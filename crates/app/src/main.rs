@@ -12,6 +12,7 @@ mod media_cache;
 mod model;
 mod paint;
 mod state;
+mod switch;
 mod ui;
 mod util;
 
@@ -30,8 +31,13 @@ fn main() -> glib::ExitCode {
     }
 
     util::trace_start();
+    // Test hook: a second instance normally just activates the first one
+    // (GApplication single-instance). A separate id lets a live verification run
+    // alongside a mock UI instance on the same session bus.
+    let app_id = std::env::var("BEEPER_APP_ID")
+        .unwrap_or_else(|_| "io.github.beeperlite.BeeperLite".to_owned());
     let app = adw::Application::builder()
-        .application_id("io.github.beeperlite.BeeperLite")
+        .application_id(app_id)
         .build();
 
     app.connect_activate(|app| {

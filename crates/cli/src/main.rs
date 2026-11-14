@@ -15,7 +15,7 @@ use beeper_lite_core::{
         unlock_with_recovery_code,
     },
     record_from_login,
-    report::{ReportOptions, SyncMode, collect_report, render_text},
+    report::{ReportOptions, SyncMode, collect_report, render_text, reset_classic_sync_token},
     session,
     util::new_device_id,
 };
@@ -78,6 +78,26 @@ enum Command {
         #[arg(long)]
         rooms: bool,
     },
+    /// Headless inbox smoke test on the same classic-sync room list the app
+    /// uses: warm-start cache, sync counts, network breakdown, sample rows, RSS.
+    InboxReport {
+        /// Number of inbox rows to sample (previews are fetched for these).
+        #[arg(long, default_value_t = 10)]
+        sample: usize,
+        /// Stay idle this many seconds after loading, then print RSS again.
+        #[arg(long, default_value_t = 0)]
+        idle: u64,
+        /// Drop the persisted classic-sync token first (full initial sync; local only).
+        #[arg(long)]
+        fresh: bool,
+        /// Fill previews for every inbox row (read-only history reads), not just
+        /// the first screen and the sample.
+        #[arg(long)]
+        preview_all: bool,
+        /// Print machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[tokio::main]
@@ -113,6 +133,13 @@ async fn main() -> Result<()> {
         Command::Logout => cmd_logout().await,
         Command::Probe => cmd_probe().await,
         Command::Inspect { rooms } => cmd_inspect(rooms).await,
+        Command::InboxReport {
+            sample,
+            idle,
+            fresh,
+            preview_all,
+            json,
+        } => cmd_inbox_report(process_start, sample, idle, fresh, preview_all, json).await,
     }
 }
 
@@ -465,4 +492,271 @@ fn prompt_line(prompt: &str) -> Result<String> {
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
     Ok(line.trim().to_owned())
+}
+
+async fn cmd_inbox_report(
+    process_start: Instant,
+    sample: usize,
+    idle: u64,
+    fresh: bool,
+    preview_all: bool,
+    json: bool,
+) -> Result<()> {
+    use beeper_lite_core::roomlist::{ClassicRoomList, RoomDiff, RoomRow};
+    use beeper_lite_core::util::{proc_rss_kb, truncate_chars};
+
+    let config = Config::from_env()?;
+    let opened = open_session(config).await?;
+    let open_ms = process_start.elapsed().as_millis() as u64;
+
+    // Same setup order as the app: settle E2EE (device keys/backup) before
+    // decrypting previews, then reuse the persisted classic sync token.
+    let status = settle_e2ee(&opened.client).await;
+    if fresh {
+        reset_classic_sync_token(&opened.client).await?;
+    }
+    let (inventory, _) =
+        beeper_lite_core::report::load_bridge_inventory_for_client(&opened.client, &opened.record)
+            .await;
+    let direct_rooms = beeper_lite_core::report::load_direct_rooms(&opened.client).await;
+    let known_bridges = inventory.bridge_ids();
+
+    // A smoke report should not sit in a 30 s long poll when nothing changed.
+    let mut list = ClassicRoomList::new(
+        opened.client.clone(),
+        &opened.config,
+        known_bridges,
+        direct_rooms,
+    )
+    .with_options(beeper_lite_core::roomlist::ClassicOptions {
+        sync_timeout: std::time::Duration::from_secs(5),
+        ..Default::default()
+    });
+
+    // 1. Warm start: local row cache, no network and no store round-trips.
+    let cache_started = Instant::now();
+    let cached = list.load_cached();
+    let cache_ms = cache_started.elapsed().as_millis() as u64;
+    let cached_rows = cached.iter().map(RoomDiff::len).sum::<usize>();
+    let first_paint_ms = process_start.elapsed().as_millis() as u64;
+
+    // 2. Reconcile with the local Matrix store.
+    let store_started = Instant::now();
+    let store_diffs = list.reconcile_store().await;
+    let store_ms = store_started.elapsed().as_millis() as u64;
+    let store_changes = store_diffs.len();
+
+    // 3. One read-only classic `/sync` request (incremental on a warm start).
+    let sync_started = Instant::now();
+    let outcome = list.sync_once().await?;
+    let sync_ms = sync_started.elapsed().as_millis() as u64;
+    let sync_diffs = outcome.diffs.len();
+
+    // 4. Previews for the first screen plus the sampled rows. Read-only
+    //    `GET /rooms/{id}/messages`, bounded concurrency.
+    let preview_started = Instant::now();
+    let mut preview_changes = 0usize;
+    let batch = sample.max(beeper_lite_core::roomlist::FIRST_SCREEN_ROWS);
+    loop {
+        let diffs = list.prefetch_previews(batch).await;
+        if diffs.is_empty() {
+            break;
+        }
+        preview_changes += diffs.len();
+        if !preview_all {
+            break;
+        }
+    }
+    let preview_ms = preview_started.elapsed().as_millis() as u64;
+
+    let rows: Vec<RoomRow> = list.model().snapshot();
+    let visible: Vec<&RoomRow> = rows.iter().filter(|row| row.in_inbox()).collect();
+    let hidden = rows.iter().filter(|row| row.hidden).count();
+    let visible_not_hidden = rows.iter().filter(|row| !row.hidden).count();
+    let archived = rows.iter().filter(|row| row.archived).count();
+    let low_priority = rows.iter().filter(|row| row.low_priority).count();
+    let pinned = rows.iter().filter(|row| row.pinned).count();
+    let unread_rooms = visible
+        .iter()
+        .filter(|row| row.unread_messages > 0 || row.marked_unread)
+        .count();
+    let utd = visible.iter().filter(|row| row.preview_utd).count();
+    let with_preview = visible.iter().filter(|row| row.preview.is_some()).count();
+    let missing_preview = visible.iter().filter(|row| !row.has_preview()).count();
+    let networks = beeper_lite_core::roomlist::network_counts(&rows);
+
+    let mut samples: Vec<&RoomRow> = visible.clone();
+    samples.sort_by_key(|row| {
+        (
+            std::cmp::Reverse(row.network.is_some()),
+            std::cmp::Reverse(row.ts_ms),
+        )
+    });
+    samples.truncate(sample);
+
+    let rss = proc_rss_kb();
+    let total_ms = process_start.elapsed().as_millis() as u64;
+
+    if json {
+        let value = serde_json::json!({
+            "user_id": opened.record.user_id,
+            "sync": "classic",
+            "presence": "offline",
+            "recovery": status.recovery_state,
+            "rows": rows.len(),
+            "visible_inbox": visible.len(),
+            "visible_not_hidden": visible_not_hidden,
+            "hidden": hidden,
+            "archived": archived,
+            "low_priority": low_priority,
+            "pinned": pinned,
+            "unread_rooms": unread_rooms,
+            "preview_utd": utd,
+            "preview_body": with_preview,
+            "preview_missing": missing_preview,
+            "networks": networks.iter().map(|(name, count)| serde_json::json!({
+                "network": name,
+                "rooms": count,
+            })).collect::<Vec<_>>(),
+            "timings_ms": {
+                "open": open_ms,
+                "cache": cache_ms,
+                "first_paint": first_paint_ms,
+                "store_reconcile": store_ms,
+                "first_sync": sync_ms,
+                "previews": preview_ms,
+                "total": total_ms,
+            },
+            "diffs": {
+                "cached_rows": cached_rows,
+                "store_changes": store_changes,
+                "sync_changes": sync_diffs,
+                "preview_changes": preview_changes,
+            },
+            "rss_kb": rss.map(|(rss, _)| rss),
+            "peak_rss_kb": rss.map(|(_, peak)| peak),
+            "sample": samples.iter().map(|row| serde_json::json!({
+                "room_id": row.room_id,
+                "name": row.name,
+                "network": row.network,
+                "unread": row.unread_messages,
+                "pinned": row.pinned,
+                "state": preview_state(row),
+                "preview": row.preview,
+                "ts_ms": row.ts_ms,
+            })).collect::<Vec<_>>(),
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!("beeper-lite inbox report (classic /sync, presence offline)");
+        println!("user:        {}", opened.record.user_id);
+        println!("recovery:    {}", status.recovery_state);
+        println!();
+        println!(
+            "Rooms: {} rows  {} visible inbox ({} not hidden)  {} hidden  {} archived  {} low priority  {} pinned  {} unread",
+            rows.len(),
+            visible.len(),
+            visible_not_hidden,
+            hidden,
+            archived,
+            low_priority,
+            pinned,
+            unread_rooms
+        );
+        println!(
+            "Previews (visible): {} body  {} utd  {} missing",
+            with_preview, utd, missing_preview
+        );
+        println!();
+        println!("Timings");
+        println!("  open session      {:>8.2} s", open_ms as f64 / 1000.0);
+        println!(
+            "  cache load        {:>8.2} s  ({} rows) -> first paint {:.2} s",
+            cache_ms as f64 / 1000.0,
+            cached_rows,
+            first_paint_ms as f64 / 1000.0
+        );
+        println!(
+            "  store reconcile   {:>8.2} s  ({} changes)",
+            store_ms as f64 / 1000.0,
+            store_changes
+        );
+        println!(
+            "  first sync        {:>8.2} s  ({} changes)",
+            sync_ms as f64 / 1000.0,
+            sync_diffs
+        );
+        println!(
+            "  preview fill      {:>8.2} s  ({} changes)",
+            preview_ms as f64 / 1000.0,
+            preview_changes
+        );
+        println!("  total             {:>8.2} s", total_ms as f64 / 1000.0);
+        if let Some((rss, peak)) = rss {
+            println!("Memory");
+            println!("  RSS               {:>8.1} MB", rss as f64 / 1024.0);
+            println!("  peak RSS          {:>8.1} MB", peak as f64 / 1024.0);
+        }
+        println!();
+        println!("Network (visible inbox)");
+        for (network, count) in &networks {
+            println!("  {:<18} {:>4} rooms", network, count);
+        }
+        println!();
+        println!("Sample rows");
+        for (index, row) in samples.iter().enumerate() {
+            let preview = row
+                .preview
+                .as_deref()
+                .map(|body| truncate_chars(body, 44))
+                .unwrap_or_default();
+            let flags = [
+                row.unread_messages
+                    .gt(&0)
+                    .then(|| format!("{} unread", row.unread_messages)),
+                row.pinned.then(|| "pinned".to_owned()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(", ");
+            println!(
+                "  {:>2}. {:<24} {:<14} {:<10} {:<12} {}",
+                index + 1,
+                truncate_chars(&row.name, 24),
+                row.network.as_deref().unwrap_or("-"),
+                preview_state(row),
+                flags,
+                preview
+            );
+        }
+    }
+
+    if idle > 0 {
+        println!();
+        println!("Idling {idle}s…");
+        tokio::time::sleep(std::time::Duration::from_secs(idle)).await;
+        if let Some((rss, peak)) = proc_rss_kb() {
+            println!(
+                "RSS after {idle}s idle: {:.1} MB (peak {:.1} MB)",
+                rss as f64 / 1024.0,
+                peak as f64 / 1024.0
+            );
+        }
+    }
+    Ok(())
+}
+
+fn preview_state(row: &beeper_lite_core::roomlist::RoomRow) -> &'static str {
+    if row.preview_utd {
+        "utd"
+    } else if row.preview.is_some() {
+        if row.preview_decrypted {
+            "decrypted"
+        } else {
+            "plaintext"
+        }
+    } else {
+        "none"
+    }
 }

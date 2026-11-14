@@ -24,10 +24,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use beeper_lite_core::bridges::{BridgeInventory, BridgeStateSource};
 use beeper_lite_core::matrix::build_client;
+use beeper_lite_core::roomlist::ClassicRoomList;
 use beeper_lite_core::{Config, SessionRecord, session};
 use matrix_sdk::Client;
-use matrix_sdk_ui::RoomListService;
-use matrix_sdk_ui::sync_service::{State as SyncState, SyncService};
 use tokio::runtime::{Builder, Runtime};
 use tracing::warn;
 
@@ -51,8 +50,6 @@ pub struct Shared {
 pub struct LiveState {
     pub client: Option<Client>,
     pub record: Option<SessionRecord>,
-    pub sync: Option<Arc<SyncService>>,
-    pub room_list: Option<Arc<RoomListService>>,
     pub known_bridges: Vec<String>,
     pub accounts: Vec<AccountData>,
     pub direct_rooms: HashSet<matrix_sdk::ruma::OwnedRoomId>,
@@ -177,7 +174,12 @@ async fn restore(shared: Arc<Shared>) {
     }
 }
 
-/// Publish the account, start sliding sync and kick off incremental room diffs.
+/// Publish the account, paint the cached inbox and start classic `/sync`.
+///
+/// Warm start order matters: the row cache is painted immediately after the
+/// session is ready (no network, no store round-trips), then the store is
+/// reconciled and the long-running sync loop takes over. Beeper's Simplified
+/// Sliding Sync only exposes ~12 shell rooms, so this always uses classic sync.
 pub async fn begin_session(shared: Arc<Shared>, record: SessionRecord, client: Client) {
     // Read the cached account data only: on a warm start this is a single
     // store read, and waiting for a /whoami network round-trip here would
@@ -194,15 +196,17 @@ pub async fn begin_session(shared: Arc<Shared>, record: SessionRecord, client: C
     let accounts = accounts_from_inventory(&inventory);
     let account_name = account_label(&record);
     let direct_rooms = beeper_lite_core::report::load_direct_rooms(&client).await;
+    let known_bridges = inventory.bridge_ids();
 
     {
         let mut st = shared.state.lock().unwrap();
         st.client = Some(client.clone());
         st.record = Some(record.clone());
-        st.known_bridges = inventory.bridge_ids();
+        st.known_bridges = known_bridges.clone();
         st.accounts = accounts.clone();
-        st.direct_rooms = direct_rooms;
+        st.direct_rooms = direct_rooms.clone();
         st.account_name = account_name.clone();
+        st.started = true;
     }
 
     let _ = shared.tx.send(BackendEvent::SessionReady {
@@ -210,34 +214,23 @@ pub async fn begin_session(shared: Arc<Shared>, record: SessionRecord, client: C
         accounts,
     });
 
-    let sync = match SyncService::builder(client.clone())
-        // Keep the per-room tail small: inbox previews need one event, the open
-        // timeline back-paginates on demand. 900 rooms × 20 events is a lot of
-        // RAM for no UI benefit.
-        .with_room_list_timeline_limit(6)
-        .build()
-        .await
-    {
-        Ok(sync) => Arc::new(sync),
-        Err(e) => {
-            let _ = shared
-                .tx
-                .send(BackendEvent::SyncWarning(format!("sync setup failed: {e}")));
-            return;
-        }
-    };
-    let room_list = sync.room_list_service();
-    sync.start().await;
-    {
-        let mut st = shared.state.lock().unwrap();
-        st.sync = Some(sync.clone());
-        st.room_list = Some(room_list.clone());
-        st.started = true;
-    }
+    // The inbox driver owns the row list from here on. It runs on the sync
+    // runtime and only sends plain data + diffs to the GTK thread.
+    let config = shared.config.clone();
+    let task_shared = shared.clone();
+    let rt = shared.rt.handle().clone();
+    rt.spawn(async move {
+        let list = ClassicRoomList::new(client, &config, known_bridges, direct_rooms);
+        rooms::run_inbox(task_shared, list).await;
+    });
 
-    spawn_sync_watchdog(shared.clone(), sync.clone());
-    spawn_account_refresh(shared.clone(), client.clone());
-    rooms::run_room_list(shared, room_list).await;
+    spawn_account_refresh(shared.clone(), {
+        let st = shared.state.lock().unwrap();
+        st.client.clone().expect("client stored above")
+    });
+
+    // Keep the same startup timing hook the SSS path used.
+    crate::util::trace("classic inbox sync starting");
 }
 
 /// `com.beeper.bridge_state` from the local store (no network fallback).
@@ -273,37 +266,6 @@ fn spawn_account_refresh(shared: Arc<Shared>, client: Client) {
             }
             let _ = shared.tx.send(BackendEvent::Accounts(accounts));
             return;
-        }
-    });
-}
-
-fn spawn_sync_watchdog(shared: Arc<Shared>, sync: Arc<SyncService>) {
-    let tx = shared.tx.clone();
-    let rt = shared.rt.handle().clone();
-    rt.clone().spawn(async move {
-        let mut state = sync.state();
-        let mut backoff = Duration::from_secs(1);
-        loop {
-            match state.next().await {
-                Some(SyncState::Error(e)) => {
-                    let _ = tx.send(BackendEvent::SyncWarning(format!(
-                        "sync error ({e}); retrying"
-                    )));
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
-                    sync.start().await;
-                }
-                Some(SyncState::Terminated) | None => {
-                    let _ = tx.send(BackendEvent::SyncWarning(
-                        "sync stopped; reconnecting".into(),
-                    ));
-                    tokio::time::sleep(backoff).await;
-                    backoff = (backoff * 2).min(Duration::from_secs(30));
-                    sync.start().await;
-                }
-                Some(SyncState::Running) => backoff = Duration::from_secs(1),
-                Some(SyncState::Idle) | Some(SyncState::Offline) => {}
-            }
         }
     });
 }
