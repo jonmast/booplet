@@ -1023,7 +1023,81 @@ mirror of the store order.
 - `cargo test -p beeper-lite-app --bins` covers the row→`ChatData` preview
   formatting (`You:`, DM body, group sender prefix, UTD placeholder).
 
-## Notes / open issues
+## Compact side-window mode
+
+Primary daily layout: beeper-lite tiled as a narrow, full-height window beside
+another app. Implemented in `crates/app/src/ui/compact.rs` (layout, strip,
+header, recent list, persistence) and `crates/app/src/switch.rs` (pure ordering
+/ cycling logic + tests).
+
+**Widths** (real `AdwBreakpoint`s on the window, so a tiled resize flips modes
+live):
+
+- **< 640 px** — compact: inbox and spacebar hidden, chat fills the window, the
+  desktop title bar is replaced by a one-line compact header (avatar + network
+  badge, name, unread-elsewhere pill, info). Desktop mode is unchanged.
+- **< 420 px** — the 40 px icon strip is hidden; search, unread-jump and
+  settings move into the header instead.
+- **>= 640 px** — desktop layout unless compact is pinned.
+
+**Icon strip** (40 px, only three controls): Ctrl+K search, unread-elsewhere
+count (tap = jump to next unread), settings. It spans the window below the
+one-line header.
+
+**No chat open** — the chat stack shows an inline recent-chat list (not an
+empty pane): live search entry, unread first then recent, name + network +
+relative time, unread pills. The list header gains unread/settings buttons when
+the strip is hidden. Esc toggles between the open chat and this list without
+losing the chat.
+
+**Switcher (Ctrl+K)** — full-width, full-height sheet in compact mode; rows have
+no time column so names get the width, unread chats are listed first, fuzzy
+ranking is name/network only (preview hits were confusing), arrow keys move,
+Enter opens, Esc closes. The overlay is driven from the window key controller
+because the search entry's internal text widget swallows Return.
+
+**Cycling** — `Ctrl+Tab` / `Ctrl+Shift+Tab` walk a 4 s MRU cycling snapshot (so a
+burst steps through chats instead of bouncing between two); `Alt+↓` / `Alt+↑`
+walk unread chats newest-first, wrapping and skipping the current chat. The
+strip/header badge pulses (CSS animation) when the unread-elsewhere count rises
+while a chat is open.
+
+**Timeline at narrow widths** — bubbles cap by viewport characters (derived from
+the timeline scroller's logical width, not `window.width()`: at fractional
+scale the latter can be physical), media scales with the pane (176–430 px),
+voice/link/image cards shrink, sender names ellipsize with a tooltip, reactions
+use a wrapping `GtkFlowBox`, and composer autogrow caps at 104 px (132 desktop).
+
+**Compact header / composer** — single line (46 px), no subtitle; no window
+controls anywhere in the compact shell (same as the desktop shell today, which
+has none either). Composer stays pinned with the mock/read-only footer hidden.
+
+**Remembered across restarts** — `$BEEPERLITE_DATA_DIR` (or
+`$XDG_DATA_HOME/beeper-lite`) `ui-state.json`: manual mode (`auto`/`compact`/
+`wide`), last open chat (including an explicit "closed"), MRU, and last window
+size. Chat opens are written debounced (350 ms) and on close. Manual toggle:
+`Ctrl+Shift+M` or the compact menu; pinning compact from a desktop-size window
+also requests a 420-wide window and restores the previous shape when unpinned.
+
+**Verification** — 64 headless screenshots at 360x1000, 420x1000, 500x1200 and
+600x1200, scale 1 and 1.5, light and dark, for each of: open chat, Ctrl+K sheet,
+media/long-message chat, no chat open:
+`docs/screenshots/compact-{size}-{theme}-{chat|switcher|rich|empty}-s{scale}.png`.
+Mock compact idle RSS (debug, 400 chats, 500x1200): **110.5 MB** (RssAnon 44 MB),
+7 threads.
+
+Notes / limits:
+
+- Compact mode expects a tiling compositor (Hyprland) or fullscreen window; the
+  app's title bar is hidden, so compositor keybinds handle close/move.
+- Within compact, media/bubble caps re-derive on mode changes and chat opens;
+  they do not re-flow on every pixel of a live resize between 420–640 px.
+- `BEEPER_WINDOW_SIZE=WxH` and `BEEPER_PREVIEW=compact|compact-switcher|
+  compact-rich|compact-empty` are QA hooks (mock only for previews).
+- Tests: `cargo test -p beeper-lite-app --bin beeper-lite` (7 new tests in
+  `switch.rs`: fuzzy ranking, unread-first ordering, MRU wrap, unread wrap).
+
+
 
 1. Preview fill is "first screen, then the rest once", not scroll-driven: the
    inbox has no viewport hook exposed to the backend. Each room is fetched at

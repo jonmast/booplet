@@ -1307,9 +1307,9 @@ window.bp-settings-window {
   margin-top: 2px;
 }
 
-.bp-statechip.ok { color: #1f9d55; background-color: alpha(#2ecc71, 0.14); }
+.bp-statechip.ok { color: @bp_ok; background-color: alpha(#2ecc71, 0.14); }
 .bp-statechip.pending { color: @bp_accent; background-color: alpha(@bp_accent, 0.14); }
-.bp-statechip.warn { color: #c98a12; background-color: alpha(#e5a50a, 0.16); }
+.bp-statechip.warn { color: @bp_warn; background-color: alpha(#e5a50a, 0.16); }
 .bp-statechip.error { color: @bp_danger; background-color: alpha(@bp_danger, 0.14); }
 
 .bp-account-action {
@@ -1738,6 +1738,23 @@ window.bp-viewer {
   background-color: alpha(@bp_text, 0.04);
 }
 
+.bp-info-action {
+  padding: 0;
+  border: none;
+  background: none;
+  box-shadow: none;
+  border-radius: 8px;
+}
+
+.bp-info-action:hover {
+  background: none;
+  box-shadow: none;
+}
+
+.bp-info-chevron {
+  opacity: 0.5;
+}
+
 .bp-info-toggle-label {
   font-size: 12px;
 }
@@ -1790,3 +1807,194 @@ window.bp-viewer {
 .bp-voice.own {
   color: alpha(#ffffff, 0.92);
 }
+
+/* ------------------------------------------------- compact side window -- */
+/* Purpose-built narrow layout: strip, one-line header, chat-only content.  */
+
+.bp-content {
+  background-color: @bp_bg;
+}
+
+.bp-strip {
+  background-color: @bp_pane;
+  border-right: 1px solid @bp_line;
+  padding: 6px 5px;
+  min-width: 40px;
+}
+
+.bp-stripbtn,
+.bp-compactbtn {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+
+.bp-stripbtn:hover,
+.bp-compactbtn:hover {
+  background-color: alpha(@bp_text, 0.07);
+}
+
+.bp-strip-unread {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  margin-top: 2px;
+  border-radius: 14px;
+  border: none;
+  box-shadow: none;
+  background-color: alpha(@bp_accent, 0.14);
+  background-image: none;
+}
+
+.bp-strip-unread:hover {
+  background-color: alpha(@bp_accent, 0.24);
+}
+
+.bp-unreadbtn {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: 11px;
+  border: none;
+  box-shadow: none;
+  background-color: alpha(@bp_accent, 0.14);
+  background-image: none;
+}
+
+.bp-unreadbtn:hover {
+  background-color: alpha(@bp_accent, 0.24);
+}
+
+.bp-unreadpill {
+  font-size: 9.5px;
+  font-weight: 800;
+  color: @bp_accent;
+  padding: 0;
+}
+
+@keyframes bp-unread-pulse {
+  0% {
+    box-shadow: 0 0 0 0 alpha(@bp_accent, 0.5);
+    background-color: alpha(@bp_accent, 0.4);
+  }
+  100% {
+    box-shadow: 0 0 0 12px alpha(@bp_accent, 0);
+    background-color: alpha(@bp_accent, 0.14);
+  }
+}
+
+.bp-strip-unread.pulse,
+.bp-unreadbtn.pulse {
+  animation: bp-unread-pulse 1050ms ease-out 1;
+}
+
+.bp-compactheadwrap {
+  background-color: @bp_pane;
+  border-bottom: 1px solid @bp_line;
+}
+
+.bp-compacthead {
+  min-height: 46px;
+  padding: 0 8px;
+  background-color: @bp_pane;
+}
+
+.bp-compactname {
+  font-size: 14px;
+  font-weight: 700;
+  color: @bp_text;
+  letter-spacing: -0.1px;
+}
+
+.bp-chat.compact {
+  background-image: none;
+}
+
+.bp-chat.compact .bp-timeline {
+  padding-top: 6px;
+}
+
+/* The inline recent list in the compact empty state */
+
+.bp-recent {
+  background-color: @bp_bg;
+}
+
+.bp-recent-head {
+  padding: 16px 14px 6px 14px;
+}
+
+.bp-recent-title {
+  font-size: 21px;
+  font-weight: 800;
+  letter-spacing: -0.5px;
+  color: @bp_text;
+}
+
+.bp-recent .bp-quickentry {
+  margin: 2px 10px 0 10px;
+  min-height: 40px;
+  background-color: alpha(@bp_text, 0.045);
+  border: 1px solid @bp_line;
+  border-radius: 11px;
+  padding: 0 6px;
+}
+
+.bp-recent .bp-quickentry > text,
+.bp-recent .bp-quickentry > text:focus {
+  background: transparent;
+}
+
+.bp-recent-caption {
+  font-size: 9.5px;
+  letter-spacing: 0.2px;
+  color: @bp_text_faint;
+  padding: 6px 16px 4px 16px;
+  text-transform: uppercase;
+}
+
+/* Switcher rows in a narrow sheet */
+
+.bp-quickname.unread {
+  font-weight: 800;
+}
+
+.bp-quickunread {
+  font-size: 9.5px;
+  font-weight: 800;
+  min-width: 17px;
+  padding: 1px 5px;
+  border-radius: 8px;
+  background-color: alpha(@bp_accent, 0.15);
+  color: @bp_accent;
+}
+
+.bp-quickunread.muted {
+  background-color: alpha(@bp_text, 0.08);
+  color: @bp_text_dim;
+}
+
+.bp-reactions flowboxchild {
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+}
+
+.bp-composer-area.compact {
+  padding: 8px 10px 10px 10px;
+}
+
+.bp-composer-area.compact .bp-composer {
+  border-radius: 14px;
+  padding: 3px 5px 3px 9px;
+}
+
+.bp-composer-area.compact .bp-composer-foot {
+  display: none;
+}
+

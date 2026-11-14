@@ -51,7 +51,7 @@ mod row_imp {
         pub link_title: gtk::Label,
         pub link_desc: gtk::Label,
         pub link_domain: gtk::Label,
-        pub reactions: gtk::Box,
+        pub reactions: gtk::FlowBox,
         pub meta: gtk::Box,
         pub time: gtk::Label,
         pub ticks: gtk::Label,
@@ -110,6 +110,7 @@ mod row_imp {
 
             let sender = gtk::Label::new(None);
             sender.set_xalign(0.0);
+            sender.set_ellipsize(gtk::pango::EllipsizeMode::End);
             sender.add_css_class("bp-msgsender");
             sender.set_visible(false);
 
@@ -247,8 +248,14 @@ mod row_imp {
             link.append(&link_texts);
             link.set_visible(false);
 
-            let reactions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let reactions = gtk::FlowBox::new();
             reactions.add_css_class("bp-reactions");
+            reactions.set_selection_mode(gtk::SelectionMode::None);
+            reactions.set_max_children_per_line(6);
+            reactions.set_column_spacing(4);
+            reactions.set_row_spacing(4);
+            reactions.set_halign(gtk::Align::Start);
+            reactions.set_valign(gtk::Align::Start);
             reactions.set_visible(false);
 
             let bubble = gtk::Box::new(gtk::Orientation::Vertical, 5);
@@ -382,6 +389,34 @@ impl TimelineRow {
         self.unbind();
         self.set_visible(!collapse);
 
+        // Narrow side windows get narrower bubbles, media and margins. Sizing
+        // is derived from the timeline viewport (logical pixels) so a 360 px
+        // pane never clips — window.width() can be physical at fractional scale.
+        let compact = state.compact_mode.get();
+        let window_w = state
+            .chat
+            .borrow()
+            .as_ref()
+            .map(|pane| pane.scroller().width())
+            .filter(|w| *w > 0)
+            .unwrap_or(360)
+            .max(300);
+        self.set_margin_start(if compact { 12 } else { 16 });
+        self.set_margin_end(if compact { 12 } else { 16 });
+        let (media_w, single_h, gallery_h) = if compact {
+            let w = (window_w - 110).clamp(176, 430);
+            (w, (w as f64 * 0.56) as i32, (w as f64 * 0.72) as i32)
+        } else {
+            (238, 134, 238)
+        };
+        let body_chars = if compact {
+            (((window_w - 112) as f32 / 6.6) as i32).clamp(20, 56)
+        } else if d.message.as_ref().is_some_and(|m| m.data().is_me) {
+            48
+        } else {
+            56
+        };
+
         // reset
         p.divider.set_visible(false);
         p.notice.set_visible(false);
@@ -446,7 +481,7 @@ impl TimelineRow {
 
                 p.body.set_label(&md.body);
                 p.body.set_visible(!md.body.is_empty());
-                p.body.set_max_width_chars(if md.is_me { 48 } else { 56 });
+                p.body.set_max_width_chars(body_chars);
                 if md.utd {
                     p.body.add_css_class("utd");
                 }
@@ -483,6 +518,8 @@ impl TimelineRow {
                     });
                     if d.show_sender && first_in_group {
                         p.sender.set_label(&md.sender);
+                        p.sender.set_tooltip_text(Some(&md.sender));
+                        p.sender.set_max_width_chars(if compact { 24 } else { 40 });
                         let color =
                             paint::hex(util::avatar_color(util::color_index(md.sender_seed)));
                         // a slightly lighter colour reads better on dark surfaces
@@ -521,7 +558,9 @@ impl TimelineRow {
                         let n = items.len().max(1);
                         let cols = if n <= 2 { n } else { 2 };
                         let rows = n.div_ceil(cols);
-                        p.media.set_content_height(if rows > 1 { 238 } else { 134 });
+                        p.media.set_content_width(media_w);
+                        p.media
+                            .set_content_height(if rows > 1 { gallery_h } else { single_h });
                         let mut keys = Vec::new();
                         let mut placeholders = Vec::new();
                         for item in &items {
@@ -599,6 +638,8 @@ impl TimelineRow {
                     }
                     MediaKind::Voice => {
                         p.voice.set_visible(true);
+                        p.voice_wave
+                            .set_content_width(if compact { 104 } else { 132 });
                         p.voice_len.set_label(&duration_label(md.media_duration_ms));
                         if let Some(media_id) = md.media_id.clone() {
                             let duration = md.media_duration_ms;
@@ -762,6 +803,10 @@ impl TimelineRow {
                 // link preview
                 if let Some(l) = &md.link_preview {
                     p.link.set_visible(true);
+                    p.link_thumb
+                        .set_content_width(if compact { 40 } else { 48 });
+                    p.link_thumb
+                        .set_content_height(if compact { 40 } else { 48 });
                     p.link_title.set_label(&l.title);
                     p.link_desc.set_label(&l.description);
                     p.link_domain.set_label(&l.domain);
@@ -800,7 +845,7 @@ impl TimelineRow {
                         if r.mine {
                             pill.add_css_class("mine");
                         }
-                        p.reactions.append(&pill);
+                        p.reactions.insert(&pill, -1);
                     }
                     p.reactions.set_visible(true);
                 }
@@ -965,6 +1010,9 @@ pub struct ChatPane {
     pub subtitle: gtk::Label,
     pub avatar: gtk::DrawingArea,
     pub badge: gtk::DrawingArea,
+    /// The in-pane header (hidden in compact mode, where the window-level
+    /// compact header takes over).
+    pub header: gtk::Box,
     store: gio::ListStore,
     list: gtk::ListView,
     scroller: gtk::ScrolledWindow,
@@ -1122,12 +1170,21 @@ impl ChatPane {
         halo.append(&spark);
         let title = gtk::Label::new(Some("Everything, in one place"));
         title.add_css_class("bp-hero-title");
+        title.set_wrap(true);
+        title.set_justify(gtk::Justification::Center);
+        title.set_max_width_chars(24);
         let sub = gtk::Label::new(Some(
             "iMessage, SMS, WhatsApp, Signal, Telegram and Discord —\nwithout the Matrix plumbing.",
         ));
         sub.add_css_class("bp-hero-sub");
         sub.set_justify(gtk::Justification::Center);
-        let hints = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        sub.set_wrap(true);
+        sub.set_max_width_chars(34);
+        let hints = gtk::FlowBox::new();
+        hints.set_selection_mode(gtk::SelectionMode::None);
+        hints.set_max_children_per_line(3);
+        hints.set_column_spacing(8);
+        hints.set_row_spacing(6);
         hints.set_halign(gtk::Align::Center);
         hints.set_margin_top(18);
         for (k, label) in [
@@ -1143,7 +1200,7 @@ impl ChatPane {
             txt.add_css_class("bp-keylabel");
             chip.append(&key);
             chip.append(&txt);
-            hints.append(&chip);
+            hints.insert(&chip, -1);
         }
         empty.append(&halo);
         empty.append(&title);
@@ -1167,6 +1224,7 @@ impl ChatPane {
             subtitle,
             avatar,
             badge,
+            header: header.clone(),
             store,
             list,
             scroller,
@@ -1202,7 +1260,10 @@ impl ChatPane {
                     split.set_show_sidebar(show);
                 }
                 if show {
-                    if let Some(chat) = state.current_chat.borrow().clone() {
+                    // Snapshot first: never hold a `current_chat` guard across
+                    // `refresh`, which can run widget callbacks that re-enter
+                    // AppState (the Chat Info archive crash).
+                    if let Some(chat) = state.current_chat_snapshot() {
                         pane.info.refresh(&chat);
                     }
                 }
@@ -1539,6 +1600,44 @@ impl ChatPane {
         self.root.set_visible_child_name("empty");
     }
 
+    /// Switch the pane between the desktop look and the narrow single-chat
+    /// layout. Re-binds the timeline on the next layout pass so bubble/media
+    /// caps follow the new width (the old allocation is still current while
+    /// `apply` runs) without touching the composer or the scroll position.
+    pub fn set_compact(&self, compact: bool) {
+        self.header.set_visible(!compact);
+        self.composer.set_compact(compact);
+        if compact {
+            self.root.add_css_class("compact");
+        } else {
+            self.root.remove_css_class("compact");
+        }
+        let store = self.store.clone();
+        let scroller = self.scroller.clone();
+        glib::idle_add_local_once(move || {
+            let n = store.n_items();
+            if n == 0 {
+                return;
+            }
+            let adj = scroller.vadjustment();
+            let offset_bottom = (adj.upper() - adj.page_size() - adj.value()).max(0.0);
+            let items: Vec<TimelineItem> = (0..n)
+                .filter_map(|i| {
+                    store
+                        .item(i)
+                        .and_then(|o| o.downcast::<TimelineItem>().ok())
+                })
+                .collect();
+            store.splice(0, n, &items);
+            let adj = scroller.vadjustment();
+            let adj2 = adj.clone();
+            glib::idle_add_local_once(move || {
+                let max = (adj2.upper() - adj2.page_size()).max(0.0);
+                adj2.set_value((max - offset_bottom).clamp(0.0, max));
+            });
+        });
+    }
+
     pub fn queue_draw(&self) {
         self.list.queue_draw();
         self.avatar.queue_draw();
@@ -1568,10 +1667,15 @@ impl ChatPane {
         self.store.append(&item);
         self.scroll_bottom();
         self.composer.clear_reply();
+        // The backend moved the chat to the top and updated its preview; rebind
+        // rows and re-sort so the inbox agrees with the timeline immediately.
+        state.refresh_order();
 
         let generation = self.generation.get();
         let weak = Rc::downgrade(self);
         let msg_status = msg.clone();
+        let weak_state = Rc::downgrade(&state);
+        let id_status = id.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(550), move || {
             let Some(pane) = weak.upgrade() else {
                 return;
@@ -1580,6 +1684,9 @@ impl ChatPane {
                 return;
             }
             msg_status.set_status(SendStatus::Delivered);
+            if let Some(state) = weak_state.upgrade() {
+                state.set_send_status(&id_status, SendStatus::Delivered);
+            }
         });
 
         // the other side starts typing, then replies
@@ -1605,6 +1712,7 @@ impl ChatPane {
                 }
                 pane.typing.set_reveal_child(false);
                 msg_final.set_status(SendStatus::Read);
+                state2.set_send_status(&id, SendStatus::Read);
                 let (sender, body) = state2.backend.auto_reply(&id);
                 let mut data = MsgData::text(sender, body, util::now_secs(), false);
                 data.show_sender = true;

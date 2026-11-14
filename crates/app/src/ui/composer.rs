@@ -22,6 +22,7 @@ pub struct Composer {
     reply_excerpt: gtk::Label,
     tip: gtk::Label,
     read_only: Rc<Cell<bool>>,
+    compact: Rc<Cell<bool>>,
     on_send: RefCell<Option<Box<dyn Fn(String)>>>,
     pub on_typing: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -133,6 +134,7 @@ impl Composer {
         root.append(&bottom);
 
         let read_only = Rc::new(Cell::new(false));
+        let compact = Rc::new(Cell::new(false));
         let this = Rc::new(Composer {
             root,
             text: text.clone(),
@@ -145,6 +147,7 @@ impl Composer {
             reply_excerpt,
             tip: tip.clone(),
             read_only: read_only.clone(),
+            compact: compact.clone(),
             on_send: RefCell::new(None),
             on_typing: RefCell::new(None),
         });
@@ -155,6 +158,7 @@ impl Composer {
         let ph = placeholder.clone();
         let tv = text.clone();
         let ro = read_only.clone();
+        let cp = compact.clone();
         buffer.connect_changed(move |b| {
             let empty = b
                 .text(&b.start_iter(), &b.end_iter(), false)
@@ -167,8 +171,9 @@ impl Composer {
                 send.remove_css_class("is-empty");
             }
             ph.set_visible(empty);
-            let lines = b.line_count().max(1) as i32;
-            let h = (lines * 20).clamp(24, 132) + 14;
+            let lines = b.line_count().max(1);
+            let cap = if cp.get() { 104 } else { 132 };
+            let h = (lines * 20).clamp(24, cap) + 14;
             tv.set_height_request(h);
         });
         send_btn.add_css_class("is-empty");
@@ -229,8 +234,11 @@ impl Composer {
         if on {
             self.tip.add_css_class("bp-composer-ro");
         }
+        self.tip.set_visible(!on && !self.compact.get());
         self.placeholder.set_label(if on {
             "Read-only test build — sending is disabled"
+        } else if self.compact.get() {
+            "Message…"
         } else {
             "Write a message…"
         });
@@ -241,6 +249,29 @@ impl Composer {
         }));
         self.send_btn.set_sensitive(false);
         self.send_btn.add_css_class("is-empty");
+    }
+
+    /// Narrow-window tweaks: shorter placeholder, tighter padding, the mock/read-
+    /// only footer is hidden (it costs a whole line in a 360 px side window).
+    pub fn set_compact(&self, on: bool) {
+        self.compact.set(on);
+        if on {
+            self.root.add_css_class("compact");
+        } else {
+            self.root.remove_css_class("compact");
+        }
+        self.tip.set_visible(!on && !self.read_only.get());
+        self.placeholder.set_label(if self.read_only.get() {
+            "Read-only test build"
+        } else if on {
+            "Message…"
+        } else {
+            "Write a message…"
+        });
+        let b = self.text.buffer();
+        let lines = b.line_count().max(1);
+        let h = (lines * 20).clamp(24, if on { 104 } else { 132 }) + 14;
+        self.text.set_height_request(h);
     }
 
     pub fn submit(&self) {

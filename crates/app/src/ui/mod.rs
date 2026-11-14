@@ -3,6 +3,7 @@
 pub mod accounts;
 pub mod blur;
 pub mod chat;
+pub mod compact;
 pub mod composer;
 pub mod inbox;
 pub mod info;
@@ -29,6 +30,7 @@ use crate::model::{ChatSummary, Network};
 use crate::paint::{self, Glyph};
 use crate::state::{AppState, Space};
 use crate::ui::chat::ChatPane;
+use crate::ui::compact::CompactShell;
 use crate::ui::inbox::InboxPane;
 use crate::ui::onboarding::Onboarding;
 use crate::ui::quick::QuickSwitcher;
@@ -73,6 +75,16 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
         .default_width(1340)
         .default_height(860)
         .build();
+    // A side window reopens the shape it was left in. QA can force a size.
+    if let Ok(size) = std::env::var("BEEPER_WINDOW_SIZE") {
+        if let Some((w, h)) = size.split_once('x').and_then(|(w, h)| {
+            Some((w.trim().parse::<i32>().ok()?, h.trim().parse::<i32>().ok()?))
+        }) {
+            window.set_default_size(w, h);
+        }
+    } else if let Some((w, h)) = crate::ui::compact::saved_window_size() {
+        window.set_default_size(w, h);
+    }
     window.add_css_class("bp-window");
     *state.window.borrow_mut() = Some(window.clone().upcast());
 
@@ -119,7 +131,6 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
             r.set_visible_child_name("main");
         }
         state.refresh_counts();
-        open_first_chat(&state);
         schedule_preview(&state);
     }
 
@@ -499,16 +510,44 @@ fn install_shell(state: &Rc<AppState>) {
     rail_revealer.set_reveal_child(true);
     *rail_revealer_holder.borrow_mut() = Some(rail_revealer.clone());
 
-    let main = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    main.add_css_class("bp-main");
-    main.append(&rail_revealer);
-    main.append(&inbox.root);
-    main.append(&info_split);
+    // Chat and the compact recent list share one stack; in the desktop layout
+    // it always shows the chat, in compact mode it doubles as the empty state.
+    let chat_stack = gtk::Stack::new();
+    chat_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    chat_stack.set_transition_duration(120);
+    chat_stack.add_named(&info_split, Some("chat"));
+    chat_stack.set_visible_child_name("chat");
+    chat_stack.set_hexpand(true);
 
     let quick = QuickSwitcher::new(state);
+    let window_ref = state.window.borrow().clone().expect("window exists");
+    let compact = CompactShell::new(
+        state,
+        &window_ref,
+        &header,
+        &rail_revealer,
+        &inbox.root,
+        &chat_stack,
+        &chat,
+        &quick,
+    );
+    *state.compact.borrow_mut() = Some(compact.clone());
+
+    let main = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    main.add_css_class("bp-main");
+    main.append(&compact.strip);
+    main.append(&rail_revealer);
+    main.append(&inbox.root);
+    main.append(&chat_stack);
+
     let overlay = gtk::Overlay::new();
     overlay.set_child(Some(&main));
     overlay.add_overlay(&quick.root);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.add_css_class("bp-content");
+    content.append(&compact.header_wrap);
+    content.append(&overlay);
 
     let toast = gtk::Label::new(None);
     toast.add_css_class("bp-toast");
@@ -544,7 +583,7 @@ fn install_shell(state: &Rc<AppState>) {
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
-    toolbar.set_content(Some(&overlay));
+    toolbar.set_content(Some(&content));
     toolbar.add_css_class("bp-toolbar");
 
     if let Some(root) = &*state.root_stack.borrow() {
@@ -585,6 +624,7 @@ fn install_shell(state: &Rc<AppState>) {
     let s = state.clone();
     let q = quick.clone();
     let rr = rail_revealer.clone();
+    let cmp = compact.clone();
     let theme_toggle = {
         let sm = style_manager.clone();
         move || {
@@ -600,12 +640,70 @@ fn install_shell(state: &Rc<AppState>) {
         let ctrl = mods.contains(gtk::gdk::ModifierType::CONTROL_MASK);
         let shift = mods.contains(gtk::gdk::ModifierType::SHIFT_MASK);
         let alt = mods.contains(gtk::gdk::ModifierType::ALT_MASK);
+        if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
+            eprintln!(
+                "KEYS key={key:?} ctrl={ctrl} shift={shift} alt={alt} quick={}",
+                q.is_visible()
+            );
+        }
+        // Alt+↑/↓ walk unread chats; every other Alt chord is left alone.
+        if alt && !ctrl {
+            match key {
+                gtk::gdk::Key::Up => {
+                    cmp.jump_unread(false);
+                    return glib::Propagation::Stop;
+                }
+                gtk::gdk::Key::Down => {
+                    cmp.jump_unread(true);
+                    return glib::Propagation::Stop;
+                }
+                _ => return glib::Propagation::Proceed,
+            }
+        }
         if alt {
             return glib::Propagation::Proceed;
         }
+        // Ctrl+Tab / Ctrl+Shift+Tab cycle the MRU list (Tab arrives as
+        // ISO_Left_Tab when Shift is held on some layouts).
+        if ctrl && matches!(key, gtk::gdk::Key::Tab | gtk::gdk::Key::ISO_Left_Tab) {
+            if q.is_visible() {
+                return glib::Propagation::Proceed;
+            }
+            cmp.cycle_recent(!shift);
+            return glib::Propagation::Stop;
+        }
+        // The switcher is an overlay; drive it from the window so Return and
+        // the arrows work no matter which inner widget holds focus.
+        if q.is_visible() {
+            match key {
+                gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter => {
+                    q.commit();
+                    return glib::Propagation::Stop;
+                }
+                gtk::gdk::Key::Down => {
+                    q.move_selection(1);
+                    return glib::Propagation::Stop;
+                }
+                gtk::gdk::Key::Up => {
+                    q.move_selection(-1);
+                    return glib::Propagation::Stop;
+                }
+                _ => {}
+            }
+        }
         match (key, ctrl, shift) {
             (gtk::gdk::Key::k, true, _) | (gtk::gdk::Key::K, true, _) => {
+                if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
+                    eprintln!("KEYS ctrl+k toggle");
+                }
                 q.toggle();
+                glib::Propagation::Stop
+            }
+            (gtk::gdk::Key::m, true, true) | (gtk::gdk::Key::M, true, true) => {
+                if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
+                    eprintln!("KEYS ctrl+shift+m toggle compact");
+                }
+                cmp.toggle_manual();
                 glib::Propagation::Stop
             }
             (gtk::gdk::Key::semicolon, true, _) => {
@@ -707,6 +805,20 @@ fn install_shell(state: &Rc<AppState>) {
                         chat.focus_composer();
                     }
                     glib::Propagation::Stop
+                } else if let Some(split) = &*s.info_split.borrow()
+                    && split.shows_sidebar()
+                {
+                    split.set_show_sidebar(false);
+                    glib::Propagation::Stop
+                } else if cmp.is_compact() && s.current_chat.borrow().is_some() {
+                    // Single-pane convention: Esc toggles between the chat and
+                    // the chat list without forgetting the open chat.
+                    if cmp.is_showing_list() {
+                        cmp.back_to_chat();
+                    } else {
+                        cmp.show_recent();
+                    }
+                    glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed
                 }
@@ -720,7 +832,7 @@ fn install_shell(state: &Rc<AppState>) {
     let _ = theme_toggle;
 }
 
-fn open_first_chat(state: &Rc<AppState>) {
+pub(crate) fn open_first_chat(state: &Rc<AppState>) {
     let mut opening: Option<ChatSummary> = None;
     for i in 0..state.sort_model.n_items() {
         if let Some(chat) = state
@@ -802,6 +914,9 @@ fn media_chats(
 }
 
 fn preview(state: &Rc<AppState>, key: &str) {
+    if key.starts_with("compact") && crate::ui::compact::preview(state, key) {
+        return;
+    }
     if key.starts_with("wizard-") {
         crate::ui::wizard::preview(state, key);
         return;

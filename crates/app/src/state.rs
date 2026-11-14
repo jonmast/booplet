@@ -159,6 +159,12 @@ pub struct AppState {
     pub alerts_dismissed: RefCell<HashSet<String>>,
     /// The open image/video viewer (owned here so closing frees its textures).
     pub viewer: RefCell<Option<Rc<crate::ui::viewer::Viewer>>>,
+    /// Narrow single-chat ("side window") layout. `None` until the shell is
+    /// installed; widgets hold this state to avoid a second copy of the mode.
+    pub compact: RefCell<Option<Rc<crate::ui::compact::CompactShell>>>,
+    /// True while the compact layout is active. Read by row/timeline code so
+    /// narrow-specific sizing does not need a second source of truth.
+    pub compact_mode: Cell<bool>,
 }
 
 impl AppState {
@@ -244,6 +250,8 @@ impl AppState {
             voice: Rc::new(crate::ui::voice::VoicePlayer::new()),
             alerts_dismissed: RefCell::new(HashSet::new()),
             viewer: RefCell::new(None),
+            compact: RefCell::new(None),
+            compact_mode: Cell::new(false),
         })
     }
 
@@ -685,6 +693,9 @@ impl AppState {
         if let Some(inbox) = &*self.inbox.borrow() {
             inbox.update_counts(&counts);
         }
+        if let Some(compact) = &*self.compact.borrow() {
+            compact.on_counts_refreshed(&counts);
+        }
     }
 
     // -- chat actions -------------------------------------------------------
@@ -701,6 +712,9 @@ impl AppState {
         *self.current_chat.borrow_mut() = Some(chat.clone());
         if let Some(chat_pane) = &*self.chat.borrow() {
             chat_pane.open(chat);
+        }
+        if let Some(compact) = &*self.compact.borrow() {
+            compact.on_chat_opened(chat);
         }
         let id = chat.data().id.clone();
         if let Some(inbox) = &*self.inbox.borrow() {
@@ -729,6 +743,9 @@ impl AppState {
 
     pub fn close_chat(&self) {
         *self.current_chat.borrow_mut() = None;
+        if let Some(compact) = &*self.compact.borrow() {
+            compact.on_chat_closed();
+        }
         if let Some(inbox) = &*self.inbox.borrow() {
             inbox.set_selected(None);
         }
@@ -758,32 +775,81 @@ impl AppState {
         self.refresh();
     }
 
+    /// A snapshot of the open chat, taken without holding the `RefCell` guard.
+    ///
+    /// Widgets call this before drawing/refreshing from the open chat so that a
+    /// handler the refresh triggers (a switch, a signal, an idle callback) can
+    /// safely take `current_chat.borrow_mut()` again. Holding a `Ref` across a
+    /// callback is what aborted the app in the Chat Info archive path.
+    pub fn current_chat_snapshot(&self) -> Option<ChatSummary> {
+        self.current_chat.borrow().clone()
+    }
+
     pub fn archive(&self, chat: &ChatSummary) {
         let id = chat.data().id.clone();
         let name = chat.data().name.clone();
+        if chat.data().archived {
+            return;
+        }
         chat.modify(|c| c.archived = true);
+        // The guard from the check above is gone before anything below can emit
+        // signals or touch `current_chat` again.
         let is_open = self
-            .current_chat
-            .borrow()
-            .as_ref()
-            .map(|c| c.data().id == id)
-            .unwrap_or(false);
+            .current_chat_snapshot()
+            .is_some_and(|c| c.data().id == id);
         if is_open {
             if let Some(chat_pane) = &*self.chat.borrow() {
                 chat_pane.clear();
             }
             *self.current_chat.borrow_mut() = None;
+            if let Some(compact) = &*self.compact.borrow() {
+                compact.on_chat_closed();
+            }
         }
         self.refresh();
         self.flash_toast(format!("Archived {name}"));
     }
 
     pub fn unarchive(&self, chat: &ChatSummary) {
+        let name = chat.data().name.clone();
+        if !chat.data().archived {
+            return;
+        }
         chat.modify(|c| {
             c.archived = false;
             c.unread = 0;
         });
         self.refresh();
+        self.flash_toast(format!("Moved {name} to Inbox"));
+    }
+
+    /// Archive or unarchive, whichever the chat's current state calls for. Used
+    /// by the Inbox row hover action, Chat Info and `Ctrl+E`.
+    pub fn toggle_archive(&self, chat: &ChatSummary) {
+        if chat.data().archived {
+            self.unarchive(chat);
+        } else {
+            self.archive(chat);
+        }
+    }
+
+    /// Re-evaluate and re-sort the inbox after a row changed its timestamp or
+    /// unread state outside the live-diff path (e.g. a just-sent message).
+    pub fn refresh_order(&self) {
+        self.filter.changed(gtk::FilterChange::Different);
+        // Setting the same sorter is a no-op; clear it so recency changes move
+        // the row (same trick as `apply_chat_updates`).
+        self.sort_model.set_sorter(None::<&gtk::CustomSorter>);
+        self.sort_model.set_sorter(Some(&self.sorter));
+        self.refresh_counts();
+    }
+
+    /// Update the inbox tick for a chat we sent to.
+    pub fn set_send_status(&self, id: &str, status: SendStatus) {
+        if let Some(chat) = self.chat_by_id(id) {
+            chat.modify(|c| c.send_status = status);
+        }
+        self.filter.changed(gtk::FilterChange::Different);
     }
 
     pub fn toggle_pin(&self, chat: &ChatSummary) {
@@ -793,12 +859,13 @@ impl AppState {
         self.flash_toast(if pinned { "Pinned" } else { "Unpinned" });
     }
 
-    /// Ctrl+E: archive the current chat and open the next one in the list.
+    /// `Ctrl+E`: toggle archive on the current chat (unarchiving it when it is
+    /// already in the Archive space) and close it.
     pub fn archive_current(&self) {
-        let Some(current) = self.current_chat.borrow().clone() else {
+        let Some(current) = self.current_chat_snapshot() else {
             return;
         };
-        self.archive(&current);
+        self.toggle_archive(&current);
     }
 
     pub fn toggle_mute(&self, chat: &ChatSummary) {
@@ -813,5 +880,107 @@ impl AppState {
         if let Some(label) = &*self.toast.borrow() {
             label.set_label(&text);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(chats: usize) -> Rc<AppState> {
+        AppState::new(crate::backend::mock_backend(chats))
+    }
+
+    fn chat_where(state: &AppState, pred: impl Fn(&ChatData) -> bool) -> ChatSummary {
+        for i in 0..state.store.n_items() {
+            if let Some(chat) = state
+                .store
+                .item(i)
+                .and_then(|o| o.downcast::<ChatSummary>().ok())
+                && pred(&chat.data())
+            {
+                return chat;
+            }
+        }
+        panic!("mock dataset has a matching chat")
+    }
+
+    /// P0-1 regression: archiving from a UI control must not re-enter
+    /// `current_chat` while a guard is held, and archive must be reversible.
+    #[gtk::test]
+    #[ignore = "needs a GTK display; run with --ignored under scripts/qa"]
+    fn archive_toggle_round_trips_and_closes_the_open_chat() {
+        let st = state(60);
+        let chat = chat_where(&st, |c| !c.archived);
+
+        st.open_chat(&chat);
+        assert!(st.current_chat_snapshot().is_some());
+
+        // Archive from Chat Info / the row hover action.
+        st.toggle_archive(&chat);
+        assert!(chat.data().archived, "archive must stick");
+        assert!(
+            st.current_chat_snapshot().is_none(),
+            "archiving the open chat closes it"
+        );
+
+        // The old implementation was one-way; the same toggle must unarchive.
+        st.toggle_archive(&chat);
+        assert!(
+            !chat.data().archived,
+            "second toggle moves it back to Inbox"
+        );
+        assert_eq!(chat.data().unread, 0, "returning to Inbox marks it read");
+    }
+
+    /// P0-2 regression: Ctrl+K can open an archived chat while Chat Info is
+    /// open. Opening (and refreshing controls from a snapshot) must not call
+    /// `archive()` on it nor close the pane.
+    #[gtk::test]
+    #[ignore = "needs a GTK display; run with --ignored under scripts/qa"]
+    fn opening_an_archived_chat_keeps_it_open_and_archived() {
+        let st = state(60);
+        let archived = chat_where(&st, |c| c.archived);
+
+        st.open_chat(&archived);
+        let open = st.current_chat_snapshot().expect("chat stays open");
+        assert_eq!(open.data().id, archived.data().id);
+        assert!(archived.data().archived, "opening does not unarchive");
+
+        // What Chat Info does on refresh: read the flags from a snapshot.
+        let snapshot = st.current_chat_snapshot().unwrap();
+        let was_archived = snapshot.data().archived;
+        assert!(was_archived);
+        assert!(
+            st.current_chat_snapshot().is_some(),
+            "syncing the panel must not close the chat"
+        );
+    }
+
+    /// Archiving twice is a no-op rather than a second toast/close, and a
+    /// snapshot clone never holds the `current_chat` borrow across a mutation
+    /// (the exact shape that aborted the app).
+    #[gtk::test]
+    #[ignore = "needs a GTK display; run with --ignored under scripts/qa"]
+    fn archive_is_idempotent_with_a_live_snapshot() {
+        let st = state(40);
+        let chat = chat_where(&st, |c| !c.archived);
+        st.open_chat(&chat);
+        let snapshot = st.current_chat_snapshot().expect("chat is open");
+
+        st.archive(&chat);
+        assert!(chat.data().archived);
+        assert!(st.current_chat_snapshot().is_none());
+        assert_eq!(snapshot.data().id, chat.data().id);
+
+        // Archiving again must not panic or resurrect the chat.
+        st.archive(&chat);
+        assert!(chat.data().archived);
+        assert!(st.current_chat_snapshot().is_none());
+
+        // Unarchiving a chat that never left the Inbox is a no-op.
+        let inbox_chat = chat_where(&st, |c| !c.archived);
+        st.unarchive(&inbox_chat);
+        assert!(!inbox_chat.data().archived);
     }
 }
