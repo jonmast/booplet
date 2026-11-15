@@ -277,7 +277,6 @@ pub struct FlowState {
     pub sas: SasObservation,
     pub accepted_request: bool,
     pub started_sas: bool,
-    pub accepted_sas: bool,
     pub emoji_shown: bool,
     pub confirmed: bool,
 }
@@ -304,7 +303,11 @@ impl FlowState {
                 FlowAction::AskUser
             };
         }
-        if matches!(self.sas, S::Created | S::Started) && !self.accepted_sas {
+        // A SAS started by the other side must be accepted. A SAS we started is
+        // in `Created` and needs no accept from us; after the peer accepts it
+        // moves to `Accepted`. Being in `Started` means the peer started (or
+        // replaced) the flow, and `accept()` is a no-op once accepted.
+        if matches!(self.sas, S::Started) {
             return FlowAction::AcceptSas;
         }
         if matches!(self.request, R::Ready) && !self.started_sas {
@@ -584,17 +587,22 @@ pub async fn run_verification(
             .map(|r| observe_request(&r.state()))
             .unwrap_or(RequestObservation::None);
 
-        if sas.is_none()
-            && let Some(req) = &request
+        // Always take the SAS object from the request's current Transitioned
+        // state. Under glare both sides send `m.key.verification.start`; the
+        // crypto machine keeps one and replaces the other, so a handle obtained
+        // earlier can be stale forever (the classic "spinner in Fractal" hang).
+        if let Some(req) = &request
             && let VerificationRequestState::Transitioned { verification } = req.state()
         {
             match verification {
                 Verification::SasV1(v) => {
-                    info!("verification transitioned to SAS");
+                    if sas.is_none() {
+                        info!("verification transitioned to SAS");
+                        sas_started.get_or_insert_with(Instant::now);
+                        last_sas_report = None;
+                        let _ = updates.send(VerifyUpdate::SasStarted);
+                    }
                     sas = Some(v);
-                    sas_started.get_or_insert_with(Instant::now);
-                    last_sas_report = None;
-                    let _ = updates.send(VerifyUpdate::SasStarted);
                 }
                 _ => {
                     cancelled = Some("the other device chose an unsupported method".to_owned());
@@ -664,7 +672,7 @@ pub async fn run_verification(
             FlowAction::AcceptSas => {
                 if let Some(v) = sas.clone() {
                     match v.accept().await {
-                        Ok(()) => flow.accepted_sas = true,
+                        Ok(()) => {}
                         Err(e) => {
                             cancelled = Some(format!("could not accept SAS: {e}"));
                             break;
@@ -989,7 +997,8 @@ mod tests {
     fn sas_is_accepted_before_emoji_are_shown() {
         let mut state = state(RequestObservation::Transitioned, SasObservation::Started);
         assert_eq!(state.action(), FlowAction::AcceptSas);
-        state.accepted_sas = true;
+        // Accepting moves the SDK state to `Accepted`.
+        state.sas = SasObservation::Accepted;
         assert_eq!(state.action(), FlowAction::Wait);
     }
 
