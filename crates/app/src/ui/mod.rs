@@ -518,6 +518,54 @@ fn install_shell(state: &Rc<AppState>) {
     chat_stack.add_named(&info_split, Some("chat"));
     chat_stack.set_visible_child_name("chat");
     chat_stack.set_hexpand(true);
+    chat_stack.set_vexpand(true);
+    chat_stack.set_halign(gtk::Align::Fill);
+    chat_stack.set_valign(gtk::Align::Fill);
+
+    // Desktop splitter: inbox defaults to 360 px, drags between 260 and 480
+    // (spec §12.2). A plain button is used as the drag target so the handle is
+    // reliably hit-testable in every theme; InboxPane caps its own width.
+    let split = gtk::Button::new();
+    split.add_css_class("bp-split");
+    split.set_size_request(6, -1);
+    split.set_vexpand(true);
+    split.set_can_focus(false);
+    split.set_cursor_from_name(Some("ew-resize"));
+    split.set_tooltip_text(Some("Drag to resize the chat list (double-click resets)"));
+    {
+        let start = Rc::new(std::cell::Cell::new(0i32));
+        let before = start.clone();
+        let inbox_w = inbox.clone();
+        let drag = gtk::GestureDrag::new();
+        drag.connect_drag_begin(move |_, _, _| before.set(inbox_w.width()));
+        let inbox_drag = inbox.clone();
+        drag.connect_drag_update(move |_, offset, _| {
+            inbox_drag.set_width(start.get() + offset as i32);
+        });
+        split.add_controller(drag);
+        let inbox_reset = inbox.clone();
+        let click = gtk::GestureClick::new();
+        click.connect_released(move |_, n_press, _, _| {
+            if n_press >= 2 {
+                inbox_reset.set_width(360);
+            }
+        });
+        split.add_controller(click);
+        // Wheel over the handle is a second, keyboard-free resize affordance
+        // (and the only one exercisable by the headless virtual pointer).
+        let inbox_scroll = inbox.clone();
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        scroll.connect_scroll(move |_, _, dy| {
+            let step = if dy > 0.0 { 24 } else { -24 };
+            inbox_scroll.set_width(inbox_scroll.width() + step);
+            glib::Propagation::Stop
+        });
+        split.add_controller(scroll);
+    }
+    let inbox_wrap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    inbox_wrap.add_css_class("bp-inboxwrap");
+    inbox_wrap.append(&inbox.root);
+    inbox_wrap.append(&split);
 
     let quick = QuickSwitcher::new(state);
     let window_ref = state.window.borrow().clone().expect("window exists");
@@ -526,7 +574,7 @@ fn install_shell(state: &Rc<AppState>) {
         &window_ref,
         &header,
         &rail_revealer,
-        &inbox.root,
+        &inbox_wrap,
         &chat_stack,
         &chat,
         &quick,
@@ -537,7 +585,7 @@ fn install_shell(state: &Rc<AppState>) {
     main.add_css_class("bp-main");
     main.append(&compact.strip);
     main.append(&rail_revealer);
-    main.append(&inbox.root);
+    main.append(&inbox_wrap);
     main.append(&chat_stack);
 
     let overlay = gtk::Overlay::new();

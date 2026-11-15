@@ -410,7 +410,6 @@ impl CompactShell {
                 }
             });
         }
-
         if std::env::var_os("BEEPER_LAYOUT_TRACE").is_some() {
             let weak = Rc::downgrade(self);
             glib::timeout_add_local_once(Duration::from_millis(1200), move || {
@@ -516,8 +515,9 @@ impl CompactShell {
             state.compact_mode.set(compact);
         }
 
-        // Layout swap: compact hides the rail and inbox; the app title bar is
-        // replaced by the chat's own one-line header.
+        // Layout swap: compact hides the rail and the inbox split (including
+        // its drag handle); the app title bar is replaced by the chat's own
+        // one-line header.
         self.rail.set_visible(!compact);
         self.inbox.set_visible(!compact);
         self.app_header.set_visible(!compact);
@@ -531,6 +531,8 @@ impl CompactShell {
         self.sync_content();
         self.sync_header();
         self.update_unread(true);
+        self.window.queue_resize();
+        self.window.queue_draw();
     }
 
     fn sync_content(&self) {
@@ -554,6 +556,11 @@ impl CompactShell {
             self.chat_stack.set_visible_child_name("chat");
             self.header_wrap.set_visible(false);
         }
+        // Mode/child swaps can otherwise leave a stale surface allocation
+        // until the next user resize (seen once in headless QA).
+        self.chat_stack.queue_resize();
+        self.window.queue_resize();
+        self.window.queue_draw();
     }
 
     pub fn show_recent(&self) {
@@ -1216,6 +1223,12 @@ impl RecentPane {
     fn new(state: &Rc<AppState>) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.add_css_class("bp-recent");
+        // A GtkStack child must fill; without this a hidden-at-startup child
+        // can be allocated at its natural size in some compositor races.
+        root.set_hexpand(true);
+        root.set_vexpand(true);
+        root.set_halign(gtk::Align::Fill);
+        root.set_valign(gtk::Align::Fill);
 
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         head.add_css_class("bp-recent-head");
@@ -1474,17 +1487,27 @@ pub fn preview(state: &Rc<AppState>, key: &str) -> bool {
         // A chat that exercises both scaled media and long wrapped text.
         "compact-rich" => {
             shell.set_override(Some(true));
-            let chat = find_chat(state, |messages| {
+            let want = |messages: &[crate::model::MessageObject]| {
                 messages.iter().any(|m| m.data().gallery_item().is_some())
                     && messages
                         .iter()
-                        .any(|m| m.data().body.chars().count() > 180)
-            })
-            .or_else(|| {
-                find_chat(state, |messages| {
-                    messages.iter().any(|m| m.data().gallery_item().is_some())
+                        .any(|m| m.data().body.chars().count() > 120)
+                    && messages.iter().any(|m| m.data().link_preview.is_some())
+            };
+            // Skip the chat the plain `compact` preview opens so the rich
+            // screenshot demonstrates a second conversation.
+            let chat = find_chat_after(state, 1, want)
+                .or_else(|| find_chat(state, want))
+                .or_else(|| {
+                    find_chat_after(state, 1, |messages| {
+                        messages.iter().any(|m| m.data().gallery_item().is_some())
+                    })
                 })
-            });
+                .or_else(|| {
+                    find_chat(state, |messages| {
+                        messages.iter().any(|m| m.data().gallery_item().is_some())
+                    })
+                });
             if let Some(chat) = chat {
                 state.open_chat(&chat);
             }
@@ -1498,7 +1521,15 @@ fn find_chat(
     state: &Rc<AppState>,
     predicate: impl Fn(&[crate::model::MessageObject]) -> bool,
 ) -> Option<ChatSummary> {
-    for i in 0..state.store.n_items().min(120) {
+    find_chat_after(state, 0, predicate)
+}
+
+fn find_chat_after(
+    state: &Rc<AppState>,
+    skip: u32,
+    predicate: impl Fn(&[crate::model::MessageObject]) -> bool,
+) -> Option<ChatSummary> {
+    for i in skip..state.store.n_items().min(120) {
         let Some(chat) = state
             .store
             .item(i)

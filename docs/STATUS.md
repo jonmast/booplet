@@ -1051,10 +1051,13 @@ the strip is hidden. Esc toggles between the open chat and this list without
 losing the chat.
 
 **Switcher (Ctrl+K)** — full-width, full-height sheet in compact mode; rows have
-no time column so names get the width, unread chats are listed first, fuzzy
-ranking is name/network only (preview hits were confusing), arrow keys move,
-Enter opens, Esc closes. The overlay is driven from the window key controller
-because the search entry's internal text widget swallows Return.
+no time column so names get the width, unread chats are listed first, arrow keys
+move, Enter opens, Esc closes. Ranking was corrected after QA: **title matches
+first, then group participants, then network** (typing "tess" now opens "Tess
+Larsen" ahead of a group containing Tess); previews are not matched, because a
+hit with no visible reason in the row is confusing. The overlay is driven from
+the window key controller because the search entry's internal text widget
+swallows Return.
 
 **Cycling** — `Ctrl+Tab` / `Ctrl+Shift+Tab` walk a 4 s MRU cycling snapshot (so a
 burst steps through chats instead of bouncing between two); `Alt+↓` / `Alt+↑`
@@ -1086,16 +1089,37 @@ media/long-message chat, no chat open:
 Mock compact idle RSS (debug, 400 chats, 500x1200): **110.5 MB** (RssAnon 44 MB),
 7 threads.
 
+**Desktop split** — the inbox pane is no longer proportional. `InboxPane` wraps
+its content in a `FixedWidth` that caps minimum *and* natural width; the default
+is 360 px, the shell adds a 6 px splitter, and the range is 260–480 px
+(drag, wheel over the handle, double-click resets to 360). At 2560 px the pane
+stays 360/480 instead of 1283. The old geometry thrash / Gtk-CRITICAL spam from
+the attention banner driving the natural width is gone.
+
+**Headless QA fixes** — the recent "Chats" pane now explicitly fills (hexpand/
+vexpand + fill alignment) and mode/content swaps call `queue_resize`/`queue_draw`
+so a broker resize cannot leave a stale 690x620 paint. Four compact↔desktop
+resize cycles at 600x900 ↔ 1340x860 and a recent-pane toggle after resizing all
+painted full-window in this build (the report's P1-1/P1-5 were not reproducible
+after these changes; the remaining risk is compositor-side and needs a real
+display check).
+
 Notes / limits:
 
 - Compact mode expects a tiling compositor (Hyprland) or fullscreen window; the
   app's title bar is hidden, so compositor keybinds handle close/move.
 - Within compact, media/bubble caps re-derive on mode changes and chat opens;
   they do not re-flow on every pixel of a live resize between 420–640 px.
+- Headless sway's virtual pointer fires `drag-begin` on the splitter but does not
+  deliver drag-update motion, so the wheel-over-handle path is what QA can
+  verify; the drag path is wired and should be checked on a real display.
 - `BEEPER_WINDOW_SIZE=WxH` and `BEEPER_PREVIEW=compact|compact-switcher|
   compact-rich|compact-empty` are QA hooks (mock only for previews).
-- Tests: `cargo test -p beeper-lite-app --bin beeper-lite` (7 new tests in
-  `switch.rs`: fuzzy ranking, unread-first ordering, MRU wrap, unread wrap).
+- Tests: `cargo test -p beeper-lite-app --bin beeper-lite` (8 new tests in
+  `switch.rs`: fuzzy ranking, title-vs-member ranking, unread-first ordering,
+  MRU wrap, unread wrap).
+- Extra evidence shots: `inbox-360-1340.png`, `inbox-480-1340.png`,
+  `inbox-360-2560.png`, `compact-500x1200-dark-switcher-tess.png`.
 
 
 
