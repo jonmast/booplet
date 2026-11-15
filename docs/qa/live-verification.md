@@ -222,3 +222,61 @@ All commands are read-only; `bl key-report --try-backup` issues
 `GET /room_keys/keys/...` and imports downloaded keys into the local crypto
 store only. `bl import-keys` is the only user-initiated key import and does not
 write to any room.
+
+## Bridged image thumbnails, round 3 — two client bugs (fixed)
+
+The PNG re-encode from the previous round was necessary but not sufficient:
+live photos still showed only the gradient/broken-image card. A read-only app
+run (headless sway, real store, `BEEPER_MEDIA_TRACE=1`) produced the evidence.
+Screenshots are local only: `docs/qa/live/media-fixed.png` (SMS photo),
+`media-signal-gallery.png` (Signal photo pair + avatars),
+`media-heic-unsupported.png` (WhatsApp HEIC).
+
+1. **The mapper read the pre-attachment placeholder, not the message.**
+   Beeper bridges first deliver an `m.notice`
+   (`body: "Waiting for attachment 4973226490747614709"`, with the raw
+   GMessages proto in `fi.mau.gmessages.raw_debug_data`) and then **edit** the
+   event into the real `m.image`. `timeline.rs` built every Beeper extension
+   (media URL, blurhash, aspect, link previews, per-message profiles) from
+   `EventTimelineItem::original_json()`, which is by definition the event that
+   created the item — the placeholder, whose content has no `url`/`file`:
+
+   ```
+   [media] no media spec for $b1IQz… (Image): keys=["body",
+           "com.beeper.disappearing_timer", "fi.mau.double_puppet_source",
+           "fi.mau.double_puppet_ts", "fi.mau.gmessages.raw_debug_data",
+           "m.mentions", "msgtype"] url=false file_url=false
+   ```
+
+   Fix: use `latest_json()` (latest edit, else original) and unwrap
+   `m.new_content` from an edit (`effective_content()`). After the fix the same
+   event logs `registered media … kind=Image`, `fetch ok … 5884841 bytes,
+   sniffed jpeg`, `decoded Rgb8 3024x4032 -> fit 476x357`.
+
+2. **A texture that arrived after the first paint never repainted the row.**
+   GTK4 caches a render node per widget and `queue_draw()` invalidates only the
+   widget it is called on; children keep their cached nodes. `queue_redraw`
+   queued the timeline list and the pane's header avatar only, so
+   `ui texture key=media:…#media@476 … ok=true` left the already-painted
+   placeholder untouched (no further draw was logged) until a scroll/resize or
+   chat switch re-bound the row. `queue_redraw` now walks the visible widget
+   tree under the inbox and chat panes. This also fixes late-arriving avatars:
+   inbox and message avatars now show photos instead of initials.
+
+Confirmed live after both fixes: Google Messages/SMS photo, Signal photo pair
+(gallery), avatars, and WhatsApp JPEG images render immediately. JPEG, PNG,
+WebP and animated GIF (first frame) are covered by
+`live::timeline::tests::downscale_decodes_jpeg_png_webp_and_gif`.
+
+Still broken / not implemented (checked live):
+
+- **HEIC/HEIF (iPhone photos via WhatsApp):** served as the original file
+  (87–91 MB for a thumbnail request) and undecodable — `image` 0.25 has no HEVC
+  decoder and this host has no GDK/GStreamer HEIF loader. The bubble keeps its
+  blurhash placeholder; the download still costs the full file size.
+- **Stickers:** `MsgLikeKind::Sticker` is mapped and its media id registered,
+  but `ui/chat.rs` renders the `MediaKind::Sticker` arm as a text "Sticker"
+  label and never calls `ensure_media`, so sticker images never load.
+- **Link-preview images:** `link_preview()` exposes only `has_image`; the
+  `og:image` URL is never extracted or fetched and the thumbnail widget draws a
+  decorative gradient.
