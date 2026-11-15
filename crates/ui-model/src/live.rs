@@ -446,29 +446,21 @@ async fn run_timeline(
     ));
 
     let inputs: Vec<_> = items.iter().map(|item| decode_item(item, &ctx)).collect();
-    let (mut window, rows) = TimelineWindow::from_inputs(ctx.clone(), inputs);
+    let (mut window, _) = TimelineWindow::from_inputs(ctx.clone(), inputs);
+    // A seeded room already has its newest page; only a still-empty timeline
+    // pays for history before the first paint.
+    let mut at_start = false;
+    if window.visible_len() == 0 {
+        at_start = fill_initial(&timeline, &mut stream, &mut window, &mut items, &ctx).await;
+    }
     if tx
         .send(BackendEvent::TimelineReset {
             chat_id: room_id.clone(),
-            rows: rows.clone(),
+            rows: window.rows(),
         })
         .is_err()
     {
         return Ok(());
-    }
-
-    let mut at_start = false;
-    if window.visible_len() == 0 {
-        at_start = fill_initial(&timeline, &mut stream, &mut window, &mut items, &ctx).await;
-        if tx
-            .send(BackendEvent::TimelineReset {
-                chat_id: room_id.clone(),
-                rows: window.rows(),
-            })
-            .is_err()
-        {
-            return Ok(());
-        }
     }
 
     // A live matrix-sdk-ui timeline can only paginate *backwards*, so anything
@@ -750,10 +742,10 @@ fn apply_source(
         VectorDiff::PushFront { value } => items.insert(0, value.clone()),
         VectorDiff::PushBack { value } => items.push_back(value.clone()),
         VectorDiff::PopFront => {
-            items.pop_front();
+            let _ = items.pop_front();
         }
         VectorDiff::PopBack => {
-            items.pop_back();
+            let _ = items.pop_back();
         }
         VectorDiff::Insert { index, value } => {
             if *index <= items.len() {
