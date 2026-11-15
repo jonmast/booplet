@@ -1148,6 +1148,36 @@ mod tests {
         panic!("mock dataset has a matching chat")
     }
 
+    /// Live-sync regression: a newer real message must move the row to the
+    /// top of the unpinned block (and a bare ts update must trigger the
+    /// deferred re-sort in `apply_chat_updates`).
+    #[gtk::test]
+    #[ignore = "needs a GTK display; run with --ignored under scripts/qa"]
+    fn a_newer_message_moves_the_row_to_the_top() {
+        let st = state(60);
+        let chat = chat_where(&st, |c| !c.pinned && !c.favorite && !c.archived);
+        let id = chat.data().id.clone();
+        chat.modify(|c| c.ts = 1);
+        st.refresh_order();
+
+        let mut data = chat.data().clone();
+        data.ts = crate::util::now_secs() + 10;
+        st.apply_chat_updates(vec![data]);
+        let ctx = glib::MainContext::default();
+        while ctx.pending() {
+            ctx.iteration(false);
+        }
+
+        let first_unpinned = (0..st.sort_model.n_items()).find_map(|i| {
+            st.sort_model
+                .item(i)
+                .and_then(|o| o.downcast::<ChatSummary>().ok())
+                .filter(|c| !c.data().pinned && !c.data().favorite)
+                .map(|c| c.data().id.clone())
+        });
+        assert_eq!(first_unpinned.as_deref(), Some(id.as_str()));
+    }
+
     /// P1 regression: pinning must move the row to the pinned block and show
     /// the pin glyph without waiting for an unrelated rebind.
     #[gtk::test]
