@@ -239,6 +239,21 @@ scrollbar (Rune has none; build one with `on_scroll_offset` + a draggable thumb)
 and a variable-height row measurement test; `scroll_anchor` test stays green; snapshots for every
 bubble variant; motion lint. **Depends:** P8 for live data shapes; mock first.
 
+**Status (P2):** done against the mock and P8's `Msg`/`MediaSpec`/`LinkPreview` shapes.
+`timeline_rows.rs` plans rows (sender runs, five-minute gaps, day boundaries, ≤4-tile galleries,
+reply targets) as pure functions; `timeline_bubble.rs` draws the variants (reply quote, text with
+inline links, image/gallery/video/voice/file/sticker, link card, meta/edited/ticks, reactions,
+action bar); `timeline_media.rs`, `timeline_reactions.rs`, `timeline_scroll.rs` and
+`timeline_heic.rs` hold the media, reaction, scrollbar and HEIC pieces. `tests/timeline_render.rs`
+(18 tests) drives selection across bubbles, reaction toggle + overflow, edit, local delete, reply
+jump + its orphan toast, the scrollbar drag, link-card/inline-link URL requests, the failed-send
+retry walk, gallery collapsing and variable-height measurement. Scenes: `timeline-{media,replies,
+reactions,links,states,group,heic,text}`. **Known gaps:** an action bar is opened by a click, not a
+hover (a row-level `on_hover_change` swallows presses and text-selection drags inside the row — see
+§5); no reaction picker (P3) or "who reacted" list (P11); voice/video playback and gallery
+`matched` flights are P6's; HEIC pixel decode needs `--features heic` + system libheif and is not
+exercised by the default gates.
+
 ### P3 — Composer: emoji picker and `:shortcode`
 **Owns:** `crates/ui-rune/src/view/composer.rs`, `crates/ui-rune/src/emoji.rs` (new),
 `crates/ui-rune/tests/composer_emoji.rs` (new).
@@ -254,6 +269,44 @@ compose, edit mode, character counter.
 **Acceptance:** `tests/composer_emoji.rs` proves typing filters, Enter inserts, Escape closes only
 the picker (composer keeps focus and text), and `:shortcode` completion inserts the right glyph;
 the existing composer tests stay green. **Depends:** P2 for reply/edit hooks.
+
+**Status (P3, 2026-11-15):** the picker and completion are in and attached; character counter and
+attachments are still open.
+- **Attachment:** the panel is `El::anchored(ComposerBoxKey, Side::Top, Align::Start, 8)` and
+  exactly the composer's width, mounted at the root after the shell (an overlay inside the composer
+  would be clipped and could not cover the message list). It grows out of the emoji button
+  (`El::origin` at the button centre, bottom edge; `motion::picker_growth()` is 0.58 → 1) and
+  reverses on close. `El::anchored` keeps 8 pt inside the window and the chat column is flush with
+  the window's right edge, so the panel carries `.offset(8, 0)` to stay on the composer's edge; the
+  test and the trace assert the drawn edges, so a shell change that breaks it fails the gate.
+- **Focus:** `on_input_key` on the composer field reads keys while the picker is open (Text filters,
+  Backspace edits the query, arrows move the ring, Home/End jump, Enter/Tab insert, Escape closes),
+  so the draft, caret and focus survive. Opening by click moves focus to the button; `Tx::focus`
+  puts it back, and `tests/composer_emoji.rs` taps the button with the runtime's pointer driver and
+  then types to prove it.
+- **Surfaces:** category tabs (recents + nine groups), recents shared by the picker and the
+  completion popup, skin tones (`emoji::TONES`), 8/10-column grid by panel width, hover/press, and a
+  keyed ring that pops between cells. `:shortcode` is a caret popup (`Cx::caret`) clamped above the
+  composer's top edge, at most 8 rows, Up/Down/Enter/Tab/Escape taken before the editor, and a
+  complete `:name:` converts when its closing colon is typed.
+- **Reply/edit (composer half):** `compose_mode::Mode` + `AppMsg::{ReplyTo, EditMessage,
+  CancelMode, Submit}`; the bar sits above the input row (the picker's anchor is above it too),
+  Escape restores an edit's draft, Submit saves an edit in place (`edited` is set, nothing is sent)
+  or sends a reply with its quote. P2 still owns the timeline gestures that call these.
+- **Tests:** `tests/composer_emoji.rs` (12) plus `emoji.rs`/`compose_mode.rs` unit tests, and the
+  existing `tests/composer.rs` stays green.
+- **Evidence:** `docs/qa/rune/scene-emoji-{picker,picker-400,search,tone,shortcode,reply,edit}.png`;
+  `scripts/qa/rune-emoji-motion.json` tapped at 0.3 s and closed at 1.4 s drives
+  `emoji-motion-strip.png` (gitignored) and `emoji-motion.jsonl`, checked by
+  `scripts/qa/rune-emoji-lint.py` (8 pt anchor, composer width, bottom edge fixed, right edge 25 pt
+  of the left's 221, no off-window frame, settled) and `rune-motion-lint.py` (40 animations, longest
+  700 ms, 39 idle frames).
+- **Gaps:** no character counter and no attachments menu yet (both listed for this package); recents
+  are in memory only (no persistence — P5's store can own it); the People grid shows Unicode 18
+  emoji the container font draws as boxes (the font-fallback gap P2 owns); edit is refused for a
+  message with no text (a caption edit needs P2's media work); outside-click dismiss is a
+  transparent press scrim, so it closes the picker without moving the caret.
+
 
 ### P4 — Accounts and login wizard
 **Owns:** `crates/ui-rune/src/view/accounts.rs` (new), `crates/ui-rune/src/view/wizard.rs` (new),
@@ -394,9 +447,15 @@ already gated. **Acceptance:** mock-server tests only; the user performs any liv
 
 ## 5. Known issues in the foundation
 
-- **ZWJ family emoji** (👨‍👩‍👧‍👦) renders from a monochrome fallback in the lab; VS16, flags,
-  skin tones, keycaps, CJK, Arabic and Cyrillic are colour. P2 owns verifying the fallback order
-  (fontconfig rule preferring Noto Color Emoji) and adding a colour assertion.
+- **ZWJ family emoji** (👨‍👩‍👧‍👦) draws as a monochrome pictogram, and that is the *font's own
+  artwork*, not a fallback bug (P2, verified): HarfRust composes the sequence into one glyph of
+  `NotoColorEmoji.ttf`, and that glyph's CBDT bitmap is a grey/black family pictogram (dumped from
+  the file: gid 2023, a 136×128 grayscale PNG). Neighbouring sequences (the kiss, the technologist,
+  the astronaut) compose into colour bitmaps from the same font, and `fc-match`/`hb-shape` show no
+  other installed face composes the family at all, so no fontconfig rule can change it. VS16, flags,
+  skin tones, keycaps, CJK, Arabic and Cyrillic are colour. `scripts/qa/rune-emoji-colour.py` now
+  reads `scene-emoji.png` and fails on a real regression (a monochrome *fallback* everywhere), and it
+  documents the family glyph as expected.
 - **Live sending is not implemented** behind `live-send` (P12); the gate is in place and the live
   adapter has no outgoing path, so even a `live-send` build cannot send today. This is deliberate:
   the gate exists so the port cannot accidentally gain a send path.

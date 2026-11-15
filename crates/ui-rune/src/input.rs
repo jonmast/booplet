@@ -19,6 +19,27 @@ pub fn on_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
 
+    // Ctrl+, opens the accounts surface (Beeper's settings shows accounts
+    // first). Package P5 will put its settings beside this surface; until the
+    // rail's gear is wired, this and the QA scenes are the way in.
+    if e.is_command(',') {
+        s.update(AppMsg::Wizard(crate::wizard::WizardMsg::Open), tx);
+        return true;
+    }
+
+    // The accounts surface and the add-account sheet are layers above the app:
+    // Escape pops exactly one of them per press (wizard sheet, then the surface,
+    // then the app's own layers). This is P4's acceptance criterion, and it is
+    // the fix for the GTK probe's P1-1/P2-2, where Escape closed the window
+    // behind the wizard and orphaned it.
+    if e.key == Key::Escape && s.wizard.any_layer() {
+        s.update(
+            AppMsg::Wizard(crate::wizard::WizardMsg::Escape),
+            tx,
+        );
+        return true;
+    }
+
     // Escape closes the topmost layer only (lightbox, then switcher) — the
     // acceptance criterion from the GTK accounts-wizard probe.
     if e.key == Key::Escape {

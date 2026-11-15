@@ -4,12 +4,15 @@
 //! mode and no "compact pin". At or above `WIDE_AT` the sidebar is present and
 //! animated; below it the chat takes the full width and Ctrl+K switches chats.
 
+pub mod accounts;
 pub mod composer;
 pub mod inbox;
 pub mod lightbox;
 pub mod switcher;
 pub mod timeline;
 pub mod widgets;
+pub mod wizard;
+pub mod wizard_login;
 
 use rune::{Cx, El, TextStyle, col, el, row, text};
 
@@ -59,7 +62,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .motion(rune::tok::motion::REFLOW)
         .child(timeline::conversation(s, &sk, wide, max_bubble))
         .child(el().h(1.0).w_full().fill(sk.border))
-        .child(composer::composer(s, &sk, wide));
+        .child(composer::composer(s, &sk, wide, w));
     body = body.child(chat);
 
     let mut root = col()
@@ -69,11 +72,23 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .fill(sk.bg)
         .child(body);
 
+    // The composer's emoji layers are anchored to the composer but mounted here, after the
+    // shell: an overlay attached inside the composer would be clipped by its column and could
+    // not cover the message list. This is the documented `El::anchored` contract.
+    root = root.children(composer::overlays(s, &sk, cx, w, h));
+
     if s.switcher_open {
         root = root.child(switcher::switcher(s, &sk));
     }
     if s.lightbox.is_some() {
         root = root.child(lightbox::lightbox(s, &sk, w, h));
+    }
+    // Accounts and the add-account sheet are layers of their own, mounted after
+    // the shell and lightbox and *before* the toasts: anything the accounts
+    // surface reports has to be readable while it is open (the GTK probe's
+    // P2-1 was a toast painting under the popout).
+    if s.wizard.layer != crate::wizard::Layer::Closed {
+        root = root.child(accounts::layer(s, &sk, w, h));
     }
     if !s.toasts.is_empty() {
         let mut stack = col().gap(6.0).items_center();
@@ -146,7 +161,6 @@ fn emoji_lab(sk: &Skin, w: f32, h: f32, s: &AppState) -> El {
     }
     let sample = "Mixed 13.5: see you ❤️ — family 👨‍👩‍👧‍👦, tones 👍🏽, flags 🇯🇵🇩🇪🇪🇺, keys 1️⃣, CJK 日本語, Arabic مرحبا, Cyrillic Привет";
     let sample15 = "Mixed 15: see you ❤️ — ☺️ ✈️ ☎️ — 👨‍👩‍👧‍👦 👩🏽‍🚀 — 👍🏻 👍🏽 👍🏿 — 🇯🇵 🇩🇪 🇪🇺 — 1️⃣ #️⃣";
-
     col()
         .key(LabKey::raw())
         .w_full()

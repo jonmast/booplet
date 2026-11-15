@@ -59,6 +59,29 @@ snap "scene-typing.png" --size 400x800 --scale 1.5 --at 0.2 --scene typing
 snap "scene-lightbox.png" --size 1200x800 --scale 1.5 --at 0.6 --scene lightbox
 snap "scene-emoji.png" --size 900x760 --scale 2 --at 0.1 --scene lab
 
+# P1 — the inbox. The rail is present at every width; the sidebar needs
+# `>= WIDE_AT`, so 400/700 exercise the rail's counts and unread dots and
+# 1000/1400 show the pane itself.
+snap "scene-inbox-unread-400.png" --size 400x800 --scale 1.5 --at 0.4 --scene inbox-unread
+snap "scene-inbox-network-700.png" --size 700x800 --scale 1.5 --at 0.4 --scene inbox-network
+snap "scene-inbox-unread-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene inbox-unread
+snap "scene-inbox-pinned-1400.png" --size 1400x800 --scale 1.5 --at 0.4 --scene inbox-pinned
+snap "scene-inbox-archive-1000.png" --size 1000x800 --scale 1.5 --at 0.3 --scene inbox-archive
+snap "scene-inbox-zero-1000.png" --size 1000x800 --scale 1.5 --at 0.3 --scene inbox-zero
+snap "scene-inbox-hover-1000.png" --size 1000x800 --scale 2 --at 0.4 --scene inbox-hover
+snap "scene-inbox-disconnected-1000.png" --size 1000x800 --scale 1.5 --at 0.2 --scene inbox-disconnected
+
+# P3 — the composer's emoji picker and `:shortcode`. The stills show the panel attached to
+# the composer (same width, 8 pt above its top edge), a filtered grid with the draft intact,
+# a skin tone + category, the completion popup at the caret, and the reply/edit bar.
+snap "scene-emoji-picker.png" --size 1000x800 --scale 2 --at 0.6 --scene emoji
+snap "scene-emoji-picker-400.png" --size 400x800 --scale 1.5 --at 0.6 --scene emoji
+snap "scene-emoji-search.png" --size 1000x800 --scale 2 --at 0.6 --scene emoji-search
+snap "scene-emoji-tone.png" --size 1000x800 --scale 1.5 --at 0.6 --scene emoji-tone
+snap "scene-emoji-shortcode.png" --size 700x800 --scale 2 --at 0.4 --scene shortcode
+snap "scene-emoji-reply.png" --size 1000x800 --scale 1.5 --at 0.5 --scene reply
+snap "scene-emoji-edit.png" --size 700x800 --scale 1.5 --at 0.5 --scene edit
+
 # A contact sheet of the motion script (Ctrl+K → switch → type → send) and the
 # trace the lint reads. `--strip` writes one PNG of every `--every`-th frame.
 "$BIN" --script scripts/qa/rune-motion.json --size 1000x800 --scale 1 \
@@ -67,6 +90,60 @@ snap "scene-emoji.png" --size 900x760 --scale 2 --at 0.1 --scene lab
   --theme "$THEME" --trace "$OUT/motion.jsonl" --duration 4.5
 
 python3 scripts/qa/rune-motion-lint.py "$OUT/motion.jsonl" --width 1000 --height 800
+
+# The inbox reorder: hover a row, pin it, and let the rows that it passes slide
+# to their new places. The lint checks the same invariants (in-window, ≤1.2 s,
+# at rest) and `tests/inbox.rs` asserts the per-frame geometry.
+"$BIN" --script scripts/qa/rune-inbox-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --trace "$OUT/inbox-motion.jsonl" --duration 2.4
+python3 scripts/qa/rune-motion-lint.py "$OUT/inbox-motion.jsonl" --width 1000 --height 800
+
+# The emoji picker's attachment: the script taps the emoji button at 0.3 s (a scene-mounted
+# picker lands in the first commit, which Rune cuts rather than springs) and closes it with
+# Escape at 1.4 s. The strip is cropped to the composer + panel so the growth out of the
+# button is legible; the trace lint asserts the anchor, the pivot (bottom edge fixed, right
+# edge nearly so), no off-window frame, and a settled window after the close.
+"$BIN" --script scripts/qa/rune-emoji-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --strip "$OUT/emoji-motion-strip.png" --every 3 --cols 6 \
+  --crop 350,510,650,290 --duration 2.6
+"$BIN" --script scripts/qa/rune-emoji-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --trace "$OUT/emoji-motion.jsonl" --duration 2.6
+python3 scripts/qa/rune-emoji-lint.py "$OUT/emoji-motion.jsonl" --width 1000 --height 800
+python3 scripts/qa/rune-motion-lint.py "$OUT/emoji-motion.jsonl" --width 1000 --height 800
+
+# P4 — accounts and the login wizard, at a desktop width and at 400.
+snap "scene-accounts-1200.png" --size 1200x800 --scale 1.5 --at 0.6 --scene accounts
+snap "scene-accounts-400.png" --size 400x800 --scale 1.5 --at 0.6 --scene accounts
+snap "scene-accounts-attention-1200.png" --size 1200x800 --scale 1.5 --at 0.6 --scene accounts-attention
+snap "scene-accounts-attention-400.png" --size 400x800 --scale 2 --at 0.6 --scene accounts-attention
+snap "scene-accounts-empty-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene accounts-empty
+snap "scene-accounts-networks-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-networks
+snap "scene-accounts-flows-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-flows
+snap "scene-accounts-qr-1200.png" --size 1200x800 --scale 1.5 --at 0.6 --scene wizard-qr
+snap "scene-accounts-qr-400.png" --size 400x800 --scale 2 --at 0.6 --scene wizard-qr
+snap "scene-accounts-code-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-code
+snap "scene-accounts-form-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-form
+snap "scene-accounts-invalid-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-invalid
+snap "scene-accounts-cookies-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-cookies
+snap "scene-accounts-complete-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-complete
+snap "scene-accounts-signin-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-signin
+snap "scene-accounts-signin-code-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-signin-code
+snap "scene-accounts-recovery-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-recovery
+
+# The wizard's directional steps: open the surface, forward through the flow
+# chooser into the pairing step, back out twice, then Escape once per layer.
+# The lint checks the slides stay in-window, under 1.2 s, and land at rest.
+"$BIN" --script scripts/qa/rune-motion-accounts.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --strip "$OUT/accounts-motion-sheet.png" --every 4 --cols 8 --duration 4.5
+"$BIN" --script scripts/qa/rune-motion-accounts.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --trace "$OUT/accounts-motion.jsonl" --duration 4.5
+python3 scripts/qa/rune-motion-lint.py "$OUT/accounts-motion.jsonl" --width 1000 --height 800
+
+# The QR waiting state on its own: the bounded pulse plays once and the window
+# rests, so the last second of this trace must have zero animating elements.
+"$BIN" --scene wizard-qr --size 1200x800 --scale 1 --theme "$THEME" \
+  --trace "$OUT/accounts-qr-wait.jsonl" --duration 4.5
+python3 scripts/qa/rune-motion-lint.py "$OUT/accounts-qr-wait.jsonl" --width 1200 --height 800
 
 if [[ "${RUNE_SNAP_STRICT:-0}" == "1" ]]; then
   if ! git diff --exit-code --stat -- "$OUT" >/dev/null; then

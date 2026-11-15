@@ -23,14 +23,33 @@
 
 pub mod anim;
 pub mod app;
+pub mod compose_mode;
+pub mod emoji;
+pub mod help;
+pub mod inbox_chrome;
+pub mod inbox_row;
 pub mod input;
 pub mod keys;
 pub mod media_live;
 pub mod motion;
 pub mod photos;
+pub mod shortcuts;
 pub mod theme;
+pub mod timeline_bubble;
+pub mod timeline_fixtures;
+pub mod timeline_heic;
+pub mod timeline_media;
+pub mod timeline_reactions;
+pub mod timeline_rows;
+pub mod timeline_scenes;
+pub mod timeline_scroll;
 pub mod util;
 pub mod view;
+pub mod wizard;
+pub mod wizard_flows;
+pub mod wizard_login;
+pub mod wizard_qr;
+pub mod wizard_scenes;
 
 pub use app::{AppMsg, AppState};
 pub use view::view;

@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 
+use beeper_lite_core::roomlist::preview_line;
 use beeper_lite_ui_model::backend::{Backend, BackendEvent, ChatDiff};
 use beeper_lite_ui_model::fuzzy::fuzzy;
 use beeper_lite_ui_model::live_diff::TimelineChange;
@@ -22,8 +23,9 @@ use beeper_lite_ui_model::model::{
 };
 use rune::{Live, Pixels, TextEdit, Tx};
 
-use crate::keys::TimelineKey;
+use crate::keys::{ChatRowKey, ComposerKey, TimelineKey};
 use crate::photos;
+use crate::wizard::{Effect as WizardEffect, Wizard, WizardMsg};
 
 /// The icon rail. It is always mounted (it is the compact navigation), so it is
 /// part of the inbox column's minimum width.
@@ -44,6 +46,11 @@ pub const WIDE_AT: f32 = SIDEBAR_MIN + CHAT_MIN;
 pub const PAGE: usize = 25;
 /// The mock account's history depth.
 pub const MAX_PAGES: usize = 8;
+/// How long a reply jump's ring stays on the message it landed on.
+pub const FLASH_SECS: f64 = 1.25;
+/// How many chats ⌃⇥ remembers. Enough for a working day of switching, small enough
+/// that a stale entry never crowds the walk.
+pub const RECENT_MAX: usize = 24;
 
 #[derive(Clone, Debug)]
 pub struct Toast {
@@ -58,6 +65,20 @@ pub enum AppMsg {
     Select(String),
     Cycle(i32),
     Filter(InboxFilter),
+    /// Keyboard cursor in the inbox list: step by ±1 (↑/↓) without opening.
+    Cursor(i32),
+    /// Open the chat under the keyboard cursor (Enter).
+    OpenCursor,
+    /// Hover reveals a row's actions; `None` clears it.
+    HoverRow(Option<String>),
+    /// Archive/unarchive a chat by id. Mock only: the live account is read-only.
+    Archive(String),
+    /// Pin/unpin a chat by id.
+    Pin(String),
+    /// Mute/unmute a chat by id.
+    Mute(String),
+    /// Mark a chat unread by id (Beeper's "mark unread").
+    MarkUnread(String),
     OpenSwitcher,
     CloseSwitcher,
     SwitcherChanged,
@@ -78,6 +99,68 @@ pub enum AppMsg {
     Toast(String),
     ExpireToasts,
     Boot,
+    /// Open/close the emoji picker. The composer keeps focus either way.
+    TogglePicker,
+    /// A character typed while the picker is open: it filters the picker, it does not reach
+    /// the draft.
+    PickerText(String),
+    PickerBackspace,
+    /// Arrow movement over the picker grid (dx within a row, dy by rows).
+    PickerMove { dx: i32, dy: i32, columns: usize },
+    /// Insert the highlighted emoji at the caret (Enter/click).
+    PickerAccept,
+    /// Insert the emoji at cell `index` (a click, not just the ring's cell).
+    PickerPick(usize),
+    PickerClose,
+    /// Pick a category tab; `None` goes back to recents + popular.
+    PickerCategory(Option<usize>),
+    /// Pick a skin tone from `emoji::TONES`.
+    PickerTone(usize),
+    /// The draft changed through the editor: resync completion, mark the draft, convert a
+    /// just-closed `:name:` token.
+    ComposeChanged,
+    CompletionMove(i32),
+    CompletionAccept,
+    CompletionClose,
+    /// Start a reply from the timeline (P2's gesture calls this).
+    ReplyTo {
+        sender: String,
+        excerpt: String,
+        msg_id: Option<String>,
+    },
+    /// Edit a message that is already in the timeline (P2's gesture calls this).
+    EditMessage(String),
+    /// The message whose action bar (react / reply / edit / delete) is open, or
+    /// `None`. A click on a bubble opens it (a row-level hover handler would
+    /// swallow presses and text-selection drags inside the row).
+    ShowActions(Option<String>),
+    /// Jump to the message a reply quote points at: scroll it into view and
+    /// ring it for a moment. A no-op (plus a toast) when the original is not in
+    /// the loaded page.
+    JumpTo(String),
+    /// Delete one message from this device only (mock): it keeps its slot and
+    /// loses its content. Never a server-side redaction — the live adapter has
+    /// no outgoing path and this app is read-only.
+    DeleteLocally(String),
+    /// Show every reaction of this message, or fold them back to four.
+    ExpandReactions(String),
+    /// Retry a failed send (mock only): the row walks ✓ → ✓✓ again.
+    Retry(String),
+    /// Leave reply/edit mode, putting an edit's draft back.
+    CancelMode,
+    /// The composer's Enter and send button: an edit saves, a reply sends with its quote,
+    /// otherwise it is a plain send.
+    Submit,
+    /// The accounts surface and the add-account / sign-in sheet. Every layer
+    /// change is one of these, so Escape, the close buttons and the tests all
+    /// take the same path.
+    Wizard(WizardMsg),
+    /// The keyboard shortcut sheet (⌘/ · Ctrl+/).
+    Help(bool),
+    /// Walk the most-recently-used chats by ±1 (⌃⇥ / ⌃⇧⇥).
+    CycleRecent(i32),
+    /// Step through unread chats by ±1 (⌥↑ / ⌥↓).
+    CycleUnread(i32),
 }
 
 pub struct AppState {
@@ -97,10 +180,29 @@ pub struct AppState {
     pub switcher_open: bool,
     pub switcher_active: usize,
     pub filter: InboxFilter,
+    /// Keyboard cursor in the inbox (a chat id), independent of the open chat.
+    pub cursor: Option<String>,
+    /// The row under the pointer; its hover actions are mounted while it is set.
+    pub hovered_row: Option<String>,
     pub photos: Vec<Pixels>,
     pub lightbox: Option<String>,
+    /// The emoji picker (open, query, category, active cell, tone, recents). While it is
+    /// open the composer keeps focus and typing filters the picker.
+    pub picker: crate::emoji::Picker,
+    /// The `:shortcode:` completion popup, which follows the caret.
+    pub completion: crate::emoji::Completion,
+    /// Reply/edit mode. P2 owns the timeline gestures that start it; the bar and Submit are
+    /// the composer half.
+    pub mode: Option<crate::compose_mode::Mode>,
     /// Live scroll offset and max, published by the timeline viewport.
     pub scroll_at: Live<[f32; 2]>,
+    /// The timeline scrollbar's thumb rect, in the gutter's points. Bound with
+    /// `live_rect`, so a fling moves the thumb without re-running the view.
+    pub scroll_thumb: Live<[f32; 4]>,
+    /// `[offset, max, viewport, thumb]`: what a drag on the gutter needs.
+    pub scroll_geo: Live<[f32; 4]>,
+    /// 1 while the timeline overflows, 0 otherwise (faded through `live_opacity`).
+    pub scroll_thumb_alpha: Live<f32>,
     pub show_latest: bool,
     pub at_top: bool,
     last_prepend: f64,
@@ -112,6 +214,14 @@ pub struct AppState {
     pub lab: bool,
     pub toasts: Vec<Toast>,
     pub now: i64,
+    /// The message whose action bar is open (P2's react/reply/edit/delete
+    /// affordances). One at a time; a click toggles it.
+    pub actions_msg: Option<String>,
+    /// Messages whose reaction list is expanded past the first four pills.
+    pub expanded_reactions: std::collections::HashSet<String>,
+    /// The message a reply jump just landed on; it wears a ring for ~1.2 s.
+    pub flash: Option<String>,
+    flash_until: f64,
     pub live_error: Option<String>,
     pub width: f32,
     pub height: f32,
@@ -122,6 +232,16 @@ pub struct AppState {
     drafts: HashMap<String, String>,
     last_frame: f64,
     pub booted: bool,
+    /// Accounts, sign-in and the add-account wizard (P4). Mock flows only.
+    pub wizard: Wizard,
+    /// The keyboard shortcut sheet, rendered from `shortcuts::ROWS`.
+    pub help: bool,
+    /// Chats in most-recently-used order, newest first: ⌃⇥ walks this rather than
+    /// the inbox order, which is what "back to the chat I was just in" means.
+    pub recent: Vec<String>,
+    /// Where ⌃⇥ is in `recent`, so a second press keeps walking instead of
+    /// bouncing between the last two chats.
+    recent_at: usize,
 }
 
 impl AppState {
@@ -133,6 +253,19 @@ impl AppState {
     pub fn fixture() -> AppState {
         let mut state = Self::with_backend((Rc::new(MockBackend::small()), None));
         state.stream = false;
+        // Deterministic: the mock provisioning scan only advances when the
+        // binary asks for it, so a test or golden can sit on the QR screen.
+        state.wizard.auto_scan = false;
+        state
+    }
+
+    /// A deterministic mock state with `count` chats. `tests/inbox.rs` uses
+    /// 1,000 rows: the inbox must stay id-addressed at that size, so filters,
+    /// actions and the keyboard cursor cannot depend on an index.
+    pub fn with_mock(count: usize) -> AppState {
+        let mut state = Self::with_backend((Rc::new(MockBackend::new(count)), None));
+        state.stream = false;
+        state.wizard.auto_scan = false;
         state
     }
 
@@ -150,7 +283,7 @@ impl AppState {
         composer.focused = true;
         let stream = std::env::var_os("BEEPER_STREAM").is_some();
         let now = mock::now_secs();
-        AppState {
+        let mut state = AppState {
             backend,
             events,
             chats,
@@ -165,9 +298,17 @@ impl AppState {
             switcher_open: false,
             switcher_active: 0,
             filter: InboxFilter::All,
+            cursor: None,
+            hovered_row: None,
             photos: photos::photos(),
             lightbox: None,
+            picker: crate::emoji::Picker::default(),
+            completion: crate::emoji::Completion::default(),
+            mode: None,
             scroll_at: Live::new([0.0, 0.0]),
+            scroll_thumb: Live::new([2.5, 0.0, 6.0, 0.0]),
+            scroll_geo: Live::new([0.0, 0.0, 1.0, 0.0]),
+            scroll_thumb_alpha: Live::new(0.0),
             show_latest: false,
             at_top: false,
             last_prepend: 0.0,
@@ -178,6 +319,10 @@ impl AppState {
             lab: false,
             toasts: Vec::new(),
             now,
+            actions_msg: None,
+            expanded_reactions: std::collections::HashSet::new(),
+            flash: None,
+            flash_until: 0.0,
             live_error: None,
             width: WIDE_AT,
             height: 900.0,
@@ -185,7 +330,13 @@ impl AppState {
             drafts: HashMap::new(),
             last_frame: 0.0,
             booted: false,
-        }
+            wizard: Wizard::new(),
+            help: false,
+            recent: Vec::new(),
+            recent_at: 0,
+        };
+        state.note_recent(&selected);
+        state
     }
 
     // -- derived state ------------------------------------------------------
@@ -210,6 +361,26 @@ impl AppState {
             .filter(|(_, c)| self.filter.matches(c))
             .map(|(i, _)| i)
             .collect()
+    }
+
+    /// The rows the inbox shows, in Beeper's order: pinned first, then the
+    /// newest real message. The view and the keyboard cursor share this.
+    pub fn visible_ids(&self) -> Vec<String> {
+        let mut rows: Vec<&Chat> = self.chats.iter().filter(|c| self.filter.matches(c)).collect();
+        rows.sort_by(|a, b| inbox_order(a, b));
+        rows.into_iter().map(|c| c.id.clone()).collect()
+    }
+
+    /// The unsent text for a chat: the live composer for the open one, the
+    /// stored draft otherwise. Beeper shows it as `Draft: …` in the preview.
+    pub fn draft_text(&self, id: &str) -> Option<String> {
+        let text = if id == self.selected {
+            self.composer.text.clone()
+        } else {
+            self.drafts.get(id).cloned().unwrap_or_default()
+        };
+        let text = crate::util::one_line(&text, 140);
+        if text.is_empty() { None } else { Some(text) }
     }
 
     pub fn unread_elsewhere(&self) -> u32 {
@@ -268,8 +439,31 @@ impl AppState {
             AppMsg::Cycle(step) => self.cycle(step, tx),
             AppMsg::Filter(filter) => {
                 self.filter = filter;
+                if self
+                    .cursor
+                    .as_deref()
+                    .is_some_and(|id| self.visible_ids().iter().all(|v| v != id))
+                {
+                    self.cursor = None;
+                }
                 self.ensure_visible(tx);
             }
+            AppMsg::Cursor(step) => self.cursor_step(step, tx),
+            AppMsg::OpenCursor => {
+                if let Some(id) = self.cursor.clone() {
+                    self.select(&id, tx);
+                    // Enter from the list keeps the list's keyboard mode: the
+                    // cursor stays put and typing is routed to the composer by
+                    // the list's own key handler.
+                    self.composer.focused = false;
+                    tx.focus(ChatRowKey::new(&id).as_str(), false);
+                }
+            }
+            AppMsg::HoverRow(id) => self.hovered_row = id,
+            AppMsg::Archive(id) => self.archive_chat(&id, tx),
+            AppMsg::Pin(id) => self.pin_chat(&id),
+            AppMsg::Mute(id) => self.mute_chat(&id),
+            AppMsg::MarkUnread(id) => self.mark_unread(&id),
             AppMsg::OpenSwitcher => self.open_switcher(),
             AppMsg::CloseSwitcher => self.close_switcher(),
             AppMsg::SwitcherChanged => self.switcher_active = 0,
@@ -293,6 +487,13 @@ impl AppState {
                 if let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) {
                     chat.draft = draft;
                 }
+                // Keep the stored draft in step so the row preview can show the
+                // text after switching chats (Beeper syncs drafts across devices).
+                if draft {
+                    self.drafts.insert(id, self.composer.text.clone());
+                } else {
+                    self.drafts.remove(&id);
+                }
             }
             AppMsg::LoadOlder => self.load_older(),
             AppMsg::OpenLightbox(id) => self.lightbox = Some(id),
@@ -309,14 +510,107 @@ impl AppState {
                 let now = self.last_frame;
                 self.toasts.retain(|t| t.until > now);
             }
+            AppMsg::TogglePicker => self.toggle_picker(tx),
+            AppMsg::PickerText(text) => {
+                self.picker.push_text(&text);
+                self.picker_active_changed(tx);
+            }
+            AppMsg::PickerBackspace => {
+                self.picker.pop_query();
+                self.picker_active_changed(tx);
+            }
+            AppMsg::PickerMove { dx, dy, columns } => {
+                self.picker.move_by(dx, dy, columns);
+                self.picker_active_changed(tx);
+            }
+            AppMsg::PickerAccept => self.accept_picker(tx),
+            AppMsg::PickerPick(index) => {
+                self.picker.active = index;
+                self.accept_picker(tx);
+            }
+            AppMsg::PickerClose => self.close_picker(tx),
+            AppMsg::PickerCategory(group) => {
+                self.picker.group = group;
+                // A tab always shows that tab's grid: a stale query would keep ranking hits
+                // and the click would look dead.
+                self.picker.query.clear();
+                self.picker.active = 0;
+                self.picker_active_changed(tx);
+            }
+            AppMsg::PickerTone(i) => {
+                if let Some(tone) = crate::emoji::TONES.get(i) {
+                    self.picker.tone = *tone;
+                }
+                self.picker_active_changed(tx);
+            }
+            AppMsg::ComposeChanged => self.compose_changed(tx),
+            AppMsg::CompletionMove(step) => self.completion.move_by(step),
+            AppMsg::CompletionAccept => self.accept_completion(tx),
+            AppMsg::CompletionClose => self.completion.close(),
+            AppMsg::ReplyTo {
+                sender,
+                excerpt,
+                msg_id,
+            } => self.start_reply(sender, excerpt, msg_id),
+            AppMsg::EditMessage(id) => self.start_edit(&id),
+            AppMsg::CancelMode => self.cancel_mode(),
+            AppMsg::Submit => self.submit(tx),
+            AppMsg::ShowActions(id) => self.actions_msg = id,
+            AppMsg::JumpTo(id) => self.jump_to(&id, tx),
+            AppMsg::DeleteLocally(id) => self.delete_locally(&id),
+            AppMsg::ExpandReactions(id) => {
+                if !self.expanded_reactions.remove(&id) {
+                    self.expanded_reactions.insert(id);
+                }
+            }
+            AppMsg::Retry(id) => self.retry(&id),
+            AppMsg::Wizard(msg) => self.apply_wizard(msg),
+            AppMsg::Help(open) => self.set_help(open, tx),
+            AppMsg::CycleRecent(step) => self.cycle_recent(step, tx),
+            AppMsg::CycleUnread(step) => self.cycle_unread(step, tx),
+        }
+    }
+
+    /// One place for the wizard's effects: the sheet changes its own state, the
+    /// app owns what a finished login means (a new row, a toast).
+    fn apply_wizard(&mut self, msg: WizardMsg) {
+        match self.wizard.apply(msg, &self.accounts) {
+            WizardEffect::None => {}
+            WizardEffect::Toast(text) => self.toast(text),
+            WizardEffect::Connected {
+                network,
+                label,
+                name,
+            } => {
+                let id = format!("mock-login-{}", self.accounts.len() + 1);
+                self.accounts.push(Account {
+                    network,
+                    display_name: name,
+                    state: beeper_lite_ui_model::model::AccountState::Connected,
+                    bridge_id: format!("{}-{id}", network.id()),
+                    login_id: Some(id),
+                    username: None,
+                    message: None,
+                });
+                self.toast(format!("{label} connected (mock)"));
+            }
         }
     }
 
     fn select(&mut self, id: &str, tx: &mut Tx) {
+        if self.select_inner(id, tx) {
+            self.note_recent(id);
+        }
+    }
+
+    /// The switch itself, without touching the MRU list: `cycle_recent` walks that
+    /// list and must not reorder it under the cursor while it does.
+    fn select_inner(&mut self, id: &str, tx: &mut Tx) -> bool {
         if self.chats.iter().all(|c| c.id != id) {
             self.close_switcher();
-            return;
+            return false;
         }
+        self.cursor = Some(id.to_string());
         if self.selected != id {
             // Keep the outgoing draft.
             let old = std::mem::take(&mut self.composer.text);
@@ -345,10 +639,94 @@ impl AppState {
             let _ = tx;
         }
         self.close_switcher();
+        true
     }
 
-    fn cycle(&mut self, step: i32, tx: &mut Tx) {
-        let visible = self.filtered();
+    /// Remember `id` as the newest entry of the MRU list (⌃⇥ walks it) and reset the
+    /// walk to the top, because a plain switch is a new starting point.
+    fn note_recent(&mut self, id: &str) {
+        if id.is_empty() {
+            return;
+        }
+        self.recent.retain(|v| v != id);
+        self.recent.insert(0, id.to_string());
+        if self.recent.len() > RECENT_MAX {
+            self.recent.truncate(RECENT_MAX);
+        }
+        self.recent_at = 0;
+    }
+
+    /// ⌃⇥ / ⌃⇧⇥: step through the chats actually visited, newest first. A chat that
+    /// has since left the inbox (archived, filtered out) is skipped rather than
+    /// opened behind the current filter.
+    fn cycle_recent(&mut self, step: i32, tx: &mut Tx) {
+        let live: Vec<String> = self
+            .recent
+            .iter()
+            .filter(|id| self.chats.iter().any(|c| &c.id == *id))
+            .cloned()
+            .collect();
+        if live.len() < 2 {
+            return;
+        }
+        let n = live.len() as i32;
+        let next = (self.recent_at as i32 + step).rem_euclid(n) as usize;
+        let Some(id) = live.get(next).cloned() else {
+            return;
+        };
+        self.recent_at = next;
+        self.select_inner(&id, tx);
+    }
+
+    /// ⌥↑ / ⌥↓: the next/previous chat with unread messages, in inbox order. From a
+    /// read chat the first press lands on the newest unread; from an unread chat it
+    /// steps on, and wraps. With nothing unread the key says so instead of doing
+    /// nothing (GTK's silent no-op).
+    fn cycle_unread(&mut self, step: i32, tx: &mut Tx) {
+        let unread: Vec<String> = self
+            .visible_ids()
+            .into_iter()
+            .filter(|id| {
+                self.chats
+                    .iter()
+                    .any(|c| &c.id == id && c.unread > 0 && !c.archived)
+            })
+            .collect();
+        if unread.is_empty() {
+            self.toast("No unread chats".into());
+            return;
+        }
+        let at = unread.iter().position(|id| *id == self.selected);
+        let next = match at {
+            Some(i) => ((i as i32 + step).rem_euclid(unread.len() as i32)) as usize,
+            None if step > 0 => 0,
+            None => unread.len() - 1,
+        };
+        if let Some(id) = unread.get(next).cloned() {
+            self.select(&id, tx);
+        }
+    }
+
+    /// Open or close the keyboard shortcut sheet. Focus follows the layer: the
+    /// sheet's close button while it is up, the composer (or the switcher's field,
+    /// if that is still open underneath) when it goes away.
+    fn set_help(&mut self, open: bool, tx: &mut Tx) {
+        if self.help == open {
+            return;
+        }
+        self.help = open;
+        if open {
+            self.composer.focused = false;
+            tx.focus(crate::keys::HelpCloseKey::raw().as_str(), false);
+        } else if self.switcher_open {
+            tx.focus(crate::keys::SwitcherInputKey::raw().as_str(), false);
+        } else {
+            self.composer.focused = true;
+            tx.focus(ComposerKey::raw().as_str(), false);
+        }
+    }
+
+    fn cycle(&mut self, step: i32, tx: &mut Tx) {        let visible = self.filtered();
         if visible.is_empty() {
             return;
         }
@@ -371,6 +749,134 @@ impl AppState {
             let id = self.chats[visible[0]].id.clone();
             self.select(&id, tx);
         }
+    }
+
+    // -- inbox actions (mock only; the live account is read-only) ------------
+
+    /// The one gate for local inbox mutations. On a live backend the row cache
+    /// would be overwritten by the next sync, so the action is refused loudly
+    /// instead of pretending it worked.
+    fn inbox_writable(&mut self) -> bool {
+        if self.backend.is_live() {
+            self.toast("Read-only account — this action is disabled".into());
+            return false;
+        }
+        true
+    }
+
+    fn archive_chat(&mut self, id: &str, tx: &mut Tx) {
+        if !self.inbox_writable() {
+            return;
+        }
+        let Some(pos) = self.chats.iter().position(|c| c.id == id) else {
+            return;
+        };
+        let archived = !self.chats[pos].archived;
+        self.chats[pos].archived = archived;
+        let name = self.chats[pos].name.clone();
+        if archived {
+            // Beeper clears the draft when a chat is archived (§3.5).
+            self.chats[pos].draft = false;
+            self.drafts.remove(id);
+            if id == self.selected {
+                self.composer.clear();
+            }
+        } else {
+            // Back in the Inbox, no longer nagging with a stale badge.
+            self.chats[pos].unread = 0;
+            self.chats[pos].mention = false;
+        }
+        self.chats.sort_by(inbox_order);
+        self.ensure_visible(tx);
+        self.toast(if archived {
+            format!("Archived {name}")
+        } else {
+            format!("Moved {name} to Inbox")
+        });
+    }
+
+    fn pin_chat(&mut self, id: &str) {
+        if !self.inbox_writable() {
+            return;
+        }
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else {
+            return;
+        };
+        chat.pinned = !chat.pinned;
+        let pinned = chat.pinned;
+        let name = chat.name.clone();
+        // Pins sort first, so the row must move immediately.
+        self.chats.sort_by(inbox_order);
+        self.toast(if pinned {
+            format!("Pinned {name}")
+        } else {
+            format!("Unpinned {name}")
+        });
+    }
+
+    fn mute_chat(&mut self, id: &str) {
+        if !self.inbox_writable() {
+            return;
+        }
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else {
+            return;
+        };
+        chat.muted = !chat.muted;
+        let muted = chat.muted;
+        let name = chat.name.clone();
+        self.toast(if muted {
+            format!("Muted {name}")
+        } else {
+            format!("Unmuted {name}")
+        });
+    }
+
+    fn mark_unread(&mut self, id: &str) {
+        if !self.inbox_writable() {
+            return;
+        }
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else {
+            return;
+        };
+        chat.unread = chat.unread.max(1);
+    }
+
+    fn cursor_step(&mut self, step: i32, tx: &mut Tx) {
+        let ids = self.visible_ids();
+        if ids.is_empty() {
+            self.cursor = None;
+            return;
+        }
+        let at = self
+            .cursor
+            .as_deref()
+            .and_then(|id| ids.iter().position(|v| v == id))
+            .or_else(|| ids.iter().position(|v| *v == self.selected));
+        let next = match at {
+            Some(i) => (i as i32 + step).clamp(0, ids.len() as i32 - 1) as usize,
+            None if step < 0 => ids.len() - 1,
+            None => 0,
+        };
+        self.cursor = ids.get(next).cloned();
+        if let Some(id) = self.cursor.clone() {
+            tx.scroll_into_view(ChatRowKey::new(&id).as_str());
+        }
+    }
+
+    /// A printable key typed while the inbox list has focus goes to the
+    /// composer, as the GTK pane's list did. The caret and the draft follow, so
+    /// the keystroke is not swallowed.
+    pub fn type_into_composer(&mut self, text: &str, tx: &mut Tx) {
+        if text.is_empty() {
+            return;
+        }
+        let at = self.composer.focus.min(self.composer.text.len());
+        self.composer.text.insert_str(at, text);
+        self.composer.focus = at + text.len();
+        self.composer.anchor = self.composer.focus;
+        self.composer.focused = true;
+        tx.focus(ComposerKey::raw().as_str(), false);
+        self.update(AppMsg::DraftChanged, tx);
     }
 
     fn open_timeline(&mut self, id: &str) -> Vec<Msg> {
@@ -402,6 +908,10 @@ impl AppState {
         let Some(chat_name) = self.selected_chat().map(|c| c.name.clone()) else {
             return;
         };
+        let chat_type = self
+            .selected_chat()
+            .map(|c| c.chat_type())
+            .unwrap_or(beeper_lite_core::classify::ChatType::Dm);
         let now = mock::now_secs();
         let seq = self.sent.get(&chat_id).map(|v| v.len()).unwrap_or(0);
         let mut msg = Msg::new(
@@ -432,7 +942,7 @@ impl AppState {
         self.tick = Some((id, -1.0));
         self.now = now;
 
-        let preview = crate::util::one_line(&format!("You: {body}"), 120);
+        let preview = crate::util::one_line(&preview_line(&body, None, true, chat_type), 120);
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.preview = preview;
             chat.ts = now;
@@ -498,6 +1008,66 @@ impl AppState {
         }
     }
 
+    /// Scroll a reply quote's original message into view and ring it. A missing
+    /// original (not in the loaded page) is a toast, never a wrong-row action.
+    fn jump_to(&mut self, source_id: &str, tx: &mut Tx) {
+        let Some(index) = self.timeline.iter().position(|m| m.id == source_id) else {
+            return;
+        };
+        let Some(target) = crate::timeline_rows::jump_target(&self.timeline, index) else {
+            self.toast("That message is not in the loaded history".into());
+            return;
+        };
+        let Some(id) = self.timeline.get(target).map(|m| m.id.clone()) else {
+            return;
+        };
+        let key = crate::keys::MessageRowKey::new(&id);
+        tx.scroll_center(key.as_str());
+        self.flash_message(&id);
+    }
+
+    /// Ring `id` for a moment: a reply jump landed on it, and a scene wants the
+    /// ring in a still. Public so a scene can show the state a gesture leaves.
+    pub fn flash_message(&mut self, id: &str) {
+        self.flash = Some(id.to_string());
+        self.flash_until = self.last_frame + FLASH_SECS;
+    }
+
+    /// Delete a message locally (the mock's stand-in for a redaction, and the
+    /// only delete this client has): the row keeps its slot, loses its body,
+    /// media, reactions and quote, and shows a placeholder. Read-only on live.
+    fn delete_locally(&mut self, msg_id: &str) {
+        if self.backend.is_live() {
+            return; // read-only account
+        }
+        if let Some(msg) = self.timeline.iter_mut().find(|m| m.id == msg_id) {
+            msg.redacted = true;
+            msg.body.clear();
+            msg.media = beeper_lite_ui_model::model::Media::None;
+            msg.photo = None;
+            msg.media_spec = None;
+            msg.link_preview = None;
+            msg.reply = None;
+            msg.reactions.clear();
+            msg.utd = false;
+        }
+    }
+
+    /// Retry a failed send: the row walks ✓ → ✓✓ → blue ✓✓ again.
+    fn retry(&mut self, msg_id: &str) {
+        if self.backend.is_live() {
+            return;
+        }
+        let Some(msg) = self.timeline.iter_mut().find(|m| m.id == msg_id) else {
+            return;
+        };
+        if msg.tick != Tick::Failed {
+            return;
+        }
+        msg.tick = Tick::Sent;
+        self.tick = Some((msg_id.to_string(), -1.0));
+    }
+
     fn stream_tick(&mut self) {
         if self.chats.is_empty() {
             return;
@@ -508,7 +1078,15 @@ impl AppState {
         let index = ((self.stream_seq as usize) * 13 + 3) % n;
         let chat = self.chats[index].clone();
         let msg = mock::incoming(&chat, self.stream_seq, now);
-        let preview = crate::util::one_line(&msg.body, 120);
+        let preview = crate::util::one_line(
+            &preview_line(
+                &msg.body,
+                Some(msg.sender.as_str()),
+                msg.mine,
+                chat.chat_type(),
+            ),
+            120,
+        );
         if chat.id == self.selected {
             self.timeline.push(msg);
         } else if let Some(row) = self.chats.iter_mut().find(|c| c.id == chat.id) {
@@ -613,7 +1191,19 @@ impl AppState {
                 if chat_id == self.selected {
                     self.timeline.push(msg.clone());
                 }
-                let preview = crate::util::one_line(&msg.body, 120);
+                let chat_type = self
+                    .chat(&chat_id)
+                    .map(|c| c.chat_type())
+                    .unwrap_or(beeper_lite_core::classify::ChatType::Dm);
+                let preview = crate::util::one_line(
+                    &preview_line(
+                        &msg.body,
+                        Some(msg.sender.as_str()),
+                        msg.mine,
+                        chat_type,
+                    ),
+                    120,
+                );
                 if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
                     chat.preview = preview;
                     chat.ts = msg.ts;
@@ -688,15 +1278,38 @@ impl AppState {
         self.now = mock::now_secs();
         let mut changed = false;
 
+        // A reply jump's ring fades out on its own.
+        if self.flash.is_some() && t > self.flash_until {
+            self.flash = None;
+            changed = true;
+        }
+        // An action bar belongs to a message; one that is no longer in the
+        // timeline cannot keep it.
+        if let Some(id) = self.actions_msg.clone()
+            && self.timeline.iter().all(|m| m.id != id)
+        {
+            self.actions_msg = None;
+            changed = true;
+        }
+
         // A live backend delivers events on a channel; a resting window draws
         // nothing, so wake just often enough to drain it (the same 500 ms cost
         // GTK's stream had).
         if self.events.is_some() {
+            let mut arrived = false;
             for _ in 0..32 {
                 let event = self.events.as_ref().and_then(|rx| rx.try_recv().ok());
                 let Some(event) = event else { break };
                 self.backend_event(event, tx);
                 changed = true;
+                arrived = true;
+            }
+            if arrived {
+                // A message the server brought still animates: its row slides
+                // to its new place and the unread badge pops. Rune would land an
+                // uncaused commit instantly, which is the "nothing jumps" rule
+                // this package is asked to keep.
+                tx.animated();
             }
             tx.wake_after(std::time::Duration::from_millis(500));
         }
@@ -734,6 +1347,7 @@ impl AppState {
                 self.stream_at = t;
                 self.stream_tick();
                 changed = true;
+                tx.animated();
             }
         }
 
@@ -758,6 +1372,17 @@ impl AppState {
             changed = true;
         }
 
+        // The wizard's mock scan: one poll per second while a QR or code step
+        // waits, and no timer at all otherwise. A complete step asks for
+        // nothing, so the window goes back to zero idle frames.
+        if let Some(due) = self.wizard.wake_at(t) {
+            tx.wake_at(due);
+            if self.wizard.tick(t) {
+                changed = true;
+                tx.animated();
+            }
+        }
+
         if !self.toasts.is_empty() {
             let now = self.last_frame;
             let before = self.toasts.len();
@@ -769,6 +1394,201 @@ impl AppState {
         }
         let _ = dt;
         changed
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Composer: emoji picker, `:shortcode:` completion, reply/edit mode
+// ---------------------------------------------------------------------------
+//
+// The picker and the completion popup are one dataset with two surfaces: a pick in either
+// place updates the same recents, so the next open shows it. Nothing here takes focus away
+// from the composer — that is what keeps the picker feeling attached to the input rather
+// than to the window.
+impl AppState {
+    fn toggle_picker(&mut self, tx: &mut Tx) {
+        if self.picker.open {
+            self.close_picker(tx);
+            return;
+        }
+        self.picker.open = true;
+        self.picker.active = 0;
+        self.picker.query.clear();
+        self.completion.close();
+        self.focus_composer(tx);
+    }
+
+    fn close_picker(&mut self, tx: &mut Tx) {
+        self.picker.open = false;
+        self.picker.query.clear();
+        self.picker.active = 0;
+        self.focus_composer(tx);
+    }
+
+    /// The composer owns the keyboard whether the picker was opened by a click (which moves
+    /// focus to the button) or by a key. Typing must keep filtering the picker.
+    fn focus_composer(&mut self, tx: &mut Tx) {
+        self.composer.focused = true;
+        tx.focus(crate::keys::ComposerKey::raw().as_str(), false);
+    }
+
+    /// After the grid changes (filter, category, tone), keep the ring on a cell and in view.
+    fn picker_active_changed(&mut self, tx: &mut Tx) {
+        self.picker.clamp();
+        let key = crate::keys::PickerCellKey::new(self.picker.active.to_string());
+        tx.scroll_into_view(key.as_str());
+    }
+
+    /// Insert the highlighted cell at the caret. The picker stays open for a second pick;
+    /// the query clears so the full grid comes back.
+    fn accept_picker(&mut self, tx: &mut Tx) {
+        let Some(emoji) = self.picker.active_emoji() else {
+            return;
+        };
+        let glyph = self.picker.glyph(emoji).to_string();
+        self.picker.remember(emoji);
+        self.composer.insert(&glyph);
+        self.picker.query.clear();
+        self.picker.active = 0;
+        self.picker.group = None;
+        self.focus_composer(tx);
+    }
+
+    fn compose_changed(&mut self, tx: &mut Tx) {
+        // One draft path: the inbox's `Draft:` preview and per-chat drafts stay in step with
+        // the emoji work below.
+        self.update(AppMsg::DraftChanged, tx);
+        if self.picker.open {
+            // Typing went to the picker's query, not the draft; nothing to complete.
+            return;
+        }
+        let (start, end) = self.composer.range();
+        if start == end
+            && let Some((open, close, name)) =
+                beeper_lite_core::emoji::complete_token(&self.composer.text, end)
+            && let Some(emoji) = beeper_lite_core::emoji::lookup(name)
+        {
+            // The closing colon completes the token: `:joy:` becomes the glyph plus a space.
+            let glyph = self.picker.glyph(emoji).to_string();
+            self.picker.remember(emoji);
+            let next = self.composer.text[close..].chars().next();
+            let text = crate::emoji::insertion(&glyph, next);
+            self.composer.set_selection(open, close);
+            self.composer.insert(&text);
+            self.completion.close();
+            return;
+        }
+        let cursor = end;
+        let recents = self.picker.recents.clone();
+        self.completion
+            .sync(&self.composer.text, cursor, &recents);
+    }
+
+    fn accept_completion(&mut self, tx: &mut Tx) {
+        let Some(emoji) = self.completion.current() else {
+            return;
+        };
+        let glyph = self.picker.glyph(emoji).to_string();
+        self.picker.remember(emoji);
+        let (_, cursor) = self.composer.range();
+        // Recompute the token at accept time: the caret may have moved since the popup
+        // synced, and a stale range would replace the wrong text.
+        if let Some(trigger) = beeper_lite_core::emoji::active_query(&self.composer.text, cursor) {
+            let next = self.composer.text[cursor..].chars().next();
+            let text = crate::emoji::insertion(&glyph, next);
+            self.composer.set_selection(trigger.start, cursor);
+            self.composer.insert(&text);
+        } else {
+            self.composer.insert(&glyph);
+        }
+        self.completion.close();
+        self.focus_composer(tx);
+    }
+
+    fn start_reply(&mut self, sender: String, excerpt: String, msg_id: Option<String>) {
+        self.mode = Some(crate::compose_mode::Mode::reply(sender, excerpt, msg_id));
+        self.completion.close();
+        self.picker.open = false;
+        self.composer.focused = true;
+    }
+
+    fn start_edit(&mut self, id: &str) {
+        if !self.can_compose() {
+            self.toast("This build cannot edit".into());
+            return;
+        }
+        let Some(msg) = self.timeline.iter().find(|m| m.id == id) else {
+            return;
+        };
+        // An edit needs text to put in the composer: a voice note or an image has none here
+        // (a caption edit is P2's timeline work), and a redacted row is not editable at all.
+        if msg.redacted || msg.body.trim().is_empty() {
+            self.toast("Nothing to edit on this message".into());
+            return;
+        }
+        let mode = crate::compose_mode::Mode::edit(msg, self.composer.text.clone());
+        let body = msg.body.clone();
+        self.mode = Some(mode);
+        self.composer.replace_text(body);
+        self.composer.set_caret(self.composer.text.len());
+        self.composer.focused = true;
+        self.completion.close();
+        self.picker.open = false;
+    }
+
+    fn cancel_mode(&mut self) {
+        if let Some(restored) = self.mode.take() {
+            if let Some(draft) = restored.restored_draft() {
+                let draft = draft.to_string();
+                self.composer.replace_text(draft);
+                self.composer.set_caret(self.composer.text.len());
+            }
+        }
+        self.composer.focused = true;
+    }
+
+    /// The composer's Enter: an edit saves in place, a reply sends with its quote, anything
+    /// else is a plain send. A refused or empty submit keeps the mode so nothing is lost.
+    fn submit(&mut self, tx: &mut Tx) {
+        let Some(mode) = self.mode.take() else {
+            self.send(tx);
+            return;
+        };
+        let body = self.composer.text.trim().to_string();
+        if body.is_empty() || !self.can_compose() {
+            // Put the mode back; the bar stays and the draft is untouched.
+            self.mode = Some(mode);
+            if !self.can_compose() {
+                self.toast("This build cannot send".into());
+            }
+            return;
+        }
+        if mode.is_edit() {
+            let Some(msg_id) = (match &mode {
+                crate::compose_mode::Mode::Edit { msg_id, .. } => Some(msg_id.clone()),
+                _ => None,
+            }) else {
+                self.mode = Some(mode);
+                return;
+            };
+            if crate::compose_mode::apply_edit(&mut self.timeline, &msg_id, &body) {
+                self.composer.clear();
+                self.composer.focused = true;
+                self.toast("Message edited".into());
+            } else {
+                // The row is gone (a redaction or a chat switch): never edit a neighbour.
+                self.mode = Some(mode);
+            }
+            return;
+        }
+        let reply = mode.reply_ref();
+        let before = self.timeline.len();
+        self.send(tx);
+        if self.timeline.len() > before
+            && let (Some(reply), Some(msg)) = (reply, self.timeline.last_mut())
+        {
+            msg.reply = Some(reply);
+        }
     }
 }
 

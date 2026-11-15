@@ -71,6 +71,143 @@ fn scene_lab(s: &mut AppState) {
     s.lab = true;
 }
 
+// P1 — inbox states. The rail is visible at every width; the sidebar needs
+// `width >= WIDE_AT`, so the 400/700 frames exercise the rail counts and dots.
+
+fn scene_inbox_unread(s: &mut AppState) {
+    s.quiet(AppMsg::Filter(beeper_lite_ui_model::model::InboxFilter::Unread));
+}
+
+fn scene_inbox_pinned(s: &mut AppState) {
+    s.quiet(AppMsg::Filter(beeper_lite_ui_model::model::InboxFilter::Pinned));
+}
+
+fn scene_inbox_network(s: &mut AppState) {
+    s.quiet(AppMsg::Filter(
+        beeper_lite_ui_model::model::InboxFilter::Network(
+            beeper_lite_ui_model::model::Network::WhatsApp,
+        ),
+    ));
+}
+
+fn scene_inbox_archive(s: &mut AppState) {
+    // A plausible Archive: every seventh chat, some still unread. Requests are
+    // sorted by the same pin/recency rule as the inbox.
+    for (i, chat) in s.chats.iter_mut().enumerate() {
+        if i % 7 == 0 {
+            chat.archived = true;
+            chat.pinned = false;
+            chat.unread = (i % 4) as u32;
+            chat.mention = i % 21 == 0;
+        }
+    }
+    s.chats
+        .sort_by(beeper_lite_ui_model::model::inbox_order);
+    s.quiet(AppMsg::Filter(
+        beeper_lite_ui_model::model::InboxFilter::Archived,
+    ));
+}
+
+fn scene_inbox_zero(s: &mut AppState) {
+    // Inbox zero: everything archived, so All is empty and the empty state
+    // offers the Archive.
+    for chat in s.chats.iter_mut() {
+        chat.archived = true;
+    }
+    s.quiet(AppMsg::Filter(
+        beeper_lite_ui_model::model::InboxFilter::All,
+    ));
+}
+
+fn scene_inbox_hover(s: &mut AppState) {
+    // The hover actions are state, so a still frame can show them.
+    let id = s
+        .visible_ids()
+        .get(1)
+        .cloned()
+        .or_else(|| s.chats.first().map(|c| c.id.clone()));
+    s.hovered_row = id;
+}
+
+fn scene_inbox_disconnected(s: &mut AppState) {
+    if let Some(account) = s
+        .accounts
+        .iter_mut()
+        .find(|a| a.network == beeper_lite_ui_model::model::Network::Signal)
+    {
+        account.state = beeper_lite_ui_model::model::AccountState::Disconnected;
+        account.message = Some("Reconnect Signal on your phone".into());
+    }
+}
+
+// P3 — the composer's emoji surfaces. The picker is open in the stills so the panel, its
+// attachment to the composer and the filtered grid are reviewable; the strip/trace scripts
+// exercise the same states over time.
+
+fn scene_emoji(s: &mut AppState) {
+    s.quiet(AppMsg::TogglePicker);
+}
+
+fn scene_emoji_search(s: &mut AppState) {
+    // The draft keeps its text while the picker filters: typing goes to the panel, not the
+    // message.
+    s.composer.text = "see you at 7, bring".into();
+    s.composer.focus = s.composer.text.len();
+    s.composer.anchor = s.composer.focus;
+    s.quiet(AppMsg::TogglePicker);
+    s.quiet(AppMsg::PickerText("fire".into()));
+}
+
+fn scene_emoji_tone(s: &mut AppState) {
+    s.quiet(AppMsg::TogglePicker);
+    s.quiet(AppMsg::PickerTone(3));
+    s.quiet(AppMsg::PickerCategory(Some(1))); // People
+}
+
+fn scene_shortcode(s: &mut AppState) {
+    s.composer.text = "dinner was great — now :thu".into();
+    s.composer.focus = s.composer.text.len();
+    s.composer.anchor = s.composer.focus;
+    s.quiet(AppMsg::ComposeChanged);
+}
+
+fn scene_reply(s: &mut AppState) {
+    let target = s
+        .timeline
+        .iter()
+        .rev()
+        .find(|m| !m.notice && !m.mine)
+        .map(|m| {
+            (
+                m.sender.clone(),
+                beeper_lite_rune::util::one_line(&m.body, 72),
+                Some(m.id.clone()),
+            )
+        });
+    if let Some((sender, excerpt, msg_id)) = target {
+        s.quiet(AppMsg::ReplyTo {
+            sender,
+            excerpt,
+            msg_id,
+        });
+        s.composer.text = "on my way".into();
+        s.composer.focus = s.composer.text.len();
+        s.composer.anchor = s.composer.focus;
+    }
+}
+
+fn scene_edit(s: &mut AppState) {
+    let target = s
+        .timeline
+        .iter()
+        .rev()
+        .find(|m| m.mine && !m.notice && !m.redacted && !m.body.trim().is_empty())
+        .map(|m| m.id.clone());
+    if let Some(id) = target {
+        s.quiet(AppMsg::EditMessage(id));
+    }
+}
+
 fn main() {
     rune::run(AppSpec::<AppState> {
         scenes: &[
@@ -82,6 +219,60 @@ fn main() {
             ("lightbox", scene_lightbox),
             ("group", scene_group),
             ("lab", scene_lab),
+            ("inbox-unread", scene_inbox_unread),
+            ("inbox-pinned", scene_inbox_pinned),
+            ("inbox-network", scene_inbox_network),
+            ("inbox-archive", scene_inbox_archive),
+            ("inbox-zero", scene_inbox_zero),
+            ("inbox-hover", scene_inbox_hover),
+            ("inbox-disconnected", scene_inbox_disconnected),
+            ("accounts", beeper_lite_rune::wizard_scenes::accounts),
+            (
+                "accounts-attention",
+                beeper_lite_rune::wizard_scenes::accounts_attention,
+            ),
+            (
+                "accounts-empty",
+                beeper_lite_rune::wizard_scenes::accounts_empty,
+            ),
+            ("wizard-networks", beeper_lite_rune::wizard_scenes::networks),
+            ("wizard-flows", beeper_lite_rune::wizard_scenes::flows),
+            ("wizard-qr", beeper_lite_rune::wizard_scenes::qr),
+            ("wizard-code", beeper_lite_rune::wizard_scenes::code),
+            ("wizard-form", beeper_lite_rune::wizard_scenes::form),
+            (
+                "wizard-invalid",
+                beeper_lite_rune::wizard_scenes::form_invalid,
+            ),
+            ("wizard-cookies", beeper_lite_rune::wizard_scenes::cookies),
+            (
+                "wizard-complete",
+                beeper_lite_rune::wizard_scenes::complete,
+            ),
+            ("wizard-signin", beeper_lite_rune::wizard_scenes::signin),
+            (
+                "wizard-signin-code",
+                beeper_lite_rune::wizard_scenes::signin_code,
+            ),
+            ("wizard-recovery", beeper_lite_rune::wizard_scenes::recovery),
+            ("emoji", scene_emoji),
+            ("emoji-search", scene_emoji_search),
+            ("emoji-tone", scene_emoji_tone),
+            ("shortcode", scene_shortcode),
+            ("reply", scene_reply),
+            ("edit", scene_edit),
+            // P2 — the timeline bubble matrix. One close-up fixture per variant.
+            ("timeline-media", beeper_lite_rune::timeline_scenes::media),
+            ("timeline-replies", beeper_lite_rune::timeline_scenes::replies),
+            (
+                "timeline-reactions",
+                beeper_lite_rune::timeline_scenes::reactions,
+            ),
+            ("timeline-links", beeper_lite_rune::timeline_scenes::links),
+            ("timeline-states", beeper_lite_rune::timeline_scenes::states),
+            ("timeline-group", beeper_lite_rune::timeline_scenes::group),
+            ("timeline-heic", beeper_lite_rune::timeline_scenes::heic),
+            ("timeline-text", beeper_lite_rune::timeline_scenes::text),
         ],
         on_key: Some(on_key),
         poll: Some(poll),

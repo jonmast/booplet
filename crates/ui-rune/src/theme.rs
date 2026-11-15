@@ -77,6 +77,33 @@ impl Skin {
     }
 }
 
+/// The fourteen avatar hues the GTK app uses (`crates/app/src/util.rs`), so a
+/// sender keeps the same identity in both clients.
+const SENDER_HEX: [&str; 14] = [
+    "#d9576b", "#cf7a2a", "#b8872b", "#3f9e63", "#2f8f86", "#3b82c4", "#5865d8", "#7a5bd0",
+    "#a25bbd", "#c05a92", "#6b7f3c", "#4a7f9e", "#b25a4a", "#78624f",
+];
+
+/// A group timeline's sender name, seeded per person. The avatar palette is
+/// tuned for filled discs, so as text it is mixed toward white on dark bubbles
+/// and toward black on light ones until it clears WCAG AA.
+pub fn sender_color(seed: u64, dark: bool) -> Color {
+    let index = (seed % SENDER_HEX.len() as u64) as usize;
+    let base = match rune::color::hex(SENDER_HEX.get(index).copied().unwrap_or("#7b7a86")) {
+        Some(c) => c,
+        None => t_dim(dark),
+    };
+    if dark {
+        base.mix(Color::WHITE, 0.30)
+    } else {
+        base.mix(Color::BLACK, 0.42)
+    }
+}
+
+fn t_dim(dark: bool) -> Color {
+    tok::theme(dark).text_secondary
+}
+
 pub fn avatar_color(seed: u64, dark: bool) -> Color {
     let hue = (seed % 360) as f32;
     oklch(if dark { 0.58 } else { 0.66 }, 0.085, hue)

@@ -58,7 +58,10 @@ pub fn pop_in(from: f32) -> Transition {
 /// caller supplies `El::origin(x, y)` so the scale happens about the right
 /// corner; this is the transform half.
 pub fn picker_growth() -> Transition {
-    Transition::scale(0.86)
+    // The pivot is the emoji button's corner (`El::origin` at the call site), so a small
+    // scale is what reads as "this grew out of the button" rather than as a panel fading in.
+    // 0.58 is the Kit's small-scale floor: never from a point.
+    Transition::scale(0.58)
         .allow_small_scale()
         .combined(Transition::opacity())
         .springs(tok::motion::pair::POP)
@@ -67,6 +70,55 @@ pub fn picker_growth() -> Transition {
 /// The `matched` lightbox: the picture itself flies, so the overlay only fades.
 pub fn overlay_fade() -> Transition {
     Transition::opacity().springs(tok::motion::pair::REFLOW)
+}
+
+/// A wizard step going forward: the new step enters from the trailing edge
+/// while the old one leaves through the leading edge, so "next" has a
+/// direction. Used by the accounts/login wizard only.
+pub fn step_forward() -> Transition {
+    Transition::push(Edge::Trailing).springs(tok::motion::pair::REFLOW)
+}
+
+/// A wizard step going back: the mirror of [`step_forward`], so Back reads as
+/// undoing the step rather than as another forward slide.
+pub fn step_back() -> Transition {
+    Transition::push(Edge::Leading).springs(tok::motion::pair::REFLOW)
+}
+
+/// A nested layer (a sheet over the accounts surface): rises a little and
+/// fades, without the switcher's drop.
+pub fn sheet_rise() -> Transition {
+    Transition::offset(0.0, 22.0)
+        .combined(Transition::opacity())
+        .springs(tok::motion::pair::POP)
+}
+
+/// The keyboard shortcut sheet: rises from below the window's middle and fades,
+/// with a small scale so it reads as a sheet placed in front of the app rather than
+/// as another centred modal. The same transition runs backwards when the sheet is
+/// dismissed (Escape, its close button, a click outside), so the exit is a settle,
+/// not a cut.
+pub fn help_sheet() -> Transition {
+    Transition::offset(0.0, 26.0)
+        .combined(Transition::scale(0.97))
+        .combined(Transition::opacity())
+        .springs(tok::motion::pair::POP)
+}
+
+/// The QR/pairing wait dot: two slow breaths and then still. A finite
+/// sequence, not an endless loop: once it has played, the window draws no frames
+/// until something real changes (the 0 idle CPU rule). Total 1.15 s, inside the
+/// motion lint's 1.2 s single-run budget, so the QR scene traces clean.
+pub fn wait_pulse() -> rune::LoopSpec {
+    use rune::{Beat, LoopSpec, Sequence};
+    const FRAMES: [Beat; 5] = [
+        Beat::new(0.0).opacity(0.32),
+        Beat::new(0.30).opacity(1.0),
+        Beat::new(0.575).opacity(0.32),
+        Beat::new(0.875).opacity(1.0),
+        Beat::new(1.15).opacity(0.68),
+    ];
+    LoopSpec::sequence(Sequence::new(&FRAMES))
 }
 
 /// History mounts without motion: scrolling up must not animate every row.

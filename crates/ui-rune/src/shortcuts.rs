@@ -1,0 +1,831 @@
+//! The keyboard: one table for the bindings *and* the help sheet.
+//!
+//! Rune resolves modifiers per platform ([`rune::Mods::cmd`] is ⌘ on macOS and Ctrl
+//! elsewhere), so a chord is written once as `mod+k` and reads `Ctrl+K` on Linux and
+//! `⌘K` on macOS from the same [`rune::Keybind`]. [`ROWS`] is the single source:
+//! [`dispatch`] matches key events against it, [`help_rows`] renders it, and
+//! `tests/keys_shortcuts.rs` presses every chord on both platform mappings and
+//! asserts the resulting state.
+//!
+//! Two rules keep the table honest:
+//!
+//! * A row's [`When`] says where it applies. [`When::Field`] rows are the message
+//!   field's own chords (Ctrl+Z, Ctrl+A, Ctrl+C/V, Shift+Enter, Enter): they are
+//!   listed for the help sheet and **never claimed** here. `tests/keys_shortcuts.rs`
+//!   asserts that, and drives the real `Runtime` to prove the field still gets them.
+//! * Escape, the arrows and Page/Home/End are context, not globals: [`When::Layer`]
+//!   means "only while something is open", so Escape with nothing open stays the
+//!   editor's blur. Rune's own modal dismiss runs before this table for sheets that
+//!   are `.modal(true, …)`; the [`Action::CloseLayer`] row is the fallback path (and
+//!   the one the wizard's Escape layering has always used).
+
+use std::sync::OnceLock;
+
+use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, Keybind, Mods, Tx};
+
+use crate::app::{AppMsg, AppState};
+
+/// Where a row applies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum When {
+    /// Anywhere, including from the message field (a `Key::Command` chord).
+    Anywhere,
+    /// Only while the quick switcher is open; it owns the arrows and Return.
+    Switcher,
+    /// Only while a layer is open (sheet, lightbox, switcher, wizard, picker, reply).
+    Layer,
+    /// Only when the message field is *not* focused: Rune gives Page/Home/End to a
+    /// focused editor first, which is what a writer expects.
+    Timeline,
+    /// The message field's own chord. Documented, never claimed by the app.
+    Field,
+}
+
+/// What a chord asks for. Every variant is applied by [`apply`] through `AppMsg`
+/// (or a `Tx` scroll/quit request), so the table has no side effects of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Quick switch / search: open or close the Ctrl+K palette.
+    Switch,
+    /// The keyboard shortcut sheet.
+    Help,
+    /// Cycle the current filter by ±1 (⌘↑/↓, Ctrl+↑/↓).
+    Cycle(i32),
+    /// Walk the most-recently-used chats by ±1 (⌃⇥ / ⌃⇧⇥).
+    Recent(i32),
+    /// Step through unread chats by ±1 (⌥↑/↓).
+    Unread(i32),
+    /// Open the Nth chat of the current filter (⌘1…⌘9, 1-based).
+    ChatAt(usize),
+    /// The accounts surface, where settings live.
+    Settings,
+    CloseWindow,
+    Quit,
+    SwitcherMove(i32),
+    SwitcherAccept,
+    /// Escape: pop exactly one layer.
+    CloseLayer,
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+    /// A message-field chord: listed in the sheet, never claimed here.
+    Field,
+}
+
+/// A help sheet section.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Navigate,
+    Lists,
+    Timeline,
+    Messages,
+    Window,
+}
+
+impl Group {
+    pub fn label(self) -> &'static str {
+        match self {
+            Group::Navigate => "Go to",
+            Group::Lists => "Lists and layers",
+            Group::Timeline => "Timeline",
+            Group::Messages => "Message field",
+            Group::Window => "Window",
+        }
+    }
+    pub const ALL: [Group; 5] = [
+        Group::Navigate,
+        Group::Lists,
+        Group::Timeline,
+        Group::Messages,
+        Group::Window,
+    ];
+}
+
+/// One row of the table: an action, the chords that ask for it, and what the help
+/// sheet says about it. `keys` is the [`Keybind`] literal syntax; [`unparsed`] is
+/// empty in a green test run, so a typo cannot become a silent dead key.
+pub struct Shortcut {
+    pub action: Action,
+    pub keys: &'static str,
+    pub group: Group,
+    pub when: When,
+    pub title: &'static str,
+    pub detail: &'static str,
+}
+
+const fn row(
+    action: Action,
+    keys: &'static str,
+    group: Group,
+    when: When,
+    title: &'static str,
+    detail: &'static str,
+) -> Shortcut {
+    Shortcut {
+        action,
+        keys,
+        group,
+        when,
+        title,
+        detail,
+    }
+}
+
+/// The table, in help-sheet order. Scoped rows come before unscoped ones so a plain
+/// ↑ while the switcher is open moves its selection rather than nothing.
+pub static ROWS: &[Shortcut] = &[
+    // -- the quick switcher owns arrows and Return while it is open -------------
+    row(
+        Action::SwitcherMove(-1),
+        "up",
+        Group::Lists,
+        When::Switcher,
+        "Previous result",
+        "In the quick switcher",
+    ),
+    row(
+        Action::SwitcherMove(1),
+        "down",
+        Group::Lists,
+        When::Switcher,
+        "Next result",
+        "In the quick switcher",
+    ),
+    row(
+        Action::SwitcherAccept,
+        "enter",
+        Group::Lists,
+        When::Switcher,
+        "Open the selected chat",
+        "In the quick switcher",
+    ),
+    row(
+        Action::CloseLayer,
+        "escape",
+        Group::Lists,
+        When::Layer,
+        "Close the top layer",
+        "A sheet, the lightbox, the switcher, a reply",
+    ),
+    // -- navigation ------------------------------------------------------------
+    row(
+        Action::Switch,
+        "mod+k, mod+f",
+        Group::Navigate,
+        When::Anywhere,
+        "Quick switch or search",
+        "Jump to any chat; type to filter",
+    ),
+    row(
+        Action::Help,
+        "mod+/",
+        Group::Navigate,
+        When::Anywhere,
+        "Keyboard shortcuts",
+        "This sheet",
+    ),
+    row(
+        Action::Cycle(1),
+        "mod+down",
+        Group::Navigate,
+        When::Anywhere,
+        "Next chat",
+        "Step down the current filter",
+    ),
+    row(
+        Action::Cycle(-1),
+        "mod+up",
+        Group::Navigate,
+        When::Anywhere,
+        "Previous chat",
+        "Step up the current filter",
+    ),
+    row(
+        Action::Recent(1),
+        "ctrl+tab",
+        Group::Navigate,
+        When::Anywhere,
+        "Next recent chat",
+        "Back to the chat you were just in",
+    ),
+    row(
+        Action::Recent(-1),
+        "ctrl+shift+tab",
+        Group::Navigate,
+        When::Anywhere,
+        "Previous recent chat",
+        "Forward again",
+    ),
+    row(
+        Action::Unread(1),
+        "alt+down",
+        Group::Navigate,
+        When::Anywhere,
+        "Next unread",
+        "Newest unread first",
+    ),
+    row(
+        Action::Unread(-1),
+        "alt+up",
+        Group::Navigate,
+        When::Anywhere,
+        "Previous unread",
+        "Older unread",
+    ),
+    // ⌘1…⌘9 / Ctrl+1…9: the help sheet folds these nine rows into one.
+    row(
+        Action::ChatAt(1),
+        "mod+1",
+        Group::Navigate,
+        When::Anywhere,
+        "Jump to a chat",
+        "The Nth chat in the current filter",
+    ),
+    row(
+        Action::ChatAt(2),
+        "mod+2",
+        Group::Navigate,
+        When::Anywhere,
+        "Jump to a chat",
+        "The Nth chat in the current filter",
+    ),
+    row(
+        Action::ChatAt(3),
+        "mod+3",
+        Group::Navigate,
+        When::Anywhere,
+        "Jump to a chat",
+        "The Nth chat in the current filter",
+    ),
+    row(
+        Action::ChatAt(4),
+        "mod+4",
+        Group::Navigate,
+        When::Anywhere,
+        "Jump to a chat",
+        "The Nth chat in the current filter",
+    ),
+    row(
+        Action::ChatAt(5),
+        "mod+5",
+        Group::Navigate,
+        When::Anywhere,
+        "Jump to a chat",
+        "The Nth chat in the current filter",
+    ),
+    row(
+        Action::ChatAt(6),
+        "mod+6",
+        Group::Navigate,
+        When::Anywhere,
+        "Jump to a chat",
+        "The Nth chat in the current filter",
+    ),
+    row(
+        Action::ChatAt(7),
+        "mod+7",
+        Group::Navigate,
+        When::Anywhere,
+        "Jump to a chat",
+        "The Nth chat in the current filter",
+    ),
+    row(
+        Action::ChatAt(8),
+        "mod+8",
+        Group::Navigate,
+        When::Anywhere,
+        "Jump to a chat",
+        "The Nth chat in the current filter",
+    ),
+    row(
+        Action::ChatAt(9),
+        "mod+9",
+        Group::Navigate,
+        When::Anywhere,
+        "Jump to a chat",
+        "The Nth chat in the current filter",
+    ),
+    // -- the timeline ----------------------------------------------------------
+    row(
+        Action::PageUp,
+        "pageup",
+        Group::Timeline,
+        When::Timeline,
+        "Older messages",
+        "One screen up",
+    ),
+    row(
+        Action::PageDown,
+        "pagedown",
+        Group::Timeline,
+        When::Timeline,
+        "Newer messages",
+        "One screen down",
+    ),
+    row(
+        Action::Top,
+        "home",
+        Group::Timeline,
+        When::Timeline,
+        "Oldest loaded message",
+        "The top of the loaded page",
+    ),
+    row(
+        Action::Bottom,
+        "end",
+        Group::Timeline,
+        When::Timeline,
+        "Newest message",
+        "The end of the conversation",
+    ),
+    // -- the message field's own chords (never claimed) ------------------------
+    row(
+        Action::Field,
+        "enter",
+        Group::Messages,
+        When::Field,
+        "Send",
+        "Enter sends; Shift+Enter breaks the line",
+    ),
+    row(
+        Action::Field,
+        "shift+enter",
+        Group::Messages,
+        When::Field,
+        "New line",
+        "Without sending",
+    ),
+    row(
+        Action::Field,
+        "mod+z, mod+shift+z",
+        Group::Messages,
+        When::Field,
+        "Undo / redo",
+        "The field's own history",
+    ),
+    row(
+        Action::Field,
+        "mod+a",
+        Group::Messages,
+        When::Field,
+        "Select all",
+        "The draft, not the inbox",
+    ),
+    row(
+        Action::Field,
+        "mod+c, mod+x, mod+v",
+        Group::Messages,
+        When::Field,
+        "Copy / cut / paste",
+        "The selected draft text",
+    ),
+    // -- the window ------------------------------------------------------------
+    row(
+        Action::Settings,
+        "mod+,",
+        Group::Window,
+        When::Anywhere,
+        "Accounts and settings",
+        "The accounts surface",
+    ),
+    row(
+        Action::CloseWindow,
+        "mod+w",
+        Group::Window,
+        When::Anywhere,
+        "Close the window",
+        "",
+    ),
+    row(
+        Action::Quit,
+        "mod+q",
+        Group::Window,
+        When::Anywhere,
+        "Quit",
+        "",
+    ),
+];
+
+/// A row with its chords parsed. Two copies of the table would drift; this keeps the
+/// literal in [`ROWS]] and the `Keybind` that matches events in one place.
+pub struct Binding {
+    pub row: &'static Shortcut,
+    pub keys: Keybind,
+}
+
+fn bindings() -> &'static [Binding] {
+    static PARSED: OnceLock<Vec<Binding>> = OnceLock::new();
+    PARSED.get_or_init(|| {
+        ROWS.iter()
+            .filter_map(|row| {
+                row.keys.parse::<Keybind>().ok().map(|keys| Binding { row, keys })
+            })
+            .collect()
+    })
+}
+
+/// The rows whose `keys` literal does not parse. Empty in every green run;
+/// `tests/keys_shortcuts.rs` asserts it, so a typo fails instead of going dead.
+pub fn unparsed() -> Vec<&'static str> {
+    ROWS.iter()
+        .filter(|row| row.keys.parse::<Keybind>().is_err())
+        .map(|row| row.keys)
+        .collect()
+}
+
+/// Every parsed row, in table order.
+pub fn bindings_all() -> &'static [Binding] {
+    bindings()
+}
+
+/// Whether a layer is open: anything that owns Escape and the arrows.
+pub fn layer_open(s: &AppState) -> bool {
+    s.switcher_open
+        || s.lightbox.is_some()
+        || s.help
+        || s.wizard.any_layer()
+        || s.picker.open
+        || s.completion.open
+        || s.mode.is_some()
+}
+
+fn applies(when: When, s: &AppState) -> bool {
+    match when {
+        When::Anywhere => true,
+        When::Switcher => s.switcher_open,
+        When::Layer => layer_open(s),
+        When::Timeline => !s.composer.focused && !layer_open(s),
+        When::Field => false,
+    }
+}
+
+/// The action `e` asks for in `s`, resolved with `platform`'s modifier conventions
+/// (the running platform in the app; both in the tests).
+///
+/// `None` means the app leaves the key alone — the message field's own chords, and
+/// Escape with nothing open.
+pub fn action_for_on(e: &KeyEvent, s: &AppState, platform: KeyPlatform) -> Option<Action> {
+    for binding in bindings() {
+        if !applies(binding.row.when, s) {
+            continue;
+        }
+        // While a layer owns the keyboard, ⌘↑/⌘↓ must not switch the chat behind it.
+        if layer_open(s)
+            && matches!(
+                binding.row.action,
+                Action::Cycle(_) | Action::Recent(_) | Action::Unread(_) | Action::ChatAt(_)
+            )
+        {
+            continue;
+        }
+        if binding.keys.matches_on(e, platform) {
+            return Some(binding.row.action);
+        }
+    }
+    None
+}
+
+/// [`action_for_on`] for the running platform.
+pub fn action_for(e: &KeyEvent, s: &AppState) -> Option<Action> {
+    action_for_on(e, s, KeyPlatform::current())
+}
+
+/// Claim a key event for the app. `false` leaves it to the focused editor (or to
+/// Rune's own navigation), which is what keeps Ctrl+Z and Shift+Enter the field's.
+pub fn dispatch(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
+    match action_for(e, s) {
+        Some(action) => apply(s, action, tx),
+        None => false,
+    }
+}
+
+/// The seam for the message field: chords the app must win even while the editor has
+/// focus. Rune routes a focused field's keys to the editor before `on_key`, and a
+/// multi-line editor takes ⌘↑/⌘↓ (line start/end) and ⌥↑/⌥↓ (line up/down) for
+/// itself. `composer::input_key` calls this *after* its picker/completion/`Escape`
+/// handling and returns its answer, so only these chords leave the field:
+///
+/// ```ignore
+/// crate::shortcuts::on_input_key(s, e, tx)
+/// ```
+///
+/// Everything else — Ctrl+Z/A/C/V, Shift+Enter, typing — returns `false` and stays
+/// in the draft.
+pub fn on_input_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
+    match action_for(e, s) {
+        Some(action @ (Action::Cycle(_) | Action::Unread(_))) => apply(s, action, tx),
+        _ => false,
+    }
+}
+
+/// Apply an action. Returns whether it did anything (Escape with nothing to close,
+/// or a jump past the end of the list, changes nothing and returns false so the key
+/// stays unclaimed).
+pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
+    match action {
+        Action::Switch => {
+            if s.switcher_open {
+                s.update(AppMsg::CloseSwitcher, tx);
+            } else {
+                s.update(AppMsg::OpenSwitcher, tx);
+            }
+            true
+        }
+        Action::Help => {
+            let open = !s.help;
+            s.update(AppMsg::Help(open), tx);
+            true
+        }
+        Action::Cycle(step) => {
+            s.update(AppMsg::Cycle(step), tx);
+            true
+        }
+        Action::Recent(step) => {
+            s.update(AppMsg::CycleRecent(step), tx);
+            true
+        }
+        Action::Unread(step) => {
+            s.update(AppMsg::CycleUnread(step), tx);
+            true
+        }
+        Action::ChatAt(n) => {
+            let id = s.visible_ids().get(n.saturating_sub(1)).cloned();
+            match id {
+                Some(id) => {
+                    s.update(AppMsg::Select(id), tx);
+                    true
+                }
+                // Fewer chats than that number: the key says nothing.
+                None => false,
+            }
+        }
+        Action::Settings => {
+            s.update(AppMsg::Wizard(crate::wizard::WizardMsg::Open), tx);
+            true
+        }
+        Action::CloseWindow => {
+            tx.close_window();
+            true
+        }
+        Action::Quit => {
+            tx.quit();
+            true
+        }
+        Action::SwitcherMove(step) => {
+            s.update(AppMsg::SwitcherMove(step), tx);
+            true
+        }
+        Action::SwitcherAccept => {
+            s.update(AppMsg::SwitcherAccept, tx);
+            true
+        }
+        Action::CloseLayer => close_layer(s, tx),
+        Action::PageUp => {
+            tx.scroll_page(crate::keys::TimelineKey::new(&s.selected).as_str(), -1);
+            true
+        }
+        Action::PageDown => {
+            tx.scroll_page(crate::keys::TimelineKey::new(&s.selected).as_str(), 1);
+            true
+        }
+        Action::Top => {
+            tx.scroll_to_y(crate::keys::TimelineKey::new(&s.selected).as_str(), 0.0);
+            true
+        }
+        Action::Bottom => {
+            tx.scroll_to_bottom(crate::keys::TimelineKey::new(&s.selected).as_str());
+            true
+        }
+        Action::Field => false,
+    }
+}
+
+/// Escape, one layer per press, topmost first: the wizard's sheet, then its surface,
+/// then this sheet, the lightbox, the switcher, and last the composer's own layers
+/// (picker, `:shortcode:` list, reply/edit). Each of those is state the view mounts,
+/// so a press can never close two things — the GTK probe's P1-1/P2-2 bug was Escape
+/// reaching the window behind the wizard.
+fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
+    if s.wizard.any_layer() {
+        s.update(AppMsg::Wizard(crate::wizard::WizardMsg::Escape), tx);
+        return true;
+    }
+    if s.help {
+        s.update(AppMsg::Help(false), tx);
+        return true;
+    }
+    if s.lightbox.is_some() {
+        s.update(AppMsg::CloseLightbox, tx);
+        return true;
+    }
+    if s.switcher_open {
+        s.update(AppMsg::CloseSwitcher, tx);
+        return true;
+    }
+    // The field's own handler runs before this table, so these are the cases where
+    // the composer is not focused but an emoji surface is still attached to it.
+    if s.picker.open {
+        s.update(AppMsg::PickerClose, tx);
+        return true;
+    }
+    if s.completion.open {
+        s.update(AppMsg::CompletionClose, tx);
+        return true;
+    }
+    if s.mode.is_some() {
+        s.update(AppMsg::CancelMode, tx);
+        return true;
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// The help sheet's view of the same table
+// ---------------------------------------------------------------------------
+
+/// One line of the help sheet: what it does, the detail under it, and the chords
+/// that do it in this platform's spelling.
+pub struct HelpRow {
+    pub title: &'static str,
+    pub detail: &'static str,
+    /// One label per chord ("Ctrl+K", "Ctrl+F"). `⌘1…⌘9` is one label.
+    pub keys: Vec<String>,
+}
+
+/// The sheet's sections for `platform`, derived from [`ROWS`] — the table is the
+/// only place a binding is written, so the sheet cannot drift from the keys.
+pub fn help_rows(platform: KeyPlatform) -> Vec<(Group, Vec<HelpRow>)> {
+    let mut out: Vec<(Group, Vec<HelpRow>)> = Vec::new();
+    for row in ROWS {
+        if let Action::ChatAt(n) = row.action {
+            // ⌘1…⌘9 collapses to one line: nine identical titles are noise.
+            if n == 1 {
+                let first = first_label(row, platform).unwrap_or_default();
+                let last = ROWS
+                    .iter()
+                    .filter(|r| matches!(r.action, Action::ChatAt(_)))
+                    .last()
+                    .and_then(|r| first_label(r, platform))
+                    .unwrap_or_default();
+                push_row(
+                    &mut out,
+                    row.group,
+                    HelpRow {
+                        title: row.title,
+                        detail: row.detail,
+                        keys: vec![format!("{first}…{last}")],
+                    },
+                );
+            }
+            continue;
+        }
+        let keys = labels(row, platform);
+        if keys.is_empty() {
+            continue;
+        }
+        push_row(
+            &mut out,
+            row.group,
+            HelpRow {
+                title: row.title,
+                detail: row.detail,
+                keys,
+            },
+        );
+    }
+    out
+}
+
+fn push_row(out: &mut Vec<(Group, Vec<HelpRow>)>, group: Group, row: HelpRow) {
+    if let Some((_, rows)) = out.iter_mut().find(|(g, _)| *g == group) {
+        rows.push(row);
+        return;
+    }
+    out.push((group, vec![row]));
+}
+
+fn labels(row: &Shortcut, platform: KeyPlatform) -> Vec<String> {
+    match row.keys.parse::<Keybind>() {
+        Ok(keys) => keys
+            .chords_on(platform)
+            .iter()
+            .map(|chord| chord.label_on(platform))
+            .collect(),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn first_label(row: &Shortcut, platform: KeyPlatform) -> Option<String> {
+    labels(row, platform).into_iter().next()
+}
+
+/// The platform's name for the sheet's header ("macOS" / "Linux").
+pub fn platform_name(platform: KeyPlatform) -> &'static str {
+    match platform {
+        KeyPlatform::Mac => "macOS",
+        KeyPlatform::Windows => "Windows",
+        KeyPlatform::Linux => "Linux",
+    }
+}
+
+/// The modifier the sheet's header names: ⌘ on macOS, Ctrl elsewhere.
+pub fn primary_name(platform: KeyPlatform) -> &'static str {
+    match platform {
+        KeyPlatform::Mac => "⌘",
+        _ => "Ctrl",
+    }
+}
+
+/// The key event a binding's first chord arrives as on `platform`. Modifiers are the
+/// ones that platform reports: ⌘ is `cmd + logo` on macOS and Ctrl is `cmd + ctrl` on
+/// Linux, exactly as a window delivers them. `tests/keys_shortcuts.rs` presses every
+/// row on both mappings with this, so the platform resolution is proven, not assumed.
+pub fn key_event(binding: &Binding, platform: KeyPlatform) -> KeyEvent {
+    let chord = binding
+        .keys
+        .chords_on(platform)
+        .first()
+        .copied()
+        .unwrap_or_else(|| Chord::new(ChordKey::Char('k')));
+    let mut mods = Mods::default();
+    for m in chord.mods_on(platform) {
+        match m {
+            ChordMod::Primary if platform == KeyPlatform::Mac => {
+                mods.cmd = true;
+                mods.logo = true;
+            }
+            ChordMod::Primary => {
+                mods.cmd = true;
+                mods.ctrl = true;
+            }
+            ChordMod::Ctrl if platform == KeyPlatform::Mac => mods.ctrl = true,
+            ChordMod::Ctrl => {
+                mods.cmd = true;
+                mods.ctrl = true;
+            }
+            ChordMod::Alt => mods.alt = true,
+            ChordMod::Shift => mods.shift = true,
+            ChordMod::Super => mods.logo = true,
+        }
+    }
+    let key = match chord.key() {
+        ChordKey::Char(c) => Key::Command(c),
+        ChordKey::Enter => Key::Enter,
+        ChordKey::Tab => Key::Tab,
+        ChordKey::Escape => Key::Escape,
+        ChordKey::Backspace => Key::Backspace,
+        ChordKey::Delete => Key::Delete,
+        ChordKey::Insert => Key::Insert,
+        ChordKey::Home => Key::Home,
+        ChordKey::End => Key::End,
+        ChordKey::PageUp => Key::PageUp,
+        ChordKey::PageDown => Key::PageDown,
+        ChordKey::Left => Key::Left,
+        ChordKey::Right => Key::Right,
+        ChordKey::Up => Key::Up,
+        ChordKey::Down => Key::Down,
+        ChordKey::Function(n) => Key::Function(n),
+        ChordKey::ContextMenu => Key::ContextMenu,
+        ChordKey::PrintScreen => Key::PrintScreen,
+        ChordKey::ScrollLock => Key::ScrollLock,
+        ChordKey::Pause => Key::Pause,
+    };
+    KeyEvent { key, mods }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_table_parses_and_covers_both_platforms() {
+        assert!(unparsed().is_empty(), "every keys literal parses");
+        for binding in bindings_all() {
+            for platform in [KeyPlatform::Linux, KeyPlatform::Mac] {
+                assert!(
+                    !binding.keys.chords_on(platform).is_empty(),
+                    "{} has a chord on {platform:?}",
+                    binding.row.title
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn field_rows_are_documented_but_never_claimed() {
+        let s = AppState::fixture();
+        for binding in bindings_all().iter().filter(|b| b.row.when == When::Field) {
+            for platform in [KeyPlatform::Linux, KeyPlatform::Mac] {
+                let e = key_event(binding, platform);
+                assert_eq!(
+                    action_for_on(&e, &s, platform),
+                    None,
+                    "{} must stay in the message field",
+                    binding.row.title
+                );
+            }
+        }
+    }
+}
+

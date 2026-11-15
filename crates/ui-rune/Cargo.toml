@@ -24,6 +24,14 @@ live = ["beeper-lite-ui-model/live"]
 # the GTK feature semantics carry over exactly. It must never be enabled by
 # default and no agent may run it against the live account.
 live-send = ["live", "beeper-lite-core/live-send"]
+# HEIC/HEIF stills (the iPhone's default photo format), decoded through the
+# system libheif — the same C library the GTK app needs. Off by default: it is
+# the only dependency in this crate that links a C library, so mock builds,
+# snapshots and CI stay pure Rust. Without it a HEIC bubble keeps its
+# aspect-correct placeholder and reports "no decoder in this build"; the
+# container probe (sizes) is always compiled.
+#   LIBRARY_PATH=/path/to/libheif/lib cargo test -p beeper-lite-rune --features heic
+heic = []
 
 [dependencies]
 rune = { workspace = true }

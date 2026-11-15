@@ -1,0 +1,767 @@
+//! One message bubble: the reply quote, the body (with inline links), the media
+//! variant, the link-preview card, the reactions and the time/edited/tick meta.
+//!
+//! Bubble *variants* live here so the view shell stays about rows and scrolling:
+//! text, image, gallery, video, voice, file, sticker, an edited body, a
+//! redacted placeholder, an undecryptable placeholder and a failed send.
+
+use beeper_lite_ui_model::model::{Media, Msg, Tick};
+use rune::{Color, El, Link, Span, TextStyle, col, el, row, text};
+
+use crate::app::{AppMsg, AppState};
+use crate::keys::{
+    LinkCardKey, MessageBodyKey, MsgActionKey, MsgActionsKey, ReplyQuoteKey, TicksKey,
+};
+use crate::timeline_media;
+use crate::timeline_reactions;
+use crate::timeline_rows::{RowKind, RowPlan};
+use crate::theme::{Skin, avatar_color, sender_color};
+
+/// The bubble's radius; a run's tail corner is pulled in to 5.
+const RADIUS: f32 = 15.0;
+/// The radius a continuation row and a tail corner use, as iMessage's stack.
+const TIGHT: f32 = 5.0;
+
+/// URLs in a body, as `(byte range, url)` pairs for inline link styling.
+pub fn links_in(body: &str) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut out = Vec::new();
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rest = &body[i..];
+        let start = if rest.starts_with("https://") || rest.starts_with("http://") {
+            Some(0)
+        } else {
+            None
+        };
+        let Some(_) = start else {
+            i += rest.chars().next().map(char::len_utf8).unwrap_or(1);
+            continue;
+        };
+        let len = rest
+            .find(|c: char| c.is_whitespace())
+            .unwrap_or(rest.len());
+        let raw = &rest[..len];
+        // Trailing punctuation belongs to the sentence, not the link.
+        let url = raw.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '"', '\'']);
+        if url.len() > 8 {
+            out.push((i..i + url.len(), url.to_string()));
+            i += url.len();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn body_text(msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El {
+    let fg = if mine { Color::WHITE } else { sk.text };
+    let link = if mine {
+        Color::WHITE.alpha(0.96)
+    } else {
+        sk.accent
+    };
+    let hits = links_in(&msg.body);
+    let spans: Vec<Span> = hits
+        .iter()
+        .map(|(range, _)| Span::new(range.start, range.end).color(link).underline(link.alpha(0.55)))
+        .collect();
+    let mut t = text(msg.body.clone())
+        .key(MessageBodyKey::new(&msg.id))
+        .font(TextStyle::new(13.5, 400.0))
+        .color(fg)
+        .wrap()
+        .max_w(max_w)
+        .selectable(true)
+        .selection_color(sk.accent.alpha(0.35));
+    if !spans.is_empty() {
+        t = t.spans(spans);
+        for (range, url) in hits {
+            t = t.link(Link::new(range, url));
+        }
+        t = t.on_link(|_s: &mut AppState, url: &str, tx: &mut rune::Tx| {
+            let _ = tx.open_url(url);
+        });
+    }
+    t
+}
+
+fn reply_quote(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
+    let reply = msg.reply.as_ref()?;
+    let dim = if mine { Color::WHITE.alpha(0.78) } else { sk.dim };
+    let bar = if mine {
+        Color::WHITE.alpha(0.6)
+    } else {
+        sk.accent
+    };
+    let msg_id = msg.id.clone();
+    Some(
+        el()
+            .key(ReplyQuoteKey::new(&msg.id))
+            .w_full()
+            .max_w(max_w)
+            .px(1.0)
+            .py(1.0)
+            .radius(8.0)
+            .hover(if mine {
+                Color::WHITE.alpha(0.08)
+            } else {
+                sk.hover.alpha(0.7)
+            })
+            .press_scale(0.995)
+            .label(format!("Jump to {}'s message", reply.sender))
+            .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
+                s.update(AppMsg::JumpTo(msg_id.clone()), tx)
+            })
+            .child(
+                row()
+                    .w_full()
+                    .gap(7.0)
+                    .items_stretch()
+                    .child(el().w(2.5).radius(1.25).fill(bar))
+                    .child(
+                        col()
+                            .gap(1.0)
+                            .min_w(0.0)
+                            .grow(1.0)
+                            .child(
+                                text(reply.sender.clone())
+                                    .font(TextStyle::new(10.5, 650.0))
+                                    .color(if mine {
+                                        Color::WHITE.alpha(0.92)
+                                    } else {
+                                        sender_color(
+                                            beeper_lite_ui_model::mock::hash64(&reply.sender),
+                                            sk.dark,
+                                        )
+                                    })
+                                    .truncate(),
+                            )
+                            .child(
+                                text(reply.excerpt.clone())
+                                    .font(TextStyle::new(11.0, 400.0))
+                                    .color(dim)
+                                    .truncate(),
+                            ),
+                    ),
+            ),
+    )
+}
+
+fn link_card(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
+    let preview = msg.link_preview.as_ref()?;
+    let fg = if mine { Color::WHITE } else { sk.text };
+    let dim = if mine { Color::WHITE.alpha(0.78) } else { sk.dim };
+    let faint = if mine { Color::WHITE.alpha(0.62) } else { sk.faint };
+    let url = if preview.url.is_empty() {
+        format!("https://{}", preview.domain)
+    } else {
+        preview.url.clone()
+    };
+    let seed = preview.seed;
+    let dark = sk.dark;
+    let mut card = row().w_full().max_w(max_w).gap(9.0).items_stretch();
+    if preview.has_image() {
+        card = card.child(
+            el()
+                .w(54.0)
+                .h(54.0)
+                .radius(10.0)
+                .clip_rounded(10.0)
+                .gradient(avatar_color(seed, dark), avatar_color(seed, dark).alpha(0.55))
+                .center()
+                .child(
+                    text("✦")
+                        .font(TextStyle::new(18.0, 500.0))
+                        .color(Color::WHITE.alpha(0.95))
+                        .a11y_hidden(),
+                ),
+        );
+    }
+    let details = col()
+        .gap(2.0)
+        .min_w(0.0)
+        .grow(1.0)
+        .child(
+            text(preview.title.clone())
+                .font(TextStyle::new(12.0, 600.0))
+                .color(fg)
+                .max_lines(2),
+        )
+        .child(
+            text(preview.description.clone())
+                .font(TextStyle::new(10.5, 400.0))
+                .color(dim)
+                .max_lines(2),
+        )
+        .child(
+            text(if preview.domain.is_empty() {
+                url.clone()
+            } else {
+                preview.domain.clone()
+            })
+            .font(TextStyle::new(9.5, 600.0))
+            .color(faint)
+            .truncate(),
+        );
+    Some(
+        el()
+            .key(LinkCardKey::new(&msg.id))
+            .w_full()
+            .max_w(max_w)
+            .radius(10.0)
+            .hover(if mine {
+                Color::WHITE.alpha(0.09)
+            } else {
+                sk.hover.alpha(0.8)
+            })
+            .press_scale(0.99)
+            .label(format!("Open {url}"))
+            .on_press_tx(move |_s: &mut AppState, tx: &mut rune::Tx| {
+                let _ = tx.open_url(&url);
+            })
+            .child(card.child(details)),
+    )
+}
+
+fn tick_color(tick: Tick, dim: Color, sk: &Skin) -> Color {
+    match tick {
+        Tick::Read => sk.accent.alpha(0.95),
+        Tick::Failed => sk.danger,
+        _ => dim,
+    }
+}
+
+fn tick_glyph(tick: Tick) -> &'static str {
+    match tick {
+        Tick::None => "",
+        Tick::Sent => "✓",
+        Tick::Delivered => "✓✓",
+        Tick::Read => "✓✓",
+        Tick::Failed => "!",
+    }
+}
+
+fn meta(msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
+    let dim = if mine { Color::WHITE.alpha(0.72) } else { sk.dim };
+    let mut out = row().w_full().justify_end().items_center().gap(4.0);
+    // The clock belongs to the last bubble of a sender run: a run reads as one
+    // block, and a time under every line is noise (the GTK timeline's rule).
+    if plan.last {
+        out = out.child(
+            text(crate::util::clock(msg.ts))
+                .font(TextStyle::new(10.0, 400.0).features("'tnum' 1"))
+                .color(dim),
+        );
+    }
+    if msg.edited {
+        out = out.child(
+            // Keyed on "edited" so the label pops in when an edit lands.
+            el()
+                .key(format!("edited-{}", msg.id))
+                .transition(crate::motion::pop_in(0.6))
+                .motion(rune::tok::motion::POP)
+                .child(
+                    text("edited")
+                        .font(TextStyle::new(9.5, 500.0))
+                        .color(dim.alpha(0.85)),
+                ),
+        );
+    }
+    // A failure is always actionable, whether or not this row ends a run.
+    if mine && (plan.last || msg.tick == Tick::Failed) {
+        let glyph = tick_glyph(msg.tick);
+        if msg.tick == Tick::Failed {
+            let id = msg.id.clone();
+            out = out.child(
+                el()
+                    .key(TicksKey::new(&msg.id))
+                    .h(18.0)
+                    .px(5.0)
+                    .radius(9.0)
+                    .fill(sk.danger.alpha(0.18))
+                    .center()
+                    .press_scale(0.92)
+                    .label("Not delivered — press to retry")
+                    .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
+                        s.update(AppMsg::Retry(id.clone()), tx)
+                    })
+                    .child(
+                        text("Not delivered · retry")
+                            .font(TextStyle::new(9.5, 600.0))
+                            .color(sk.danger),
+                    ),
+            );
+        } else if !glyph.is_empty() {
+            out = out.child(
+                el()
+                    .key(TicksKey::new(&msg.id))
+                    // Keyed by stage: each step mounts a new glyph that springs
+                    // in, so the walk is a motion, not a text swap.
+                    .child(
+                        el()
+                            .key(format!("tick-{}-{}", msg.id, msg.tick.stage()))
+                            .transition(crate::motion::pop_in(0.5))
+                            .motion(rune::tok::motion::POP)
+                            .child(
+                                text(glyph)
+                                    .font(TextStyle::new(10.0, 550.0))
+                                    .color(tick_color(msg.tick, dim, sk)),
+                            ),
+                    ),
+            );
+        }
+    }
+    out
+}
+
+/// The bubble's own corner radii: the run's last row pulls its tail corner in.
+fn corners(mine: bool, plan: &RowPlan) -> [f32; 4] {
+    let tail = if plan.last { TIGHT } else { RADIUS };
+    if mine {
+        [RADIUS, RADIUS, tail, RADIUS]
+    } else {
+        [RADIUS, RADIUS, RADIUS, tail]
+    }
+}
+
+/// A small icon control in the hover bar: keyed `{message id}-{action}` so a
+/// test (and `--tree`) can name it.
+fn action(
+    msg_id: &str,
+    name: &str,
+    glyph: &str,
+    label: &str,
+    sk: &Skin,
+    f: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
+) -> El {
+    el()
+        .key(MsgActionKey::new(format!("{msg_id}-{name}")).as_str())
+        .size(23.0, 23.0)
+        .radius(7.0)
+        .center()
+        .hover(sk.hover)
+        .press_scale(0.9)
+        .label(label.to_string())
+        .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| f(s, tx))
+        .child(
+            text(glyph.to_string())
+                .font(TextStyle::new(11.5, 500.0))
+                .color(sk.dim)
+                .a11y_hidden(),
+        )
+}
+
+/// The actions a hovered message shows: react, reply, and — on your own — edit
+/// and delete. It mounts in flow under the bubble (so it never covers the body)
+/// and pops in, which is the affordance both reactions and replies need.
+fn action_bar(msg: &Msg, sk: &Skin) -> El {
+    let react_id = msg.id.clone();
+    let reply = (
+        msg.sender.clone(),
+        crate::util::one_line(&msg.body, 60),
+        Some(msg.id.clone()),
+    );
+    let mut bar = row()
+        .key(MsgActionsKey::new(&msg.id).as_str())
+        .gap(2.0)
+        .px(4.0)
+        .py(2.0)
+        .radius(10.0)
+        .fill(sk.card)
+        .border(1.0, sk.border)
+        .shadow(2.0, 10.0, Color::BLACK.alpha(if sk.dark { 0.3 } else { 0.12 }))
+        .transition(crate::motion::pop_in(0.8))
+        .motion(rune::tok::motion::POP)
+        .child(action(&msg.id, "react", "❤", "React with ❤️", sk, move |s, tx| {
+            s.update(
+                AppMsg::React {
+                    chat_id: s.selected.clone(),
+                    msg_id: react_id.clone(),
+                    emoji: "❤️".into(),
+                },
+                tx,
+            )
+        }))
+        .child(action(&msg.id, "reply", "↩", "Reply", sk, move |s, tx| {
+            s.update(
+                AppMsg::ReplyTo {
+                    sender: reply.0.clone(),
+                    excerpt: reply.1.clone(),
+                    msg_id: reply.2.clone(),
+                },
+                tx,
+            )
+        }));
+    if msg.mine {
+        let edit_id = msg.id.clone();
+        let del_id = msg.id.clone();
+        bar = bar
+            .child(action(&msg.id, "edit", "✎", "Edit message", sk, move |s, tx| {
+                s.update(AppMsg::EditMessage(edit_id.clone()), tx)
+            }))
+            .child(action(&msg.id, "delete", "⌫", "Delete message", sk, move |s, tx| {
+                s.update(AppMsg::DeleteLocally(del_id.clone()), tx)
+            }));
+    }
+    bar
+}
+
+/// One drawn message row: sender name, bubble (reply, content, link, meta) and
+/// reactions. `plan` is the row plan (`autoplay` grouping and gallery tiles).
+pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f32) -> El {
+    let mine = msg.mine;
+    let text_w = (max_w - 26.0).max(120.0);
+    let fill = if mine { sk.accent_bottom } else { sk.card };
+    let flashed = s.flash.as_deref() == Some(msg.id.as_str());
+
+    let mut inner = col().gap(5.0);
+
+    if let Some(quote) = reply_quote(msg, sk, mine, text_w) {
+        inner = inner.child(quote);
+    }
+
+    if msg.utd {
+        inner = inner.child(
+            row()
+                .gap(6.0)
+                .items_center()
+                .child(
+                    text("🔒")
+                        .font(TextStyle::new(11.0, 400.0))
+                        .a11y_hidden(),
+                )
+                .child(
+                    text("Waiting for the keys to this message")
+                        .font(TextStyle::new(12.0, 400.0))
+                        .color(if mine { Color::WHITE.alpha(0.85) } else { sk.faint }),
+                ),
+        );
+    } else {
+        match msg.media {
+            Media::Image | Media::Video if plan.gallery.is_some() => {
+                let tiles = crate::timeline_rows::gallery_tiles(
+                    &s.timeline,
+                    plan.gallery.unwrap_or((0, 0)),
+                )
+                .collect::<Vec<_>>();
+                inner = inner.child(timeline_media::gallery(s, &tiles, sk, max_w, mine));
+            }
+            Media::Image | Media::Video => {
+                inner = inner.child(timeline_media::single(s, msg, sk, max_w, mine));
+            }
+            Media::Voice => {
+                inner = inner.child(timeline_media::voice(msg, sk, mine));
+            }
+            Media::File => {
+                inner = inner.child(timeline_media::file(msg, sk, mine));
+            }
+            Media::Sticker => {}
+            Media::None => {}
+        }
+        if msg.media != Media::Sticker && !msg.body.is_empty() {
+            inner = inner.child(body_text(msg, sk, text_w, mine));
+        }
+        if let Some(card) = link_card(msg, sk, mine, text_w) {
+            inner = inner.child(card);
+        }
+    }
+
+    inner = inner.child(meta(msg, sk, mine, plan));
+
+    let actions_id = msg.id.clone();
+    let showing = s.actions_msg.as_deref() == Some(msg.id.as_str());
+    let mut bubble = el()
+        .label(if showing {
+            "Hide message actions"
+        } else {
+            "Show message actions"
+        })
+        .press_scale(0.997)
+        .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
+            let next = if s.actions_msg.as_deref() == Some(actions_id.as_str()) {
+                None
+            } else {
+                Some(actions_id.clone())
+            };
+            s.update(AppMsg::ShowActions(next), tx)
+        })
+        .max_w(max_w)
+        .px(12.0)
+        .py(8.0)
+        .corners(corners(mine, plan))
+        .continuous_corners()
+        .fill(fill)
+        .gradient(
+            if mine { sk.accent_top } else { sk.card },
+            if mine { sk.accent_bottom } else { sk.card },
+        )
+        .border(if mine { 0.0 } else { 1.0 }, sk.border)
+        .shadow(
+            if mine { 2.0 } else { 1.0 },
+            10.0,
+            Color::BLACK.alpha(if sk.dark { 0.28 } else { 0.10 }),
+        );
+    if flashed {
+        // No key on the bubble itself: a key change would remount it and drop a
+        // selection inside it. The border and glow spring to the accent and back.
+        bubble = bubble
+            .border(1.5, sk.accent.alpha(0.9))
+            .shadow(3.0, 16.0, sk.accent.alpha(0.45))
+            .motion(rune::tok::motion::POP);
+    }
+    let mut stack = col().gap(3.0).child(bubble.child(inner));
+    if s.actions_msg.as_deref() == Some(msg.id.as_str()) && s.can_compose() {
+        let mut bar = row().w_full().px(2.0);
+        bar = if mine {
+            bar.justify_end()
+        } else {
+            bar.justify_start()
+        };
+        stack = stack.child(bar.child(action_bar(msg, sk)));
+    }
+    if !msg.reactions.is_empty() {
+        stack = stack.child(timeline_reactions::row_for(s, msg, sk, mine));
+    }
+
+    let row_el = if mine {
+        row().w_full().justify_end().px(12.0).py(1.0).child(stack)
+    } else {
+        let seed = msg
+            .sender_id
+            .as_deref()
+            .map(beeper_lite_ui_model::mock::hash64)
+            .unwrap_or_else(|| beeper_lite_ui_model::mock::hash64(&msg.sender));
+        let mut body = col().gap(2.0).max_w(max_w);
+        if plan.first {
+            body = body.child(
+                text(msg.sender.clone())
+                    .font(TextStyle::new(11.0, 650.0))
+                    .color(sender_color(seed, sk.dark))
+                    .px(4.0)
+                    .truncate(),
+            );
+        }
+        body = body.child(stack);
+        row()
+            .w_full()
+            .items_end()
+            .gap(8.0)
+            .px(12.0)
+            .py(if plan.first { 3.0 } else { 1.0 })
+            .child(el().w(26.0).child(if plan.first {
+                crate::view::widgets::avatar(
+                    seed,
+                    &msg.sender,
+                    26.0,
+                    s.selected_chat()
+                        .map(|c| c.network)
+                        .unwrap_or(beeper_lite_ui_model::model::Network::Other),
+                    sk,
+                )
+            } else {
+                el()
+            }))
+            .child(body)
+    };
+
+    // A message that arrived while the window was open slides and fades in;
+    // history that was already there mounts without motion. A flash (a reply
+    // jump landing) is drawn by the bubble's own border, so it keeps its key.
+    row_el
+        .transition(if msg.fresh {
+            crate::motion::enter_pop()
+        } else {
+            crate::motion::history()
+        })
+}
+
+/// A redacted message: it keeps its slot and its meta, and loses everything else.
+pub fn deleted_row(msg: &Msg, sk: &Skin) -> El {
+    let seed = beeper_lite_ui_model::mock::hash64(&msg.sender);
+    let line = row()
+        .w_full()
+        .gap(8.0)
+        .items_center()
+        .px(12.0)
+        .py(2.0)
+        .child(el().w(26.0))
+        .child(
+            row()
+                .h(26.0)
+                .px(10.0)
+                .radius(13.0)
+                .fill(sk.card.alpha(0.5))
+                .border(1.0, sk.border.alpha(0.7))
+                .items_center()
+                .gap(6.0)
+                .child(el().w(9.0).h(1.5).radius(0.75).fill(sk.faint))
+                .child(
+                    text(if msg.mine {
+                        "You deleted a message".to_string()
+                    } else {
+                        format!("{} deleted a message", short_name(&msg.sender, seed))
+                    })
+                    .font(TextStyle::new(11.0, 400.0))
+                    .color(sk.faint),
+                ),
+        );
+    line.transition(crate::motion::enter_smooth())
+}
+
+fn short_name(name: &str, seed: u64) -> String {
+    let _ = seed;
+    name.split_whitespace().next().unwrap_or(name).to_string()
+}
+
+/// A notice (someone joined, changed the subject): centred and quiet.
+pub fn notice_row(msg: &Msg, sk: &Skin) -> El {
+    let _ = msg;
+    row()
+        .w_full()
+        .py(5.0)
+        .px(24.0)
+        .center()
+        .child(
+            text(msg.body.clone())
+                .font(TextStyle::new(10.5, 500.0))
+                .color(sk.faint)
+                .max_lines(2),
+        )
+        .transition(crate::motion::enter_smooth())
+}
+
+/// The day divider: two rules and a centred label pill.
+pub fn day_divider(label: &str, sk: &Skin) -> El {
+    row()
+        .w_full()
+        .py(11.0)
+        .px(14.0)
+        .items_center()
+        .gap(9.0)
+        .child(el().grow(1.0).h(1.0).fill(sk.border))
+        .child(
+            el()
+                .h(21.0)
+                .px(9.0)
+                .radius(10.5)
+                .fill(sk.card)
+                .border(1.0, sk.border)
+                .center()
+                .child(
+                    text(label.to_string())
+                        .font(TextStyle::new(10.5, 600.0))
+                        .color(sk.faint),
+                ),
+        )
+        .child(el().grow(1.0).h(1.0).fill(sk.border))
+        .transition(crate::motion::enter_smooth())
+}
+
+/// Draw one timeline index, dispatching on its plan.
+pub fn row_for(s: &AppState, index: usize, sk: &Skin, max_w: f32) -> El {
+    let Some(msg) = s.timeline.get(index) else {
+        return el();
+    };
+    let plan = crate::timeline_rows::plan(&s.timeline, index);
+    let mut content = col().w_full().gap(2.0);
+    if plan.day {
+        content = content.child(day_divider(&crate::util::day_label(msg.day, s.now), sk));
+    }
+    match plan.kind {
+        RowKind::Hidden => return el(),
+        RowKind::Notice => content = content.child(notice_row(msg, sk)),
+        RowKind::Deleted => content = content.child(deleted_row(msg, sk)),
+        RowKind::Message => {
+            if msg.media == Media::Sticker && !msg.utd {
+                content = content.child(sticker_row(s, msg, &plan, sk));
+            } else {
+                content = content.child(message_row(s, msg, &plan, sk, max_w));
+            }
+        }
+    }
+    content
+}
+
+/// A sticker sits alone: no bubble, no meta, no avatar clutter.
+fn sticker_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin) -> El {
+    let mut stack = col().gap(3.0).child(timeline_media::sticker(msg, sk));
+    if !msg.reactions.is_empty() {
+        stack = stack.child(timeline_reactions::row_for(s, msg, sk, msg.mine));
+    }
+    let row_el = if msg.mine {
+        row().w_full().justify_end().px(12.0).py(1.0).child(stack)
+    } else {
+        row()
+            .w_full()
+            .items_end()
+            .gap(8.0)
+            .px(12.0)
+            .py(1.0)
+            .child(el().w(26.0))
+            .child(
+                col()
+                    .gap(2.0)
+                    .max_w(200.0)
+                    .child(if plan.first {
+                        text(msg.sender.clone())
+                            .font(TextStyle::new(11.0, 650.0))
+                            .color(sender_color(
+                                beeper_lite_ui_model::mock::hash64(&msg.sender),
+                                sk.dark,
+                            ))
+                            .px(4.0)
+                    } else {
+                        el()
+                    })
+                    .child(stack),
+            )
+    };
+    row_el.transition(crate::motion::history())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_are_found_without_their_sentence_punctuation() {
+        let hits = links_in("see https://example.com/a?b=1, and (http://x.dev).");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].1, "https://example.com/a?b=1");
+        assert_eq!(hits[1].1, "http://x.dev");
+        assert_eq!(&"see https://example.com/a?b=1"[hits[0].0.clone()], &hits[0].1);
+    }
+
+    #[test]
+    fn plain_text_has_no_links() {
+        assert!(links_in("no links here, just https and http").is_empty());
+        assert!(links_in("").is_empty());
+        // A bare scheme is not a link.
+        assert!(links_in("http://").is_empty());
+    }
+
+    #[test]
+    fn a_run_tail_pulls_the_right_corner_in_on_its_own_side() {
+        let mut plan = RowPlan {
+            kind: RowKind::Message,
+            day: false,
+            first: true,
+            last: true,
+            gallery: None,
+        };
+        assert_eq!(corners(true, &plan), [RADIUS, RADIUS, TIGHT, RADIUS]);
+        assert_eq!(corners(false, &plan), [RADIUS, RADIUS, RADIUS, TIGHT]);
+        plan.last = false;
+        assert_eq!(corners(false, &plan), [RADIUS, RADIUS, RADIUS, RADIUS]);
+    }
+
+    #[test]
+    fn tick_glyphs_walk_sent_delivered_read_and_flag_failure() {
+        assert_eq!(tick_glyph(Tick::None), "");
+        assert_eq!(tick_glyph(Tick::Sent), "✓");
+        assert_eq!(tick_glyph(Tick::Delivered), "✓✓");
+        assert_eq!(tick_glyph(Tick::Read), "✓✓");
+        assert_eq!(tick_glyph(Tick::Failed), "!");
+    }
+}
