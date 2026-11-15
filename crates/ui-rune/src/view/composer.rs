@@ -5,15 +5,58 @@
 //! Ctrl+A, Ctrl+C/V are Rune's `TextEdit` history and clipboard. These are not
 //! screenshot claims: `tests/composer.rs` drives the real `Runtime` with key
 //! events and asserts the text after each one.
+//!
+//! ## The emoji surfaces are part of the composer, not popovers over the window
+//!
+//! The GTK picker "worked" but opened in the middle of the message pane. Here the panel is
+//! `El::anchored` to the composer's top edge, exactly as wide as the composer, and it scales
+//! out of the emoji button (`El::origin` at the button's corner, `motion::picker_growth()`),
+//! reversing on close. The composer never loses focus: while the picker is open, keystrokes
+//! are read by [`input_key`] and filter the grid instead of reaching the draft, so the caret
+//! keeps blinking in the input the panel belongs to.
+//!
+//! The `:shortcode:` popup is the same idea at a smaller scale: it hugs the caret
+//! (`Cx::caret`), lists the core dataset's ranked hits, and takes Up/Down/Enter/Tab/Escape
+//! before the editor does — without ever becoming focusable itself.
 
-use rune::{Color, El, TextStyle, Tx, auto_grow, col, el, row, text, text_input};
+use rune::{
+    Align, Color, Cx, El, Key, KeyEvent, ScrollSpec, Side, TextStyle, Tx, auto_grow, col, el, row,
+    text, text_input,
+};
 
 use crate::app::{AppMsg, AppState};
-use crate::keys::ComposerKey;
+use crate::compose_mode::Mode;
+use crate::emoji::{self, GROUPS, TONES};
+use crate::keys::{
+    ComposerBoxKey, ComposerKey, CompletionKey, CompletionRowKey, EmojiButtonKey, ModeBarKey,
+    PickerCellKey, PickerKey, PickerTabKey, PickerToneKey,
+};
 use crate::theme::Skin;
+use crate::motion;
 
-pub fn composer(s: &AppState, sk: &Skin, wide: bool) -> El {
+const PAD: f32 = 10.0;
+const CELL_H: f32 = 30.0;
+const GAP: f32 = 4.0;
+const GRID_ROWS: f32 = 6.0;
+/// Home/End step: more cells than the grid ever holds, so the clamp lands on the end.
+const JUMP: i32 = 1_000;
+
+/// The composer's width, which the picker matches. The rail, the sidebar and their two
+/// hairline dividers are fixed, so the chat column is what is left of the window.
+pub fn panel_width(w: f32) -> f32 {
+    let chat = if w >= crate::app::WIDE_AT {
+        w - crate::app::RAIL_W - 1.0 - crate::app::SIDEBAR_W - 1.0
+    } else {
+        w - crate::app::RAIL_W - 1.0
+    };
+    chat.min((w - 16.0).max(240.0)).max(240.0)
+}
+
+pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
     let can_send = s.can_compose();
+    // The picker's grid columns, so arrow keys move by one visual row. The view knows the
+    // window width; the key handler does not, so it travels with the message.
+    let columns = emoji::columns(panel_width(w));
     let field = text_input(&s.composer, TextStyle::new(13.5, 400.0))
         .key(ComposerKey::raw())
         .w_full()
@@ -35,8 +78,11 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool) -> El {
         .caret(sk.accent, sk.accent.alpha(0.22))
         .selection_color(sk.accent.alpha(0.28))
         .on_edit(|s: &mut AppState| &mut s.composer)
-        .on_input_change(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::DraftChanged, tx))
-        .on_submit(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Send, tx));
+        .on_input_key(move |s: &mut AppState, e: &KeyEvent, tx: &mut Tx| {
+            input_key(s, e, tx, columns)
+        })
+        .on_input_change(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::ComposeChanged, tx))
+        .on_submit(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Submit, tx));
 
     let empty = s.composer.text.trim().is_empty();
     let send_fill = if empty || !can_send {
@@ -52,24 +98,37 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool) -> El {
         .press_scale(0.9)
         .label("Send")
         .child(text("↑").font(TextStyle::new(14.0, 700.0)).color(Color::WHITE))
-        .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Send, tx));
+        .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Submit, tx));
 
-    // The emoji button. The picker itself is package P3; it will be an in-window
-    // anchored overlay growing out of this button (`El::above` + `El::origin`),
-    // never a centred popover.
+    // The emoji button. The picker is anchored to the composer above this button and scales
+    // out of its corner; while it is open the button wears the accent so the panel reads as
+    // this button's, not as a detached window.
+    let open = s.picker.open;
     let emoji = el()
+        .key(EmojiButtonKey::raw())
         .size(28.0, 28.0)
         .radius(14.0)
         .center()
+        .fill(if open {
+            sk.accent.alpha(0.22)
+        } else {
+            Color::TRANSPARENT
+        })
         .hover(sk.hover)
         .press_scale(0.9)
-        .label("Emoji")
-        .child(text("☺").font(TextStyle::new(14.0, 500.0)).color(sk.dim))
-        .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
-            s.update(AppMsg::Toast("Emoji picker — package P3".into()), tx)
-        });
+        .label(if open {
+            "Close emoji picker"
+        } else {
+            "Emoji picker"
+        })
+        .child(text("☺").font(TextStyle::new(14.0, 500.0)).color(if open {
+            sk.accent
+        } else {
+            sk.dim
+        }))
+        .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::TogglePicker, tx));
 
-    let mut bar = row()
+    let input = row()
         .w_full()
         .px(12.0)
         .py(10.0)
@@ -83,13 +142,529 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool) -> El {
                 .py(8.0)
                 .radius(16.0)
                 .fill(sk.card)
-                .border(1.0, sk.border)
+                .border(
+                    1.0,
+                    if open {
+                        sk.accent.alpha(0.55)
+                    } else {
+                        sk.border
+                    },
+                )
                 .shadow(1.0, 6.0, Color::BLACK.alpha(0.12))
                 .child(auto_grow(field, 1, 5)),
         )
         .child(emoji)
         .child(send);
 
+    // The whole composer is one box, so the picker's anchor is above a reply/edit bar too,
+    // not just above the input row.
+    let mut boxed = col().key(ComposerBoxKey::raw()).w_full().min_w(0.0);
+    if let Some(mode) = &s.mode {
+        boxed = boxed.child(mode_bar(mode, sk));
+    }
     let _ = wide;
-    bar
+    boxed.child(input)
+}
+
+/// The composer's reply/edit bar: an accent spine, who/what, and a dismiss. It sits above the
+/// input row (below the picker's anchor) and is the visible half of `compose_mode::Mode`.
+fn mode_bar(mode: &Mode, sk: &Skin) -> El {
+    let accent = if mode.is_edit() {
+        // Amber for an edit, so the two modes never look like the same bar.
+        rune::oklch(0.74, 0.13, 62.0)
+    } else {
+        sk.accent
+    };
+    row()
+        .key(ModeBarKey::raw())
+        .w_full()
+        .px(14.0)
+        .pt(8.0)
+        .pb(2.0)
+        .gap(10.0)
+        .items_center()
+        .transition(motion::enter_smooth())
+        .child(el().w(3.0).h(30.0).radius(1.5).fill(accent))
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    row()
+                        .gap(6.0)
+                        .items_center()
+                        .min_w(0.0)
+                        .child(
+                            text(mode.label())
+                                .font(TextStyle::new(10.5, 700.0))
+                                .color(accent),
+                        )
+                        .child(
+                            text(mode.headline().to_string())
+                                .font(TextStyle::new(11.5, 600.0))
+                                .color(sk.text)
+                                .truncate()
+                                .grow(1.0)
+                                .min_w(0.0),
+                        ),
+                )
+                .child(
+                    text(mode.detail().to_string())
+                        .font(TextStyle::new(11.0, 400.0))
+                        .color(sk.faint)
+                        .truncate(),
+                ),
+        )
+        .child(
+            el()
+                .size(22.0, 22.0)
+                .radius(11.0)
+                .center()
+                .hover(sk.hover)
+                .press_scale(0.88)
+                .label("Cancel reply or edit")
+                .child(
+                    text("✕")
+                        .font(TextStyle::new(11.0, 600.0))
+                        .color(sk.dim)
+                        .a11y_hidden(),
+                )
+                .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::CancelMode, tx)),
+        )
+}
+
+// ---------------------------------------------------------------------------
+// Key routing while an emoji surface is open
+// ---------------------------------------------------------------------------
+
+/// The composer field's key handler, before the editor.
+///
+/// This is what makes the picker feel attached: focus never moves, so the same keys that
+/// would type into the draft filter the grid, and Enter inserts instead of sending. It runs
+/// only while the field is focused; Command/Ctrl chords are left to the editor and the app
+/// (Ctrl+Z, Ctrl+A, Ctrl+K all still work).
+pub fn input_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx, columns: usize) -> bool {
+    if e.mods.cmd || e.mods.ctrl {
+        return false;
+    }
+    if s.picker.open {
+        return match &e.key {
+            Key::Text(t) => {
+                s.update(AppMsg::PickerText(t.clone()), tx);
+                true
+            }
+            Key::Backspace => {
+                s.update(AppMsg::PickerBackspace, tx);
+                true
+            }
+            Key::Left => {
+                s.update(AppMsg::PickerMove { dx: -1, dy: 0, columns }, tx);
+                true
+            }
+            Key::Right => {
+                s.update(AppMsg::PickerMove { dx: 1, dy: 0, columns }, tx);
+                true
+            }
+            Key::Up => {
+                s.update(AppMsg::PickerMove { dx: 0, dy: -1, columns }, tx);
+                true
+            }
+            Key::Down => {
+                s.update(AppMsg::PickerMove { dx: 0, dy: 1, columns }, tx);
+                true
+            }
+            Key::Home => {
+                s.update(AppMsg::PickerMove { dx: -JUMP, dy: 0, columns }, tx);
+                true
+            }
+            Key::End => {
+                s.update(AppMsg::PickerMove { dx: JUMP, dy: 0, columns }, tx);
+                true
+            }
+            Key::Enter if !e.mods.shift => {
+                s.update(AppMsg::PickerAccept, tx);
+                true
+            }
+            Key::Tab => {
+                s.update(AppMsg::PickerAccept, tx);
+                true
+            }
+            Key::Escape => {
+                s.update(AppMsg::PickerClose, tx);
+                true
+            }
+            _ => false,
+        };
+    }
+    if s.completion.open {
+        return match e.key {
+            Key::Up => {
+                s.update(AppMsg::CompletionMove(-1), tx);
+                true
+            }
+            Key::Down => {
+                s.update(AppMsg::CompletionMove(1), tx);
+                true
+            }
+            Key::Enter if !e.mods.shift => {
+                s.update(AppMsg::CompletionAccept, tx);
+                true
+            }
+            Key::Tab => {
+                s.update(AppMsg::CompletionAccept, tx);
+                true
+            }
+            Key::Escape => {
+                s.update(AppMsg::CompletionClose, tx);
+                true
+            }
+            _ => false,
+        };
+    }
+    if e.key == Key::Escape && s.mode.is_some() {
+        s.update(AppMsg::CancelMode, tx);
+        return true;
+    }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Overlays, mounted at the root (after the composer they are anchored to)
+// ---------------------------------------------------------------------------
+
+/// The emoji layers, in paint order: the dismiss scrim, then the picker or the completion
+/// popup. The caller adds these to the root after the shell so they escape the composer's
+/// clipping ancestors and cover the message list, never the anchor.
+pub fn overlays(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) -> Vec<El> {
+    let mut out = Vec::new();
+    if s.picker.open {
+        // Any press outside the panel closes it — a popover's outside click, without a modal
+        // (the composer keeps focus and typing).
+        out.push(
+            el()
+                .fill(Color::TRANSPARENT)
+                .key("picker-scrim")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::PickerClose, tx)),
+        );
+        out.push(picker(s, sk, cx, w));
+    } else if s.completion.open
+        && let Some(popup) = completion(s, sk, cx, w, h)
+    {
+        out.push(popup);
+    }
+    out
+}
+
+/// The picker panel: the composer's width, anchored 8 pt above the composer box, scaled and
+/// faded out of the emoji button's bottom corner.
+fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
+    let panel_w = panel_width(w);
+    let origin = emoji_origin(cx, panel_w);
+    let cols = emoji::columns(panel_w);
+    let rows = s.picker.rows();
+    let cell_w = ((panel_w - PAD * 2.0 - GAP * (cols as f32 - 1.0)) / cols as f32).max(22.0);
+
+    let mut grid = col().w_full().equal_columns(cols).gaps(GAP, GAP);
+    if rows.is_empty() {
+        grid = grid.child(
+            row().w_full().h(60.0).center().child(
+                text(format!("No emoji match “{}”", s.picker.query))
+                    .font(TextStyle::new(12.0, 400.0))
+                    .color(sk.faint),
+            ),
+        );
+    }
+    for (i, e) in rows.iter().enumerate() {
+        let active = i == s.picker.active;
+        let index = i;
+        let mut cell = el()
+            .key(PickerCellKey::new(i.to_string()))
+            .size(cell_w, CELL_H)
+            .radius(8.0)
+            .center()
+            .fill(if active {
+                sk.accent.alpha(0.20)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(sk.hover)
+            .press_scale(0.86)
+            .label(e.name())
+            .child(
+                text(s.picker.glyph(e).to_string())
+                    .font(TextStyle::new(17.0, 400.0))
+                    .color(sk.text)
+                    .a11y_hidden(),
+            )
+            .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                s.update(AppMsg::PickerPick(index), tx)
+            });
+        if active {
+            // One ring, keyed: arrow keys pop it to its new cell instead of fading 60 cells.
+            cell = cell.child(
+                el()
+                    .key("picker-ring")
+                    .absolute(0.0, 0.0)
+                    .size(cell_w, CELL_H)
+                    .radius(8.0)
+                    .border(2.0, sk.accent)
+                    .transition(motion::pop_in(0.7)),
+            );
+        }
+        grid = grid.child(cell);
+    }
+
+    let body = col()
+        .w_full()
+        .max_h(CELL_H * GRID_ROWS + GAP * (GRID_ROWS - 1.0))
+        .min_h(0.0)
+        .shrink()
+        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll_edge_fade(10.0)
+        .child(grid);
+
+    let header = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(
+            text(if s.picker.query.trim().is_empty() {
+                "Emoji".to_string()
+            } else {
+                format!("“{}”", s.picker.query)
+            })
+            .font(TextStyle::new(12.5, 600.0))
+            .color(sk.text)
+            .truncate()
+            .grow(1.0)
+            .min_w(0.0),
+        )
+        .child(
+            text("type to filter")
+                .font(TextStyle::new(10.0, 500.0))
+                .color(sk.faint),
+        );
+
+    let mut tabs = row().w_full().gap(2.0).items_center();
+    tabs = tabs.child(
+        el()
+            .size(28.0, 24.0)
+            .radius(6.0)
+            .center()
+            .fill(if s.picker.group.is_none() {
+                sk.hover
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover(sk.hover)
+            .press_scale(0.9)
+            .label("Recent and popular")
+            .child(text("🕘").font(TextStyle::new(12.0, 400.0)).a11y_hidden())
+            .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                s.update(AppMsg::PickerCategory(None), tx)
+            }),
+    );
+    for (i, group) in GROUPS.iter().enumerate() {
+        let selected = s.picker.group == Some(i);
+        tabs = tabs.child(
+            el()
+                .key(PickerTabKey::new(i.to_string()))
+                .size(28.0, 24.0)
+                .radius(6.0)
+                .center()
+                .fill(if selected {
+                    sk.accent.alpha(0.24)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .hover(sk.hover)
+                .press_scale(0.9)
+                .label(beeper_lite_core::emoji::group_label(*group))
+                .child(
+                    text(beeper_lite_core::emoji::group_glyph(*group).to_string())
+                        .font(TextStyle::new(12.0, 400.0))
+                        .a11y_hidden(),
+                )
+                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                    // Clicking the active tab goes back to recents, so no dead tab.
+                    let next = if s.picker.group == Some(i) { None } else { Some(i) };
+                    s.update(AppMsg::PickerCategory(next), tx)
+                }),
+        );
+    }
+
+    let mut tones = row().gap(3.0).items_center();
+    if let Some(wave) = beeper_lite_core::emoji::lookup("wave") {
+        for (i, tone) in TONES.iter().enumerate() {
+            let selected = s.picker.tone == *tone;
+            let swatch = emoji::toned(wave, *tone);
+            tones = tones.child(
+                el()
+                    .key(PickerToneKey::new(i.to_string()))
+                    .size(20.0, 20.0)
+                    .radius(10.0)
+                    .center()
+                    .fill(if selected {
+                        sk.accent.alpha(0.24)
+                    } else {
+                        Color::TRANSPARENT
+                    })
+                    .hover(sk.hover)
+                    .press_scale(0.85)
+                    .label("Skin tone")
+                    .child(
+                        text(swatch.as_str().to_string())
+                            .font(TextStyle::new(11.0, 400.0))
+                            .a11y_hidden(),
+                    )
+                    .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                        s.update(AppMsg::PickerTone(i), tx)
+                    }),
+            );
+        }
+    }
+
+    let footer = row()
+        .w_full()
+        .items_center()
+        .gap(8.0)
+        .child(tones)
+        .child(el().grow(1.0))
+        .child(
+            text("↑↓←→ · ⏎ insert · esc close")
+                .font(TextStyle::new(9.5, 500.0))
+                .color(sk.faint),
+        );
+
+    col()
+        .key(PickerKey::raw())
+        .w(panel_w)
+        .px(PAD)
+        .py(PAD)
+        .gap(6.0)
+        .radius(16.0)
+        .fill(sk.card)
+        .border(1.0, sk.border)
+        .shadow(18.0, 40.0, Color::BLACK.alpha(0.45))
+        // Anchor above the whole composer; pivot on the emoji button's corner so the panel
+        // grows out of the button and shrinks back into it.
+        .anchored(ComposerBoxKey::raw(), Side::Top, Align::Start, 8.0)
+        // `El::anchored` keeps overlays 8 pt inside the window. The composer is flush with the
+        // window's right edge, so a full-composer-width panel would sit 8 pt left of it; this
+        // puts the drawn panel back on the composer (hit testing and the trace follow the
+        // offset). `tests/composer_emoji.rs` asserts the drawn edges.
+        .offset(8.0, 0.0)
+        .origin(origin, 1.0)
+        .transition(motion::picker_growth())
+        .child(header)
+        .child(tabs)
+        .child(body)
+        .child(footer)
+}
+
+/// The panel's x pivot in its own units: the emoji button's centre, read from the last
+/// layout with the button's known offset as the first-frame fallback (so frame one already
+/// grows from the right place instead of snapping).
+fn emoji_origin(cx: &mut Cx<AppState>, panel_w: f32) -> f32 {
+    let fallback = ((panel_w - 64.0) / panel_w.max(1.0)).clamp(0.05, 0.95);
+    let boxed = cx.layout_with(ComposerBoxKey::raw().as_str(), |r| [r[0], r[2]]);
+    let button = cx.layout_with(EmojiButtonKey::raw().as_str(), |r| [r[0], r[2]]);
+    match (boxed, button) {
+        (Some([x, w]), Some([bx, bw])) if w > 1.0 => {
+            (((bx + bw * 0.5) - x) / w).clamp(0.02, 0.98)
+        }
+        _ => fallback,
+    }
+}
+
+/// The `:shortcode:` list, placed just above the caret (or the composer's top edge on the
+/// first frame, before a caret has been drawn).
+fn completion(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) -> Option<El> {
+    if s.completion.results.is_empty() {
+        return None;
+    }
+    const ROW_H: f32 = 26.0;
+    const VPAD: f32 = 4.0;
+    let popup_w = 300.0_f32.min((w - 16.0).max(200.0));
+    let popup_h = s.completion.results.len() as f32 * ROW_H + VPAD * 2.0;
+    // Hug the caret from above, but never over the input: the popup's bottom edge stops at
+    // the composer's top edge (6 pt clear) even when the caret is on the first line.
+    let composer_top = cx
+        .layout_with(ComposerBoxKey::raw().as_str(), |r| r[1])
+        .unwrap_or(h - 60.0);
+    let ceiling = (composer_top - 6.0 - popup_h).max(8.0);
+    let caret = cx.caret(ComposerKey::raw().as_str());
+    let (x, y) = match caret {
+        Some([cx0, cy, _, _]) => (
+            cx0.clamp(8.0, (w - popup_w - 8.0).max(8.0)),
+            (cy - popup_h - 6.0).max(8.0).min(ceiling),
+        ),
+        None => (8.0, ceiling),
+    };
+
+    let mut list = col().w_full().gap(1.0);
+    for (i, e) in s.completion.results.iter().enumerate() {
+        let active = i == s.completion.active;
+        let index = i;
+        let code = beeper_lite_core::emoji::display_shortcode(e, &s.completion.query);
+        list = list.child(
+            row()
+                .key(CompletionRowKey::new(i.to_string()))
+                .w_full()
+                .h(ROW_H)
+                .px(6.0)
+                .gap(8.0)
+                .items_center()
+                .radius(6.0)
+                .fill(if active {
+                    sk.accent.alpha(0.22)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .child(
+                    text(s.picker.glyph(e).to_string())
+                        .font(TextStyle::new(14.0, 400.0))
+                        .color(sk.text)
+                        .a11y_hidden(),
+                )
+                .child(
+                    text(format!(":{code}:"))
+                        .font(TextStyle::new(11.5, 600.0))
+                        .color(sk.text)
+                        .truncate()
+                        .max_w(popup_w * 0.52),
+                )
+                .child(
+                    text(e.name().to_string())
+                        .font(TextStyle::new(10.5, 400.0))
+                        .color(sk.faint)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                    s.completion.active = index;
+                    s.update(AppMsg::CompletionAccept, tx)
+                }),
+        );
+    }
+
+    Some(
+        col()
+            .key(CompletionKey::raw())
+            .absolute(x, y)
+            .w(popup_w)
+            .py(VPAD)
+            .px(VPAD)
+            .radius(12.0)
+            .fill(sk.card)
+            .border(1.0, sk.border)
+            .shadow(12.0, 30.0, Color::BLACK.alpha(0.45))
+            .transition(motion::pop_in(0.96))
+            .child(list),
+    )
 }
