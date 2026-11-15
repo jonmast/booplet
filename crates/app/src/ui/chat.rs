@@ -70,6 +70,9 @@ mod row_imp {
     pub struct TimelineRow {
         pub parts: OnceCell<Parts>,
         pub bound: RefCell<Option<(TimelineItem, MessageObject)>>,
+        /// The row's model item, for every kind (dividers included, which never
+        /// populate `bound`). Used to re-apply unread-divider state in place.
+        pub item: RefCell<Option<TimelineItem>>,
         pub status_handler: RefCell<Option<glib::SignalHandlerId>>,
         pub gallery: RefCell<Vec<GalleryItem>>,
         pub state: RefCell<Option<std::rc::Weak<AppState>>>,
@@ -610,6 +613,22 @@ impl TimelineRow {
         }
     }
 
+    /// Update only the unread-divider state, without rebinding the whole row
+    /// (used when the local read floor moves on a scroll).
+    fn apply_unread(&self, marks: UnreadMarks) {
+        let Some(item) = self.imp().item.borrow().clone() else {
+            return;
+        };
+        let d = item.data();
+        match d.kind {
+            Some(TimelineKind::Divider) if d.accent => self.set_visible(marks.marker),
+            Some(TimelineKind::Message | TimelineKind::Notice) => {
+                self.parts().unread.set_visible(marks.here);
+            }
+            _ => {}
+        }
+    }
+
     /// Re-apply the keyboard-selection highlight after a (re)bind.
     pub fn restore_selection(&self) {
         let selected = pane_for(self).and_then(|p| p.selected_index());
@@ -658,6 +677,7 @@ impl TimelineRow {
         imp.gallery.borrow_mut().clear();
         *imp.state.borrow_mut() = None;
         *imp.bound.borrow_mut() = None;
+        *imp.item.borrow_mut() = None;
     }
 
     pub fn bind(
@@ -674,6 +694,7 @@ impl TimelineRow {
         let d = item.data();
         let imp = self.imp();
         self.unbind();
+        *imp.item.borrow_mut() = Some(item.clone());
         self.set_visible(!collapse);
 
         // Narrow side windows get narrower bubbles, media and margins. Sizing
@@ -3099,15 +3120,20 @@ impl ChatPane {
             })
     }
 
-    /// Current store position of the locally-read row, if it is still there.
-    fn read_floor_pos(&self) -> Option<u32> {
-        let floor = self.read_floor.borrow().clone()?;
+    /// Store position of `floor`, if that row is still in the timeline.
+    fn floor_pos_of(&self, floor: &ReadFloor) -> Option<u32> {
         (0..self.store.n_items()).rev().find(|pos| {
             self.store
                 .item(*pos)
                 .and_then(|o| o.downcast::<TimelineItem>().ok())
-                .is_some_and(|item| read_floor_matches(&floor, &item))
+                .is_some_and(|item| read_floor_matches(floor, &item))
         })
+    }
+
+    /// Current store position of the locally-read row, if it is still there.
+    fn read_floor_pos(&self) -> Option<u32> {
+        let floor = self.read_floor.borrow().clone()?;
+        self.floor_pos_of(&floor)
     }
 
     /// Where the unread divider goes for the row at `pos`.
@@ -3116,10 +3142,12 @@ impl ChatPane {
             let d = item.data();
             d.kind == Some(TimelineKind::Divider) && d.accent
         };
+        let floor_pos = self.read_floor_pos();
+        if is_marker {}
         let layout = unread_layout(
             self.store.n_items(),
             is_marker.then_some(pos),
-            self.read_floor_pos(),
+            floor_pos,
             |i| self.content_at(i),
         );
         UnreadMarks {
@@ -3133,9 +3161,9 @@ impl ChatPane {
     /// as a receipt or read marker.
     fn mark_read_to_last(self: &Rc<Self>) {
         let n = self.store.n_items();
-        let Some((last_pos, last)) = (0..n).rev().find_map(|pos| {
+        let Some(last) = (0..n).rev().find_map(|pos| {
             let item = self.store.item(pos)?.downcast::<TimelineItem>().ok()?;
-            read_floor_of(&item).map(|floor| (pos, floor))
+            read_floor_of(&item)
         }) else {
             return;
         };
@@ -3143,38 +3171,45 @@ impl ChatPane {
         if old.as_ref() == Some(&last) {
             return;
         }
-        // Only the rows whose divider state changes need a rebind: the server
-        // marker (only when this is the first local read), the row that used to
-        // carry the moved divider, and the new first unread row.
-        let mut affected = Vec::new();
-        if old.is_none() {
-            affected.extend((0..n).filter(|pos| self.is_unread_marker(*pos)));
-        } else if let Some(pos) = self.read_floor_pos()
-            && let Some(next) = self.first_content_after(pos)
-        {
-            affected.push(next);
-        }
-        if let Some(next) = self.first_content_after(last_pos) {
-            affected.push(next);
-        }
         *self.read_floor.borrow_mut() = Some(last);
-        if affected.is_empty() {
-            return;
-        }
-        affected.sort_unstable();
-        affected.dedup();
-        // Bound rows read the floor when they bind; refresh the affected ones
-        // after the current signal/model update has settled.
+        // Only the rows whose divider state changes need a refresh: the server
+        // marker (only on the first local read), the row that used to carry the
+        // relocated divider, and the new first unread row. Replace each with
+        // itself to make the ListView bind it again, after the current signal
+        // has settled (a diff may have shifted positions meanwhile).
         let weak = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
             let Some(pane) = weak.upgrade() else {
                 return;
             };
+            let mut affected = Vec::new();
+            match &old {
+                None => {
+                    affected.extend(
+                        (0..pane.store.n_items()).filter(|pos| pane.is_unread_marker(*pos)),
+                    );
+                }
+                Some(floor) => {
+                    if let Some(pos) = pane.floor_pos_of(floor)
+                        && let Some(next) = pane.first_content_after(pos)
+                    {
+                        affected.push(next);
+                    }
+                }
+            }
+            if let Some(pos) = pane.read_floor_pos()
+                && let Some(next) = pane.first_content_after(pos)
+            {
+                affected.push(next);
+            }
+            affected.sort_unstable();
+            affected.dedup();
             pane.for_each_row(|row| {
-                if row.imp().bound.borrow().is_some()
-                    && affected.binary_search(&row.imp().index.get()).is_ok()
+                let pos = row.imp().index.get();
+                if affected.binary_search(&pos).is_ok()
+                    && let Some(item) = row.imp().item.borrow().clone()
                 {
-                    row.rebind();
+                    row.apply_unread(pane.unread_marks(pos, &item));
                 }
             });
         });
