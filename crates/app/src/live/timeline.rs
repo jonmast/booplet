@@ -14,6 +14,8 @@ use std::sync::mpsc::{Receiver, channel};
 
 use anyhow::{Context, Result, anyhow};
 use matrix_sdk::Client;
+use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::events::room::message::MessageType;
 use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
 use matrix_sdk::ruma::{OwnedMxcUri, UInt};
@@ -277,12 +279,18 @@ impl LiveTimeline {
         if self.at_start.load(Ordering::Relaxed) || self.paginating.swap(true, Ordering::SeqCst) {
             return;
         }
+        let label = room_label(&self.room_id);
         let paginating = self.paginating.clone();
         let at_start = self.at_start.clone();
         self.rt.spawn(async move {
+            let started = std::time::Instant::now();
             match timeline.paginate_backwards(n).await {
                 Ok(hit_start) => {
                     paginating.store(false, Ordering::SeqCst);
+                    timeline_trace(format_args!(
+                        "{label}: scroll paginate back({n}): hit_start={hit_start}, {:?}",
+                        started.elapsed()
+                    ));
                     if hit_start {
                         at_start.store(true, Ordering::SeqCst);
                     }
@@ -331,73 +339,97 @@ async fn run_timeline(
     at_start: Arc<AtomicBool>,
     timeline_slot: Arc<Mutex<Option<Arc<Timeline>>>>,
 ) -> Result<()> {
-    // Classic `/sync` feeds every joined room, and the event cache is
-    // subscribed by the inbox driver, so the live timeline receives updates
-    // without a sliding-sync room subscription.
-    let timeline = TimelineBuilder::new(&room)
-        .with_focus(matrix_sdk_ui::timeline::TimelineFocus::Live {
-            hide_threaded_events: false,
-        })
-        // Track receipts/markers so delivery ticks and the "New messages"
-        // divider can be rendered. Tracking is observation-only: this module
-        // never calls the receipt-sending methods (see the read-only guard).
-        .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
-        .with_date_divider_mode(DateDividerMode::Daily)
-        .event_filter(|event, rules| {
-            if let matrix_sdk::ruma::events::AnySyncTimelineEvent::MessageLike(msg) = event
-                && msg.event_type().to_string() == "com.beeper.message_send_status"
-            {
-                return true;
-            }
-            default_event_filter(event, rules)
-        })
-        .build()
-        .await
-        .context("building the room timeline")?;
-    let timeline = Arc::new(timeline);
-    if let Ok(mut slot) = timeline_slot.lock() {
-        *slot = Some(timeline.clone());
-    }
-    // The live-send path targets only the open room's timeline.
-    #[cfg(feature = "live-send")]
-    {
-        *shared.active.lock().unwrap() = Some(super::send::ActiveTimeline {
-            room_id: room.room_id().to_string(),
-            timeline: timeline.clone(),
-        });
-    }
+    let client = room.client();
+    let room_id = room.room_id().to_owned();
+    let label = room_label(room_id.as_str());
+    // What the event cache can hand a live timeline *before* this open. An empty
+    // cache always paginates from the end of the room, so only a non-empty one
+    // can have a stale tail.
+    let cached_tail = cache_tail(&client, &room_id).await;
+    trace_chunks(&client, &room_id, &label).await;
 
+    let timeline = open_timeline(&room, &shared, &timeline_slot).await?;
     let (mut items, mut stream) = timeline.subscribe().await;
-    let mut mapper = Mapper::new(shared, me, network);
-
-    // matrix-sdk-ui starts a live timeline with only the events it can read from
-    // the event cache. On a first open (classic sync, no sliding-sync room) that
-    // is often empty, and a chat that is shorter than the viewport never fires a
-    // scroll-to-top event, so nothing would ever request history and the pane
-    // stays blank. Page backwards until roughly a screenful of *visible* rows
-    // exists (state events, dividers and hidden content do not count) or the
-    // start of the room is reached.
-    let mut pages = 0usize;
-    while visible_rows(&items) < INITIAL_VISIBLE_TARGET && pages < MAX_INITIAL_PAGES {
-        match timeline.paginate_backwards(30).await {
-            Ok(hit_start) => {
-                pages += 1;
-                drain_one_batch(&mut stream, &mut items).await;
-                if hit_start {
-                    at_start.store(true, Ordering::SeqCst);
-                    break;
-                }
-            }
-            Err(e) => {
-                tracing::warn!(%e, "initial back-pagination failed");
-                break;
-            }
-        }
-    }
+    let mut mapper = Mapper::new(shared.clone(), me, network);
+    let mut pages = fill_initial(&timeline, &mut stream, &mut items, &at_start).await;
+    timeline_trace(format_args!(
+        "{label}: opened with {pages} history pages, {} items, {} visible, newest {}",
+        items.len(),
+        visible_rows(&items),
+        items
+            .iter()
+            .rev()
+            .find_map(item_newest_ts)
+            .map_or_else(|| "-".to_owned(), clock)
+    ));
 
     let rows = mapper.map_initial(&items);
     if tx.send(TimelineDiff::Reset(rows)).is_err() {
         return Ok(());
+    }
+
+    // A live matrix-sdk-ui timeline is fed by the event cache and can only
+    // paginate *backwards*. Anything the cache missed at the tail is therefore
+    // invisible forever: the initial fill above asks for older pages, so the
+    // pane shows old history up to the stale cache tail and never the newest
+    // messages. That happens when a `/sync` batch was consumed without reaching
+    // this store (every `bl` command shares the session and its sync token, and
+    // a CLI that exits right after `sync_once` can lose the event-cache write
+    // race) or when a sync dropped this room's events.
+    //
+    // Compare the cache tail with the server (one read-only `/messages` page)
+    // and, when the server is ahead, clear the stale caches and let the now
+    // empty timeline paginate from the server's newest page. The old rows stay
+    // on screen until the repaired snapshot arrives, so the chat does not blank
+    // out.
+    if let Some((cached_newest, cached_len)) = cached_tail {
+        let server_newest = remote_tail(&room).await;
+        timeline_trace(format_args!(
+            "{label}: tail check: cache {cached_len} events, newest {}; server newest {}",
+            clock(cached_newest),
+            server_newest.map_or_else(|| "-".to_owned(), clock)
+        ));
+        if let Some(server_newest) = server_newest
+            && server_newest > cached_newest
+        {
+            timeline_trace(format_args!(
+                "{label}: STALE TAIL: server is {} s ahead of the event cache; clearing the event cache and re-paginating from the newest page",
+                (server_newest - cached_newest) / 1000
+            ));
+            // `forget_room` leaves the room's state entry behind in matrix-sdk
+            // 0.19 and every later `event_cache().room()` fails with
+            // `CacheStateAlreadyExists`, so use the documented "clear everything,
+            // keep the cache handles alive" path instead. It is heavier than this
+            // one room needs, but it only runs when the store is genuinely
+            // behind the server.
+            match client.event_cache().clear_all_rooms().await {
+                Ok(()) => {
+                    // The wipe reaches this timeline as a `Clear` diff.
+                    drain_until_cleared(&mut stream, &mut items).await;
+                    at_start.store(false, Ordering::SeqCst);
+                    pages = fill_initial(&timeline, &mut stream, &mut items, &at_start).await;
+                    // One pagination produces several diff batches (each event is
+                    // inserted, then re-indexed by the date-divider adjuster).
+                    // Collect the tail of them so the `Reset` below is a complete
+                    // snapshot instead of a partial one.
+                    let extra = drain_quiet(&mut stream, &mut items).await;
+                    timeline_trace(format_args!(
+                        "{label}: re-paginated after the cache repair: {pages} pages, {extra} late diff batches, {} items, newest {}",
+                        items.len(),
+                        items
+                            .iter()
+                            .rev()
+                            .find_map(item_newest_ts)
+                            .map_or_else(|| "-".to_owned(), clock)
+                    ));
+                    let rows = mapper.map_initial(&items);
+                    if tx.send(TimelineDiff::Reset(rows)).is_err() {
+                        return Ok(());
+                    }
+                }
+                Err(e) => tracing::warn!(%e, "could not clear the stale event cache"),
+            }
+        }
     }
 
     let mut fill_tick = tokio::time::interval(std::time::Duration::from_millis(400));
@@ -413,8 +445,15 @@ async fn run_timeline(
                     && visible_rows(&items) < INITIAL_VISIBLE_TARGET
                 {
                     match timeline.paginate_backwards(30).await {
-                        Ok(true) => at_start.store(true, Ordering::SeqCst),
-                        Ok(false) => {}
+                        Ok(hit_start) => {
+                            timeline_trace(format_args!(
+                                "{label}: fill tick paginated: hit_start={hit_start}, {} items",
+                                items.len()
+                            ));
+                            if hit_start {
+                                at_start.store(true, Ordering::SeqCst);
+                            }
+                        }
                         Err(e) => tracing::warn!(%e, "back-pagination failed"),
                     }
                 }
@@ -423,6 +462,18 @@ async fn run_timeline(
                 match batch {
                     Some(diffs) => {
                         for diff in diffs {
+                            if timeline_trace_on() {
+                                timeline_trace(format_args!(
+                                    "{label}: diff {} -> {} items, newest {}",
+                                    diff_label(&diff),
+                                    items.len(),
+                                    items
+                                        .iter()
+                                        .rev()
+                                        .find_map(item_newest_ts)
+                                        .map_or_else(|| "-".to_owned(), clock)
+                                ));
+                            }
                             let (mapped, statuses) = mapper.map_diff(&diff);
                             apply_diff(&mut items, diff);
                             if tx.send(mapped).is_err() {
@@ -448,6 +499,243 @@ async fn run_timeline(
 const INITIAL_VISIBLE_TARGET: usize = 40;
 /// Upper bound on initial history pages (30 events each).
 const MAX_INITIAL_PAGES: usize = 8;
+/// Events requested from `/messages` for the read-only tail check.
+const TAIL_PROBE_EVENTS: u32 = 20;
+
+/// `BEEPER_TIMELINE_TRACE=1` prints per-room timeline diagnostics: the event
+/// cache's chunk/gap structure, the newest cached event against the newest
+/// event on the server, every pagination call and every diff batch.
+///
+/// Read-only and privacy-preserving: timestamps, counts and hashed room ids
+/// only — never message bodies, room names or user ids.
+pub fn timeline_trace_on() -> bool {
+    std::env::var_os("BEEPER_TIMELINE_TRACE").is_some()
+}
+
+pub fn timeline_trace(args: std::fmt::Arguments<'_>) {
+    if timeline_trace_on() {
+        eprintln!("[timeline] {args}");
+    }
+}
+
+/// Short stable label for a room. Room ids of bridged DMs contain the remote
+/// user id, so traces (and everything they are pasted into) use a hash.
+fn room_label(room_id: &str) -> String {
+    format!("{:08x}", (util::hash64(room_id) >> 32) as u32)
+}
+
+/// `HH:MM:SS` (UTC) for trace lines.
+fn clock(ms: i64) -> String {
+    let secs = ms.div_euclid(1000).rem_euclid(86_400);
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
+}
+
+fn item_newest_ts(item: &Arc<matrix_sdk_ui::timeline::TimelineItem>) -> Option<i64> {
+    item.as_event()
+        .map(|event| u64::from(event.timestamp().0) as i64)
+}
+
+fn diff_label(diff: &VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>) -> String {
+    match diff {
+        VectorDiff::Append { values } => format!("Append({})", values.len()),
+        VectorDiff::PushFront { .. } => "PushFront".to_owned(),
+        VectorDiff::PushBack { .. } => "PushBack".to_owned(),
+        VectorDiff::Insert { index, .. } => format!("Insert({index})"),
+        VectorDiff::Set { index, .. } => format!("Set({index})"),
+        VectorDiff::Remove { index } => format!("Remove({index})"),
+        VectorDiff::Truncate { length } => format!("Truncate({length})"),
+        VectorDiff::Clear => {
+            // What a limited `/sync` (new chunk + gap) looks like once it
+            // reaches a live timeline: the cache drops everything older than the
+            // new chunk, so the pane restarts from the cache's newest events.
+            "Clear (event cache reset: limited sync / gap)".to_owned()
+        }
+        VectorDiff::PopFront => "PopFront".to_owned(),
+        VectorDiff::PopBack => "PopBack".to_owned(),
+        VectorDiff::Reset { values } => format!("Reset({})", values.len()),
+    }
+}
+
+/// Build the room's live timeline and publish it for the scroll handler (and,
+/// with `live-send`, for the outgoing-message path).
+async fn open_timeline(
+    room: &matrix_sdk::Room,
+    shared: &Arc<Shared>,
+    timeline_slot: &Arc<Mutex<Option<Arc<Timeline>>>>,
+) -> Result<Arc<Timeline>> {
+    // Classic `/sync` feeds every joined room, and the event cache is
+    // subscribed by the inbox driver, so the live timeline receives updates
+    // without a sliding-sync room subscription.
+    timeline_trace(format_args!("{}: building the timeline", room_label(room.room_id().as_str())));
+    let timeline = TimelineBuilder::new(room)
+        .with_focus(matrix_sdk_ui::timeline::TimelineFocus::Live {
+            hide_threaded_events: false,
+        })
+        // Track receipts/markers so delivery ticks and the "New messages"
+        // divider can be rendered. Tracking is observation-only: this module
+        // never calls the receipt-sending methods (see the read-only guard).
+        .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
+        .with_date_divider_mode(DateDividerMode::Daily)
+        .event_filter(|event, rules| {
+            if let matrix_sdk::ruma::events::AnySyncTimelineEvent::MessageLike(msg) = event
+                && msg.event_type().to_string() == "com.beeper.message_send_status"
+            {
+                return true;
+            }
+            default_event_filter(event, rules)
+        })
+        .build()
+        .await
+        .context("building the room timeline")?;
+    timeline_trace(format_args!("{}: timeline built", room_label(room.room_id().as_str())));
+    let timeline = Arc::new(timeline);
+    if let Ok(mut slot) = timeline_slot.lock() {
+        *slot = Some(timeline.clone());
+    }
+    // The live-send path targets only the open room's timeline.
+    #[cfg(not(feature = "live-send"))]
+    let _ = shared;
+    #[cfg(feature = "live-send")]
+    {
+        *shared.active.lock().unwrap() = Some(super::send::ActiveTimeline {
+            room_id: room.room_id().to_string(),
+            timeline: timeline.clone(),
+        });
+    }
+    Ok(timeline)
+}
+
+/// matrix-sdk-ui starts a live timeline with only the events it can read from
+/// the event cache. On a first open (classic sync, no sliding-sync room) that is
+/// often empty, and a chat that is shorter than the viewport never fires a
+/// scroll-to-top event, so nothing would ever request history and the pane stays
+/// blank. Page backwards until roughly a screenful of *visible* rows exists
+/// (state events, dividers and hidden content do not count) or the start of the
+/// room is reached.
+async fn fill_initial<S>(
+    timeline: &Timeline,
+    stream: &mut S,
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+    at_start: &AtomicBool,
+) -> usize
+where
+    S: futures_util::Stream<Item = Vec<VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>>>
+        + Unpin,
+{
+    let mut pages = 0usize;
+    while visible_rows(items) < INITIAL_VISIBLE_TARGET && pages < MAX_INITIAL_PAGES {
+        let started = std::time::Instant::now();
+        match timeline.paginate_backwards(30).await {
+            Ok(hit_start) => {
+                pages += 1;
+                drain_one_batch(stream, items).await;
+                timeline_trace(format_args!(
+                    "paginate back #{pages}: hit_start={hit_start}, {:?}, {} items ({} visible)",
+                    started.elapsed(),
+                    items.len(),
+                    visible_rows(items)
+                ));
+                if hit_start {
+                    at_start.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(%e, "initial back-pagination failed");
+                break;
+            }
+        }
+    }
+    pages
+}
+
+/// `(newest event timestamp in ms, event count)` the room's event cache holds in
+/// memory, or `None` when the cache is empty.
+async fn cache_tail(client: &Client, room_id: &matrix_sdk::ruma::RoomId) -> Option<(i64, usize)> {
+    let (cache, _handle) = client.event_cache().room(room_id).await.ok()?;
+    let events = cache.events().await.ok()?;
+    let newest = events
+        .iter()
+        .filter_map(|event| event.timestamp_raw())
+        .map(|ts| u64::from(ts.0) as i64)
+        .max()?;
+    Some((newest, events.len()))
+}
+
+/// Newest event timestamp in the room according to the server. One read-only
+/// `/messages` page; no token is consumed and nothing is written.
+async fn remote_tail(room: &matrix_sdk::Room) -> Option<i64> {
+    let mut options = MessagesOptions::new(Direction::Backward);
+    options.limit = UInt::from(TAIL_PROBE_EVENTS);
+    let messages = match room.messages(options).await {
+        Ok(messages) => messages,
+        Err(e) => {
+            // Offline or a server that refuses history: keep the cached tail.
+            timeline_trace(format_args!("tail probe failed: {e}"));
+            return None;
+        }
+    };
+    messages
+        .chunk
+        .iter()
+        .filter_map(|event| event.timestamp_raw())
+        .map(|ts| u64::from(ts.0) as i64)
+        .max()
+}
+
+/// Log the event cache's loaded chunks, including any gap the last sync left.
+async fn trace_chunks(client: &Client, room_id: &matrix_sdk::ruma::RoomId, label: &str) {
+    if !timeline_trace_on() {
+        return;
+    }
+    let Ok((cache, _handle)) = client.event_cache().room(room_id).await else {
+        return;
+    };
+    if let Ok(events) = cache.events().await {
+        let (oldest, newest) = events
+            .iter()
+            .filter_map(|event| event.timestamp_raw())
+            .map(|ts| u64::from(ts.0) as i64)
+            .fold(
+                (None, None),
+                |(old, new): (Option<i64>, Option<i64>), ts| {
+                    (
+                        Some(old.map_or(ts, |o| o.min(ts))),
+                        Some(new.map_or(ts, |n| n.max(ts))),
+                    )
+                },
+            );
+        timeline_trace(format_args!(
+            "{label}: event cache {} events, {}..{}",
+            events.len(),
+            oldest.map_or_else(|| "-".to_owned(), clock),
+            newest.map_or_else(|| "-".to_owned(), clock)
+        ));
+    }
+    for line in cache.debug_string().await {
+        timeline_trace(format_args!("{label}:   {}", chunk_summary(&line)));
+    }
+}
+
+/// `chunk #0 (lazy previous = 2): events[$a, $b, …]` becomes
+/// `chunk #0 (lazy previous = 2): events[2]`; gaps keep their (opaque) token.
+fn chunk_summary(line: &str) -> String {
+    let Some(start) = line.find("events[") else {
+        return line.to_owned();
+    };
+    let rest = &line[start + "events[".len()..];
+    let count = if rest.trim_end_matches(']').is_empty() {
+        0
+    } else {
+        rest.matches(", ").count() + 1
+    };
+    format!("{}events[{count}]", &line[..start])
+}
 
 /// Wait for one batch of timeline diffs and apply it to the local mirror, so the
 /// initial `Reset` contains the newly paginated events.
@@ -466,6 +754,57 @@ async fn drain_one_batch<S>(
             apply_diff(items, diff);
         }
     }
+}
+
+/// Wait (briefly) for the `Clear` that follows an event-cache wipe, so the
+/// local mirror is empty before the repair re-paginates.
+async fn drain_until_cleared<S>(
+    stream: &mut S,
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+) where
+    S: futures_util::Stream<Item = Vec<VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>>>
+        + Unpin,
+{
+    use futures_util::StreamExt;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(750);
+    while !items.is_empty() {
+        match tokio::time::timeout_at(deadline, stream.next()).await {
+            Ok(Some(diffs)) => {
+                for diff in diffs {
+                    apply_diff(items, diff);
+                }
+            }
+            _ => break,
+        }
+    }
+}
+
+/// Keep applying batches until the stream has been quiet for 300 ms (or 3 s
+/// have passed), so a snapshot taken afterwards includes everything the last
+/// pagination produced.
+async fn drain_quiet<S>(
+    stream: &mut S,
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+) -> usize
+where
+    S: futures_util::Stream<Item = Vec<VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>>>
+        + Unpin,
+{
+    use futures_util::StreamExt;
+    let started = tokio::time::Instant::now();
+    let mut batches = 0usize;
+    while started.elapsed() < std::time::Duration::from_secs(3) {
+        match tokio::time::timeout(std::time::Duration::from_millis(300), stream.next()).await {
+            Ok(Some(diffs)) => {
+                batches += 1;
+                for diff in diffs {
+                    apply_diff(items, diff);
+                }
+            }
+            _ => break,
+        }
+    }
+    batches
 }
 
 /// Apply one `VectorDiff` to the local mirror used for visibility counting.
@@ -1458,6 +1797,188 @@ mod tests {
         assert_eq!(
             domain_of("https://example.com/path?q=1").as_deref(),
             Some("example.com")
+        );
+    }
+
+    /// A `Shared` without any UI or live-send state, for the end-to-end timeline
+    /// test below.
+    fn test_shared() -> Arc<Shared> {
+        let (tx, _rx) = channel();
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        Arc::new(Shared {
+            config: beeper_lite_core::Config {
+                data_dir: std::env::temp_dir().join("beeper-lite-timeline-test"),
+                domain: "example.org".to_owned(),
+            },
+            tx,
+            rt,
+            state: Mutex::new(super::super::LiveState::default()),
+            media: Mutex::new(super::super::MediaRegistry::default()),
+            inflight: Mutex::new(std::collections::HashSet::new()),
+            caps: Mutex::new(std::collections::HashMap::new()),
+            #[cfg(feature = "live-send")]
+            active: Mutex::new(None),
+            #[cfg(feature = "live-send")]
+            outgoing: Mutex::new(super::super::send::Outgoing::default()),
+        })
+    }
+
+    /// End-to-end reproduction of the live "newest messages are missing" bug.
+    ///
+    /// The event cache holds a conversation up to `$old3`; the server has two
+    /// newer messages that never reached this store (a `/sync` batch consumed by
+    /// another process that shares the session, or a sync that dropped this
+    /// room's events). A live matrix-sdk-ui timeline is fed by the event cache
+    /// and can only paginate *backwards*, so before the fix opening the room
+    /// painted the stale tail (`$old3`) and never the new messages.
+    ///
+    /// The open path now checks the tail against the server (read-only
+    /// `/messages`) and rebuilds from the newest page when it is behind.
+    #[tokio::test]
+    async fn stale_event_cache_tail_is_repaired_on_open() {
+        use matrix_sdk::ruma::{OwnedEventId, room_id, user_id};
+        use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
+        use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server.mock_room_state_encryption().plain().mount().await;
+        client
+            .event_cache()
+            .subscribe()
+            .expect("subscribe the event cache");
+        let me = client.user_id().expect("user id").to_string();
+
+        let room_id = room_id!("!stale-tail:example.org");
+        let factory = EventFactory::new()
+            .room(room_id)
+            .sender(user_id!("@contact:example.org"));
+        let id = |name: &str| OwnedEventId::try_from(format!("${name}:example.org")).expect("event id");
+        let ts = |offset: u64| 1_700_000_000_000 + offset;
+
+        // 1. What the store already has: three messages the event cache holds.
+        let mut builder = JoinedRoomBuilder::new(room_id);
+        for (i, name) in ["old0", "old1", "old2", "old3"].iter().enumerate() {
+            builder = builder.add_timeline_event(
+                factory
+                    .text_msg(*name)
+                    .event_id(&id(name))
+                    .server_ts(ts(i as u64 * 1000))
+                    .into_raw_sync(),
+            );
+        }
+        let room = server.sync_room(&client, builder).await;
+
+        // The event cache consumes sync responses on a task; wait for the tail.
+        let mut cached = None;
+        for _ in 0..200 {
+            cached = cache_tail(&client, room_id).await;
+            if cached.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let (cached_newest, cached_len) = cached.expect("the event cache should hold the synced events");
+        assert_eq!(cached_len, 4);
+        assert_eq!(cached_newest, ts(3000) as i64);
+
+        // 2. The server has moved on: these two events never reached the cache.
+        server
+            .mock_room_messages()
+            .ok(
+                RoomMessagesResponseTemplate::default()
+                    .events(vec![
+                        factory
+                            .text_msg("new1")
+                            .event_id(&id("new1"))
+                            .server_ts(ts(5000)),
+                        factory
+                            .text_msg("new0")
+                            .event_id(&id("new0"))
+                            .server_ts(ts(4000)),
+                        factory
+                            .text_msg("old3")
+                            .event_id(&id("old3"))
+                            .server_ts(ts(3000)),
+                    ]),
+            )
+            .mount()
+            .await;
+
+        // 3. Open the room exactly like the app does.
+        let shared = test_shared();
+        let (tx, rx) = channel();
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let at_start = Arc::new(AtomicBool::new(false));
+        let slot: Arc<Mutex<Option<Arc<Timeline>>>> = Arc::new(Mutex::new(None));
+        // Keep a clone so the test's event-cache runtime is dropped from a
+        // blocking thread (dropping a `Runtime` inside async panics).
+        let shared_keep = shared.clone();
+        let task = tokio::spawn(run_timeline(
+            shared,
+            room,
+            me,
+            Network::WhatsApp,
+            tx,
+            cancel_rx,
+            at_start,
+            slot,
+        ));
+
+        // `run_timeline` sends through a std channel; poll it without blocking
+        // the test runtime (`recv()` would stall the executor it runs on).
+        let mut resets: Vec<Vec<String>> = Vec::new();
+        let mut repaired = false;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !repaired && std::time::Instant::now() < deadline {
+            while let Ok(diff) = rx.try_recv() {
+                if let TimelineDiff::Reset(rows) = diff {
+                    let ids: Vec<String> =
+                        rows.iter().filter_map(|row| row.event_id.clone()).collect();
+                    repaired = ids.iter().any(|id| id == "$new1:example.org");
+                    resets.push(ids);
+                    if repaired {
+                        break;
+                    }
+                }
+            }
+            if !repaired {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+
+        drop(cancel_tx);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), task).await;
+        let _ = tokio::task::spawn_blocking(move || drop(shared_keep)).await;
+        assert!(repaired, "the repaired timeline must show the newest message");
+
+        // The first paint was the stale tail (the bug), the repair follows it.
+        assert!(!resets[0].iter().any(|id| id == "$new1:example.org"));
+        let repaired_ids = resets.last().expect("repaired reset");
+        assert!(repaired_ids.iter().any(|id| id == "$new0:example.org"));
+        assert!(repaired_ids.iter().any(|id| id == "$new1:example.org"));
+        // Read-only: the tail probe and the repair only read room history.
+        let requests = server.received_requests().await.expect("recorded requests");
+        let room_writes: Vec<String> = requests
+            .iter()
+            .filter(|request| {
+                request.url.path().contains("/rooms/") && request.method.as_str() != "GET"
+            })
+            .map(|request| format!("{} {}", request.method, request.url.path()))
+            .collect();
+        assert!(
+            room_writes.is_empty(),
+            "opening the chat must not write to any room: {room_writes:?}"
+        );
+        assert!(
+            requests
+                .iter()
+                .any(|request| request.url.path().ends_with("/messages")),
+            "the tail check must have read the room's history"
         );
     }
 }
