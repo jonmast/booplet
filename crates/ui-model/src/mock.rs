@@ -7,6 +7,8 @@
 
 use std::sync::mpsc::Receiver;
 
+use beeper_lite_core::classify::ChatType;
+use beeper_lite_core::roomlist::preview_line;
 use beeper_lite_core::util::preview_body;
 
 use crate::backend::Backend;
@@ -422,24 +424,31 @@ pub fn chats(count: usize) -> Vec<Chat> {
         let draft = rng.chance(0.09);
 
         let own = rng.chance(0.32);
+        // A few group rows have a sender the client cannot resolve (a ghost or a
+        // raw remote id); core renders those as the neutral `Someone: …`.
         let group_sender = if is_group {
-            Some(rng.pick(FIRST).to_string())
+            if rng.chance(0.12) {
+                None
+            } else {
+                Some(rng.pick(FIRST).to_string())
+            }
         } else {
             None
         };
         let base_body = pick_body(&mut rng, net);
+        let chat_type = if is_group {
+            ChatType::Group
+        } else {
+            ChatType::Dm
+        };
+        // Beeper's preview rules live in one place in core (the same function
+        // `RoomRow::preview_line` uses), so the mock and the live adapter show
+        // the same line: `You:` for own messages, no sender in a DM, and
+        // `Someone:` when a group sender is unresolved.
         let preview = if draft {
             format!("Draft: {}", rng.pick(OWN))
-        } else if own {
-            format!("You: {base_body}")
-        } else if let Some(s) = &group_sender {
-            if rng.chance(0.55) {
-                format!("{s}: {base_body}")
-            } else {
-                base_body.to_string()
-            }
         } else {
-            base_body.to_string()
+            preview_line(&base_body, group_sender.as_deref(), own, chat_type)
         };
 
         let tick = if own {

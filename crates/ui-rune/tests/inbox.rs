@@ -1,0 +1,632 @@
+//! P1 — the inbox: order, filters, previews, row actions, keyboard navigation,
+//! empty states, and the motion a reorder must have.
+//!
+//! The motion tests are the interesting ones: the bake-off taught us that a
+//! screenshot cannot tell a slide from a jump, so `a_pinned_row_slides...`
+//! reads every row's y on every frame and asserts there is no step and that the
+//! rows land where Beeper's order says they should.
+
+use beeper_lite_rune::keys::{ChatRowKey, RowActionKey};
+use beeper_lite_rune::view::inbox::rows;
+use beeper_lite_rune::{AppMsg, AppState, view};
+use beeper_lite_ui_model::model::{Chat, InboxFilter, Network, Tick, inbox_order};
+use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
+
+fn runtime(state: AppState) -> Runtime<AppState> {
+    let mut rt = Runtime::new(state, view, (1200.0, 900.0), Env::new(true, 1.0));
+    rt.on_key = Some(beeper_lite_rune::input::on_key);
+    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn settle(rt: &mut Runtime<AppState>, frames: usize) {
+    for _ in 0..frames {
+        rt.frame(1.0 / 120.0);
+    }
+}
+
+fn has_key(rt: &Runtime<AppState>, key: &str) -> bool {
+    rt.elements().iter().any(|e| e.key.as_deref() == Some(key))
+}
+
+/// Every text run inside an element whose path carries `key`.
+fn texts_under(rt: &Runtime<AppState>, key: &str) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| e.path.contains(key))
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+fn click_key(rt: &mut Runtime<AppState>, key: &str) {
+    let r = rt
+        .presented(key)
+        .unwrap_or_else(|| panic!("{key} is not on screen"))
+        .0;
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+}
+
+fn chat(id: &str, name: &str, net: Network, ts: i64) -> Chat {
+    let mut c = Chat::empty(id, name, net);
+    c.ts = ts;
+    c
+}
+
+// ---------------------------------------------------------------------------
+// Ordering
+// ---------------------------------------------------------------------------
+
+#[test]
+fn pinned_first_then_newest_real_message_then_empty_chats_last() {
+    let mut s = AppState::with_mock(0);
+    let mut pinned_old = chat("p1", "Pinned old", Network::Signal, 10);
+    pinned_old.pinned = true;
+    let mut pinned_new = chat("p2", "Pinned new", Network::Signal, 90);
+    pinned_new.pinned = true;
+    let newest = chat("n1", "Newest", Network::WhatsApp, 80);
+    let middle = chat("n2", "Middle", Network::WhatsApp, 40);
+    // No real message yet: no timestamp, sorts after every dated chat.
+    let empty = chat("n0", "New chat", Network::Sms, 0);
+    s.chats = vec![newest, empty, middle, pinned_old, pinned_new];
+
+    let order: Vec<&str> = rows(&s).iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(
+        order,
+        ["p2", "p1", "n1", "n2", "n0"],
+        "pins first (newest among themselves), then newest message, no-message last"
+    );
+    assert_eq!(
+        s.chats
+            .iter()
+            .filter(|c| !c.pinned)
+            .max_by_key(|c| c.ts)
+            .map(|c| c.id.as_str()),
+        Some("n1")
+    );
+}
+
+#[test]
+fn reactions_never_move_a_row() {
+    let mut s = AppState::with_mock(12);
+    let before = s.visible_ids();
+    let id = s.selected.clone();
+    let msg = s.timeline.first().map(|m| m.id.clone()).unwrap_or_default();
+    let mut tx = Tx::default();
+    s.update(
+        AppMsg::React {
+            chat_id: id,
+            msg_id: msg,
+            emoji: "❤️".into(),
+        },
+        &mut tx,
+    );
+    assert_eq!(s.visible_ids(), before, "a reaction is not new activity");
+    assert!(s.timeline.iter().any(|m| !m.reactions.is_empty()));
+}
+
+// ---------------------------------------------------------------------------
+// Filters
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_beeper_filter_works_over_a_thousand_rows() {
+    let mut s = AppState::with_mock(1000);
+    assert!(s.chats.len() >= 999);
+    let all: Vec<String> = s.visible_ids();
+    assert!(all.len() >= 999);
+
+    let count = |s: &mut AppState, filter: InboxFilter| {
+        let mut tx = Tx::default();
+        s.update(AppMsg::Filter(filter), &mut tx);
+        s.visible_ids().len()
+    };
+
+    let unread = count(&mut s, InboxFilter::Unread);
+    let dms = count(&mut s, InboxFilter::Dms);
+    let groups = count(&mut s, InboxFilter::Groups);
+    assert!(unread > 0 && unread < all.len());
+    assert_eq!(
+        dms + groups,
+        all.len(),
+        "DMs and groups partition the inbox"
+    );
+
+    let mut tx = Tx::default();
+    s.update(AppMsg::Filter(InboxFilter::Archived), &mut tx);
+    assert!(
+        s.visible_ids().is_empty(),
+        "the fixture starts with an empty archive"
+    );
+    assert!(s.chats.iter().all(|c| !c.archived));
+
+    let pinned = count(&mut s, InboxFilter::Pinned);
+    assert!(pinned > 0);
+    assert_eq!(pinned, s.chats.iter().filter(|c| c.pinned).count());
+
+    // The network filters partition the Inbox exactly: each chat is in one.
+    let mut sum = 0;
+    for net in Network::ALL {
+        sum += count(&mut s, InboxFilter::Network(net));
+    }
+    assert_eq!(
+        sum,
+        all.len(),
+        "per-network filters cover the inbox without double counting"
+    );
+}
+
+#[test]
+fn archive_and_unarchive_by_id_at_a_thousand_rows() {
+    let mut s = AppState::with_mock(1000);
+    let ids: Vec<String> = s.chats.iter().map(|c| c.id.clone()).collect();
+    let mut tx = Tx::default();
+
+    for id in &ids {
+        s.update(AppMsg::Archive(id.clone()), &mut tx);
+    }
+    assert!(s.chats.iter().all(|c| c.archived));
+    assert!(s.visible_ids().is_empty(), "the inbox is empty");
+
+    s.update(AppMsg::Filter(InboxFilter::Archived), &mut tx);
+    assert_eq!(
+        s.visible_ids().len(),
+        ids.len(),
+        "the archive holds every chat"
+    );
+
+    // Unarchive half by id; the indices have all shifted, which is the trap the
+    // id-addressed actions exist to avoid.
+    for id in ids.iter().take(ids.len() / 2) {
+        s.update(AppMsg::Archive(id.clone()), &mut tx);
+    }
+    assert_eq!(s.visible_ids().len(), ids.len() / 2);
+    assert!(s.chats.iter().filter(|c| !c.archived).count() >= ids.len() / 2);
+
+    // A missing id is a no-op, never a wrong row.
+    s.update(AppMsg::Archive("not-a-chat".into()), &mut tx);
+    s.update(AppMsg::Pin("not-a-chat".into()), &mut tx);
+    s.update(AppMsg::MarkUnread("not-a-chat".into()), &mut tx);
+}
+
+#[test]
+fn pin_mute_and_mark_unread_change_state_and_order() {
+    let mut s = AppState::with_mock(12);
+    let mut tx = Tx::default();
+    let target = s
+        .chats
+        .iter()
+        .find(|c| !c.pinned)
+        .map(|c| c.id.clone())
+        .unwrap_or_default();
+    assert!(!target.is_empty());
+    let pinned_count = s.chats.iter().filter(|c| c.pinned).count();
+
+    s.update(AppMsg::Pin(target.clone()), &mut tx);
+    assert!(s.chat(&target).map(|c| c.pinned).unwrap_or(false));
+    let pos = s
+        .visible_ids()
+        .iter()
+        .position(|id| *id == target)
+        .expect("the pinned chat is in the inbox");
+    assert_eq!(
+        pos, pinned_count,
+        "it joins the pinned block after the newer pins"
+    );
+
+    s.update(AppMsg::Mute(target.clone()), &mut tx);
+    assert!(s.chat(&target).map(|c| c.muted).unwrap_or(false));
+
+    s.update(AppMsg::MarkUnread(target.clone()), &mut tx);
+    assert!(s.chat(&target).map(|c| c.unread >= 1).unwrap_or(false));
+
+    s.update(AppMsg::Pin(target.clone()), &mut tx);
+    assert!(!s.chat(&target).map(|c| c.pinned).unwrap_or(true));
+}
+
+// ---------------------------------------------------------------------------
+// Previews
+// ---------------------------------------------------------------------------
+
+#[test]
+fn previews_follow_core_beeper_rules() {
+    use beeper_lite_core::classify::ChatType;
+    use beeper_lite_core::roomlist::preview_line;
+
+    let case = |body: &str, sender: Option<&str>, own: bool, kind: ChatType| {
+        let mut c = Chat::empty("c", "Chat", Network::WhatsApp);
+        c.is_dm = kind == ChatType::Dm;
+        c.preview = preview_line(body, sender, own, kind);
+        c.preview_line()
+    };
+    assert_eq!(
+        case("Dinner at 7", Some("Sheila"), false, ChatType::Dm),
+        "Dinner at 7"
+    );
+    assert_eq!(
+        case("Dinner at 7", None, true, ChatType::Dm),
+        "You: Dinner at 7"
+    );
+    assert_eq!(
+        case("Dinner at 7", Some("Sheila"), false, ChatType::Group),
+        "Sheila: Dinner at 7"
+    );
+    assert_eq!(
+        case("Dinner at 7", None, false, ChatType::Group),
+        "Someone: Dinner at 7",
+        "an unresolved sender is never a raw id, never a prefix-less group line"
+    );
+
+    // The fixture uses the same function, so no DM row carries a sender prefix
+    // and the group rows never silently drop it.
+    let s = AppState::with_mock(300);
+    let mut someone = 0;
+    let mut groups = 0;
+    for c in &s.chats {
+        let line = c.preview_line();
+        if c.is_dm {
+            assert!(
+                !line.starts_with(&format!("{}: ", c.name)),
+                "a DM preview must not be prefixed with the chat name: {line:?}"
+            );
+        } else if !c.draft {
+            groups += 1;
+            assert!(
+                line.contains(": "),
+                "a group preview names its sender: {line:?}"
+            );
+            if line.starts_with("Someone: ") {
+                someone += 1;
+            }
+        }
+    }
+    assert!(groups > 0);
+    let _ = someone;
+}
+
+#[test]
+fn a_draft_preview_carries_the_live_text() {
+    let mut s = AppState::with_mock(12);
+    let id = s.selected.clone();
+    s.composer.text = "half a thought".into();
+    let mut tx = Tx::default();
+    s.update(AppMsg::DraftChanged, &mut tx);
+    assert_eq!(s.draft_text(&id).as_deref(), Some("half a thought"));
+    assert!(s.chat(&id).map(|c| c.draft).unwrap_or(false));
+    // The row shows the live draft, not the last message.
+    assert_eq!(
+        beeper_lite_rune::inbox_row::preview_line(&s, s.chat(&id).expect("the chat")),
+        "Draft: half a thought"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Presentation
+// ---------------------------------------------------------------------------
+
+#[test]
+fn unread_dot_pill_mention_muted_tick_and_no_timestamp() {
+    let mut s = AppState::with_mock(0);
+    let mut count = chat("a", "Maya", Network::WhatsApp, 100);
+    count.unread = 2;
+    count.preview = "You: on my way".into();
+    count.tick = Tick::Read;
+    let mut one = chat("b", "Tom", Network::WhatsApp, 90);
+    one.unread = 1;
+    one.preview = "see you".into();
+    let mut mention = chat("c", "Family", Network::IMessage, 80);
+    mention.is_dm = false;
+    mention.unread = 3;
+    mention.mention = true;
+    mention.preview = "Sam: dinner?".into();
+    let mut muted = chat("d", "Quiet", Network::Signal, 70);
+    muted.unread = 5;
+    muted.muted = true;
+    muted.preview = "no noise".into();
+    let mut muted_mention = chat("e", "Quiet, but you", Network::Telegram, 60);
+    muted_mention.unread = 2;
+    muted_mention.muted = true;
+    muted_mention.mention = true;
+    muted_mention.preview = "Nadia: @you".into();
+    let empty = chat("f", "No messages yet", Network::Sms, 0);
+    s.chats = vec![count, one, mention, muted, muted_mention, empty.clone()];
+    s.selected = "a".into();
+
+    let rt = runtime(s);
+    // A count pill for more than one unread, with the number keyed.
+    assert!(
+        has_key(&rt, "unread-count-2-false"),
+        "two unread shows the count"
+    );
+    // One unread is a dot, not a pill.
+    assert!(!has_key(&rt, "unread-count-1-false"), "one unread is a dot");
+    // A mention shows @, even three deep.
+    assert!(has_key(&rt, "unread-count-3-true"));
+    assert!(
+        texts_under(&rt, "unread-count-3-true")
+            .iter()
+            .any(|t| t == "@")
+    );
+    // A muted chat makes no count noise at all ...
+    assert!(!has_key(&rt, "unread-count-5-false"));
+    // ... except for a mention, which is a quiet @.
+    assert!(has_key(&rt, "unread-count-2-true"));
+    // Read receipts are checks on your own last message.
+    assert!(has_key(&rt, "unread-count-tick-read"));
+    assert!(
+        texts_under(&rt, "unread-count-tick-read")
+            .iter()
+            .any(|t| t == "✓✓")
+    );
+
+    // The no-message row has no time cell: its only text is the name and the
+    // empty preview, never a "now" or an epoch date.
+    let texts = texts_under(&rt, "chat-row-f");
+    assert!(texts.iter().any(|t| t == "No messages yet"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|t| t == "now" || t.ends_with('d')),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn an_empty_filter_shows_its_own_empty_state() {
+    let mut s = AppState::with_mock(12);
+    let mut tx = Tx::default();
+    s.update(AppMsg::Filter(InboxFilter::Archived), &mut tx);
+    let rt = runtime(s);
+    assert!(
+        has_key(&rt, "inbox-empty"),
+        "Archive with no rows has an empty state"
+    );
+    assert!(
+        !has_key(&rt, "chat-list"),
+        "the list is replaced, not blank"
+    );
+    let texts = texts_under(&rt, "inbox-empty");
+    assert!(
+        texts.iter().any(|t| t.to_lowercase().contains("archive")),
+        "{texts:?}"
+    );
+
+    // No chats at all: the Inbox itself has an empty state, not a blank pane.
+    let mut s = AppState::with_mock(0);
+    let mut tx = Tx::default();
+    s.update(AppMsg::Filter(InboxFilter::All), &mut tx);
+    let rt = runtime(s);
+    let texts = texts_under(&rt, "inbox-empty");
+    assert!(
+        texts.iter().any(|t| t.to_lowercase().contains("no chats")),
+        "{texts:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Row actions
+// ---------------------------------------------------------------------------
+
+#[test]
+fn hover_actions_act_on_their_row_and_do_not_select_it() {
+    let mut rt = runtime(AppState::with_mock(20));
+    settle(&mut rt, 6);
+    let ids = rt.state.visible_ids();
+    let id = ids
+        .get(4)
+        .cloned()
+        .expect("the fifth row is above the fold");
+    let selected_before = rt.state.selected.clone();
+    assert_ne!(id, selected_before);
+
+    rt.update(|s, _| s.hovered_row = Some(id.clone()));
+    rt.frame(1.0 / 60.0);
+    for action in ["archive", "pin", "mute", "unread"] {
+        let key = RowActionKey::new(format!("{id}-{action}"));
+        assert!(has_key(&rt, key.as_str()), "hover mounts {action}");
+    }
+
+    click_key(&mut rt, RowActionKey::new(format!("{id}-pin")).as_str());
+    assert!(
+        rt.state.chat(&id).map(|c| c.pinned).unwrap_or(false),
+        "the pin action pinned the row"
+    );
+    assert_eq!(
+        rt.state.selected, selected_before,
+        "pressing an action must not also press the row"
+    );
+
+    // Mark unread keeps the row; archive removes it from the Inbox.
+    click_key(&mut rt, RowActionKey::new(format!("{id}-unread")).as_str());
+    assert!(rt.state.chat(&id).map(|c| c.unread >= 1).unwrap_or(false));
+    assert!(rt.state.visible_ids().contains(&id));
+
+    click_key(&mut rt, RowActionKey::new(format!("{id}-archive")).as_str());
+    assert!(rt.state.chat(&id).map(|c| c.archived).unwrap_or(false));
+    assert!(
+        !rt.state.visible_ids().contains(&id),
+        "archived rows leave the Inbox"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Keyboard
+// ---------------------------------------------------------------------------
+
+#[test]
+fn arrows_walk_the_list_and_enter_opens() {
+    let mut rt = runtime(AppState::with_mock(20));
+    settle(&mut rt, 6);
+    let ids = rt.state.visible_ids();
+    let first = ids.first().cloned().expect("rows");
+    click_key(&mut rt, ChatRowKey::new(&first).as_str());
+    assert_eq!(rt.state.selected, first, "a click opens the chat");
+
+    rt.key(KeyEvent {
+        key: Key::Down,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    let second = ids.get(1).cloned().unwrap_or_default();
+    assert_eq!(rt.state.cursor.as_deref(), Some(second.as_str()));
+    assert_eq!(
+        rt.state.selected, first,
+        "↓ moves the cursor, it does not open"
+    );
+
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.selected, second, "Enter opens the cursor");
+
+    rt.key(KeyEvent {
+        key: Key::Up,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.cursor.as_deref(), Some(first.as_str()));
+}
+
+#[test]
+fn typing_after_focusing_the_list_reaches_the_composer() {
+    let mut rt = runtime(AppState::with_mock(12));
+    settle(&mut rt, 6);
+    let id = rt
+        .state
+        .visible_ids()
+        .first()
+        .cloned()
+        .expect("the fixture has rows");
+    click_key(&mut rt, ChatRowKey::new(&id).as_str());
+    rt.key(KeyEvent {
+        key: Key::Text("x".into()),
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        rt.state.composer.text, "x",
+        "the keystroke is not swallowed"
+    );
+    assert!(rt.state.composer.focused);
+}
+
+// ---------------------------------------------------------------------------
+// Motion
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_pinned_row_slides_and_the_rows_it_passes_slide_too() {
+    let mut rt = runtime(AppState::with_mock(20));
+    settle(&mut rt, 40);
+    let ids = rt.state.visible_ids();
+    let target = ids
+        .get(6)
+        .cloned()
+        .expect("the seventh row is above the fold");
+    let watched = [
+        ids.get(3).cloned().unwrap_or_default(),
+        ids.get(4).cloned().unwrap_or_default(),
+        ids.get(5).cloned().unwrap_or_default(),
+        target.clone(),
+    ];
+    let y = |rt: &Runtime<AppState>, id: &str| {
+        rt.presented(ChatRowKey::new(id).as_str())
+            .map(|p| p.0[1])
+            .expect("a watched row is mounted")
+    };
+    let before: Vec<f32> = watched.iter().map(|id| y(&rt, id)).collect();
+
+    rt.update(|s, tx| s.update(AppMsg::Pin(target.clone()), tx));
+    let mut frames: Vec<Vec<f32>> = Vec::new();
+    for _ in 0..120 {
+        rt.frame(1.0 / 120.0);
+        frames.push(watched.iter().map(|id| y(&rt, id)).collect());
+    }
+
+    // No row jumps between frames, and none heads backwards.
+    let mut last = before.clone();
+    for (f, frame) in frames.iter().enumerate() {
+        for (k, &now) in frame.iter().enumerate() {
+            assert!(
+                (now - last[k]).abs() <= 16.0,
+                "row {} jumped {} pt on frame {f}: {:?}",
+                watched[k],
+                now - last[k],
+                frame
+            );
+        }
+        last = frame.clone();
+    }
+    let landed = frames.last().expect("120 frames");
+    // The pinned row rose above the three older pins; each row it passed
+    // moved down exactly one row.
+    assert!(
+        (landed[3] - (before[3] - 3.0 * 62.0)).abs() < 1.0,
+        "the pin slides up: {landed:?}"
+    );
+    for k in 0..3 {
+        assert!(
+            (landed[k] - (before[k] + 62.0)).abs() < 1.0,
+            "{} slides down one row: {landed:?}",
+            watched[k]
+        );
+    }
+    assert!(!rt.animating, "the reorder settles");
+}
+
+#[test]
+fn an_archive_removal_does_not_snap_the_rows_below() {
+    let mut rt = runtime(AppState::with_mock(20));
+    settle(&mut rt, 40);
+    let ids = rt.state.visible_ids();
+    let gone = ids.get(2).cloned().expect("a row");
+    let below = [
+        ids.get(3).cloned().unwrap_or_default(),
+        ids.get(4).cloned().unwrap_or_default(),
+    ];
+    let y = |rt: &Runtime<AppState>, id: &str| {
+        rt.presented(ChatRowKey::new(id).as_str()).map(|p| p.0[1])
+    };
+    let before: Vec<f32> = below.iter().filter_map(|id| y(&rt, id)).collect();
+    rt.update(|s, tx| s.update(AppMsg::Archive(gone.clone()), tx));
+    let mut last = before.clone();
+    for frame in 0..120 {
+        rt.frame(1.0 / 120.0);
+        for (k, id) in below.iter().enumerate() {
+            let Some(now) = y(&rt, id) else { continue };
+            let was = last[k];
+            assert!(
+                (now - was).abs() <= 16.0,
+                "row {id} jumped {} pt on frame {frame}",
+                now - was
+            );
+            last[k] = now;
+        }
+    }
+    for (k, id) in below.iter().enumerate() {
+        let now = y(&rt, id).unwrap_or(last[k]);
+        assert!(
+            (now - (before[k] - 62.0)).abs() < 1.0,
+            "row {id} closes the gap without a step: {now} from {}",
+            before[k]
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sorting helper sanity
+// ---------------------------------------------------------------------------
+
+#[test]
+fn inbox_order_is_total_and_stable() {
+    let a = chat("a", "A", Network::Sms, 5);
+    let b = chat("b", "B", Network::Sms, 5);
+    assert_eq!(inbox_order(&a, &b), std::cmp::Ordering::Less);
+    assert_eq!(inbox_order(&b, &a), std::cmp::Ordering::Greater);
+    assert_eq!(inbox_order(&a, &a), std::cmp::Ordering::Equal);
+}

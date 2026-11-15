@@ -207,6 +207,23 @@ keyboard row navigation (↑↓ + Enter), list insert/remove motion, and snapsho
 **Acceptance:** `tests/inbox.rs` drives 1,000 rows, filters, and archive/unarchive by id; snapshot
 matrix updated; motion lint still clean. **Depends:** none.
 
+**Status (P1): delivered.** Rail spaces (Inbox/Archive with unread counts) and per-network filters
+(counts, unread dots, a red × for a disconnected account); chips for
+All/Unread/DMs/Groups/Pinned/Archived plus a per-network row (hidden in Archive); pinned-first
+ordering shared by the view and the keyboard cursor; hover actions (archive/unarchive, pin/mute,
+mark unread, middle-click archive) through `AppMsg` with a live read-only guard; `You:`/DM/group/
+`Someone:` previews from core's `preview_line` (mock fixed to use it); draft preview from the live
+composer text; dot/count/`@`/muted badges, pin and mute glyphs, read-status checks, no timestamp
+for a message-less chat; three empty states; ↑/↓/Home/End/Enter list navigation with printable
+keys routed to the composer; reorder and removal slides (Rune's keyed-row measurement, asserted
+frame-by-frame in `tests/inbox.rs`); snapshots `scene-inbox-{unread,network,pinned,archive,zero,
+hover,disconnected}-*.png`; `scripts/qa/rune-inbox-motion.json` + trace lint for the reorder.
+**Gaps:** a new chat entering a virtual list mounts at once (Rune animates keyed reorders and
+removals, not an insertion at a virtual window's edge); no favourites avatar grid (the model has
+pins, not favourites, so pins are inline markers); per-network filtering is Inbox-only because
+`InboxFilter` is one enum, so the network chips hide in Archive; row actions are refused on a live
+backend (toast) rather than attempting a write.
+
 ### P2 — Timeline rendering parity
 **Owns:** `crates/ui-rune/src/view/timeline.rs`, `crates/ui-rune/src/timeline_*.rs` (new),
 `crates/ui-rune/tests/timeline_render.rs` (new), `docs/qa/rune/scene-timeline-*.png`.
