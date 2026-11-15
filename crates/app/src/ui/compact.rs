@@ -10,6 +10,11 @@
 //!   < 640 px  compact layout (manual override can force it wider)
 //!   < 420 px  icon strip hidden; the three actions move into the header
 //!   >= 640 px desktop layout unless the user pinned compact mode
+//!
+//! Only an explicit user action may pin compact mode, and a pin made while the
+//! window was already narrow expires as soon as the window is wide enough for
+//! the desktop layout. A pinned window wider than 640 px shows a "Compact
+//! pinned" affordance that unpins on click.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -32,20 +37,109 @@ pub const COMPACT_MAX_WIDTH: i32 = 640;
 pub const STRIP_HIDE_WIDTH: i32 = 420;
 const STATE_FILE: &str = "ui-state.json";
 
+/// Schema version of `ui-state.json`.
+///
+/// v1 had a width-blind `mode` pin that *any* caller could write, including the
+/// screenshot hooks (`BEEPER_PREVIEW=compact*`) and old builds that pinned from
+/// a wide window where the resize could not take effect on Wayland. Such a pin
+/// could not be told apart from a deliberate user choice, so v1 pins are
+/// dropped on load (see [`migrate`]): a stale pin must never be able to make
+/// compact the only layout.
+const STATE_VERSION: u32 = 2;
+
 // ---------------------------------------------------------------------------
 // Persisted UI state (data dir, not a cache)
 // ---------------------------------------------------------------------------
 
-#[derive(Default, Clone)]
+/// Layout mode. Only `Compact`/`Wide` are pins; `Auto` follows the width
+/// breakpoint. `Compact` is the only mode that may hide the desktop layout, so
+/// every path that creates it must be a deliberate user action.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Mode {
+    #[default]
+    Auto,
+    Compact,
+    Wide,
+}
+
+impl Mode {
+    fn parse(s: &str) -> Mode {
+        match s {
+            "compact" => Mode::Compact,
+            "wide" => Mode::Wide,
+            _ => Mode::Auto,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Mode::Auto => "auto",
+            Mode::Compact => "compact",
+            Mode::Wide => "wide",
+        }
+    }
+}
+
+/// Is the compact layout in force?
+fn resolve_compact(mode: Mode, bp_compact: bool) -> bool {
+    match mode {
+        Mode::Compact => true,
+        Mode::Wide => false,
+        Mode::Auto => bp_compact,
+    }
+}
+
+/// A pin saved by a build that did not record a schema version cannot be
+/// trusted: v1 files were written by preview/screenshot runs as well as by the
+/// user, and there is no way to distinguish them. Reset once.
+fn migrate(version: u32, mode: Mode) -> Mode {
+    if version >= STATE_VERSION {
+        mode
+    } else {
+        Mode::Auto
+    }
+}
+
+/// Does a compact pin have to be dropped?
+///
+/// Pinning compact while the window is already narrow (below
+/// [`COMPACT_MAX_WIDTH`]) changes nothing at that width: the breakpoint would
+/// keep the same layout. Such a pin therefore carries no intent to keep compact
+/// when the window grows, and must not latch the layout when a compositor tiles
+/// the window wide.
+fn pin_expires(pinned_while_narrow: bool, now_narrow: bool) -> bool {
+    pinned_while_narrow && !now_narrow
+}
+
+#[derive(Clone)]
 struct SavedUi {
-    /// "auto", "compact" or "wide"; only the last two pin the mode.
-    mode: String,
+    /// Schema version read from disk (0 when the file predates versioning).
+    version: u32,
+    mode: Mode,
     /// `has_last_chat` distinguishes "first run" from "the user closed the chat".
     has_last_chat: bool,
     last_chat: Option<String>,
     mru: Vec<String>,
     width: Option<i32>,
     height: Option<i32>,
+    /// The file was written with an older schema and should be rewritten with
+    /// the current one.
+    migrate: bool,
+}
+
+impl Default for SavedUi {
+    fn default() -> Self {
+        SavedUi {
+            version: STATE_VERSION,
+            mode: Mode::Auto,
+            has_last_chat: false,
+            last_chat: None,
+            mru: Vec::new(),
+            width: None,
+            height: None,
+            migrate: false,
+        }
+    }
 }
 
 fn data_path() -> Option<PathBuf> {
@@ -69,12 +163,12 @@ fn load_saved() -> SavedUi {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
         return SavedUi::default();
     };
+    let version = v.get("version").and_then(|x| x.as_u64()).unwrap_or(0) as u32;
+    let saved_mode = Mode::parse(v.get("mode").and_then(|m| m.as_str()).unwrap_or("auto"));
     let mut s = SavedUi {
-        mode: v
-            .get("mode")
-            .and_then(|m| m.as_str())
-            .unwrap_or("auto")
-            .to_owned(),
+        version: STATE_VERSION,
+        mode: migrate(version, saved_mode),
+        migrate: version < STATE_VERSION,
         last_chat: v
             .get("last_chat")
             .and_then(|c| c.as_str())
@@ -122,7 +216,8 @@ fn write_saved(s: &SavedUi) {
         let _ = std::fs::create_dir_all(dir);
     }
     let body = serde_json::json!({
-        "mode": s.mode,
+        "version": s.version,
+        "mode": s.mode.as_str(),
         "last_chat": s.last_chat,
         "mru": s.mru,
         "width": s.width,
@@ -159,6 +254,9 @@ pub struct CompactShell {
     header_search: gtk::Button,
     header_menu: gtk::Button,
     header_info: gtk::Button,
+    /// "Compact pinned" affordance, only visible when a pin keeps compact mode
+    /// on a window that is wide enough for the desktop layout.
+    header_pin: gtk::Button,
 
     /// Thin icon strip shown when there is enough width for it.
     pub strip: gtk::Box,
@@ -170,7 +268,11 @@ pub struct CompactShell {
 
     bp_compact: Cell<bool>,
     bp_narrow: Cell<bool>,
-    override_mode: Cell<Option<bool>>,
+    /// Persisted (pinning) mode. `Auto` follows the breakpoints.
+    mode: Cell<Mode>,
+    /// The current compact pin was made while the breakpoint already forced the
+    /// compact layout; it must not survive a resize past the breakpoint.
+    pin_narrow: Cell<bool>,
     effective: Cell<bool>,
 
     last_elsewhere: Cell<u32>,
@@ -240,11 +342,13 @@ impl CompactShell {
         header_menu.add_css_class("bp-compactbtn");
         let header_info = paint::icon_button(Glyph::Info, 16, "Chat info");
         header_info.add_css_class("bp-compactbtn");
+        let header_pin = pin_button();
 
         header.append(&header_list);
         header.append(&badge_overlay);
         header.append(&header_name);
         header.append(&header_net);
+        header.append(&header_pin);
         header.append(&header_unread);
         header.append(&header_search);
         header.append(&header_menu);
@@ -299,6 +403,7 @@ impl CompactShell {
             header_search,
             header_menu,
             header_info,
+            header_pin,
             strip: strip.clone(),
             strip_unread,
             strip_search,
@@ -306,11 +411,8 @@ impl CompactShell {
             recent,
             bp_compact: Cell::new(false),
             bp_narrow: Cell::new(false),
-            override_mode: Cell::new(match saved.mode.as_str() {
-                "compact" => Some(true),
-                "wide" => Some(false),
-                _ => None,
-            }),
+            mode: Cell::new(saved.mode),
+            pin_narrow: Cell::new(false),
             effective: Cell::new(false),
             last_elsewhere: Cell::new(0),
             pulse_gen: Rc::new(Cell::new(0)),
@@ -328,6 +430,11 @@ impl CompactShell {
         shell.install_breakpoints();
         *shell.me.borrow_mut() = Rc::downgrade(&shell);
         shell.apply();
+        // Rewrite a v1 file once so a pin from the buggy schema cannot come
+        // back after a restart.
+        if shell.saved.borrow().migrate {
+            shell.save_now();
+        }
         shell
     }
 
@@ -382,6 +489,33 @@ impl CompactShell {
                         }
                     }
                 }
+            });
+        }
+        {
+            let pin = self.header_pin.clone();
+            let recent_pin = self.recent.pin_btn.clone();
+            for button in [pin, recent_pin] {
+                let weak = Rc::downgrade(self);
+                button.connect_clicked(move |_| {
+                    if let Some(shell) = weak.upgrade() {
+                        shell.set_override(Mode::Auto);
+                    }
+                });
+            }
+        }
+        {
+            let weak = Rc::downgrade(self);
+            // A remap (workspace move, output hotplug, hide/show) can arrive with
+            // a different width and without a breakpoint transition; re-resolve
+            // the mode instead of trusting the last allocation. The width at map
+            // time is still 0, so wait for the first allocation.
+            self.window.connect_map(move |_| {
+                let weak = weak.clone();
+                glib::timeout_add_local_once(Duration::from_millis(60), move || {
+                    if let Some(shell) = weak.upgrade() {
+                        shell.apply();
+                    }
+                });
             });
         }
         {
@@ -518,7 +652,18 @@ impl CompactShell {
         let Some(state) = self.state.upgrade() else {
             return;
         };
-        let compact = self.override_mode.get().unwrap_or(self.bp_compact.get());
+        // A pin made while the window was already narrow does not mean "keep
+        // compact when this window grows": it changed nothing when it was made.
+        // Drop it the moment the window crosses the breakpoint so a resize to a
+        // wide workspace always brings the desktop layout back.
+        if pin_expires(self.pin_narrow.get(), self.bp_compact.get()) {
+            self.mode.set(Mode::Auto);
+            self.pin_narrow.set(false);
+            self.saved.borrow_mut().mode = Mode::Auto;
+            self.save_soon();
+        }
+        let mode = self.mode.get();
+        let compact = resolve_compact(mode, self.bp_compact.get());
         let narrow = compact && self.bp_narrow.get();
         if self.effective.replace(compact) != compact {
             state.compact_mode.set(compact);
@@ -535,11 +680,32 @@ impl CompactShell {
         self.inbox.set_visible(!compact);
         self.app_header.set_visible(!compact);
         self.strip.set_visible(compact && !narrow);
+        // A pin that keeps compact mode on a window wide enough for the desktop
+        // layout must say so; otherwise it is indistinguishable from the bug it
+        // used to cause.
+        let pinned = compact && !self.bp_compact.get();
+        self.header_pin.set_visible(pinned);
+        self.recent.pin_btn.set_visible(pinned);
         // Below 420 px the strip is hidden and its three actions live in the
         // header instead.
         self.header_search.set_visible(narrow);
         self.header_menu.set_visible(narrow);
         self.recent.set_actions(narrow);
+
+        if std::env::var_os("BEEPER_LAYOUT_TRACE").is_some() {
+            // One line per transition: the headless layout test (and bug
+            // reports) need to see the mode resolution, not a screenshot.
+            eprintln!(
+                "LAYOUT apply width={} bp_compact={} bp_narrow={} mode={} pin_narrow={} compact={} pinned={}",
+                self.window.width(),
+                self.bp_compact.get(),
+                self.bp_narrow.get(),
+                mode.as_str(),
+                self.pin_narrow.get(),
+                compact,
+                pinned
+            );
+        }
 
         self.sync_content();
         self.sync_header();
@@ -980,7 +1146,7 @@ impl CompactShell {
         });
         mode.add_css_class("bp-menubtn");
         box_.append(&mode);
-        if self.override_mode.get().is_some() {
+        if self.mode.get() != Mode::Auto {
             let auto = gtk::Button::with_label("Follow window width (automatic)");
             auto.add_css_class("bp-menubtn");
             box_.append(&auto);
@@ -988,13 +1154,17 @@ impl CompactShell {
             let p = popover.clone();
             auto.connect_clicked(move |_| {
                 if let Some(shell) = weak.upgrade() {
-                    shell.set_override(None);
+                    shell.set_override(Mode::Auto);
                     p.popdown();
                 }
             });
         }
         let hint = gtk::Label::new(Some(
-            "Compact mode follows the window below 640 px. Shortcut: Ctrl Shift M.",
+            if self.mode.get() == Mode::Compact && !self.bp_compact.get() {
+                "Pinned compact on a wide window. Unpin here or with Ctrl Shift M; compact follows the width below 640 px."
+            } else {
+                "Compact mode follows the window below 640 px. Shortcut: Ctrl Shift M."
+            },
         ));
         hint.add_css_class("bp-menuhint");
         hint.set_wrap(true);
@@ -1122,25 +1292,36 @@ impl CompactShell {
     // -- manual mode -------------------------------------------------------
 
     pub fn toggle_manual(&self) {
-        let next = if self.override_mode.get().is_some() {
-            None
+        let next = if self.mode.get() != Mode::Auto {
+            Mode::Auto
+        } else if self.bp_compact.get() {
+            Mode::Wide
         } else {
-            Some(!self.bp_compact.get())
+            Mode::Compact
         };
         self.set_override(next);
     }
 
-    pub fn set_override(&self, mode: Option<bool>) {
+    /// User pin (Ctrl+Shift+M, the menu, or the "Compact pinned" pill). This is
+    /// the only path allowed to persist a pin.
+    pub fn set_override(&self, mode: Mode) {
+        self.set_override_inner(mode, true)
+    }
+
+    /// Pin for a screenshot/preview run: applies the layout but never writes it
+    /// to the data dir. `BEEPER_PREVIEW=compact` used to persist a permanent,
+    /// width-blind pin — the cause of a compact-only window on a wide monitor.
+    fn set_preview_override(&self, mode: Mode) {
+        self.set_override_inner(mode, false)
+    }
+
+    fn set_override_inner(&self, mode: Mode, persist: bool) {
         let was = self.effective.get();
-        self.override_mode.set(mode);
-        {
-            let mut saved = self.saved.borrow_mut();
-            saved.mode = match mode {
-                Some(true) => "compact",
-                Some(false) => "wide",
-                None => "auto",
-            }
-            .to_owned();
+        self.mode.set(mode);
+        self.pin_narrow
+            .set(mode == Mode::Compact && self.bp_compact.get());
+        if persist {
+            self.saved.borrow_mut().mode = mode;
         }
         self.apply();
         let now = self.effective.get();
@@ -1158,7 +1339,9 @@ impl CompactShell {
             let (w, h) = self.prev_size.borrow().unwrap_or((1100, 820));
             self.window.set_default_size(w.max(900), h.max(600));
         }
-        self.save_soon();
+        if persist {
+            self.save_soon();
+        }
     }
 
     // -- persistence -------------------------------------------------------
@@ -1213,6 +1396,26 @@ fn unread_button(strip: bool) -> gtk::Button {
     button
 }
 
+/// "Compact pinned" pill.
+///
+/// A pin is the only way the desktop layout can be overridden on a wide window,
+/// so it has to be visible and one click away from being undone. Without this
+/// a stale pin is indistinguishable from a broken layout.
+fn pin_button() -> gtk::Button {
+    let button = gtk::Button::new();
+    button.add_css_class("flat");
+    let label = gtk::Label::new(Some("Compact pinned"));
+    label.add_css_class("bp-key");
+    button.set_child(Some(&label));
+    button.set_valign(gtk::Align::Center);
+    button.set_tooltip_text(Some(
+        "Compact mode is pinned, so this window uses the single-chat layout. \
+         Click or press Ctrl+Shift+M to unpin it.",
+    ));
+    button.set_visible(false);
+    button
+}
+
 // ---------------------------------------------------------------------------
 // Inline recent-chat list (compact empty state)
 // ---------------------------------------------------------------------------
@@ -1229,6 +1432,9 @@ struct RecentPane {
     caption: gtk::Label,
     state: Rc<AppState>,
     unread_btn: gtk::Button,
+    /// Same "Compact pinned" escape hatch as the one-line header, for when the
+    /// recent list is the visible stack child.
+    pin_btn: gtk::Button,
     menu_btn: gtk::Button,
     on_back: OnBack,
 }
@@ -1254,10 +1460,12 @@ impl RecentPane {
         let menu_btn = paint::icon_button(Glyph::Sliders, 15, "Settings & appearance");
         menu_btn.add_css_class("bp-compactbtn");
         menu_btn.set_visible(false);
+        let pin_btn = pin_button();
         let keycap = gtk::Label::new(Some("Ctrl K"));
         keycap.add_css_class("bp-key");
         head.append(&title);
         head.append(&unread_btn);
+        head.append(&pin_btn);
         head.append(&menu_btn);
         head.append(&keycap);
 
@@ -1305,6 +1513,7 @@ impl RecentPane {
             caption,
             state: state.clone(),
             unread_btn,
+            pin_btn,
             menu_btn,
             on_back: Rc::new(RefCell::new(None)),
         };
@@ -1467,21 +1676,21 @@ pub fn preview(state: &Rc<AppState>, key: &str) -> bool {
     };
     match key {
         "compact" => {
-            shell.set_override(Some(true));
+            shell.set_preview_override(Mode::Compact);
             true
         }
         "compact-empty" => {
-            shell.set_override(Some(true));
+            shell.set_preview_override(Mode::Compact);
             state.close_chat();
             true
         }
         "compact-switcher" => {
-            shell.set_override(Some(true));
+            shell.set_preview_override(Mode::Compact);
             shell.quick.show();
             true
         }
         "compact-media" => {
-            shell.set_override(Some(true));
+            shell.set_preview_override(Mode::Compact);
             if let Some(chat) = find_chat(state, |messages| {
                 messages
                     .iter()
@@ -1494,7 +1703,7 @@ pub fn preview(state: &Rc<AppState>, key: &str) -> bool {
             true
         }
         "compact-long" => {
-            shell.set_override(Some(true));
+            shell.set_preview_override(Mode::Compact);
             if let Some(chat) = find_chat(state, |messages| {
                 messages.iter().any(|m| m.data().body.chars().count() > 240)
             }) {
@@ -1504,7 +1713,7 @@ pub fn preview(state: &Rc<AppState>, key: &str) -> bool {
         }
         // A chat that exercises both scaled media and long wrapped text.
         "compact-rich" => {
-            shell.set_override(Some(true));
+            shell.set_preview_override(Mode::Compact);
             let want = |messages: &[crate::model::MessageObject]| {
                 messages.iter().any(|m| m.data().gallery_item().is_some())
                     && messages.iter().any(|m| m.data().body.chars().count() > 120)
@@ -1566,3 +1775,63 @@ fn find_chat_after(
 
 #[allow(dead_code)]
 fn _keep(_: Glyph) {}
+
+// ---------------------------------------------------------------------------
+// Layout state machine tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_strings_round_trip() {
+        for mode in [Mode::Auto, Mode::Compact, Mode::Wide] {
+            assert_eq!(Mode::parse(mode.as_str()), mode);
+        }
+        // Unknown / missing values are automatic, never a pin.
+        assert_eq!(Mode::parse(""), Mode::Auto);
+        assert_eq!(Mode::parse("nonsense"), Mode::Auto);
+        // v1 wrote an empty mode when the file did not exist.
+        assert_eq!(Mode::parse("auto"), Mode::Auto);
+    }
+
+    #[test]
+    fn breakpoints_are_re_evaluated_not_latched() {
+        // 1920 -> 420 -> 1920 without any user action.
+        assert!(!resolve_compact(Mode::Auto, false));
+        assert!(resolve_compact(Mode::Auto, true));
+        assert!(!resolve_compact(Mode::Auto, false));
+    }
+
+    #[test]
+    fn pins_beat_the_breakpoint_in_both_directions() {
+        assert!(resolve_compact(Mode::Compact, false));
+        assert!(!resolve_compact(Mode::Wide, true));
+    }
+
+    #[test]
+    fn v1_pin_is_dropped_on_load() {
+        // v1 files were written by BEEPER_PREVIEW=compact runs as well as by
+        // the user, and the pin was honoured at any width: reset it once.
+        assert_eq!(migrate(0, Mode::Compact), Mode::Auto);
+        assert_eq!(migrate(1, Mode::Compact), Mode::Auto);
+        assert_eq!(migrate(0, Mode::Wide), Mode::Auto);
+        // A pin written by the current schema is a real choice and survives.
+        assert_eq!(migrate(STATE_VERSION, Mode::Compact), Mode::Compact);
+        assert_eq!(migrate(STATE_VERSION, Mode::Wide), Mode::Wide);
+        assert_eq!(migrate(STATE_VERSION, Mode::Auto), Mode::Auto);
+    }
+
+    #[test]
+    fn a_pin_made_while_narrow_expires_when_the_window_grows() {
+        // Ctrl+Shift+M at 420 px changed nothing; a later tile to 1920 px must
+        // return to the desktop layout instead of keeping compact mode.
+        assert!(pin_expires(true, false));
+        // Still narrow: keep the pin (it is the way back to wide, too).
+        assert!(!pin_expires(true, true));
+        // A pin made on a wide window is deliberate and stays.
+        assert!(!pin_expires(false, false));
+        assert!(!pin_expires(false, true));
+    }
+}
