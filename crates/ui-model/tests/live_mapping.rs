@@ -10,7 +10,7 @@
 
 use beeper_lite_ui_model::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
 use beeper_lite_ui_model::live_map::{
-    kind_from_json, map_event, EventInput, Kind, MapContext, ReactionInput, ReplyInput, SendState,
+    EventInput, Kind, MapContext, ReactionInput, ReplyInput, SendState, kind_from_json, map_event,
 };
 use beeper_lite_ui_model::model::{Media, Msg, Network, Tick};
 use serde_json::Value;

@@ -304,6 +304,30 @@ sync agent owns it; add the shared mapping alongside and switch the GTK app in a
 coordinator only, read-only, with `pgrep` empty first. **Depends:** none for mock fixtures; live
 verification is coordinator-gated.
 
+**Status (P8, 2026-11-15):** mapping and diff plumbing merged.
+- `crates/ui-model/src/live_map.rs` is the one mapper (messages, stickers, redactions, UTDs,
+  membership notices, read markers, per-message profiles with `has_fallback` stripping,
+  `com.beeper.message_send_status`, reactions, replies, edits via `m.new_content`, link previews
+  with encrypted `og:image`, media specs with encrypted files and stored thumbnails).
+- `crates/ui-model/src/live_diff.rs` (`TimelineWindow`) mirrors the source vector and emits
+  visible-row `Insert`/`Remove`/`Update`/`Tick`/`Replace` changes. The live adapter sends
+  `BackendEvent::TimelineChanges`; only the first page and the stale-tail repair send a full list.
+  `crates/ui-rune/src/app.rs` applies the changes by splice/update/drain.
+- `model::MediaSpec`/`LinkPreview` and the new `Msg` fields are the shapes P2 renders;
+  `cache::BoundedCache` is the shared LRU, `media_live` plans display sizes, cache keys and
+  request de-duplication, and `live_media` fetches through matrix-sdk (thumbnail with full-file
+  fallback; bytes stay encoded for Rune's `ImageCache`).
+- `seed_from_history`, the initial fill, the read-only `/messages` tail probe and the
+  `clear_all_rooms` + reseed repair are all in the open path (`live.rs`).
+- Tests: `crates/ui-model/tests/live_mapping.rs` (recorded JSON: profile/preview/edit/status/
+  sticker/redaction/membership, and diff-vs-full-remap equality) plus
+  `crates/ui-rune/tests/live_mapping.rs` (AppState applies a batch in place).
+- Gaps: the GTK app is **not** switched onto the shared mapper yet (that needs a
+  `crates/app` dependency on `ui-model` and a `Cargo.lock` edit owned by P9, plus the GTK
+  mock-server tests re-run; not low-risk in this pass). `Tick` has no "sending" stage yet, so
+  `PENDING` draws no glyph (GTK draws a clock); the read-marker/start rows are mapped but P2 owns
+  their presentation; live smoke pending (coordinator).
+
 ### P9 — Rune bump, vendoring and CI hardening
 **Owns:** `Cargo.toml`, `Cargo.lock`, `scripts/qa/check-rune-pin.sh`, `vendor/rune/` (new),
 `.github/workflows/` (new), `docs/decisions/ui-toolkit.md` (bump log).

@@ -97,7 +97,9 @@ impl Network {
     }
 
     pub fn from_row(network: Option<&str>) -> Network {
-        network.map(Network::from_bridge_id).unwrap_or(Network::Other)
+        network
+            .map(Network::from_bridge_id)
+            .unwrap_or(Network::Other)
     }
 
     /// Slack/Discord have no read receipts; iMessage is unreliable.

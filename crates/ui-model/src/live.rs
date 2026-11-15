@@ -34,10 +34,9 @@ use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
-    DateDividerMode, EventSendState, InReplyToDetails, MembershipChange, MsgLikeKind,
-    Profile, RoomMembershipChange, Timeline, TimelineBuilder, TimelineDetails, TimelineFocus,
-    TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, VirtualTimelineItem,
-    default_event_filter,
+    DateDividerMode, EventSendState, InReplyToDetails, MembershipChange, MsgLikeKind, Profile,
+    RoomMembershipChange, Timeline, TimelineBuilder, TimelineDetails, TimelineFocus, TimelineItem,
+    TimelineItemContent, TimelineReadReceiptTracking, VirtualTimelineItem, default_event_filter,
 };
 use serde_json::Value;
 use tokio::runtime::Builder;
@@ -48,9 +47,7 @@ use crate::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
 use crate::live_map::{
     self, EventInput, Kind, MapContext, Membership, ReactionInput, ReplyInput, SendState,
 };
-use crate::model::{
-    Account, AccountState, Chat, Msg, Network, Tick, inbox_order,
-};
+use crate::model::{Account, AccountState, Chat, Msg, Network, Tick, inbox_order};
 
 /// How many visible rows an opened chat should have before the initial
 /// pagination loop stops. A tall window shows roughly 20–30 bubbles.
@@ -111,8 +108,16 @@ impl LiveBackend {
         };
 
         backend.rt.spawn(async move {
-            if let Err(e) =
-                run_session(config, tx.clone(), chats, accounts, account_name, client, me).await
+            if let Err(e) = run_session(
+                config,
+                tx.clone(),
+                chats,
+                accounts,
+                account_name,
+                client,
+                me,
+            )
+            .await
             {
                 let _ = tx.send(BackendEvent::NeedsLogin(Some(format!("{e:#}"))));
             }
@@ -130,7 +135,10 @@ async fn run_session(
     client_slot: Arc<Mutex<Option<matrix_sdk::Client>>>,
     me: Arc<Mutex<String>>,
 ) -> Result<()> {
-    let Some(record) = session::load(&config).await.context("reading the stored session")? else {
+    let Some(record) = session::load(&config)
+        .await
+        .context("reading the stored session")?
+    else {
         let _ = tx.send(BackendEvent::NeedsLogin(None));
         return Ok(());
     };
@@ -162,9 +170,7 @@ async fn run_session(
     let direct: HashSet<OwnedRoomId> = beeper_lite_core::report::load_direct_rooms(&client).await;
     let known = inventory.bridge_ids();
 
-    let _ = tx.send(BackendEvent::SessionReady {
-        account_name: name,
-    });
+    let _ = tx.send(BackendEvent::SessionReady { account_name: name });
     let _ = tx.send(BackendEvent::Accounts(account_list));
 
     let mut list = ClassicRoomList::new(client, &config, known, direct);
@@ -372,9 +378,7 @@ impl Backend for LiveBackend {
                 me: me.clone(),
                 network,
             };
-            if let Err(e) =
-                run_timeline(client, room_id, ctx, tx.clone(), open_slot).await
-            {
+            if let Err(e) = run_timeline(client, room_id, ctx, tx.clone(), open_slot).await {
                 let _ = tx.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
             }
         });
@@ -488,8 +492,7 @@ async fn run_timeline(
                     drain_until_cleared(&mut stream, &mut window, &mut items, &ctx).await;
                     seed_history(&client, &room, &label).await;
                     at_start =
-                        fill_initial(&timeline, &mut stream, &mut window, &mut items, &ctx)
-                            .await;
+                        fill_initial(&timeline, &mut stream, &mut window, &mut items, &ctx).await;
                     let late = drain_quiet(&mut stream, &mut window, &mut items, &ctx).await;
                     trace(format_args!(
                         "{label}: repaired: {late} late batches, {} rows",
@@ -505,7 +508,9 @@ async fn run_timeline(
                         return Ok(());
                     }
                 }
-                Err(e) => trace(format_args!("{label}: could not clear the event cache: {e}")),
+                Err(e) => trace(format_args!(
+                    "{label}: could not clear the event cache: {e}"
+                )),
             }
         }
     }
@@ -519,7 +524,8 @@ async fn run_timeline(
         });
     }
 
-    let mut fill_tick = tokio::time::interval(std::time::Duration::from_millis(400));    fill_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut fill_tick = tokio::time::interval(std::time::Duration::from_millis(400));
+    fill_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             _ = &mut cancel_rx => break,
@@ -628,10 +634,7 @@ async fn seed_history(client: &matrix_sdk::Client, room: &matrix_sdk::Room, labe
 }
 
 /// `(newest cached event timestamp in ms, event count)`, or `None` when empty.
-async fn cache_tail(
-    client: &matrix_sdk::Client,
-    room_id: &RoomId,
-) -> Option<(i64, usize)> {
+async fn cache_tail(client: &matrix_sdk::Client, room_id: &RoomId) -> Option<(i64, usize)> {
     let (cache, _handle) = client.event_cache().room(room_id).await.ok()?;
     let events = cache.events().await.ok()?;
     let newest = events
@@ -771,10 +774,7 @@ fn apply_source(
 
 /// Convert matrix-sdk-ui's diff into the plain source diff the shared window
 /// understands.
-fn decode_diff(
-    diff: VectorDiff<Arc<TimelineItem>>,
-    ctx: &MapContext,
-) -> SourceDiff<EventInput> {
+fn decode_diff(diff: VectorDiff<Arc<TimelineItem>>, ctx: &MapContext) -> SourceDiff<EventInput> {
     let decode = |item: &Arc<TimelineItem>| decode_item(item, ctx);
     match diff {
         VectorDiff::Append { values } => SourceDiff::Append {
@@ -830,7 +830,10 @@ fn decode_item(item: &TimelineItem, ctx: &MapContext) -> EventInput {
     let sender_id = event.sender().to_string();
     let (sender_name, avatar_url) = match event.sender_profile() {
         TimelineDetails::Ready(profile) => (
-            profile.display_name.clone().filter(|n| !n.trim().is_empty()),
+            profile
+                .display_name
+                .clone()
+                .filter(|n| !n.trim().is_empty()),
             profile.avatar_url.as_ref().map(ToString::to_string),
         ),
         _ => (None, None),

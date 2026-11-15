@@ -32,7 +32,21 @@ pub fn sniff_image(bytes: &[u8]) -> &'static str {
         [0xFF, 0xD8, 0xFF, ..] => "jpeg",
         [0x89, b'P', b'N', b'G', ..] => "png",
         [b'G', b'I', b'F', b'8', ..] => "gif",
-        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "webp",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "webp",
         [0, 0, 0, _, b'f', b't', b'y', b'p', ..] => "heif",
         [] => "empty",
         _ => "other",
@@ -86,11 +100,8 @@ pub async fn fetch(client: &Client, spec: &MediaSpec, px: u32, mode: Fetch) -> R
             } else {
                 matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method::Scale
             };
-            let settings = MediaThumbnailSettings::with_method(
-                method,
-                UInt::from(width),
-                UInt::from(height),
-            );
+            let settings =
+                MediaThumbnailSettings::with_method(method, UInt::from(width), UInt::from(height));
             let params = MediaRequestParameters {
                 source: media_source,
                 format: MediaFormat::Thumbnail(settings),
@@ -172,7 +183,10 @@ mod tests {
             sniff_image(&[b'R', b'I', b'F', b'F', 0, 0, 0, 0, b'W', b'E', b'B', b'P']),
             "webp"
         );
-        assert_eq!(sniff_image(&[0, 0, 0, 0x18, b'f', b't', b'y', b'p']), "heif");
+        assert_eq!(
+            sniff_image(&[0, 0, 0, 0x18, b'f', b't', b'y', b'p']),
+            "heif"
+        );
         assert_eq!(sniff_image(&[]), "empty");
         assert_eq!(sniff_image(&[1, 2, 3]), "other");
     }

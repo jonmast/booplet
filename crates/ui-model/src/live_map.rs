@@ -39,12 +39,20 @@ pub enum SendState {
 pub enum Kind {
     /// A room message. `content` is the *effective* content (an edit's
     /// `m.new_content` already applied).
-    Message { content: Value, edited: bool },
-    Sticker { content: Value },
+    Message {
+        content: Value,
+        edited: bool,
+    },
+    Sticker {
+        content: Value,
+    },
     Redacted,
     UnableToDecrypt,
     /// `com.beeper.message_send_status`, consumed as a tick for another row.
-    SendStatus { target: String, tick: Tick },
+    SendStatus {
+        target: String,
+        tick: Tick,
+    },
     /// A membership change notice, already worded.
     Membership(String),
     /// "New messages" (matrix-sdk's read-marker virtual item).
@@ -132,11 +140,7 @@ pub struct Mapped {
 // ---------------------------------------------------------------------------
 
 /// Map one decoded item to a row.
-pub fn map_event(
-    input: &EventInput,
-    ctx: &MapContext,
-    statuses: &HashMap<String, Tick>,
-) -> Mapped {
+pub fn map_event(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String, Tick>) -> Mapped {
     let ts = input.timestamp_ms.div_euclid(1000);
     match &input.kind {
         Kind::SendStatus { target, tick } => Mapped {
@@ -298,11 +302,7 @@ fn reply_ref(reply: Option<&ReplyInput>) -> Option<ReplyRef> {
 
 /// The delivery tick for an own event: send state first, then read receipts,
 /// then the newest `com.beeper.message_send_status`, then a plain sent tick.
-pub fn tick_for(
-    input: &EventInput,
-    ctx: &MapContext,
-    statuses: &HashMap<String, Tick>,
-) -> Tick {
+pub fn tick_for(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String, Tick>) -> Tick {
     if !input.own {
         return Tick::None;
     }
@@ -313,10 +313,7 @@ pub fn tick_for(
             if input.read_by_others && ctx.network.reads_receipts() {
                 Tick::Read
             } else {
-                statuses
-                    .get(&input.event_id)
-                    .copied()
-                    .unwrap_or(Tick::Sent)
+                statuses.get(&input.event_id).copied().unwrap_or(Tick::Sent)
             }
         }
     }
@@ -487,9 +484,7 @@ fn preview_image(preview: &Value) -> Option<MediaSpec> {
             .get("og:image:type")
             .and_then(Value::as_str)
             .map(str::to_owned),
-        size: preview
-            .get("matrix:image:size")
-            .and_then(Value::as_u64),
+        size: preview.get("matrix:image:size").and_then(Value::as_u64),
         avatar: false,
         thumbnail: None,
     })
@@ -504,9 +499,7 @@ fn domain_of(url: &str) -> Option<String> {
 /// The media kind and duration of a room message.
 pub fn media_kind(content: &Value) -> (Media, Option<u64>) {
     let info = content.get("info");
-    let duration = info
-        .and_then(|i| i.get("duration"))
-        .and_then(Value::as_u64);
+    let duration = info.and_then(|i| i.get("duration")).and_then(Value::as_u64);
     match content.get("msgtype").and_then(Value::as_str) {
         Some("m.image") => (Media::Image, None),
         Some("m.video") => (Media::Video, duration),
@@ -550,9 +543,7 @@ pub fn media_spec(content: &Value, kind: Media) -> Option<MediaSpec> {
         aspect: aspect(width, height).unwrap_or(0.75),
         width,
         height,
-        duration_ms: info
-            .and_then(|i| i.get("duration"))
-            .and_then(Value::as_u64),
+        duration_ms: info.and_then(|i| i.get("duration")).and_then(Value::as_u64),
         blurhash: media_blurhash(content),
         mimetype: info
             .and_then(|i| i.get("mimetype"))
@@ -740,7 +731,10 @@ mod tests {
             "status": "FAIL_PERMANENT",
             "message": "User is not on Telegram"
         });
-        assert_eq!(send_status(&failed), Some(("$evt".to_owned(), Tick::Failed)));
+        assert_eq!(
+            send_status(&failed),
+            Some(("$evt".to_owned(), Tick::Failed))
+        );
     }
 
     #[test]

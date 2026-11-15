@@ -5,11 +5,11 @@
 //! `TimelineReset` paints the first page and every later `TimelineChanges`
 //! batch is applied in place, so a sync never rebuilds the list.
 
+use beeper_lite_rune::AppState;
+use beeper_lite_rune::app::AppMsg;
 use beeper_lite_ui_model::backend::BackendEvent;
 use beeper_lite_ui_model::live_diff::TimelineChange;
 use beeper_lite_ui_model::model::{Media, MediaSpec, Msg, Tick};
-use beeper_lite_rune::app::AppMsg;
-use beeper_lite_rune::AppState;
 use rune::Tx;
 
 fn text(id: &str, body: &str, sender: &str, own: bool) -> Msg {
@@ -98,7 +98,9 @@ fn changes_for_another_chat_are_ignored() {
     state.update(
         AppMsg::Backend(BackendEvent::TimelineChanges {
             chat_id: "!some-other-room:beeper.com".into(),
-            changes: vec![TimelineChange::Replace(vec![text("$x", "nope", "Maya", false)])],
+            changes: vec![TimelineChange::Replace(vec![text(
+                "$x", "nope", "Maya", false,
+            )])],
         }),
         &mut Tx::default(),
     );

@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 
-use crate::live_map::{map_event, merge_tick, EventInput, Kind, MapContext};
+use crate::live_map::{EventInput, Kind, MapContext, map_event, merge_tick};
 use crate::model::{Msg, Tick};
 
 /// A structural diff over a source vector. Mirrors `eyeball_im::VectorDiff` so
@@ -252,10 +252,7 @@ impl TimelineWindow {
                 self.slots.truncate(length);
                 self.visible = at;
                 if removed > 0 {
-                    out.push(TimelineChange::Remove {
-                        at,
-                        len: removed,
-                    });
+                    out.push(TimelineChange::Remove { at, len: removed });
                 }
             }
             SourceDiff::Clear => {
@@ -313,7 +310,9 @@ impl TimelineWindow {
             ),
             None => (
                 Slot::hidden(),
-                mapped.tick.map(|(event_id, tick)| TimelineChange::Tick { event_id, tick }),
+                mapped
+                    .tick
+                    .map(|(event_id, tick)| TimelineChange::Tick { event_id, tick }),
             ),
         }
     }
@@ -505,10 +504,8 @@ mod tests {
             reactions: Vec::new(),
             reply: None,
         };
-        let (window, rows) = TimelineWindow::from_inputs(
-            ctx(),
-            vec![status, text("$m", "hello", true)],
-        );
+        let (window, rows) =
+            TimelineWindow::from_inputs(ctx(), vec![status, text("$m", "hello", true)]);
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tick, Tick::Delivered);
         assert_eq!(window.visible_len(), 1);
