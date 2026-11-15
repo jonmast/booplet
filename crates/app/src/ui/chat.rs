@@ -3085,6 +3085,20 @@ impl ChatPane {
             })
     }
 
+    fn first_content_after(&self, pos: u32) -> Option<u32> {
+        ((pos + 1)..self.store.n_items()).find(|i| self.content_at(*i))
+    }
+
+    fn is_unread_marker(&self, pos: u32) -> bool {
+        self.store
+            .item(pos)
+            .and_then(|o| o.downcast::<TimelineItem>().ok())
+            .is_some_and(|item| {
+                let d = item.data();
+                d.kind == Some(TimelineKind::Divider) && d.accent
+            })
+    }
+
     /// Current store position of the locally-read row, if it is still there.
     fn read_floor_pos(&self) -> Option<u32> {
         let floor = self.read_floor.borrow().clone()?;
@@ -3118,17 +3132,38 @@ impl ChatPane {
     /// it hides/relocates the unread divider in this window and is never sent
     /// as a receipt or read marker.
     fn mark_read_to_last(self: &Rc<Self>) {
-        let Some(last) = (0..self.store.n_items()).rev().find_map(|pos| {
+        let n = self.store.n_items();
+        let Some((last_pos, last)) = (0..n).rev().find_map(|pos| {
             let item = self.store.item(pos)?.downcast::<TimelineItem>().ok()?;
-            read_floor_of(&item)
+            read_floor_of(&item).map(|floor| (pos, floor))
         }) else {
             return;
         };
-        if self.read_floor.borrow().as_ref() == Some(&last) {
+        let old = self.read_floor.borrow().clone();
+        if old.as_ref() == Some(&last) {
             return;
         }
+        // Only the rows whose divider state changes need a rebind: the server
+        // marker (only when this is the first local read), the row that used to
+        // carry the moved divider, and the new first unread row.
+        let mut affected = Vec::new();
+        if old.is_none() {
+            affected.extend((0..n).filter(|pos| self.is_unread_marker(*pos)));
+        } else if let Some(pos) = self.read_floor_pos()
+            && let Some(next) = self.first_content_after(pos)
+        {
+            affected.push(next);
+        }
+        if let Some(next) = self.first_content_after(last_pos) {
+            affected.push(next);
+        }
         *self.read_floor.borrow_mut() = Some(last);
-        // Bound rows read the floor when they bind; refresh the visible ones
+        if affected.is_empty() {
+            return;
+        }
+        affected.sort_unstable();
+        affected.dedup();
+        // Bound rows read the floor when they bind; refresh the affected ones
         // after the current signal/model update has settled.
         let weak = Rc::downgrade(self);
         glib::idle_add_local_once(move || {
@@ -3136,7 +3171,9 @@ impl ChatPane {
                 return;
             };
             pane.for_each_row(|row| {
-                if row.imp().bound.borrow().is_some() {
+                if row.imp().bound.borrow().is_some()
+                    && affected.binary_search(&row.imp().index.get()).is_ok()
+                {
                     row.rebind();
                 }
             });
