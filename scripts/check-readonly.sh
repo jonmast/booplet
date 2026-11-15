@@ -1,21 +1,66 @@
 #!/usr/bin/env bash
 # Enforces the PLAN.md read-only policy: the live Beeper account must never be
 # mutated by beeper-lite. Login/logout and crypto device verification are the
-# only allowed writes.
+# only allowed writes; user-typed text messages/replies exist only in an
+# explicitly requested `live-send` build.
 #
 # This covers the whole workspace, including the GTK app crate: the app's live
 # backend must not send messages, reactions, typing, receipts/read markers,
-# edits, redactions or account-data/state writes.
+# edits, redactions or account-data/state writes unless the code lives in the
+# single feature-gated send module.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# Forbidden client APIs (messages, reactions, typing, receipts, edits,
-# redactions, account-data / state writes, room mutations).
-pattern='room\.send|send_read_receipt|send_single_receipt|send_multiple_receipts|typing_notice|mark_as_read|set_account_data|send_state_event|\.redact\(|\.edit\(|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|send_attachment|send_reply|toggle_reaction|send_gallery|timeline\.send'
+SEND_MODULE='crates/app/src/live/send.rs'
 
-if rg -n --glob '*.rs' "$pattern" crates/; then
+# Forbidden client APIs (messages, reactions, typing, receipts, edits,
+# redactions, account-data / state writes, room mutations). The one exception is
+# `crates/app/src/live/send.rs`, which is only compiled under `live-send`.
+pattern='room\.send|send_read_receipt|send_single_receipt|send_multiple_receipts|typing_notice|mark_as_read|set_account_data|send_state_event|\.redact\(|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|send_attachment|send_gallery'
+
+if rg -n --glob '*.rs' --glob "!${SEND_MODULE}" "$pattern" crates/; then
   echo
-  echo "ERROR: forbidden mutating API found; beeper-lite is read-only against the live account." >&2
+  echo "ERROR: forbidden mutating API found outside the live-send module; beeper-lite is read-only by default." >&2
+  exit 1
+fi
+
+# Outgoing message APIs are likewise confined to the send module.
+if rg -n --glob '*.rs' --glob "!${SEND_MODULE}" \
+  'timeline\.send|send_reply|timeline\.toggle_reaction' crates/; then
+  echo "ERROR: outgoing timeline APIs are only allowed in $SEND_MODULE." >&2
+  exit 1
+fi
+
+# Edits/redactions live only in the UI's local (mock) action layer and in the
+# backend trait; no live module may call the matrix-sdk equivalents.
+if rg -n '\.edit\(|\.redact\(' crates/core/src crates/app/src/live; then
+  echo "ERROR: live/core code must not edit or redact messages." >&2
+  exit 1
+fi
+
+# The send module must exist and must be the only place that calls the outgoing
+# APIs.
+if [[ ! -f "$SEND_MODULE" ]]; then
+  echo "ERROR: $SEND_MODULE is missing (the live-send text/reply path)." >&2
+  exit 1
+fi
+if ! rg -q 'timeline\.send|send_reply' "$SEND_MODULE"; then
+  echo "ERROR: $SEND_MODULE does not contain the timeline send path." >&2
+  exit 1
+fi
+
+# ... and it must be compiled only with `live-send`, whose module gate is a
+# single cfg attribute (default builds never see the send code).
+if ! rg -q -U '#\[cfg\(feature = "live-send"\)\]\n(pub )?mod send;' crates/app/src/live/mod.rs; then
+  echo "ERROR: crates/app/src/live/send.rs must be gated by #[cfg(feature = \"live-send\")]." >&2
+  exit 1
+fi
+
+# Even inside the send module, receipts, typing, edits, redactions and account
+# data are forbidden: the user's explicit exception covers text + replies only.
+send_forbidden='send_read_receipt|send_single_receipt|send_multiple_receipts|mark_as_read|typing_notice|set_account_data|send_state_event|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|send_attachment|toggle_reaction|send_gallery|\.redact\(|\.edit\('
+if rg -n "$send_forbidden" "$SEND_MODULE"; then
+  echo "ERROR: $SEND_MODULE must only send text/replies; receipts, typing, edits and state writes are forbidden." >&2
   exit 1
 fi
 
@@ -64,4 +109,4 @@ if rg -n --glob '*.rs' \
   exit 1
 fi
 
-echo "read-only guard: OK (core + app: no message/receipt/typing/account-data writes; receipt tracking is observation-only; live-send off; device verification is to-device/crypto only)"
+echo "read-only guard: OK (sending is confined to the live-send module and off by default; no receipts/typing/account-data writes; receipt tracking is observation-only; device verification is to-device/crypto only)"

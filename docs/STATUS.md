@@ -1482,3 +1482,120 @@ Retry after Ctrl+C'ing the stuck `bl verify` and dismissing/declining the stale
 spinner in Fractal: `bl verify`, then Verifications → Login Request → **Verify**
 in Fractal. The terminal should move to the emoji within a second or two; type
 `y`, and click **Match** in Fractal.
+
+---
+
+# Live sending — text messages + replies (`live-send`, 2026-11-15)
+
+Agent: live-send implementation agent. Scope: `crates/core`, `crates/app/src/live`,
+the `Backend` trait and the read-only guard. **No live-send build was run against
+the real account and nothing was sent live**; every send path was exercised
+against `matrix-sdk`'s `MatrixMockServer` (wiremock).
+
+## What is built
+
+Plain `m.room.message`/`m.text` and replies, behind the existing default-off
+feature:
+
+```console
+nix develop -c cargo run -p beeper-lite-app --features live-send
+```
+
+- `crates/app/src/live/send.rs` (compiled only under `live-send`) is the single
+  place that calls matrix-sdk-ui's outgoing timeline API. Plain text goes through
+  `Timeline::send`; replies go through `Timeline::send_reply`, which builds the
+  canonical `m.relates_to.m.in_reply_to` relation. Both produce the timeline's
+  own local echo (no hand-rolled optimistic bubble).
+  - Note: ruma 0.35 (matrix-sdk 0.19) no longer prepends the legacy `> <@user>`
+    body fallback; replies carry the spec relation only. Beeper's bridges read
+    the relation.
+- Ticks: the mapper now reads `EventSendState` for local echoes — `NotSentYet`
+  → **sending**, `Sent` → the existing status path
+  (`com.beeper.message_send_status` SUCCESS/PENDING/FAIL + receipts → sent /
+  delivered / read), `SendingFailed` → **failed**.
+- Retry: `Outgoing` (in `send.rs`) remembers the `SendHandle` behind each local
+  echo (handle↔transaction-id pairing by body, either arrival order). A retry
+  re-enables the room send queue (matrix-sdk disables it after any error) and
+  calls `SendHandle::unwedge()`, which retries the same event in place — the
+  failed bubble and its reply relation are preserved. `abort` + resubmit is the
+  fallback when unwedge fails.
+- `com.beeper.room_features`: new `crates/core/src/features.rs` parses `reply`
+  and the (currently unused by bridges, accepted defensively) text level.
+  `RoomRow` carries `can_send_text`/`can_reply`, the inbox adapter fills a
+  per-room capability map, and `Backend::chat_caps(chat_id)` exposes it to the
+  composer. Absent event = native room (text+replies); present event without a
+  `reply` key = no replies; the live backend also rejects a send that the
+  capabilities disallow.
+- Sending never touches receipts or typing. matrix-sdk-ui only sends receipts
+  through the explicit `send_single_receipt`/`mark_as_read` APIs (verified in
+  matrix-sdk-ui 0.19.1: no automatic call from `send`); the timeline still uses
+  `track_read_marker_and_receipts(AllEvents)` for observation only. The guard
+  now asserts those APIs are absent everywhere and that send code is confined to
+  the feature-gated module.
+- Build indicator: a `live-send` build sets the GApplication name to
+  `beeper-lite · live send` (the shell has no in-app title bar, so the window/
+  compositor title is the indicator) and `Backend::live_badge()` returns
+  `Some("live")` for a future header chip. The composer's read-only hint already
+  disappears when `can_send()` is true.
+
+## UI contract for the concurrent batch (not edited here)
+
+`crates/app/src/ui` is owned by fix batch 2. To make live sending user-reachable
+it needs these calls (all have defaults, so this is additive):
+
+1. When the reply bar is shown, remember the target event id from
+   `MessageObject.data().event_id`, then send with
+   `backend.send_with_reply(&chat_id, &text, reply_event_id.as_deref())`.
+2. If `backend.echoes_via_timeline()` is true (the live backend with
+   `live-send`), do **not** append the returned `MessageObject` and skip the
+   mock 550 ms delivered / auto-reply timers — the timeline diff carries the
+   local echo and the status updates. The mock keeps the old behaviour.
+3. In `retry_message`, call `backend.retry_send(&chat_id, msg)` first; when it
+   returns true, skip the mock delivery timer.
+4. On chat open (and after a row update), call
+   `backend.chat_caps(&chat_id)`; disable the text composer when `.text` is
+   false and the reply affordance when `.reply` is false.
+5. Render `backend.live_badge()` next to the chat title/account name for the
+   "live" chip, and the composer footer should say "Live account — sending
+   enabled" instead of "Mock backend — nothing leaves this window" when
+   `backend.is_live() && backend.can_send()`.
+
+## Tests / checks
+
+All send tests use `MatrixMockServer`; no real homeserver is contacted.
+
+```console
+nix develop -c cargo test -p beeper-lite-app --features live-send live::send
+# 4 passed: plain send (body/msgtype, no receipts/typing requests),
+#           reply (m.relates_to.m.in_reply_to.event_id), failure + retry
+#           (413 → failed echo → unwedge → second PUT), FIFO handle/echo pairing
+nix develop -c cargo test -p beeper-lite-app              # 29 passed, 5 ignored
+nix develop -c cargo test -p beeper-lite-core --lib       # 68 passed (4 new feature tests)
+scripts/check-readonly.sh                                 # OK
+nix develop -c cargo check -p beeper-lite-app --features live-send   # OK
+```
+
+The mock tests assert that the recorded request list contains no
+`/receipt/`, `/read_markers` or `/typing` requests around sends.
+
+## Launching (user)
+
+1. Make sure no other beeper-lite/`bl` process is using the store (SQLite +
+   the encrypted state store are single-writer): quit the app, and check
+   `pgrep -af 'beeper-lite|bl verify|bl sync-report|bl inbox-report'`.
+2. `cd /home/jon/beeper-lite`
+3. `nix develop -c cargo run -p beeper-lite-app --features live-send`
+
+The window title becomes `beeper-lite · live send`. Never run this build
+headlessly or as a smoke test: it is the only build where typing + Enter sends
+to the real account. Read receipts/typing stay off, and inbox writes (archive/
+pin/etc.) remain disabled.
+
+## Open issues
+
+- Everything is mock-verified; the live network behaviour (per-network replies,
+  bridge send-status timing) is unverified by design.
+- Batch-2 UI wiring above is required before the feature is user-visible; until
+  then `Backend::send_with_reply` is live but the composer still calls `send`.
+- Disk: `target/` 9.0 GB, root filesystem 18 GB free (92 % used) after the
+  `matrix-sdk-test`/wiremock dev-dependency build.

@@ -335,7 +335,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn reply_carries_the_spec_relation_and_fallback() {
+    async fn reply_carries_the_spec_in_reply_to_relation() {
         let (server, _client, room) = setup().await;
         let timeline = room
             .timeline_builder()
