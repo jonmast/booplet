@@ -1277,3 +1277,82 @@ pub fn network_counts(rows: &[RoomRow]) -> Vec<(String, usize)> {
 
 
 
+
+#[cfg(test)]
+mod preview_retry_tests {
+    use super::*;
+
+    fn row(utd: bool, checked: bool, session: Option<&str>, key_missing: bool) -> RoomRow {
+        RoomRow {
+            room_id: "!r:beeper.local".to_owned(),
+            name: "Room".to_owned(),
+            network: Some("whatsapp".to_owned()),
+            network_display: None,
+            avatar_url: None,
+            chat_type: ChatType::Dm,
+            is_space: false,
+            hidden: false,
+            members: 2,
+            member_names: Vec::new(),
+            ts_ms: 1,
+            preview: None,
+            preview_sender: None,
+            preview_own: false,
+            preview_utd: utd,
+            preview_session_id: session.map(str::to_owned),
+            preview_key_missing: key_missing,
+            preview_deleted: false,
+            preview_decrypted: false,
+            preview_ts_ms: None,
+            preview_checked: checked,
+            unread_messages: 0,
+            highlights: 0,
+            marked_unread: false,
+            pinned: false,
+            muted: false,
+            archived: false,
+            low_priority: false,
+            can_send_text: true,
+            can_reply: true,
+        }
+    }
+
+    #[test]
+    fn a_fresh_row_is_fetched_and_a_checked_plain_row_is_not() {
+        assert!(preview_needs_fetch(&row(false, false, None, false)));
+        assert!(!preview_needs_fetch(&row(false, true, None, false)));
+    }
+
+    #[test]
+    fn a_utd_row_with_a_session_is_retried_once() {
+        assert!(preview_needs_fetch(&row(true, true, Some("session"), false)));
+        // The backup did not have the key; do not refetch on every start.
+        assert!(!preview_needs_fetch(&row(
+            true,
+            true,
+            Some("session"),
+            true
+        )));
+        // A UTD without a session id cannot be requested from the backup.
+        assert!(!preview_needs_fetch(&row(true, true, None, false)));
+    }
+
+    #[test]
+    fn a_decrypted_preview_clears_the_missing_key_marker() {
+        let mut r = row(true, true, Some("session"), true);
+        let preview = MessagePreview {
+            body: "hello".to_owned(),
+            sender: None,
+            own: false,
+            utd: false,
+            session_id: None,
+            deleted: false,
+            decrypted: true,
+            ts_ms: Some(1),
+        };
+        apply_preview(&mut r, &preview);
+        assert!(!r.preview_utd);
+        assert!(!r.preview_key_missing);
+        assert_eq!(r.preview.as_deref(), Some("hello"));
+    }
+}
