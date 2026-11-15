@@ -64,9 +64,10 @@ crates/ui-rune                  one owner, one view function, Rune
 
 ### Responsive shell
 
-`WIDE_AT = RAIL_W (48) + SIDEBAR_MIN (320) + CHAT_MIN (380) = 748`. The rail is always mounted,
-so it belongs in the sum; at 700 the composer's send button was clipped in the first snapshot
-matrix (the same class as the GTK 701 px overflow). The layout is computed from the current
+`WIDE_AT = SIDEBAR_MIN (rail 48 + sidebar 320 = 368) + CHAT_MIN (380) = 748`. The rail is always
+mounted, so the inbox column's minimum includes it; at 700 the composer's send button was clipped
+in the first snapshot matrix (the same class as the GTK 701 px overflow). The layout is computed
+from the current
 width on every frame — there is **no persisted mode and no compact pin**. At or above `WIDE_AT`
 the sidebar mounts with a presence transition (`motion::presence_sidebar`); below it the chat is
 full width, the header's leading control opens Ctrl+K, and the header shows an unread-elsewhere
@@ -134,7 +135,9 @@ pgrep -af 'beeper-lite|target/debug/bl'    # must be empty first
 nix develop -c cargo run -p beeper-lite-rune --features live     # then BEEPER_LIVE=1
 ```
 
-Snapshots are **offscreen** (`--snap` uses the app's own renderer, not a compositor). The matrix is
+Snapshots are **offscreen** (`--snap` uses the app's own renderer, not a compositor) and the mock
+clock is frozen with `BEEPER_NOW` (inbox relative times and day dividers are derived from it), so
+a no-op run produces byte-identical goldens. The matrix is
 `docs/qa/rune/wide-{400,700,1000,1400}-{1,1.5,2}x.png`; 700 is just below `WIDE_AT` (748) and
 1000 is the wide case. Scenes:
 `scene-switcher`, `scene-history`, `scene-typing`, `scene-lightbox`, `scene-emoji` (the emoji gate),

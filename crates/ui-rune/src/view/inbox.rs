@@ -353,7 +353,7 @@ pub fn sidebar(s: &AppState, sk: &Skin) -> El {
 
     col()
         .key(SidebarKey::raw())
-        .w(crate::app::SIDEBAR_MIN)
+        .w(crate::app::SIDEBAR_W)
         .h_full()
         .min_h(0.0)
         .fill(sk.sidebar)

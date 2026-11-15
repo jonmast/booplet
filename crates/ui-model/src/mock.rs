@@ -65,7 +65,22 @@ pub const DAY: i64 = 86_400;
 /// Aspect ratios (w / h) of the procedural photos the mock references by index.
 pub const PHOTO_RATIO: [f32; 3] = [3.0 / 2.0, 3.0 / 4.0, 16.0 / 9.0];
 
+/// Wall-clock seconds, or the frozen value from `BEEPER_NOW` when set.
+///
+/// Goldens must not drift with the wall clock: the inbox's relative times ("6m",
+/// "14:22") and the day dividers are derived from `now`, so `rune-snap.sh` sets
+/// `BEEPER_NOW` to a fixed instant. The value is read once per process.
 pub fn now_secs() -> i64 {
+    use std::sync::OnceLock;
+    static FROZEN: OnceLock<Option<i64>> = OnceLock::new();
+    let frozen = FROZEN.get_or_init(|| {
+        std::env::var("BEEPER_NOW")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+    });
+    if let Some(t) = frozen {
+        return *t;
+    }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)

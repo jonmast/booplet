@@ -24,17 +24,20 @@ use rune::{Live, Pixels, TextEdit, Tx};
 use crate::keys::TimelineKey;
 use crate::photos;
 
-/// The fixed shell chrome. The rail is always mounted (it is the compact
-/// navigation), so the breakpoint must include it as well as the sidebar and a
-/// usable chat.
+/// The icon rail. It is always mounted (it is the compact navigation), so it is
+/// part of the inbox column's minimum width.
 pub const RAIL_W: f32 = 48.0;
-pub const SIDEBAR_MIN: f32 = 320.0;
+/// The chat sidebar's own width, without the rail.
+pub const SIDEBAR_W: f32 = 320.0;
+/// The inbox column as the user sees it: rail + sidebar. This is the "sidebar
+/// min" in the responsive rule.
+pub const SIDEBAR_MIN: f32 = RAIL_W + SIDEBAR_W;
 pub const CHAT_MIN: f32 = 380.0;
-/// Below this the sidebar and a usable chat cannot coexist. The GTK app's bug
-/// (8fcbd17) was a breakpoint *below* the sum of the fixed widths — 640 against
-/// a 340 pt sidebar and a 380 pt chat, with a rail on top — so the composer was
-/// clipped. This constant is the sum of rail + sidebar + chat.
-pub const WIDE_AT: f32 = RAIL_W + SIDEBAR_MIN + CHAT_MIN;
+/// Sidebar whenever `width >= SIDEBAR_MIN + CHAT_MIN`; below that, one chat and
+/// Ctrl+K. The GTK app's bug (8fcbd17) was a breakpoint *below* the sum of the
+/// fixed widths — 640 against a 340 pt sidebar and a 380 pt chat, with a rail on
+/// top — so the composer was clipped. This constant is that sum.
+pub const WIDE_AT: f32 = SIDEBAR_MIN + CHAT_MIN;
 
 /// How many messages one back-pagination page loads.
 pub const PAGE: usize = 25;
@@ -760,8 +763,9 @@ mod tests {
 
     #[test]
     fn breakpoint_is_the_sum_of_the_minimums() {
+        assert_eq!(SIDEBAR_MIN, 368.0);
         assert_eq!(WIDE_AT, 748.0);
-        assert!(WIDE_AT >= RAIL_W + SIDEBAR_MIN + CHAT_MIN);
+        assert!(WIDE_AT >= SIDEBAR_MIN + CHAT_MIN);
     }
 
     #[test]

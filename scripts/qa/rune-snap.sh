@@ -19,6 +19,10 @@ if [[ "${RUNE_SNAP_IN_SHELL:-0}" != "1" ]]; then
   exec nix develop -c env RUNE_SNAP_IN_SHELL=1 RUNE_BIN="$PWD/target/debug/beeper-lite-rune" "$0" "$@"
 fi
 
+# Freeze the mock clock: inbox relative times and day dividers otherwise change
+# between runs, so not even a no-op run would produce identical goldens.
+export BEEPER_NOW=${BEEPER_NOW:-1763251200}
+
 OUT=${RUNE_SNAP_OUT:-docs/qa/rune}
 THEME=${RUNE_SNAP_THEME:-dark}
 BIN=${RUNE_BIN:-target/debug/beeper-lite-rune}
