@@ -106,6 +106,38 @@ enum Command {
         /// Path to the exported room-keys file.
         file: std::path::PathBuf,
     },
+    /// Read-only media diagnostic for one room: for recent image/video events,
+    /// try the same thumbnail and full-file requests the app uses and print only
+    /// metadata + success/error (no URLs, bodies or bytes).
+    MediaReport {
+        /// Room ID (`!...:beeper.local`).
+        room: String,
+        /// How many recent events to inspect.
+        #[arg(long, default_value_t = 60)]
+        limit: u32,
+    },
+    /// Watch UTDs in one or more rooms' history: paginate N pages, optionally
+    /// keep a read-only sync loop running for S seconds (so keys forwarded by
+    /// another verified own device arrive), then paginate again and print how
+    /// many UTD event ids resolved. No bodies, no receipts.
+    UtdWatch {
+        /// Room ID; when omitted, the busiest inbox rooms are used.
+        #[arg(long)]
+        room: Option<String>,
+        /// How many inbox rooms to watch when --room is omitted.
+        #[arg(long, default_value_t = 3)]
+        rooms: usize,
+        /// History pages per room (30 events each).
+        #[arg(long, default_value_t = 6)]
+        pages: usize,
+        /// Seconds to keep syncing between the two scans (0 = no second scan).
+        #[arg(long, default_value_t = 0)]
+        wait: u64,
+        /// Count UTDs from raw `GET /rooms/{id}/messages` pages (server-backed,
+        /// ignores the local event cache), instead of a Timeline.
+        #[arg(long)]
+        raw: bool,
+    },
     /// Read-only open-room timeline diagnostic: item counts and item kinds for
     /// a few already-read rooms, before and after back-pagination. Prints no
     /// message bodies.
@@ -186,6 +218,14 @@ async fn main() -> Result<()> {
         Command::KeyReport { try_backup, json } => cmd_key_report(try_backup, json).await,
         Command::TimelineReport { rooms, json } => cmd_timeline_report(rooms, json).await,
         Command::ImportKeys { file } => cmd_import_keys(file).await,
+        Command::MediaReport { room, limit } => cmd_media_report(room, limit).await,
+        Command::UtdWatch {
+            room,
+            rooms,
+            pages,
+            wait,
+            raw,
+        } => cmd_utd_watch(room, rooms, pages, wait, raw).await,
         Command::Inspect { rooms } => cmd_inspect(rooms).await,
         Command::InboxReport {
             sample,
@@ -1045,6 +1085,329 @@ async fn cmd_import_keys(file: std::path::PathBuf) -> Result<()> {
         .await;
     let _ = settle_e2ee(&opened.client).await;
     println!("Done. Open the app (or run `bl inbox-report`) to see decrypted history.");
+    Ok(())
+}
+
+async fn cmd_media_report(room_id: String, limit: u32) -> Result<()> {
+    use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
+    use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
+    use matrix_sdk::ruma::api::Metadata as _;
+    use serde_json::Value;
+
+    let config = Config::from_env()?;
+    let opened = open_session(config).await?;
+    let _ = settle_e2ee(&opened.client).await;
+    let _ = opened
+        .client
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)))
+        .await;
+    let room_id = matrix_sdk::ruma::RoomId::parse(&room_id).context("invalid room id")?;
+    let room = opened.client.get_room(&room_id).context("room not in store")?;
+    let mut options = matrix_sdk::room::MessagesOptions::backward();
+    options.limit = limit.into();
+    let messages = room.messages(options).await.context("fetching history")?;
+
+    let versions = opened.client.supported_versions().await.ok();
+    let auth_media = versions.as_ref().is_some_and(|v| {
+        matrix_sdk::ruma::api::client::authenticated_media::get_content::v1::Request::PATH_BUILDER
+            .is_supported(v)
+    });
+    println!(
+        "{} events (newest first); authenticated media endpoints: {}",
+        messages.chunk.len(),
+        if auth_media { "yes" } else { "no" }
+    );
+
+    async fn check(
+        client: matrix_sdk::Client,
+        label: &str,
+        source: MediaSource,
+        format: MediaFormat,
+    ) -> String {
+        let params = MediaRequestParameters { source, format };
+        match client.media().get_media_content(&params, false).await {
+            Ok(bytes) => format!("{label}: ok ({} bytes)", bytes.len()),
+            Err(e) => format!("{label}: ERR {e}"),
+        }
+    }
+
+    for event in messages.chunk {
+        let Ok(raw) = serde_json::to_value(event.kind.raw()) else {
+            continue;
+        };
+        let content = raw.get("content").cloned().unwrap_or(Value::Null);
+        if content.get("msgtype").and_then(Value::as_str) != Some("m.image") {
+            continue;
+        }
+        let info = content.get("info").cloned().unwrap_or(Value::Null);
+        let file: Option<EncryptedFile> = content
+            .get("file")
+            .and_then(|value| serde_json::from_value(value.clone()).ok());
+        let url = content
+            .get("url")
+            .and_then(Value::as_str)
+            .map(ToOwned::to_owned);
+        let has_thumb_file = info.get("thumbnail_file").is_some();
+        let has_thumb_url = info.get("thumbnail_url").is_some();
+        let w = info.get("w").and_then(Value::as_u64).unwrap_or(512).min(512) as u32;
+        let h = info.get("h").and_then(Value::as_u64).unwrap_or(512).min(512) as u32;
+        println!(
+            "image: file={} url={} thumb_url={} thumb_file={} mime={:?} {}x{} size={:?}",
+            file.is_some(),
+            url.is_some(),
+            has_thumb_url,
+            has_thumb_file,
+            info.get("mimetype").and_then(Value::as_str),
+            w,
+            h,
+            info.get("size").and_then(Value::as_u64),
+        );
+        let settings = MediaThumbnailSettings::new(
+            matrix_sdk::ruma::UInt::from(w.max(16)),
+            matrix_sdk::ruma::UInt::from(h.max(16)),
+        );
+        if let Some(file) = file {
+            let encrypted = MediaSource::Encrypted(Box::new(file));
+            println!(
+                "  {}",
+                check(
+                    opened.client.clone(),
+                    "thumb(encrypted)",
+                    encrypted.clone(),
+                    MediaFormat::Thumbnail(settings)
+                )
+                .await
+            );
+            println!(
+                "  {}",
+                check(opened.client.clone(), "full(encrypted)", encrypted, MediaFormat::File).await
+            );
+        } else if let Some(url) = url {
+            let plain = MediaSource::Plain(url.into());
+            println!(
+                "  {}",
+                check(opened.client.clone(), "thumb(plain)", plain.clone(), MediaFormat::Thumbnail(settings)).await
+            );
+            println!("  {}", check(opened.client.clone(), "full(plain)", plain, MediaFormat::File).await);
+        }
+        if let Some(thumb) = info
+            .get("thumbnail_file")
+            .and_then(|value| serde_json::from_value::<EncryptedFile>(value.clone()).ok())
+        {
+            println!(
+                "  {}",
+                check(
+                    opened.client.clone(),
+                    "thumb(thumbnail_file)",
+                    MediaSource::Encrypted(Box::new(thumb)),
+                    MediaFormat::File
+                )
+                .await
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One room's UTD scan.
+struct UtdScan {
+    messages: usize,
+    utd: std::collections::BTreeSet<String>,
+}
+
+/// Build a live timeline for `room`, paginate `pages` times, and collect the
+/// event ids of UTD items and the number of visible message rows.
+async fn scan_room_utds(
+    client: &matrix_sdk::Client,
+    room: &matrix_sdk::Room,
+    pages: usize,
+    raw: bool,
+) -> Result<UtdScan> {
+    use futures_util::StreamExt;
+    if raw {
+        // Server-backed history: no event cache, so an old decrypted copy cannot
+        // mask a genuinely missing key.
+        use matrix_sdk::deserialized_responses::TimelineEventKind;
+        use matrix_sdk::ruma::events::{AnySyncMessageLikeEvent, AnySyncTimelineEvent};
+        let mut messages = 0usize;
+        let mut utd = std::collections::BTreeSet::new();
+        let mut from: Option<String> = None;
+        for _ in 0..pages {
+            let mut options = matrix_sdk::room::MessagesOptions::backward();
+            options.limit = 100u32.into();
+            options.from = from.clone();
+            let response = room.messages(options).await.context("history page")?;
+            for event in &response.chunk {
+                match &event.kind {
+                    TimelineEventKind::UnableToDecrypt { .. } => {
+                        messages += 1;
+                        if let Some(event_id) = event.event_id() {
+                            utd.insert(event_id.to_string());
+                        }
+                    }
+                    kind => {
+                        let is_message = matches!(
+                            kind.raw().deserialize(),
+                            Ok(AnySyncTimelineEvent::MessageLike(
+                                AnySyncMessageLikeEvent::RoomMessage(_)
+                            )) | Ok(AnySyncTimelineEvent::MessageLike(
+                                AnySyncMessageLikeEvent::Sticker(_)
+                            ))
+                        );
+                        if is_message {
+                            messages += 1;
+                        }
+                    }
+                }
+            }
+            from = response.end;
+            if from.is_none() {
+                break;
+            }
+        }
+        let _ = client;
+        return Ok(UtdScan { messages, utd });
+    }
+    use matrix_sdk_ui::eyeball_im::Vector;
+    use matrix_sdk_ui::timeline::{MsgLikeKind, TimelineItem, TimelineItemContent};
+
+    let timeline = matrix_sdk_ui::timeline::TimelineBuilder::new(room)
+        .with_focus(matrix_sdk_ui::timeline::TimelineFocus::Live {
+            hide_threaded_events: false,
+        })
+        .build()
+        .await
+        .context("building the timeline")?;
+    let (mut items, mut stream) = timeline.subscribe().await;
+    for _ in 0..pages {
+        let hit = timeline.paginate_backwards(30).await.unwrap_or(true);
+        if let Ok(Some(diffs)) =
+            tokio::time::timeout(std::time::Duration::from_secs(8), stream.next()).await
+        {
+            for diff in diffs {
+                apply_diff(&mut items, diff);
+            }
+        }
+        if hit {
+            break;
+        }
+    }
+    let mut messages = 0usize;
+    let mut utd = std::collections::BTreeSet::new();
+    for item in items.iter() {
+        let Some(event) = item.as_event() else {
+            continue;
+        };
+        if let TimelineItemContent::MsgLike(msglike) = event.content() {
+            match &msglike.kind {
+                MsgLikeKind::Message(_) | MsgLikeKind::Sticker(_) | MsgLikeKind::Redacted => {
+                    messages += 1;
+                }
+                MsgLikeKind::UnableToDecrypt(_) => {
+                    messages += 1;
+                    if let Some(event_id) = event.event_id() {
+                        utd.insert(event_id.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let _ = client;
+    drop(timeline);
+    Ok(UtdScan { messages, utd })
+}
+
+async fn cmd_utd_watch(
+    room: Option<String>,
+    rooms: usize,
+    pages: usize,
+    wait: u64,
+    raw: bool,
+) -> Result<()> {
+    let config = Config::from_env()?;
+    let cache = beeper_lite_core::roomlist::cache_path(&config);
+    let rows = beeper_lite_core::roomlist::load_cache(&cache);
+    let opened = open_session(config).await?;
+    let _ = settle_e2ee(&opened.client).await;
+    let _ = opened
+        .client
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)))
+        .await;
+
+    let targets: Vec<matrix_sdk::Room> = if let Some(room_id) = room {
+        let room_id = matrix_sdk::ruma::RoomId::parse(&room_id).context("invalid room id")?;
+        vec![opened.client.get_room(&room_id).context("room not in store")?]
+    } else {
+        let mut rows: Vec<_> = rows.into_iter().filter(|row| row.in_inbox()).collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.ts_ms));
+        rows.truncate(rooms);
+        rows.into_iter()
+            .filter_map(|row| {
+                matrix_sdk::ruma::RoomId::parse(&row.room_id)
+                    .ok()
+                    .and_then(|id| opened.client.get_room(&id))
+            })
+            .collect()
+    };
+
+    let mut before = Vec::new();
+    for room in &targets {
+        before.push(scan_room_utds(&opened.client, room, pages, raw).await?);
+        let scan = before.last().unwrap();
+        println!(
+            "before: {} messages, {} UTD ({})",
+            scan.messages,
+            scan.utd.len(),
+            room.room_id()
+        );
+    }
+
+    if wait > 0 {
+        println!(
+            "syncing for {wait}s to receive room keys from your other verified devices \
+             (keep Fractal open)…"
+        );
+        let mut settings = matrix_sdk::config::SyncSettings::default()
+            .timeout(std::time::Duration::from_secs(10))
+            .set_presence(matrix_sdk::ruma::presence::PresenceState::Offline);
+        let mut filter = matrix_sdk::ruma::api::client::filter::FilterDefinition::default();
+        filter.room.timeline.limit = Some(1u32.into());
+        settings = settings.filter(
+            matrix_sdk::ruma::api::client::sync::sync_events::v3::Filter::FilterDefinition(filter),
+        );
+        let mut stream = Box::pin(opened.client.sync_stream(settings).await);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(wait);
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => break,
+                next = futures_util::StreamExt::next(&mut stream) => {
+                    if next.is_none() {
+                        break;
+                    }
+                }
+            }
+        }
+        println!("sync window closed; rescanning");
+    } else {
+        return Ok(());
+    }
+
+    for (room, scan_before) in targets.iter().zip(before) {
+        let after = scan_room_utds(&opened.client, room, pages, raw).await?;
+        let resolved = scan_before
+            .utd
+            .difference(&after.utd)
+            .count();
+        println!(
+            "after:  {} messages, {} UTD, {} resolved, {} still UTD ({})",
+            after.messages,
+            after.utd.len(),
+            resolved,
+            after.utd.len(),
+            room.room_id()
+        );
+    }
     Ok(())
 }
 
