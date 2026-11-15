@@ -442,6 +442,16 @@ async fn run_timeline(
     }
 
     let timeline = open_timeline(&room).await?;
+    // Publish the timeline before the first page so a scroll during the initial
+    // fill can page history (the UI's "older" request targets it by room).
+    let (cancel_tx, mut cancel_rx) = oneshot::channel();
+    if let Ok(mut slot) = open_slot.lock() {
+        *slot = Some(OpenTimeline {
+            room_id: room_id.clone(),
+            timeline: timeline.clone(),
+            cancel: cancel_tx,
+        });
+    }
     let (mut items, mut stream) = timeline.subscribe().await;
     trace(format_args!(
         "{label}: opened with {} source items in {:?}",
@@ -513,15 +523,6 @@ async fn run_timeline(
                 )),
             }
         }
-    }
-
-    let (cancel_tx, mut cancel_rx) = oneshot::channel();
-    if let Ok(mut slot) = open_slot.lock() {
-        *slot = Some(OpenTimeline {
-            room_id: room_id.clone(),
-            timeline: timeline.clone(),
-            cancel: cancel_tx,
-        });
     }
 
     let mut fill_tick = tokio::time::interval(std::time::Duration::from_millis(400));
