@@ -52,7 +52,7 @@ pub const FIRST_SCREEN_ROWS: usize = 24;
 /// Concurrent read-only history fetches while filling previews.
 pub const PREVIEW_CONCURRENCY: usize = 3;
 const PREVIEW_CHARS: usize = 40;
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 /// How long the server may hold a long-poll `/sync` request.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -95,6 +95,15 @@ pub struct RoomRow {
     /// The latest message could not be decrypted (no keys yet).
     #[serde(default)]
     pub preview_utd: bool,
+    /// Megolm session id of the UTD preview, used to pull the key from the
+    /// backup or to retry after a key arrives from another own device.
+    #[serde(default)]
+    pub preview_session_id: Option<String>,
+    /// The backup was asked for `preview_session_id` and did not have it; do not
+    /// refetch history for this row on every start. Cleared when a room key for
+    /// the room arrives from another device.
+    #[serde(default)]
+    pub preview_key_missing: bool,
     #[serde(default)]
     pub preview_deleted: bool,
     /// The latest message arrived decrypted rather than as plaintext.
@@ -120,6 +129,17 @@ pub struct RoomRow {
     pub archived: bool,
     #[serde(default)]
     pub low_priority: bool,
+    /// `com.beeper.room_features`: plain text messages are supported. Older
+    /// caches (and native rooms without the event) default to `true`.
+    #[serde(default = "default_true")]
+    pub can_send_text: bool,
+    /// `com.beeper.room_features`: replying to a specific event is supported.
+    #[serde(default = "default_true")]
+    pub can_reply: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl RoomRow {
@@ -163,6 +183,8 @@ impl RoomRow {
             self.preview_sender = old.preview_sender.clone();
             self.preview_own = old.preview_own;
             self.preview_utd = old.preview_utd;
+            self.preview_session_id = old.preview_session_id.clone();
+            self.preview_key_missing = old.preview_key_missing;
             self.preview_deleted = old.preview_deleted;
             self.preview_decrypted = old.preview_decrypted;
             self.preview_ts_ms = old.preview_ts_ms;
@@ -281,6 +303,9 @@ pub struct MessagePreview {
     pub own: bool,
     #[serde(default)]
     pub utd: bool,
+    /// Megolm session id when the event was undecryptable.
+    #[serde(default)]
+    pub session_id: Option<String>,
     #[serde(default)]
     pub deleted: bool,
     /// Decrypted (Megolm) rather than plaintext.
@@ -337,12 +362,13 @@ pub fn preview_from_event(event: &TimelineEvent, me: &str) -> Option<MessagePrev
     let own = sender.as_deref() == Some(me);
     let ts_ms = event.timestamp.map(|t| u64::from(t.0) as i64);
 
-    if matches!(event.kind, TimelineEventKind::UnableToDecrypt { .. }) {
+    if let TimelineEventKind::UnableToDecrypt { utd_info, .. } = &event.kind {
         return Some(MessagePreview {
             body: String::new(),
             sender,
             own,
             utd: true,
+            session_id: utd_info.session_id.clone(),
             deleted: false,
             decrypted: false,
             ts_ms,
@@ -356,6 +382,7 @@ pub fn preview_from_event(event: &TimelineEvent, me: &str) -> Option<MessagePrev
         sender,
         own,
         utd: false,
+        session_id: None,
         deleted,
         decrypted: matches!(event.kind, TimelineEventKind::Decrypted(_)),
         ts_ms,
@@ -766,14 +793,21 @@ impl ClassicRoomList {
     }
 
     /// Fetch a preview for the first screen of inbox rows that genuinely have
-    /// no message in their sync window. Read-only history GETs, bounded
-    /// concurrency, only for visible (inbox) rows.
+    /// no message in their sync window, and retry UTD previews whose keys may
+    /// now be available. Read-only history GETs, bounded concurrency, only for
+    /// visible (inbox) rows.
+    ///
+    /// A retry row first asks the key backup for its exact Megolm session
+    /// (`GET /room_keys/keys/{room}/{session}`). If the backup does not have it,
+    /// the row is marked `preview_key_missing` so later starts do not refetch
+    /// history forever; an incoming room key clears that flag (see
+    /// [`Self::retry_utd_previews`]).
     pub async fn prefetch_previews(&mut self, max: usize) -> Vec<RoomDiff> {
         let candidates: Vec<RoomRow> = self
             .model
             .snapshot()
             .into_iter()
-            .filter(|row| row.in_inbox() && !row.has_preview() && !row.preview_checked)
+            .filter(|row| row.in_inbox() && preview_needs_fetch(row))
             .take(max)
             .collect();
         if candidates.is_empty() {
@@ -782,14 +816,39 @@ impl ClassicRoomList {
         let concurrency = self.options.preview_concurrency.max(1);
         let mut updated = Vec::new();
         for chunk in candidates.chunks(concurrency) {
-            let futures = chunk.iter().map(|row| self.history_preview(&row.room_id));
+            let this: &ClassicRoomList = self;
+            let futures = chunk.iter().map(|row| async move {
+                let retry = row.preview_checked && row.preview_utd;
+                let mut backup_missing = false;
+                if retry
+                    && let Some(session_id) = row.preview_session_id.as_deref()
+                {
+                    match this.download_backup_key(&row.room_id, session_id).await {
+                        BackupKey::Downloaded => {
+                            debug!(room_id = %row.room_id, "room key pulled from the backup");
+                        }
+                        BackupKey::NotInBackup => backup_missing = true,
+                        BackupKey::Error => {}
+                    }
+                }
+                let preview = this.history_preview(&row.room_id).await;
+                (row.clone(), preview, backup_missing)
+            });
             let previews = futures_util::future::join_all(futures).await;
-            for (row, preview) in chunk.iter().zip(previews) {
-                let mut row = row.clone();
+            for (mut row, preview, backup_missing) in previews {
+                let retry = row.preview_checked && row.preview_utd;
                 row.preview_checked = true;
                 if let Some(preview) = preview {
                     apply_preview(&mut row, &preview);
                 }
+                // The retry pass has done everything it can: asked the backup
+                // for the exact session and refetched history. If the message is
+                // still UTD, do not repeat this on every start. An incoming room
+                // key clears the flag (retry_utd_previews).
+                if retry && row.preview_utd {
+                    row.preview_key_missing = true;
+                }
+                let _ = backup_missing;
                 updated.push(row);
             }
         }
@@ -799,6 +858,82 @@ impl ClassicRoomList {
             self.persist();
         }
         diffs
+    }
+
+    /// A room key arrived (from the backup or from another own device such as
+    /// Fractal). Re-derive previews for the affected rooms, including rows that
+    /// were marked `preview_key_missing` before the key existed.
+    async fn retry_utd_previews(&mut self, rooms: &[OwnedRoomId]) -> Vec<RoomDiff> {
+        if rooms.is_empty() {
+            return Vec::new();
+        }
+        let wanted: HashSet<&str> = rooms.iter().map(AsRef::as_ref).collect();
+        let mut candidates: Vec<RoomRow> = self
+            .model
+            .snapshot()
+            .into_iter()
+            .filter(|row| {
+                row.preview_utd
+                    && row.in_inbox()
+                    && wanted.contains(row.room_id.as_str())
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Vec::new();
+        }
+        for row in &mut candidates {
+            row.preview_key_missing = false;
+        }
+        let concurrency = self.options.preview_concurrency.max(1);
+        let mut updated = Vec::new();
+        for chunk in candidates.chunks(concurrency) {
+            let this: &ClassicRoomList = self;
+            let futures = chunk.iter().map(|row| async move {
+                let preview = this.history_preview(&row.room_id).await;
+                (row.clone(), preview)
+            });
+            let previews = futures_util::future::join_all(futures).await;
+            for (mut row, preview) in previews {
+                if let Some(preview) = preview {
+                    apply_preview(&mut row, &preview);
+                }
+                row.preview_checked = true;
+                updated.push(row);
+            }
+        }
+        let diffs = self.model.upsert(updated);
+        if !diffs.is_empty() {
+            info!(rows = diffs.len(), "UTD previews retried after room keys arrived");
+            self.persist();
+        }
+        diffs
+    }
+
+    /// Ask the key backup for one Megolm session. Read-only (`GET
+    /// /room_keys/keys/{room}/{session}`); importing the key mutates only the
+    /// local crypto store, which is the same thing a timeline decryption does.
+    async fn download_backup_key(&self, room_id: &str, session_id: &str) -> BackupKey {
+        let backups = self.client.encryption().backups();
+        if backups.state() != matrix_sdk::encryption::backups::BackupState::Enabled {
+            return BackupKey::Error;
+        }
+        let Ok(room_id) = RoomId::parse(room_id) else {
+            return BackupKey::Error;
+        };
+        match backups.download_room_key(&room_id, session_id).await {
+            Ok(true) => BackupKey::Downloaded,
+            Ok(false) => BackupKey::Error,
+            Err(e) => {
+                if e.client_api_error_kind()
+                    == Some(&matrix_sdk::ruma::api::error::ErrorKind::NotFound)
+                {
+                    BackupKey::NotInBackup
+                } else {
+                    debug!(%e, "could not download a room key from the backup");
+                    BackupKey::Error
+                }
+            }
+        }
     }
 
     /// Long-running classic sync with restart/backoff. The token is persisted by
@@ -815,6 +950,9 @@ impl ClassicRoomList {
         let mut backoff = Duration::from_secs(1);
         let mut first_batch = true;
         let mut last_warning: Option<Instant> = None;
+        // Keys imported while the process runs: backup download or a forward
+        // from another verified own device.
+        let mut key_stream = self.client.encryption().room_keys_received_stream().await;
 
         loop {
             let settings = self.settings();
@@ -823,42 +961,77 @@ impl ClassicRoomList {
             let client = self.client.clone();
             let mut stream = Box::pin(client.sync_stream(settings).await);
             let mut progressed = false;
-            while let Some(result) = stream.next().await {
-                match result {
-                    Ok(response) => {
-                        progressed = true;
-                        backoff = Duration::from_secs(1);
-                        let outcome = self.handle_response(&response).await;
-                        if outcome.needs_reconcile {
-                            let mut diffs = self.reconcile_store().await;
-                            if !diffs.is_empty() {
-                                self.persist();
-                                emit(RoomListEvent::Diffs(std::mem::take(&mut diffs)));
-                            }
-                        }
-                        if !outcome.diffs.is_empty() {
-                            self.persist();
-                            emit(RoomListEvent::Diffs(outcome.diffs));
-                        }
-                        if let Some(inventory) = outcome.inventory {
-                            emit(RoomListEvent::Accounts(inventory));
-                        }
-                        if first_batch {
-                            first_batch = false;
-                            self.fill_previews(&mut emit).await;
+            loop {
+                // Room keys can arrive from the key backup or from another
+                // verified own device (secret forwarding / m.room_key_request)
+                // while /sync long-polls. Retry the affected UTD previews as
+                // soon as they land instead of waiting for the next sync.
+                let key_next = async {
+                    match key_stream.as_mut() {
+                        Some(keys) => keys.next().await,
+                        None => {
+                            futures_util::future::pending::<()>().await;
+                            None
                         }
                     }
-                    Err(e) => {
-                        let suppressed = last_warning.is_some_and(|t| t.elapsed() < Duration::from_secs(30));
-                        if !suppressed {
-                            warn!(%e, "classic /sync error; retrying with backoff");
-                            emit(RoomListEvent::Warning(format!(
-                                "sync error ({e}); retrying in {}s",
-                                backoff.as_secs()
-                            )));
-                            last_warning = Some(Instant::now());
+                };
+                tokio::select! {
+                    result = stream.next() => match result {
+                        Some(Ok(response)) => {
+                            progressed = true;
+                            backoff = Duration::from_secs(1);
+                            let outcome = self.handle_response(&response).await;
+                            if outcome.needs_reconcile {
+                                let mut diffs = self.reconcile_store().await;
+                                if !diffs.is_empty() {
+                                    self.persist();
+                                    emit(RoomListEvent::Diffs(std::mem::take(&mut diffs)));
+                                }
+                            }
+                            if !outcome.diffs.is_empty() {
+                                self.persist();
+                                emit(RoomListEvent::Diffs(outcome.diffs));
+                            }
+                            if let Some(inventory) = outcome.inventory {
+                                emit(RoomListEvent::Accounts(inventory));
+                            }
+                            if first_batch {
+                                first_batch = false;
+                                self.fill_previews(&mut emit).await;
+                            }
                         }
-                        break;
+                        Some(Err(e)) => {
+                            let suppressed = last_warning.is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+                            if !suppressed {
+                                warn!(%e, "classic /sync error; retrying with backoff");
+                                emit(RoomListEvent::Warning(format!(
+                                    "sync error ({e}); retrying in {}s",
+                                    backoff.as_secs()
+                                )));
+                                last_warning = Some(Instant::now());
+                            }
+                            break;
+                        }
+                        None => break,
+                    },
+                    keys = key_next => {
+                        let Some(Ok(keys)) = keys else {
+                            // The import stream ended or lagged; keep syncing.
+                            if keys.is_none() {
+                                key_stream = None;
+                            }
+                            continue;
+                        };
+                        let mut rooms: Vec<OwnedRoomId> =
+                            keys.into_iter().map(|key| key.room_id).collect();
+                        rooms.sort();
+                        rooms.dedup();
+                        if !rooms.is_empty() {
+                            let diffs = self.retry_utd_previews(&rooms).await;
+                            if !diffs.is_empty() {
+                                emit(RoomListEvent::Diffs(diffs));
+                            }
+                        }
                     }
                 }
             }
@@ -920,6 +1093,7 @@ impl ClassicRoomList {
         let now = now_ms();
         let facts = room_facts(&self.client, room, &self.direct_rooms).await;
         let class = classify(&facts, &self.known_bridges, now);
+        let caps = crate::features::room_capabilities(room).await;
         let name = display_name(&facts, room);
         let avatar_url = bridge_avatar(&facts).or_else(|| room.avatar_url().map(|u| u.to_string()));
 
@@ -958,6 +1132,8 @@ impl ClassicRoomList {
             preview_sender: None,
             preview_own: false,
             preview_utd: false,
+            preview_session_id: None,
+            preview_key_missing: false,
             preview_deleted: false,
             preview_decrypted: false,
             preview_ts_ms: None,
@@ -969,6 +1145,8 @@ impl ClassicRoomList {
             muted: class.inbox.muted,
             archived: class.inbox.archived,
             low_priority: class.inbox.low_priority,
+            can_send_text: caps.text,
+            can_reply: caps.reply,
         };
         if let Some(preview) = preview {
             apply_preview(&mut row, &preview);
@@ -977,9 +1155,36 @@ impl ClassicRoomList {
     }
 }
 
-fn apply_preview(row: &mut RoomRow, preview: &MessagePreview) {
-    row.preview_checked = true;
+/// Result of an on-demand key-backup lookup for one UTD preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackupKey {
+    Downloaded,
+    NotInBackup,
+    Error,
+}
+
+/// Does this inbox row need a history fetch now?
+///
+/// Unchecked rows do (first paint). A UTD row is retried only when it has a
+/// Megolm session id and the backup has not already said that session is
+/// absent; an incoming key clears `preview_key_missing` and retries it again.
+fn preview_needs_fetch(row: &RoomRow) -> bool {
+    if !row.preview_checked {
+        return true;
+    }
+    row.preview_utd
+        && !row.preview_key_missing
+        && row.preview_session_id.is_some()
+}
+
+fn apply_preview(row: &mut RoomRow, preview: &MessagePreview) {    row.preview_checked = true;
     row.preview_utd = preview.utd;
+    row.preview_session_id = preview.session_id.clone();
+    if !preview.utd {
+        // A decrypted preview means the key is here now, whatever the backup
+        // said earlier.
+        row.preview_key_missing = false;
+    }
     row.preview_deleted = preview.deleted;
     row.preview_decrypted = preview.decrypted;
     row.preview_sender = preview.sender.clone();

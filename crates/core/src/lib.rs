@@ -12,6 +12,7 @@ pub mod bridges;
 pub mod classify;
 pub mod config;
 pub mod diagnose;
+pub mod features;
 pub mod inbox;
 pub mod matrix;
 pub mod provision;
