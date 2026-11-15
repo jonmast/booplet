@@ -214,6 +214,11 @@ fn pump_events(state: &Rc<AppState>) -> glib::ControlFlow {
                         BackendEvent::MediaReady { key, bytes } => {
                             state.texture_requests.borrow_mut().remove(&key);
                             let texture = decode_texture(&bytes);
+                            crate::live::media_trace(format_args!(
+                                "ui texture key={key} bytes={} ok={}",
+                                bytes.len(),
+                                texture.is_some()
+                            ));
                             let cache = if key.starts_with("media:") {
                                 state.media_textures.clone()
                             } else {
@@ -277,7 +282,13 @@ fn pump_events(state: &Rc<AppState>) -> glib::ControlFlow {
 
 fn decode_texture(bytes: &[u8]) -> Option<gtk::cairo::ImageSurface> {
     let bytes = glib::Bytes::from(bytes);
-    let texture = gdk::Texture::from_bytes(&bytes).ok()?;
+    let texture = match gdk::Texture::from_bytes(&bytes) {
+        Ok(texture) => texture,
+        Err(e) => {
+            crate::live::media_trace(format_args!("gdk texture failed: {e}"));
+            return None;
+        }
+    };
     let (w, h) = (texture.width(), texture.height());
     if w <= 0 || h <= 0 {
         return None;
@@ -289,11 +300,25 @@ fn decode_texture(bytes: &[u8]) -> Option<gtk::cairo::ImageSurface> {
 }
 
 fn queue_redraw(state: &Rc<AppState>) {
+    // GTK4 caches a render node per widget and `queue_draw()` only invalidates
+    // the widget it is called on: children keep their cached nodes. Media
+    // textures arrive *after* a row has painted its placeholder, so queueing
+    // the list (or the pane) alone would leave the image invisible until the
+    // row happens to be reallocated (scroll, resize, chat switch). Walk the
+    // visible tree so a decoded texture paints immediately.
+    fn walk(widget: &gtk::Widget) {
+        widget.queue_draw();
+        let mut child = widget.first_child();
+        while let Some(next) = child {
+            walk(&next);
+            child = next.next_sibling();
+        }
+    }
     if let Some(inbox) = &*state.inbox.borrow() {
-        inbox.queue_draw();
+        walk(inbox.root.upcast_ref());
     }
     if let Some(chat) = &*state.chat.borrow() {
-        chat.queue_draw();
+        walk(chat.root.upcast_ref());
     }
 }
 
