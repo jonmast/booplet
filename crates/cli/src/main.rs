@@ -98,6 +98,14 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Import an Element/Fractal room-key export (`bl import-keys <file>`).
+    /// Prompts for the export passphrase (hidden) and imports the room keys into
+    /// the local crypto store (and Beeper's key backup, as matrix-sdk does for
+    /// every imported key).
+    ImportKeys {
+        /// Path to the exported room-keys file.
+        file: std::path::PathBuf,
+    },
     /// Read-only open-room timeline diagnostic: item counts and item kinds for
     /// a few already-read rooms, before and after back-pagination. Prints no
     /// message bodies.
@@ -177,6 +185,7 @@ async fn main() -> Result<()> {
         Command::Probe => cmd_probe().await,
         Command::KeyReport { try_backup, json } => cmd_key_report(try_backup, json).await,
         Command::TimelineReport { rooms, json } => cmd_timeline_report(rooms, json).await,
+        Command::ImportKeys { file } => cmd_import_keys(file).await,
         Command::Inspect { rooms } => cmd_inspect(rooms).await,
         Command::InboxReport {
             sample,
@@ -684,6 +693,22 @@ async fn cmd_key_report(try_backup: bool, json: bool) -> Result<()> {
     println!("recovery:    {}", status.recovery_state);
     println!("verified:    {}", status.device_verification);
     println!("backup:      {}", report.local_backup_state);
+    if let Some(user_id) = opened.client.user_id() {
+        match opened.client.encryption().get_user_devices(user_id).await {
+            Ok(devices) => {
+                let verified = devices
+                    .devices()
+                    .filter(|device| device.is_verified())
+                    .count();
+                println!(
+                    "own devices: {} ({} verified)",
+                    devices.devices().count(),
+                    verified
+                );
+            }
+            Err(e) => println!("own devices: error ({e})"),
+        }
+    }
     match &report.backup {
         Some(info) => {
             println!("backup version: {}", info.version);
@@ -981,6 +1006,46 @@ fn apply_diff<T: Clone>(
         VectorDiff::Truncate { length } => items.truncate(length),
         VectorDiff::Reset { values } => *items = values,
     }
+}
+
+async fn cmd_import_keys(file: std::path::PathBuf) -> Result<()> {
+    let config = Config::from_env()?;
+    if !file.exists() {
+        bail!("no such file: {}", file.display());
+    }
+    let opened = open_session(config).await?;
+    let _ = settle_e2ee(&opened.client).await;
+    let passphrase = rpassword::prompt_password("Key export passphrase (hidden): ")?;
+    if passphrase.is_empty() {
+        bail!("an empty passphrase is not a valid export passphrase");
+    }
+    println!("Importing room keys from {}…", file.display());
+    let result = opened
+        .client
+        .encryption()
+        .import_room_keys(file.clone(), &passphrase)
+        .await
+        .context("importing the room-key export")?;
+    println!(
+        "Imported {} of {} room keys into the local crypto store.",
+        result.imported_count, result.total_count
+    );
+    if result.imported_count < result.total_count {
+        println!(
+            "The remaining {} sessions were already present locally (or could not be decrypted \
+             with this passphrase/algorithm).",
+            result.total_count - result.imported_count
+        );
+    }
+    // Flush any pending to-device work (the import may trigger a backup upload)
+    // before the runtime is dropped.
+    let _ = opened
+        .client
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(5)))
+        .await;
+    let _ = settle_e2ee(&opened.client).await;
+    println!("Done. Open the app (or run `bl inbox-report`) to see decrypted history.");
+    Ok(())
 }
 
 async fn cmd_logout() -> Result<()> {

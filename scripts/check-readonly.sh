@@ -84,9 +84,29 @@ if ! rg -q 'cfg!\(feature = "live-send"\)' crates/app/src; then
   exit 1
 fi
 
+# Room-key handling (allowed, by design; crypto to-device / key backup only):
+#   * automatic room-key forwarding (matrix-sdk feature, enabled in Cargo.toml)
+#     makes the client answer and send m.room_key_request / m.forwarded_room_key
+#     to-device events between the user's OWN verified devices. Requests target
+#     no room and carry no message content; this is the same trust category as
+#     verification. It is what lets an already-verified Fractal session fill the
+#     gaps that Beeper's key backup does not cover.
+#   * `bl import-keys <file>` imports an Element/Fractal room-key export into
+#     the local crypto store (matrix-sdk then uploads any newly imported keys to
+#     the user's own server-side backup). No room or message write happens.
+# The forbidden-API scan above still applies: no send/receipt/typing/state APIs
+# are used by either path.
+if ! rg -q 'automatic-room-key-forwarding' Cargo.toml; then
+  echo "ERROR: matrix-sdk's automatic room-key forwarding feature must stay enabled (own-device key requests)." >&2
+  exit 1
+fi
+if ! rg -q 'import_room_keys' crates/cli/src/main.rs; then
+  echo "ERROR: bl import-keys must import a room-key export." >&2
+  exit 1
+fi
+
 # Verification writes (allowed, by design). One interactive device
-# verification inherently needs:
-#   * m.key.verification.{request,ready,start,accept,key,mac,done,cancel}
+# verification inherently needs:#   * m.key.verification.{request,ready,start,accept,key,mac,done,cancel}
 #     to-device events between our own devices,
 #   * an upload of this device's ed25519 signature made by the cross-signing
 #     self-signing key (the thing that makes the session "verified"), and
