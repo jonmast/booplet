@@ -280,3 +280,100 @@ Still broken / not implemented (checked live):
 - **Link-preview images:** `link_preview()` exposes only `has_image`; the
   `og:image` URL is never extracted or fetched and the thumbnail widget draws a
   decorative gradient.
+
+## Newest messages missing from an open chat — stale event-cache tail (fixed)
+
+Live report: in one bridged 1:1 DM the timeline showed older messages but not the
+newest ones. Reproduced headlessly against the live store (same matrix-sdk-ui
+`Timeline` the app builds) and fixed in `crates/app/src/live/timeline.rs`.
+
+### Evidence (timestamps and counts only)
+
+`bl`-style read-only probes on the exited app's store (no app running):
+
+| Room | event-cache events | event-cache newest | `/messages` newest |
+|---|---|---|---|
+| affected DM | 45 (`14:13:00Z..15:02:01Z`) | **15:02:01Z** | **17:47:08Z** |
+| 22 other rooms with a cache | 4–45 each | equal to the server | equal |
+
+- 223 of 245 rooms had an **empty** event cache (they self-heal: an empty cache
+  back-paginates from the end of the room, which is why most chats were fine).
+- Building the app's timeline for the affected room painted 76 items, 44
+  visible, newest **15:02:01Z**; all initial history requests went *backwards*,
+  so the pane could never reach 15:21Z/15:26Z, which both `/messages` and the
+  store's own inbox row (`ts 17:47:08Z` after a later sync) had.
+- The four missing events were ordinary `m.room.message`s from the contact (a
+  text and an image plus its two `m.replace` edits). No UTDs, no filter, no
+  sent-status oddity: they were simply not in the event cache.
+- A fresh `/sync` with the app's filter did not return them either (its only
+  timeline event was from another room, 18 minutes *newer*), so the stored sync
+  token was already past them: a `/sync` batch had been consumed without its
+  events reaching this store. Every `bl` command shares that token; `sync-report`
+  subscribes the event cache but exits right after one `sync_once`, so the async
+  room-updates task can lose the race, and commands that never subscribe
+  (`inbox-report` et al.) cannot store the events at all. The gap predates the
+  user's last app run (a later sync still received an event that was already
+  40 minutes old), so the app was not dropping updates.
+
+### Root cause
+
+A live matrix-sdk-ui timeline is fed by the event cache and can only paginate
+**backwards**. Any event the cache never received at the tail is invisible
+forever: the initial fill asks for older pages, which is exactly what the user
+saw (older messages present, newest missing).
+
+### Fix
+
+On open, compare the cache tail with the server (one read-only
+`GET /rooms/{id}/messages?dir=b&limit=20`) and, when the server is ahead, clear
+the event caches and let the now-empty timeline paginate from the newest page.
+The stale rows stay on screen until the repaired snapshot arrives, so the pane
+never blanks. `forget_room` cannot be used: matrix-sdk 0.19 leaves the room's
+state entry behind and every later `event_cache().room()` fails with
+`CacheStateAlreadyExists`; `clear_all_rooms()` is the supported clear and keeps
+the cache handles alive. The trade-off is that the repair also empties the other
+rooms' caches (they re-paginate on open); it only runs when the store is
+genuinely behind the server.
+
+Live verification (read-only app build, headless sway, real store, no sends or
+receipts):
+
+```
+run 1 (stale):   event cache 45 events, 14:13:00Z..15:02:01Z
+                 opened: 2 pages, 76 items, 44 visible, newest 15:02:01Z
+                 tail check: cache 15:02:01Z; server 17:47:08Z -> STALE TAIL (9907 s)
+                 after repair: 4 pages, 109 items, 49 visible, newest 17:47:08Z
+run 2 (healthy): event cache 30 events, 00:38:40Z..17:47:08Z
+                 tail check: cache 17:47:08Z == server 17:47:08Z, no repair
+                 opened: 3 pages, 80 items, 50 visible, newest 17:47:08Z
+```
+
+Mock-homeserver regression test:
+`live::timeline::tests::stale_event_cache_tail_is_repaired_on_open` (a cached
+conversation, two newer events that only exist on the server, then the app's open
+path; asserts the first paint is the stale tail, the repaired reset contains the
+newest message, and no non-GET room request happens). It fails without the
+repair.
+
+### Tracing
+
+`BEEPER_TIMELINE_TRACE=1` prints, per open room: the event-cache chunk/gap
+structure, the newest cached event against the newest server event, every
+pagination call with its duration, and every diff batch. A `Clear` in that log
+is what a limited `/sync`'s gap looks like once it reaches a live timeline. Only
+timestamps, counts and hashed room ids are printed — never bodies, names or user
+ids.
+
+### Follow-ups
+
+- Opening a room whose event cache is empty pays a fixed **~3.2 s** wait before
+  the first page: matrix-sdk's pagination waits `DEFAULT_WAIT_FOR_TOKEN_DURATION`
+  (3 s) for a `prev_batch` token from sync that a quiet room never sends, then
+  paginates from the end. This affected 223/245 rooms before this fix and is
+  unchanged (the repair path inherits it once). Worth a matrix-sdk issue or a
+  "prime the pagination token" workaround.
+- `clear_all_rooms()` is the only supported per-store clear in 0.19; a per-room
+  clear would make the repair cheaper.
+- Concurrent processes must not share the live store: a `bl` run during an app
+  session can still consume a `/sync` batch the app never sees. The app now
+  repairs the resulting gap on open instead of staying truncated.
