@@ -99,6 +99,10 @@ async fn sync_once_retaining_leaves_the_events_in_the_cache() {
         .expect("retaining sync");
     assert_eq!(response.rooms.joined.len(), 1);
 
+    let retention = eventcache::retain_events(&client, &response).await;
+    assert_eq!(retention.rooms, 1, "{retention:?}");
+    assert!(retention.complete(), "{retention:?}");
+
     // Nothing else runs: the events are already readable from the cache.
     let (cache, _handle) = client
         .event_cache()
@@ -178,7 +182,7 @@ async fn seed_pagination_makes_the_first_page_immediate() {
 
     let started = std::time::Instant::now();
     assert!(
-        eventcache::seed_pagination(&client, &room)
+        eventcache::seed_from_history(&client, &room)
             .await
             .expect("seed"),
         "an empty cache must be seeded"
@@ -218,7 +222,7 @@ async fn seed_pagination_makes_the_first_page_immediate() {
 
     // The token is used up: a second seed must not do anything.
     assert!(
-        !eventcache::seed_pagination(&client, &room)
+        !eventcache::seed_from_history(&client, &room)
             .await
             .expect("second seed"),
         "a room with cached events is not seeded again"

@@ -37,6 +37,9 @@ use matrix_sdk::{Client, Room};
 use matrix_sdk_base::sync::{JoinedRoomUpdate, RoomUpdates, Timeline};
 use tracing::{debug, info, warn};
 
+/// Events requested when seeding an empty room cache from its history.
+pub const SEED_EVENTS: u32 = 30;
+
 /// How long [`retain_events`] waits for the event cache's background task to
 /// handle a sync response. The task normally finishes in milliseconds; the
 /// bound only exists so a `bl` command can never hang.
@@ -103,6 +106,8 @@ pub async fn sync_once_retaining(client: &Client, settings: SyncSettings) -> Res
 /// were already in the cache satisfy it immediately, and an empty timeline
 /// needs nothing.
 pub async fn retain_events(client: &Client, response: &SyncResponse) -> Retention {
+    // `matrix_sdk::sync::SyncResponse` holds the SDK's processed rooms, whose
+    // timeline events are already `TimelineEvent`s (decrypted where possible).
     let wanted: Vec<(OwnedRoomId, Vec<OwnedEventId>)> = response
         .rooms
         .joined
@@ -112,11 +117,7 @@ pub async fn retain_events(client: &Client, response: &SyncResponse) -> Retentio
                 .timeline
                 .events
                 .iter()
-                .filter_map(|raw| {
-                    let value: serde_json::Value = serde_json::to_value(raw).ok()?;
-                    let id = value.get("event_id")?.as_str()?;
-                    OwnedEventId::try_from(id).ok()
-                })
+                .filter_map(|event| event.event_id().map(ToOwned::to_owned))
                 .collect();
             (!ids.is_empty()).then(|| (room_id.clone(), ids))
         })
@@ -171,25 +172,30 @@ async fn room_has_any_event(client: &Client, room_id: &OwnedRoomId, ids: &[Owned
     false
 }
 
-/// Give a room's event cache the pagination token it needs, taken from the end
-/// of the room's history, so the first back-pagination request happens
-/// immediately instead of after matrix-sdk's 3 s "wait for a `prev_batch`"
-/// timeout.
+/// Fill a room's empty event cache from the end of its history, in one
+/// round-trip: the newest page's events plus the token for the history before
+/// it.
+///
+/// matrix-sdk starts a live timeline from the event cache; for a room with no
+/// cached events it waits `DEFAULT_WAIT_FOR_TOKEN_DURATION` (3 s) for a
+/// `prev_batch` from a sync that a quiet room never sends before paginating
+/// from the end anyway. Seeding the page up front removes that wait *and* the
+/// first pagination request: the timeline is built with the newest messages
+/// already in it.
 ///
 /// Returns `false` without touching anything when the room already has cached
-/// events (its cache already has a token) or cannot be read.
+/// events or cannot be read.
 ///
-/// The token is fed through matrix-sdk's own room-update handling: an empty,
-/// `limited` timeline that carries only the `prev_batch` token is exactly what a
-/// limited sync delivers, and it marks the room as "we already waited for the
-/// initial token" so pagination starts at once. The token itself is the `start`
-/// position of a one-event `/messages` page: paginating from it returns the
-/// newest events.
-pub async fn seed_pagination(client: &Client, room: &Room) -> Result<bool> {
+/// The events go through matrix-sdk's own room-update handling (the same path a
+/// sync takes) as an empty `limited` timeline's counterpart: a gap with the
+/// page's `end` token followed by the page's events. `/messages` already returns
+/// decrypted `TimelineEvent`s, so encrypted rooms are handled exactly as a
+/// back-pagination would handle them.
+pub async fn seed_from_history(client: &Client, room: &Room) -> Result<bool> {
     client
         .event_cache()
         .subscribe()
-        .context("subscribing the event cache before seeding pagination")?;
+        .context("subscribing the event cache before seeding the room")?;
     let room_id = room.room_id();
     let (cache, _handle) = client
         .event_cache()
@@ -202,33 +208,42 @@ pub async fn seed_pagination(client: &Client, room: &Room) -> Result<bool> {
         .map(|events| !events.is_empty())
         .unwrap_or(false)
     {
-        // The cache already has a timeline; its pagination is seeded already.
+        // The cache already has a timeline (and therefore a pagination token).
         return Ok(false);
     }
 
     let mut options = MessagesOptions::backward();
-    options.limit = UInt::from(1u32);
+    options.limit = UInt::from(SEED_EVENTS);
     let page = room
         .messages(options)
         .await
-        .context("fetching the room's history token")?;
+        .context("fetching the room's newest history page")?;
+    if page.chunk.is_empty() {
+        return Ok(false);
+    }
+    let seeded = page.chunk.len();
 
     let mut joined = JoinedRoomUpdate::default();
     joined.timeline = Timeline {
+        // `limited` keeps the `prev_batch` (older history) instead of dropping
+        // it, exactly what a limited sync delivers for a busy room.
         limited: true,
-        prev_batch: Some(page.start),
-        events: Vec::new(),
+        prev_batch: page.end,
+        events: page.chunk,
     };
     let mut updates = RoomUpdates::default();
     updates.joined.insert(room_id.to_owned(), joined);
     match client.event_cache().handle_room_updates(updates).await {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            debug!(room_id = %room_id, seeded, "event cache seeded from history");
+            Ok(true)
+        }
         // `handle_room_updates` is a thin, public passthrough to matrix-sdk's
         // own sync handling (upstream marks it `doc(hidden)`); if a future
-        // matrix-sdk removes it, opening a chat simply falls back to the 3 s
-        // token wait instead of failing.
+        // matrix-sdk removes it, opening a chat falls back to the 3 s token
+        // wait instead of failing.
         Err(e) => {
-            debug!(%e, "could not seed the room's pagination token");
+            debug!(%e, "could not seed the room's event cache");
             Ok(false)
         }
     }
