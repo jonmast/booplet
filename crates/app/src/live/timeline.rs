@@ -647,12 +647,18 @@ impl Mapper {
             .or_else(|| event.transaction_id().map(ToString::to_string))
             .unwrap_or_else(|| item.unique_id().0.clone());
         let ts = u64::from(event.timestamp().0) as i64 / 1000;
+        // `latest_json()` is the latest edit when the item has one, otherwise
+        // the original event. Beeper bridges rely on this: a media attachment
+        // that has not been fetched yet arrives as an `m.notice` placeholder
+        // ("Waiting for attachment …") and is later **edited** into the real
+        // `m.image`. Reading `original_json()` first therefore loses the media
+        // URL entirely and the bubble can never load its image.
         let raw = event
-            .original_json()
-            .or_else(|| event.latest_json())
+            .latest_json()
+            .or_else(|| event.original_json())
             .and_then(|raw| serde_json::to_value(raw).ok())
             .unwrap_or(Value::Null);
-        let content_json = raw.get("content").cloned().unwrap_or(Value::Null);
+        let content_json = effective_content(&raw);
 
         // Beeper delivery reports are not chat items.
         if let Some((target, status)) = parse_send_status(&content_json) {
@@ -1093,6 +1099,21 @@ fn domain_of(url: &str) -> Option<String> {
     rest.split('/').next().map(str::to_owned)
 }
 
+/// The Beeper-extension payload of a timeline item.
+///
+/// An edit event carries the effective content under `m.new_content`; bridges
+/// use edits for late attachments, so every consumer of Beeper extensions
+/// (media, blurhash, link previews, per-message profiles) must read that copy
+/// rather than the edit wrapper's own `body`/`msgtype`.
+fn effective_content(raw: &Value) -> Value {
+    let content = raw.get("content").cloned().unwrap_or(Value::Null);
+    content
+        .get("m.new_content")
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or(content)
+}
+
 fn media_spec(content: &Value, kind: MediaKind) -> Option<MediaSpec> {
     let url = content
         .get("url")
@@ -1245,6 +1266,47 @@ mod tests {
             .expect("encode jpeg");
         let out = downscale_image(jpeg.into_inner(), 400, 400);
         assert_eq!(&out[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    /// Beeper bridges send a placeholder `m.notice` first ("Waiting for
+    /// attachment …") and then edit it into the real `m.image`, so the media
+    /// URL exists only in the edit's `m.new_content`.
+    #[test]
+    fn edits_supply_the_effective_media_content() {
+        let placeholder = json!({
+            "type": "m.room.message",
+            "content": {"msgtype": "m.notice", "body": "Waiting for attachment 4973"}
+        });
+        assert!(media_spec(&effective_content(&placeholder), MediaKind::Image).is_none());
+
+        let edit = json!({
+            "type": "m.room.message",
+            "content": {
+                "msgtype": "m.image",
+                "body": "* 31da.jpg",
+                "m.new_content": {
+                    "msgtype": "m.image",
+                    "body": "31da.jpg",
+                    "file": {
+                        "url": "mxc://local.beeper.com/abc",
+                        "key": {"kty": "oct", "k": "a2V5", "alg": "A256CTR", "ext": true}
+                    },
+                    "info": {"w": 3024, "h": 4032, "blurhash": "LKO2?U%2Tw=w]~RBVZRi"}
+                }
+            }
+        });
+        let content = effective_content(&edit);
+        let spec = media_spec(&content, MediaKind::Image).expect("edited media spec");
+        assert_eq!(spec.mxc, "mxc://local.beeper.com/abc");
+        assert!(spec.encrypted.is_some());
+        assert!((spec.aspect - 4.0 / 3.0).abs() < 1e-6);
+        assert_eq!(
+            media_blurhash(&content).as_deref(),
+            Some("LKO2?U%2Tw=w]~RBVZRi")
+        );
+        assert!(media_aspect(&content).is_some());
+        // The edit wrapper's own body must not be used for media decisions.
+        assert_eq!(content["body"], json!("31da.jpg"));
     }
 
     #[test]
