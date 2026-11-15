@@ -48,7 +48,7 @@
 
         # A single shared target dir for every crate/worktree (PLAN.md disk rule).
         shellHook = ''
-          export CARGO_TARGET_DIR="$PWD/target"
+          export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-$PWD/target}"
           export PATH="$CARGO_TARGET_DIR/debug:$PATH"
           # Incremental compilation multiplies target/ size; rebuilds are
           # cheap without it (PLAN.md disk rule).
