@@ -15,6 +15,7 @@ use std::sync::mpsc::Receiver;
 
 use beeper_lite_ui_model::backend::{Backend, BackendEvent, ChatDiff};
 use beeper_lite_ui_model::fuzzy::fuzzy;
+use beeper_lite_ui_model::live_diff::TimelineChange;
 use beeper_lite_ui_model::mock::{self, MockBackend};
 use beeper_lite_ui_model::model::{
     Account, Chat, InboxFilter, Msg, ReplyRef, Tick, inbox_order,
@@ -560,6 +561,53 @@ impl AppState {
                 }
                 self.timeline = rows;
                 self.loading_older = false;
+            }
+            BackendEvent::TimelineChanges { chat_id, changes } => {
+                if chat_id != self.selected {
+                    return;
+                }
+                let mut loaded = false;
+                for change in changes {
+                    match change {
+                        TimelineChange::Replace(rows) => {
+                            let mut rows = rows;
+                            if let Some(local) = self.sent.get(&chat_id) {
+                                rows.extend(local.iter().cloned());
+                                rows.sort_by_key(|m| m.ts);
+                            }
+                            self.timeline = rows;
+                            loaded = true;
+                        }
+                        TimelineChange::Insert { at, rows } => {
+                            let at = at.min(self.timeline.len());
+                            if at == 0 {
+                                loaded = true;
+                            }
+                            self.timeline.splice(at..at, rows);
+                        }
+                        TimelineChange::Remove { at, len } => {
+                            let end = (at + len).min(self.timeline.len());
+                            if at < end {
+                                self.timeline.drain(at..end);
+                            }
+                        }
+                        TimelineChange::Update { at, msg } => {
+                            if let Some(slot) = self.timeline.get_mut(at) {
+                                *slot = msg;
+                            }
+                        }
+                        TimelineChange::Tick { event_id, tick } => {
+                            if let Some(msg) =
+                                self.timeline.iter_mut().find(|m| m.id == event_id)
+                            {
+                                msg.tick = tick;
+                            }
+                        }
+                    }
+                }
+                if loaded {
+                    self.loading_older = false;
+                }
             }
             BackendEvent::TimelineAppend { chat_id, msg } => {
                 if chat_id == self.selected {

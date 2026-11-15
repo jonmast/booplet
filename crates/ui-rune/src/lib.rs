@@ -25,6 +25,7 @@ pub mod anim;
 pub mod app;
 pub mod input;
 pub mod keys;
+pub mod media_live;
 pub mod motion;
 pub mod photos;
 pub mod theme;

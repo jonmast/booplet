@@ -1,0 +1,145 @@
+{
+  "me": "@me:beeper.com",
+  "network": "whatsapp",
+  "events": [
+    {
+      "raw": {
+        "type": "m.room.message",
+        "event_id": "$text1:beeper.com",
+        "sender": "@slack_deploy:beeper.com",
+        "origin_server_ts": 1750000000000,
+        "content": {
+          "msgtype": "m.text",
+          "body": "Deploy Bot: shipped v1.2\nAll checks green.",
+          "com.beeper.per_message_profile": {
+            "displayname": "Deploy Bot",
+            "avatar_url": "mxc://beeper.com/bot-avatar",
+            "has_fallback": true
+          },
+          "com.beeper.linkpreviews": [{
+            "matched_url": "https://example.com/releases/v1.2",
+            "og:title": "Release v1.2",
+            "og:description": "Notes for the release.",
+            "og:site_name": "Example",
+            "og:image": "mxc://beeper.com/preview",
+            "og:image:width": 1200,
+            "og:image:height": 630,
+            "matrix:image:blurhash": "LEHV6nWB",
+            "beeper:image:encryption": {
+              "url": "mxc://beeper.com/preview",
+              "key": {"kty": "oct", "k": "a2V5"},
+              "iv": "aXY="
+            }
+          }]
+        }
+      },
+      "sender_name": "Slack Bridge",
+      "reactions": [
+        {"emoji": "👍", "senders": ["@me:beeper.com", "@maya:beeper.com"]},
+        {"emoji": "🚀", "senders": ["@maya:beeper.com"]}
+      ],
+      "reply": {
+        "sender": "Maya Chen",
+        "excerpt": "Is the release out?",
+        "event_id": "$quote:beeper.com"
+      }
+    },
+    {
+      "raw": {
+        "type": "m.room.message",
+        "event_id": "$image1:beeper.com",
+        "sender": "@maya:beeper.com",
+        "origin_server_ts": 1750000060000,
+        "content": {
+          "msgtype": "m.image",
+          "body": "* 31da.jpg",
+          "m.new_content": {
+            "msgtype": "m.image",
+            "body": "31da.jpg",
+            "file": {
+              "url": "mxc://local.beeper.com/abc",
+              "key": {"kty": "oct", "k": "a2V5", "alg": "A256CTR", "ext": true},
+              "iv": "aXY="
+            },
+            "info": {
+              "w": 3024,
+              "h": 4032,
+              "blurhash": "LKO2?U%2Tw=w]~RBVZRi",
+              "mimetype": "image/jpeg",
+              "size": 987654,
+              "thumbnail_url": "mxc://local.beeper.com/thumb",
+              "thumbnail_info": {"w": 320, "h": 427}
+            }
+          }
+        }
+      },
+      "sender_name": "Maya Chen",
+      "avatar_url": "mxc://beeper.com/avatar-maya",
+      "edited": true
+    },
+    {
+      "raw": {
+        "type": "m.room.message",
+        "event_id": "$own1:beeper.com",
+        "sender": "@me:beeper.com",
+        "origin_server_ts": 1750000120000,
+        "content": {"msgtype": "m.text", "body": "On it."}
+      },
+      "own": true,
+      "send_state": "sent",
+      "read_by_others": false
+    },
+    {
+      "raw": {
+        "type": "com.beeper.message_send_status",
+        "event_id": "$status1:beeper.com",
+        "sender": "@whatsapp_bot:beeper.com",
+        "origin_server_ts": 1750000130000,
+        "content": {
+          "m.relates_to": {"rel_type": "m.reference", "event_id": "$own1:beeper.com"},
+          "status": "SUCCESS",
+          "delivered_to_users": ["@whatsapp_1555:beeper.com"]
+        }
+      }
+    },
+    {
+      "raw": {
+        "type": "m.sticker",
+        "event_id": "$sticker1:beeper.com",
+        "sender": "@maya:beeper.com",
+        "origin_server_ts": 1750000180000,
+        "content": {
+          "body": "wave",
+          "url": "mxc://beeper.com/sticker",
+          "info": {"w": 512, "h": 512, "mimetype": "image/png"}
+        }
+      },
+      "sender_name": "Maya Chen"
+    },
+    {
+      "raw": {
+        "type": "m.room.message",
+        "event_id": "$gone1:beeper.com",
+        "sender": "@maya:beeper.com",
+        "origin_server_ts": 1750000240000,
+        "content": {}
+      },
+      "sdk_kind": "redacted",
+      "sender_name": "Maya Chen",
+      "reactions": [
+        {"emoji": "😢", "senders": ["@me:beeper.com"]}
+      ]
+    },
+    {
+      "raw": {
+        "type": "m.room.member",
+        "event_id": "$join1:beeper.com",
+        "sender": "@sam:beeper.com",
+        "state_key": "@sam:beeper.com",
+        "origin_server_ts": 1750000300000,
+        "content": {"membership": "join"}
+      },
+      "sender_name": "Sam Ortiz"
+    }
+  ]
+}
