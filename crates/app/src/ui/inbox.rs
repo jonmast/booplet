@@ -538,6 +538,7 @@ pub struct InboxPane {
     favorites: gtk::Box,
     favorites_revealer: gtk::Revealer,
     list_view: gtk::ListView,
+    selection: gtk::SingleSelection,
     scroller: gtk::ScrolledWindow,
     stack: gtk::Stack,
     model: gtk::SortListModel,
@@ -725,8 +726,13 @@ impl InboxPane {
             }
         });
 
-        let selection = gtk::NoSelection::new(Some(state.sort_model.clone()));
-        let list_view = gtk::ListView::new(Some(selection), Some(factory));
+        // SingleSelection (not NoSelection): the list must own a focus row so
+        // Up/Down/PageUp/PageDown/Home/End work and `activate` fires on Enter.
+        // It is kept in sync with the open chat from `set_selected`.
+        let selection = gtk::SingleSelection::new(Some(state.sort_model.clone()));
+        selection.set_autoselect(false);
+        selection.set_can_unselect(true);
+        let list_view = gtk::ListView::new(Some(selection.clone()), Some(factory));
         list_view.add_css_class("bp-list");
         list_view.set_single_click_activate(true);
         let lv_state = state.clone();
@@ -737,6 +743,42 @@ impl InboxPane {
                 }
             }
         });
+
+        // Typing while the list has keyboard focus goes to the composer (the
+        // list is reachable with Ctrl+0 / Tab; a click on a row leaves no caret
+        // anywhere else). Arrows/PageUp/PageDown/Home/End/Enter stay with the
+        // list.
+        {
+            let st = state.clone();
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            keys.connect_key_pressed(move |_, key, _, mods| {
+                if mods.intersects(
+                    gtk::gdk::ModifierType::CONTROL_MASK
+                        | gtk::gdk::ModifierType::ALT_MASK
+                        | gtk::gdk::ModifierType::SUPER_MASK,
+                ) {
+                    return glib::Propagation::Proceed;
+                }
+                let Some(chat) = st.chat.borrow().clone() else {
+                    return glib::Propagation::Proceed;
+                };
+                if key == gtk::gdk::Key::BackSpace {
+                    chat.composer.delete_last_char();
+                    chat.composer.focus();
+                    return glib::Propagation::Stop;
+                }
+                if let Some(ch) = key.to_unicode()
+                    && !ch.is_control()
+                {
+                    chat.composer.focus();
+                    chat.composer.insert_text(&ch.to_string());
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            list_view.add_controller(keys);
+        }
 
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
@@ -780,6 +822,7 @@ impl InboxPane {
             favorites,
             favorites_revealer,
             list_view,
+            selection,
             scroller: scroller.clone(),
             stack,
             model: state.sort_model.clone(),
@@ -877,7 +920,7 @@ impl InboxPane {
 
     /// Switch the list stack to the empty state whenever the filtered model has
     /// no rows. Called on bind, every items-changed and every space/filter change.
-    fn update_empty(&self) {
+    pub fn update_empty(&self) {
         let empty = self.model.n_items() == 0;
         self.stack
             .set_visible_child_name(if empty { "empty" } else { "list" });
@@ -979,10 +1022,78 @@ impl InboxPane {
         }
     }
 
-    pub fn set_selected(&self, _id: Option<String>) {
-        // Row background is derived from state at bind time; force a rebind so the
-        // highlight follows the selection immediately.
-        self.state.filter.changed(gtk::FilterChange::Different);
+    pub fn set_selected(&self, id: Option<String>) {
+        // Keep the selection model in step with the open chat, then restyle the
+        // live rows. Re-running the filter (the old behaviour) does not rebind
+        // recycled rows, which left several rows carrying `.selected`.
+        let mut position = gtk::INVALID_LIST_POSITION;
+        if let Some(id) = id.as_deref() {
+            for i in 0..self.model.n_items() {
+                let is_it = self
+                    .model
+                    .item(i)
+                    .and_then(|o| o.downcast::<ChatSummary>().ok())
+                    .is_some_and(|c| c.data().id == id);
+                if is_it {
+                    position = i;
+                    break;
+                }
+            }
+        }
+        if position == gtk::INVALID_LIST_POSITION {
+            self.selection.set_selected(gtk::INVALID_LIST_POSITION);
+        } else {
+            self.selection.set_selected(position);
+        }
+        self.restyle_selection();
+    }
+
+    /// Toggle `.selected` on the live rows without rebinding the model.
+    fn restyle_selection(&self) {
+        let current = self
+            .state
+            .current_chat
+            .borrow()
+            .as_ref()
+            .map(|c| c.data().id.clone());
+        fn walk(widget: &gtk::Widget, current: &Option<String>) {
+            if let Some(row) = widget.downcast_ref::<InboxRow>() {
+                let selected = row
+                    .imp()
+                    .chat
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|c| Some(c.data().id.clone()) == *current);
+                if selected {
+                    row.add_css_class("selected");
+                } else {
+                    row.remove_css_class("selected");
+                }
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                walk(&c, current);
+                child = c.next_sibling();
+            }
+        }
+        walk(self.list_view.upcast_ref::<gtk::Widget>(), &current);
+    }
+
+    /// Move the keyboard cursor and open the row on Enter (ListView does the
+    /// former itself when focused; this is used by the shell shortcut).
+    pub fn focus_list(&self) {
+        self.list_view.grab_focus();
+        if self.selection.selected() == gtk::INVALID_LIST_POSITION
+            && let Some(current) = self.state.current_chat_snapshot()
+            && let Some(i) = (0..self.model.n_items()).find(|i| {
+                self.model
+                    .item(*i)
+                    .and_then(|o| o.downcast::<ChatSummary>().ok())
+                    .is_some_and(|c| c.data().id == current.data().id)
+            })
+        {
+            self.selection.set_selected(i);
+        }
     }
 
     pub fn refresh_favorites(&self) {
@@ -1050,10 +1161,6 @@ impl InboxPane {
             });
             self.favorites.append(&btn);
         }
-    }
-
-    pub fn focus_list(&self) {
-        self.list_view.grab_focus();
     }
 
     /// Resize the pane from the shell's splitter. Clamped to the spec range so

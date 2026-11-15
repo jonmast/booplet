@@ -18,3 +18,8 @@
 @define-color bp_ok #4ade80;
 @define-color bp_warn #f5c04a;
 @define-color bp_shadow rgba(0, 0, 0, 0.55);
+
+/* Use the app accent for selection, focus rings and switches. */
+@define-color accent_color @bp_accent;
+@define-color accent_bg_color @bp_accent;
+@define-color accent_fg_color #ffffff;

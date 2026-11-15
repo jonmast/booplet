@@ -24,8 +24,12 @@ pub struct Viewer {
     window: gtk::Window,
     items: Vec<GalleryItem>,
     index: Cell<usize>,
-    zoom: Cell<f64>,
-    pan: Cell<(f64, f64)>,
+    /// Shared with the draw closure (`Cell<f64>` is `Copy`: cloning it used to
+    /// snapshot the value, so zoom only ever changed the label).
+    zoom: Rc<Cell<f64>>,
+    pan: Rc<Cell<(f64, f64)>>,
+    current_key: RefCell<Option<String>>,
+    current_aspect: Cell<f32>,
     drag_from: Cell<Option<(f64, f64)>>,
     area: gtk::DrawingArea,
     stack: gtk::Stack,
@@ -140,8 +144,10 @@ impl Viewer {
             window: window.clone(),
             items,
             index: Cell::new(start.min(items_len.saturating_sub(1))),
-            zoom: Cell::new(1.0),
-            pan: Cell::new((0.0, 0.0)),
+            zoom: Rc::new(Cell::new(1.0)),
+            pan: Rc::new(Cell::new((0.0, 0.0))),
+            current_key: RefCell::new(None),
+            current_aspect: Cell::new(0.72),
             drag_from: Cell::new(None),
             area: area.clone(),
             stack: stack.clone(),
@@ -232,7 +238,7 @@ impl Viewer {
                 if n == 2
                     && let Some(v) = weak.upgrade()
                 {
-                    v.set_zoom(if v.zoom.get() > 1.01 { 1.0 } else { 2.0 });
+                    v.toggle_fit_actual();
                 }
             });
         }
@@ -285,7 +291,30 @@ impl Viewer {
             });
         }
 
+        // Transient windows do not always take keyboard focus on present()
+        // under a tiling compositor; without focus Esc/zoom are dead until the
+        // user clicks inside (QA media P1-1). Modal + a present/grab_focus on
+        // the next frames covers both the compositor and the GTK paths.
+        window.set_modal(true);
+        window.set_can_focus(true);
         window.present();
+        window.present_with_time(gtk::gdk::CURRENT_TIME);
+        window.grab_focus();
+        {
+            let window2 = window.clone();
+            window.connect_map(move |_| {
+                window2.set_can_focus(true);
+                window2.grab_focus();
+                let window3 = window2.clone();
+                gtk::glib::timeout_add_local_once(
+                    std::time::Duration::from_millis(60),
+                    move || {
+                        window3.present();
+                        window3.grab_focus();
+                    },
+                );
+            });
+        }
     }
 
     fn set_zoom(&self, zoom: f64) {
@@ -298,6 +327,29 @@ impl Viewer {
                 .set_label(&format!("{:.0}%", (zoom * 100.0).round()));
         }
         self.area.queue_draw();
+    }
+
+    /// Double-click: Fit ↔ 100 % (actual pixels). Falls back to 2× for the
+    /// synthetic mock tiles, which have no intrinsic size.
+    fn toggle_fit_actual(&self) {
+        if self.zoom.get() > 1.01 {
+            self.set_zoom(1.0);
+            return;
+        }
+        let aspect = self.current_aspect.get() as f64;
+        let (w, h) = (self.area.width() as f64, self.area.height() as f64);
+        let fit = fit_size(w, h, aspect as f32);
+        let key = self.current_key.borrow().clone();
+        let textures = self.state.media_textures.clone();
+        let natural = key
+            .as_ref()
+            .and_then(|k| textures.borrow_mut().get(k).map(|t| t.width() as f64))
+            .filter(|w| *w > 0.0 && fit.0 > 0.0);
+        let zoom = match natural {
+            Some(natural) if fit.0 > 0.0 => (natural / fit.0).clamp(0.25, 8.0),
+            _ => 2.0,
+        };
+        self.set_zoom(zoom);
     }
 
     fn step(self: &Rc<Self>, delta: isize) {
@@ -362,6 +414,10 @@ impl Viewer {
         *self.blur_cache.borrow_mut() = placeholder.clone().map(|p| (self.index.get(), p));
         let aspect = item.aspect;
         let seed = item.seed;
+        *self.current_key.borrow_mut() = key.clone();
+        self.current_aspect.set(aspect);
+        // Share the Rc: cloning the `Cell` itself would freeze the value the
+        // closure draws with (the old zoom bug).
         let zoom = self.zoom.clone();
         let pan = self.pan.clone();
         self.area.set_draw_func(move |_a, cr, w, h| {
@@ -380,7 +436,7 @@ impl Viewer {
             let z = zoom.get();
             let dw = iw * z;
             let dh = ih * z;
-            let (px, py) = pan.get();
+            let (px, py) = if z <= 1.01 { (0.0, 0.0) } else { pan.get() };
             let x = (wf - dw) / 2.0 + px;
             let y = (hf - dh) / 2.0 + py;
             if let Some(key) = &key

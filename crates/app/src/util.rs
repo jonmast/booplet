@@ -91,6 +91,65 @@ pub fn avatar_color(idx: usize) -> (f64, f64, f64) {
     parse_hex(AVATAR_COLORS[idx % AVATAR_COLORS.len()])
 }
 
+/// Sender-name colour for group timelines. The avatar palette is tuned for
+/// filled discs; as text on a bubble it needs ~4.5:1 contrast (WCAG AA), so it
+/// is darkened on light bubbles and lightened on dark ones.
+pub fn sender_color(idx: usize) -> (f64, f64, f64) {
+    let (r, g, b) = avatar_color(idx);
+    let mix = |c: f64, target: f64, t: f64| c + (target - c) * t;
+    if crate::paint::is_dark() {
+        (mix(r, 1.0, 0.52), mix(g, 1.0, 0.52), mix(b, 1.0, 0.52))
+    } else {
+        (mix(r, 0.0, 0.46), mix(g, 0.0, 0.46), mix(b, 0.0, 0.46))
+    }
+}
+
+#[cfg(test)]
+mod contrast_tests {
+    use super::*;
+
+    fn luminance(c: (f64, f64, f64)) -> f64 {
+        let f = |v: f64| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * f(c.0) + 0.7152 * f(c.1) + 0.0722 * f(c.2)
+    }
+
+    fn contrast(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
+        let (la, lb) = (luminance(a), luminance(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    #[test]
+    fn sender_names_meet_wcag_aa_on_bubble_backgrounds() {
+        let light_bubble = parse_hex("#f1eff6");
+        let dark_bubble = parse_hex("#26232f");
+        crate::paint::set_dark(false);
+        for i in 0..AVATAR_COLORS.len() {
+            let c = sender_color(i);
+            assert!(
+                contrast(c, light_bubble) >= 4.5,
+                "light {i} contrast {:.2}",
+                contrast(c, light_bubble)
+            );
+        }
+        crate::paint::set_dark(true);
+        for i in 0..AVATAR_COLORS.len() {
+            let c = sender_color(i);
+            assert!(
+                contrast(c, dark_bubble) >= 4.5,
+                "dark {i} contrast {:.2}",
+                contrast(c, dark_bubble)
+            );
+        }
+        crate::paint::set_dark(false);
+    }
+}
+
 pub fn parse_hex(hex: &str) -> (f64, f64, f64) {
     let h = hex.trim_start_matches('#');
     if h.len() < 6 {

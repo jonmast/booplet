@@ -6,7 +6,7 @@
 use gtk::cairo::{Context, FontSlant, FontWeight, LineCap, LineJoin};
 use gtk::prelude::*;
 
-use crate::model::Network;
+use crate::model::{Network, SendStatus};
 use crate::util;
 
 pub type Rgb = (f64, f64, f64);
@@ -77,6 +77,14 @@ pub fn surface() -> Rgb {
         rgb("#17161c")
     } else {
         rgb("#ffffff")
+    }
+}
+
+pub fn danger() -> Rgb {
+    if is_dark() {
+        rgb("#ff7a70")
+    } else {
+        rgb("#c62828")
     }
 }
 
@@ -557,6 +565,75 @@ pub fn icon(kind: Glyph, size: i32, color: Rgb, alpha: f64) -> gtk::DrawingArea 
         cr.restore();
     });
     area
+}
+
+/// Delivery state for outgoing messages: drawn checks, not text glyphs.
+///
+/// * `Sent` — one check.
+/// * `Delivered` — two checks, muted.
+/// * `Read` — two checks, bright (blue on WhatsApp, pale blue elsewhere) so the
+///   state is distinguishable from "delivered" on the purple bubble gradient.
+/// * `Sending` — three dots.
+///
+/// `network` is a styling hook today (Discord/Other callers pass `None` status
+/// and never draw); WhatsApp's blue read receipt is the one visual difference.
+pub fn draw_delivery_ticks(
+    cr: &Context,
+    w: f64,
+    h: f64,
+    status: SendStatus,
+    network: Network,
+    own: bool,
+    _dark: bool,
+) {
+    let check = |cr: &Context, dx: f64, color: Rgb, alpha: f64, width: f64| {
+        cr.save();
+        cr.translate(dx, 0.0);
+        set_source(cr, color, alpha);
+        cr.set_line_width(width);
+        cr.set_line_cap(LineCap::Round);
+        cr.set_line_join(LineJoin::Round);
+        cr.new_path();
+        cr.move_to(0.0, h * 0.52);
+        cr.line_to(w * 0.16, h * 0.88);
+        cr.line_to(w * 0.40, h * 0.18);
+        stroke(cr);
+        cr.restore();
+    };
+    let second = w * 0.20;
+    let (base, alpha, width) = if own {
+        ((1.0, 1.0, 1.0), 0.62, 1.5)
+    } else {
+        (ink(), 0.62, 1.5)
+    };
+    match status {
+        SendStatus::Sending => {
+            let c = if own { (1.0, 1.0, 1.0) } else { ink() };
+            for i in 0..3 {
+                let x = w * (0.16 + i as f64 * 0.28);
+                set_source(cr, c, 0.75);
+                cr.arc(x, h * 0.5, 1.15, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            }
+        }
+        SendStatus::Sent => check(cr, w * 0.30, base, alpha, width),
+        SendStatus::Delivered => {
+            check(cr, w * 0.26, base, alpha, width);
+            check(cr, w * 0.26 + second, base, alpha, width);
+        }
+        SendStatus::Read => {
+            let (color, a) = if network == Network::WhatsApp {
+                (rgb("#8ad8f2"), 1.0)
+            } else if own {
+                (rgb("#cbe6ff"), 1.0)
+            } else {
+                (accent(), 1.0)
+            };
+            check(cr, w * 0.26, color, a, 1.7);
+            check(cr, w * 0.26 + second, color, a, 1.7);
+        }
+        SendStatus::None | SendStatus::Failed => {}
+    }
 }
 
 /// An icon whose colour is resolved at draw time (theme-aware).

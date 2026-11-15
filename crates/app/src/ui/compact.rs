@@ -16,10 +16,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use libadwaita as adw;
 use adw::prelude::*;
 use gtk::glib;
 use gtk::prelude::*;
+use libadwaita as adw;
 
 use crate::model::{ChatSummary, Network};
 use crate::paint::{self, Glyph};
@@ -154,6 +154,7 @@ pub struct CompactShell {
     header_avatar: gtk::DrawingArea,
     header_badge: gtk::DrawingArea,
     header_name: gtk::Label,
+    header_net: gtk::Label,
     header_unread: gtk::Button,
     header_search: gtk::Button,
     header_menu: gtk::Button,
@@ -209,8 +210,7 @@ impl CompactShell {
         let header_list = paint::icon_button(Glyph::Menu, 15, "All chats  ·  Ctrl K");
         header_list.add_css_class("bp-compactbtn");
 
-        let header_avatar =
-            paint::chat_avatar(String::new(), 0, true, false, Vec::new(), 30, true);
+        let header_avatar = paint::chat_avatar(String::new(), 0, true, false, Vec::new(), 30, true);
         let header_badge = paint::network_badge(Network::Sms, 12, Some(paint::surface()));
         let badge_overlay = gtk::Overlay::new();
         badge_overlay.set_child(Some(&header_avatar));
@@ -225,6 +225,13 @@ impl CompactShell {
         header_name.set_hexpand(true);
         header_name.set_ellipsize(gtk::pango::EllipsizeMode::End);
         header_name.set_single_line_mode(true);
+        // Network/subtitle line: the compact header keeps one text line, so the
+        // network name sits next to the title (and the full account/participant
+        // detail is in the tooltip).
+        let header_net = gtk::Label::new(None);
+        header_net.add_css_class("bp-compactnet");
+        header_net.set_xalign(0.0);
+        header_net.set_visible(false);
 
         let header_unread = unread_button(false);
         let header_search = paint::icon_button(Glyph::Search, 16, "Search chats  ·  Ctrl K");
@@ -237,6 +244,7 @@ impl CompactShell {
         header.append(&header_list);
         header.append(&badge_overlay);
         header.append(&header_name);
+        header.append(&header_net);
         header.append(&header_unread);
         header.append(&header_search);
         header.append(&header_menu);
@@ -271,7 +279,10 @@ impl CompactShell {
         let shell = Rc::new(CompactShell {
             state: Rc::downgrade(state),
             me: RefCell::new(std::rc::Weak::new()),
-            window: window.clone().downcast::<adw::ApplicationWindow>().expect("Adw window"),
+            window: window
+                .clone()
+                .downcast::<adw::ApplicationWindow>()
+                .expect("Adw window"),
             app_header: app_header.clone(),
             rail: rail.clone(),
             inbox: inbox.clone(),
@@ -283,6 +294,7 @@ impl CompactShell {
             header_avatar,
             header_badge,
             header_name,
+            header_net,
             header_unread,
             header_search,
             header_menu,
@@ -424,7 +436,11 @@ impl CompactShell {
                         shell.chat.root.width(),
                         shell.chat.scroller().width(),
                         shell.chat.list().width(),
-                        shell.chat.header.measure(gtk::Orientation::Horizontal, -1).0,
+                        shell
+                            .chat
+                            .header
+                            .measure(gtk::Orientation::Horizontal, -1)
+                            .0,
                         shell
                             .chat
                             .composer
@@ -444,11 +460,8 @@ impl CompactShell {
 
     fn install_breakpoints(self: &Rc<Self>) {
         let compact = adw::Breakpoint::new(
-            adw::BreakpointCondition::parse(&format!(
-                "max-width: {}px",
-                COMPACT_MAX_WIDTH - 1
-            ))
-            .expect("valid breakpoint"),
+            adw::BreakpointCondition::parse(&format!("max-width: {}px", COMPACT_MAX_WIDTH - 1))
+                .expect("valid breakpoint"),
         );
         {
             let weak = Rc::downgrade(self);
@@ -587,6 +600,7 @@ impl CompactShell {
         };
         let Some(chat) = state.current_chat.borrow().clone() else {
             self.header_name.set_label("Chats");
+            self.header_net.set_visible(false);
             return;
         };
         let (name, network, label, seed, is_dm, phone, members, avatar_url) = {
@@ -603,7 +617,19 @@ impl CompactShell {
             )
         };
         self.header_name.set_label(&name);
-        self.header_name.set_tooltip_text(Some(&name));
+        self.header_net.set_label(network.label());
+        self.header_net.set_visible(true);
+        let detail = if is_dm {
+            format!("{name} · {} · direct message", network.label())
+        } else {
+            format!(
+                "{name} · {} · {} people",
+                network.label(),
+                members.len().max(1)
+            )
+        };
+        self.header_name.set_tooltip_text(Some(&detail));
+        self.header_net.set_tooltip_text(Some(&detail));
         if let Some(mxc) = &avatar_url {
             state.ensure_avatar(mxc, 30);
         }
@@ -620,13 +646,7 @@ impl CompactShell {
             paint::draw_chat_avatar(cr, s, &label, seed, is_dm, phone, &members, true);
         });
         self.header_badge.set_draw_func(move |_a, cr, w, h| {
-            paint::draw_network_badge(
-                cr,
-                w.min(h) as f64,
-                network,
-                Some(paint::surface()),
-                false,
-            );
+            paint::draw_network_badge(cr, w.min(h) as f64, network, Some(paint::surface()), false);
         });
     }
 
@@ -695,7 +715,8 @@ impl CompactShell {
         {
             label.set_label(&label_text);
         }
-        self.header_unread.set_visible(count > 0 && self.bp_narrow.get());
+        self.header_unread
+            .set_visible(count > 0 && self.bp_narrow.get());
         self.header_unread.set_tooltip_text(Some(&format!(
             "{count} unread chat{} elsewhere · Alt ↓ to jump",
             if count == 1 { "" } else { "s" }
@@ -716,7 +737,10 @@ impl CompactShell {
         if allow_pulse
             && self.effective.get()
             && count > self.last_elsewhere.get()
-            && self.state.upgrade().is_some_and(|s| s.current_chat.borrow().is_some())
+            && self
+                .state
+                .upgrade()
+                .is_some_and(|s| s.current_chat.borrow().is_some())
         {
             self.pulse();
         }
@@ -768,12 +792,7 @@ impl CompactShell {
             let mut all = ids.clone();
             if !all.contains(current) {
                 all.push(current.clone());
-                all.sort_by_key(|id| {
-                    state
-                        .chat_by_id(id)
-                        .map(|c| -c.data().ts)
-                        .unwrap_or(0)
-                });
+                all.sort_by_key(|id| state.chat_by_id(id).map(|c| -c.data().ts).unwrap_or(0));
             }
             if let Some(next) = next_unread(&all, Some(current), forward)
                 && &next != current
@@ -784,12 +803,7 @@ impl CompactShell {
                 return;
             }
         }
-        ids.sort_by_key(|id| {
-            state
-                .chat_by_id(id)
-                .map(|c| -c.data().ts)
-                .unwrap_or(0)
-        });
+        ids.sort_by_key(|id| state.chat_by_id(id).map(|c| -c.data().ts).unwrap_or(0));
         if let Some(next) = ids.first()
             && let Some(chat) = state.chat_by_id(next)
         {
@@ -1411,7 +1425,11 @@ impl RecentPane {
             }
             _ => glib::Propagation::Proceed,
         });
-        self.entry.add_controller(key.clone());
+        // One controller, attached once: the root must be in capture phase so
+        // Return/arrows reach the sheet even while the entry has focus. Adding
+        // the same controller to two widgets trips
+        // `gtk_widget_add_controller: assertion ... == NULL`.
+        key.set_propagation_phase(gtk::PropagationPhase::Capture);
         self.root.add_controller(key);
     }
 
@@ -1489,9 +1507,7 @@ pub fn preview(state: &Rc<AppState>, key: &str) -> bool {
             shell.set_override(Some(true));
             let want = |messages: &[crate::model::MessageObject]| {
                 messages.iter().any(|m| m.data().gallery_item().is_some())
-                    && messages
-                        .iter()
-                        .any(|m| m.data().body.chars().count() > 120)
+                    && messages.iter().any(|m| m.data().body.chars().count() > 120)
                     && messages.iter().any(|m| m.data().link_preview.is_some())
             };
             // Skip the chat the plain `compact` preview opens so the rich

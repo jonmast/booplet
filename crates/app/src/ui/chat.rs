@@ -52,9 +52,15 @@ mod row_imp {
         pub link_desc: gtk::Label,
         pub link_domain: gtk::Label,
         pub reactions: gtk::FlowBox,
+        pub overflow: gtk::Label,
         pub meta: gtk::Box,
         pub time: gtk::Label,
-        pub ticks: gtk::Label,
+        pub ticks: gtk::DrawingArea,
+        pub retry: gtk::Button,
+        pub hover: gtk::Box,
+        pub hover_react: gtk::Button,
+        pub hover_reply: gtk::Button,
+        pub hover_more: gtk::Button,
     }
 
     #[derive(Default)]
@@ -68,6 +74,21 @@ mod row_imp {
         pub voice_wave_ctrl: RefCell<Option<gtk::GestureDrag>>,
         pub voice_play_ctrl: RefCell<Option<gtk::GestureClick>>,
         pub voice_listener: Cell<Option<u64>>,
+        /// Store position of the bound item (for selection/highlight helpers).
+        pub index: Cell<u32>,
+        /// Re-runs `bind()` with fresh grouping/gallery arguments after a local
+        /// mutation (reaction toggle, edit, delete).
+        pub rebind: RefCell<Option<Rc<dyn Fn()>>>,
+        /// Grouping flags the current bind used, so `rebind` matches it.
+        pub first: Cell<bool>,
+        pub last: Cell<bool>,
+        pub collapse: Cell<bool>,
+        /// Link handler installed on the body label (one at a time).
+        pub link_handler: RefCell<Option<glib::SignalHandlerId>>,
+        /// Click handler on the reply quote (one at a time).
+        pub reply_handler: RefCell<Option<glib::SignalHandlerId>>,
+        /// Retry handler installed on the tick label (one at a time).
+        pub retry_handler: RefCell<Option<glib::SignalHandlerId>>,
     }
 
     #[glib::object_subclass]
@@ -81,11 +102,12 @@ mod row_imp {
         fn constructed(&self) {
             self.parent_constructed();
             let obj = self.obj();
-            obj.set_orientation(gtk::Orientation::Horizontal);
-            obj.set_spacing(9);
+            obj.set_orientation(gtk::Orientation::Vertical);
             obj.add_css_class("bp-trow");
-            obj.set_margin_start(16);
-            obj.set_margin_end(16);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+            row.add_css_class("bp-trow-inner");
+            row.set_margin_start(16);
+            row.set_margin_end(16);
 
             let divider = gtk::Label::new(None);
             divider.add_css_class("bp-daylabel");
@@ -258,6 +280,18 @@ mod row_imp {
             reactions.set_valign(gtk::Align::Start);
             reactions.set_visible(false);
 
+            // "+N" overflow chip: opens a popover with every reaction. A label
+            // with a click gesture (like the pills) is used instead of a
+            // GtkButton: buttons inside a ListView row do not receive the
+            // press here, while label gestures do.
+            let overflow = gtk::Label::new(None);
+            overflow.add_css_class("bp-reaction");
+            overflow.add_css_class("bp-reaction-more");
+            overflow.set_visible(false);
+            overflow.set_halign(gtk::Align::Start);
+            overflow.set_valign(gtk::Align::Center);
+            overflow.set_cursor_from_name(Some("pointer"));
+
             let bubble = gtk::Box::new(gtk::Orientation::Vertical, 5);
             bubble.add_css_class("bp-bubble");
             bubble.append(&reply);
@@ -267,16 +301,31 @@ mod row_imp {
             bubble.append(&file);
             bubble.append(&link);
             bubble.append(&reactions);
+            bubble.append(&overflow);
 
             let time = gtk::Label::new(None);
             time.add_css_class("bp-msgtime");
-            let ticks = gtk::Label::new(None);
-            ticks.add_css_class("bp-tick");
+            // Delivery state is drawn (not glyph text): a check pair stays
+            // legible at 10 px and read/delivered/sent are visually distinct.
+            let ticks = gtk::DrawingArea::new();
+            ticks.add_css_class("bp-ticks");
+            ticks.set_content_width(20);
+            ticks.set_content_height(11);
+            ticks.set_valign(gtk::Align::Center);
             ticks.set_visible(false);
+            let retry = gtk::Button::with_label("Retry");
+            retry.add_css_class("bp-tick");
+            retry.add_css_class("bp-retry");
+            retry.add_css_class("failed");
+            retry.set_visible(false);
+            retry.set_has_frame(false);
+            retry.set_cursor_from_name(Some("pointer"));
+            retry.set_tooltip_text(Some("Send failed — click to retry"));
             let meta = gtk::Box::new(gtk::Orientation::Horizontal, 5);
             meta.add_css_class("bp-msgmeta");
             meta.set_halign(gtk::Align::End);
             meta.append(&time);
+            meta.append(&retry);
             meta.append(&ticks);
             bubble.append(&meta);
 
@@ -288,9 +337,120 @@ mod row_imp {
             msg.append(&avatar_slot);
             msg.append(&content);
 
-            gtk::prelude::BoxExt::append(&*obj, &divider);
-            gtk::prelude::BoxExt::append(&*obj, &notice);
-            gtk::prelude::BoxExt::append(&*obj, &msg);
+            // Hover action bar (react · reply · more). It floats over the row,
+            // so showing it never changes row height or shifts the timeline.
+            let (hover, hover_react, hover_reply, hover_more) = build_hover_bar(&*obj);
+            hover.set_halign(gtk::Align::End);
+            hover.set_valign(gtk::Align::Start);
+            hover.set_margin_top(1);
+            hover.set_margin_end(18);
+            hover.set_visible(false);
+
+            gtk::prelude::BoxExt::append(&row, &divider);
+            gtk::prelude::BoxExt::append(&row, &notice);
+            gtk::prelude::BoxExt::append(&row, &msg);
+            // GtkOverlay is final, so the row stays a Box and wraps its content
+            // in an inner overlay. The action bar floats above the bubble
+            // without changing the row's height.
+            let overlay = gtk::Overlay::new();
+            overlay.set_child(Some(&row));
+            overlay.add_overlay(&hover);
+            overlay.set_hexpand(true);
+            gtk::prelude::BoxExt::append(&*obj, &overlay);
+
+            // Right-click and long-press open the full context menu.
+            {
+                let weak = obj.downgrade();
+                let click = gtk::GestureClick::new();
+                click.set_button(3);
+                click.connect_pressed(move |_, _, x, y| {
+                    if let Some(obj) = weak.upgrade() {
+                        open_context_menu(&obj, x, y);
+                    }
+                });
+                obj.add_controller(click);
+            }
+            {
+                let weak = obj.downgrade();
+                let long = gtk::GestureLongPress::new();
+                long.connect_pressed(move |_, x, y| {
+                    if let Some(obj) = weak.upgrade() {
+                        open_context_menu(&obj, x, y);
+                    }
+                });
+                obj.add_controller(long);
+            }
+            // Hover reveal. `enter` is not emitted for rows inside a
+            // `GtkListView` on this GTK build, so reveal on motion and hide on
+            // leave. The pane keeps only one row's bar visible at a time.
+            {
+                let weak = obj.downgrade();
+                let motion = gtk::EventControllerMotion::new();
+                motion.connect_motion(move |_, _, _| {
+                    if let Some(obj) = weak.upgrade() {}
+                    if let Some(obj) = weak.upgrade()
+                        && let Some(pane) = pane_for(&obj)
+                    {
+                        let index = obj.imp().index.get();
+                        let actionable = obj
+                            .imp()
+                            .bound
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|(_, m)| !m.data().deleted);
+                        pane.refresh_hover(actionable.then_some(index));
+                    }
+                });
+                let weak = obj.downgrade();
+                motion.connect_leave(move |_| {
+                    if let Some(obj) = weak.upgrade()
+                        && let Some(pane) = pane_for(&obj)
+                    {
+                        // Leaving a row clears the bar; the next row's motion
+                        // reveals its own (GTK emits leave before motion).
+                        pane.refresh_hover(None);
+                    }
+                });
+                obj.add_controller(motion);
+            }
+            // Reply quote → jump to the original.
+            {
+                let weak = obj.downgrade();
+                let click = gtk::GestureClick::new();
+                click.connect_released(move |_, _, _, _| {
+                    let Some(row) = weak.upgrade() else {
+                        return;
+                    };
+                    let Some((msg, _)) = row_message(&row) else {
+                        return;
+                    };
+                    let Some(target) = msg.data().reply_to.clone() else {
+                        return;
+                    };
+                    if let Some(pane) = pane_for(&row) {
+                        pane.jump_to_reply(&target);
+                    }
+                });
+                reply.add_controller(click);
+            }
+            // Link preview card opens its URL.
+            {
+                let weak = obj.downgrade();
+                let click = gtk::GestureClick::new();
+                click.connect_released(move |_, _, _, _| {
+                    let Some(row) = weak.upgrade() else {
+                        return;
+                    };
+                    let Some((msg, _)) = row_message(&row) else {
+                        return;
+                    };
+                    let md = msg.data().clone();
+                    if let Some(url) = message_url(&md) {
+                        open_uri(&row, &url);
+                    }
+                });
+                link.add_controller(click);
+            }
 
             let _ = self.parts.set(Parts {
                 divider,
@@ -317,9 +477,15 @@ mod row_imp {
                 link_desc,
                 link_domain,
                 reactions,
+                overflow,
                 meta,
                 time,
                 ticks,
+                retry,
+                hover,
+                hover_react,
+                hover_reply,
+                hover_more,
             });
         }
     }
@@ -343,12 +509,38 @@ impl TimelineRow {
         self.imp().parts.get().expect("timeline parts")
     }
 
+    /// Re-run `bind` with fresh grouping after a local mutation.
+    pub fn rebind(&self) {
+        if let Some(f) = self.imp().rebind.borrow().clone() {
+            f();
+        }
+    }
+
+    /// Re-apply the keyboard-selection highlight after a (re)bind.
+    pub fn restore_selection(&self) {
+        let selected = pane_for(self).and_then(|p| p.selected_index());
+        if selected == Some(self.imp().index.get()) {
+            self.add_css_class("selected");
+        } else {
+            self.remove_css_class("selected");
+        }
+    }
+
     pub fn bound_message(&self) -> Option<MessageObject> {
         self.imp().bound.borrow().as_ref().map(|(_, m)| m.clone())
     }
 
     pub fn unbind(&self) {
         let imp = self.imp();
+        if let Some(id) = imp.link_handler.borrow_mut().take() {
+            self.parts().body.disconnect(id);
+        }
+        if let Some(id) = imp.reply_handler.borrow_mut().take() {
+            self.parts().reply.disconnect(id);
+        }
+        if let Some(id) = imp.retry_handler.borrow_mut().take() {
+            self.parts().retry.disconnect(id);
+        }
         if let Some(id) = imp.status_handler.borrow_mut().take() {
             if let Some((_, m)) = &*imp.bound.borrow() {
                 m.disconnect(id);
@@ -426,23 +618,34 @@ impl TimelineRow {
         p.file.set_visible(false);
         p.link.set_visible(false);
         p.reactions.set_visible(false);
+        p.overflow.set_visible(false);
         p.reply.set_visible(false);
         p.ticks.set_visible(false);
+        p.retry.set_visible(false);
         p.time.set_visible(false);
         p.sender.set_visible(false);
         p.avatar_slot.set_visible(false);
+        p.hover.set_visible(false);
         self.set_halign(gtk::Align::Fill);
         self.remove_css_class("own");
+        self.remove_css_class("deleted-message");
         p.bubble.remove_css_class("own");
         p.bubble.remove_css_class("tail");
         p.bubble.remove_css_class("cont");
         p.bubble.remove_css_class("notice");
+        p.bubble.remove_css_class("deleted");
         self.set_tooltip_text(None);
         p.body.remove_css_class("own");
         p.body.remove_css_class("sticker");
         p.body.remove_css_class("utd");
+        p.body.remove_css_class("deleted");
+        p.body.set_cursor_from_name(None);
         p.bubble.remove_css_class("sticker");
         p.divider.remove_css_class("accent");
+        p.reply.set_cursor_from_name(None);
+        p.reply.set_tooltip_text(None);
+        p.link.set_cursor_from_name(None);
+        p.link.set_tooltip_text(None);
 
         if d.kind == Some(TimelineKind::Hidden) || collapse {
             // The source timeline item is consumed by the mapper (e.g. a Beeper
@@ -474,16 +677,42 @@ impl TimelineRow {
                 let Some(msg) = d.message.clone() else {
                     return;
                 };
-                let md = msg.data();
+                let md = msg.data().clone();
                 p.msg.set_visible(true);
                 self.set_margin_top(if first_in_group { 9 } else { 2 });
                 self.set_margin_bottom(0);
 
-                p.body.set_label(&md.body);
+                // Deleted messages keep their slot but lose their content.
+                if md.deleted {
+                    p.body.set_label("Message deleted");
+                    p.body.set_visible(true);
+                    p.body.set_max_width_chars(body_chars);
+                    p.body.add_css_class("deleted");
+                    p.bubble.add_css_class("deleted");
+                    self.add_css_class("deleted-message");
+                    p.time.set_label(&d.time_label);
+                    p.time.set_visible(last_in_group);
+                    p.hover.set_visible(false);
+                    *imp.bound.borrow_mut() = Some((item.clone(), msg));
+                    return;
+                }
+
+                let (markup, has_links) = linkify(&md.body, md.is_me);
+                p.body.set_markup(&markup);
                 p.body.set_visible(!md.body.is_empty());
                 p.body.set_max_width_chars(body_chars);
+                if has_links {
+                    p.body.set_cursor_from_name(Some("pointer"));
+                }
                 if md.utd {
                     p.body.add_css_class("utd");
+                } else if has_links {
+                    let body_label = p.body.clone();
+                    let id = p.body.connect_activate_link(move |_, uri| {
+                        open_uri(&body_label, uri);
+                        glib::Propagation::Stop
+                    });
+                    *imp.link_handler.borrow_mut() = Some(id);
                 }
 
                 // own vs other
@@ -521,8 +750,8 @@ impl TimelineRow {
                         p.sender.set_tooltip_text(Some(&md.sender));
                         p.sender.set_max_width_chars(if compact { 24 } else { 40 });
                         let color =
-                            paint::hex(util::avatar_color(util::color_index(md.sender_seed)));
-                        // a slightly lighter colour reads better on dark surfaces
+                            paint::hex(util::sender_color(util::color_index(md.sender_seed)));
+                        // a darker/lighter variant reads better on bubble surfaces
                         p.sender.set_markup(&format!(
                             "<span foreground=\"{}\" weight=\"bold\">{}</span>",
                             color,
@@ -539,11 +768,14 @@ impl TimelineRow {
                 }
                 self.set_tooltip_text(Some(&util::full_time(md.ts)));
 
-                // reply quote
+                // reply quote → jump to (and flash) the original message
                 if let Some(r) = &md.reply_to {
                     p.reply_sender.set_label(&r.sender);
                     p.reply_excerpt.set_label(&r.excerpt);
                     p.reply.set_visible(true);
+                    p.reply.set_cursor_from_name(Some("pointer"));
+                    p.reply
+                        .set_tooltip_text(Some("Jump to the original message"));
                 }
 
                 // media (single image/video or a grid gallery)
@@ -803,6 +1035,7 @@ impl TimelineRow {
                 // link preview
                 if let Some(l) = &md.link_preview {
                     p.link.set_visible(true);
+                    p.link_thumb.set_visible(l.has_image);
                     p.link_thumb
                         .set_content_width(if compact { 40 } else { 48 });
                     p.link_thumb
@@ -810,6 +1043,9 @@ impl TimelineRow {
                     p.link_title.set_label(&l.title);
                     p.link_desc.set_label(&l.description);
                     p.link_domain.set_label(&l.domain);
+                    p.link.set_cursor_from_name(Some("pointer"));
+                    let url = message_url(&md).unwrap_or_else(|| format!("https://{}", l.domain));
+                    p.link.set_tooltip_text(Some(&format!("Open {url}")));
                     let seed = l.seed;
                     p.link_thumb.set_draw_func(move |_a, cr, w, h| {
                         let (wf, hf) = (w as f64, h as f64);
@@ -834,43 +1070,122 @@ impl TimelineRow {
                     });
                 }
 
-                // reactions
+                // reactions: up to four pills plus a "+N" overflow button
                 if !md.reactions.is_empty() {
                     while let Some(c) = p.reactions.first_child() {
                         p.reactions.remove(&c);
                     }
+                    let pane = pane_for(self);
                     for r in md.reactions.iter().take(4) {
                         let pill = gtk::Label::new(Some(&format!("{} {}", r.emoji, r.count)));
                         pill.add_css_class("bp-reaction");
                         if r.mine {
                             pill.add_css_class("mine");
                         }
+                        pill.set_cursor_from_name(Some("pointer"));
+                        pill.set_tooltip_text(Some(if r.mine {
+                            "You reacted — click to remove"
+                        } else {
+                            "Click to react"
+                        }));
+                        if let Some(pane) = pane.clone() {
+                            let this = self.downgrade();
+                            let msg2 = msg.clone();
+                            let emoji = r.emoji.clone();
+                            let click = gtk::GestureClick::new();
+                            click.connect_released(move |_, _, _, _| {
+                                let Some(row) = this.upgrade() else {
+                                    return;
+                                };
+                                if !pane.actions_enabled() {
+                                    pane.flash_read_only();
+                                    return;
+                                }
+                                pane.toggle_reaction(&msg2, &emoji);
+                                let _ = &row;
+                            });
+                            pill.add_controller(click);
+                        }
                         p.reactions.insert(&pill, -1);
                     }
                     p.reactions.set_visible(true);
+                    if md.reactions.len() > 4 {
+                        let hidden: u32 = md.reactions.iter().skip(4).map(|r| r.count).sum();
+                        p.overflow.set_label(&format!("+{hidden}"));
+                        p.overflow.set_visible(true);
+                        if let Some(pane) = pane.clone() {
+                            let this = self.downgrade();
+                            let msg2 = msg.clone();
+                            let weak_label = p.overflow.downgrade();
+                            let click = gtk::GestureClick::new();
+                            click.connect_released(move |_, _, _, _| {
+                                let Some(row) = this.upgrade() else {
+                                    return;
+                                };
+                                let Some(label) = weak_label.upgrade() else {
+                                    return;
+                                };
+                                reaction_list_popover(
+                                    label.upcast_ref::<gtk::Widget>(),
+                                    &row,
+                                    &pane,
+                                    &msg2,
+                                );
+                            });
+                            p.overflow.add_controller(click);
+                        }
+                    }
                 }
 
-                // meta
-                p.time.set_label(&d.time_label);
+                // meta (recompute the label so an edit shows "· edited")
+                let time_text = if md.edited {
+                    format!("{} · edited", util::clock(md.ts))
+                } else {
+                    util::clock(md.ts)
+                };
+                p.time.set_label(&time_text);
                 if last_in_group {
                     p.time.set_visible(true);
                 }
                 if md.is_me && last_in_group {
-                    p.ticks.set_visible(true);
-                    update_ticks(&p.ticks, md.status);
+                    let network = state
+                        .current_chat_snapshot()
+                        .map(|c| c.data().network)
+                        .unwrap_or(Network::Other);
+                    update_ticks(&p.ticks, &p.retry, md.status, network, md.is_me);
                     let ticks = p.ticks.clone();
+                    let retry_label = p.retry.clone();
                     let watched = msg.clone();
                     let id = msg.connect_local("status-changed", false, move |_| {
-                        update_ticks(&ticks, watched.status());
+                        let status = watched.status();
+                        update_ticks(&ticks, &retry_label, status, network, true);
                         None
                     });
                     *imp.status_handler.borrow_mut() = Some(id);
+                    // Retry on click (mock/local only).
+                    let weak_row = self.downgrade();
+                    let msg2 = msg.clone();
+                    let id = p.retry.connect_clicked(move |_| {
+                        if let Some(row) = weak_row.upgrade()
+                            && let Some(pane) = pane_for(&row)
+                        {
+                            pane.retry_message(&msg2);
+                        }
+                    });
+                    *imp.retry_handler.borrow_mut() = Some(id);
                 }
 
-                if let Some(kind) = d.kind {
-                    let _ = kind;
+                // Actions availability (read-only builds: tooltips only).
+                let enabled = can_act(state);
+                for (btn, tip) in [
+                    (&p.hover_react, "React"),
+                    (&p.hover_reply, "Reply  ·  Ctrl+Shift+R"),
+                    (&p.hover_more, "More actions"),
+                ] {
+                    btn.set_sensitive(enabled);
+                    btn.set_tooltip_text(Some(if enabled { tip } else { read_only_tip() }));
                 }
-                drop(md);
+
                 *imp.bound.borrow_mut() = Some((item.clone(), msg));
             }
             Some(TimelineKind::Hidden) | None => {}
@@ -885,6 +1200,596 @@ fn message_key(item: &TimelineItem) -> Option<(String, bool, i64)> {
     Some((md.sender.clone(), md.is_me, md.ts))
 }
 
+/// Beeper breaks a message run after a five-minute gap as well as on a sender
+/// or day change.
+const GROUP_WINDOW_SECS: i64 = 5 * 60;
+
+fn within_group_window(a: i64, b: i64) -> bool {
+    (b - a).abs() <= GROUP_WINDOW_SECS
+}
+
+// ---------------------------------------------------------------------------
+// Message actions (hover bar, context menu, reaction picker)
+// ---------------------------------------------------------------------------
+
+/// Actions that change a message need a writable room. The mock has a local
+/// send path; a live room only gets one when the (off-by-default) `live-send`
+/// feature is compiled in. Copy/view-source stay available read-only.
+fn can_act(state: &AppState) -> bool {
+    state.backend.can_send()
+}
+
+fn read_only_tip() -> &'static str {
+    "Read-only build — sending, reactions and edits are disabled"
+}
+
+fn row_message(row: &TimelineRow) -> Option<(MessageObject, std::rc::Weak<AppState>)> {
+    let imp = row.imp();
+    let msg = imp.bound.borrow().as_ref().map(|(_, m)| m.clone())?;
+    let state = imp.state.borrow().as_ref().and_then(|w| w.upgrade());
+    Some((msg, std::rc::Rc::downgrade(&state?)))
+}
+
+fn pane_for(row: &TimelineRow) -> Option<Rc<ChatPane>> {
+    let state = row
+        .imp()
+        .state
+        .borrow()
+        .as_ref()
+        .and_then(|w| w.upgrade())?;
+    state.chat.borrow().clone()
+}
+
+fn menu_item(label: &str, enabled: bool, tooltip: Option<&str>) -> gtk::Button {
+    let btn = gtk::Button::with_label(label);
+    btn.add_css_class("bp-menuitem");
+    btn.set_halign(gtk::Align::Fill);
+    btn.set_sensitive(enabled);
+    if let Some(tip) = tooltip {
+        btn.set_tooltip_text(Some(tip));
+    }
+    btn
+}
+
+fn build_hover_bar(obj: &TimelineRow) -> (gtk::Box, gtk::Button, gtk::Button, gtk::Button) {
+    let bar = gtk::Box::new(gtk::Orientation::Horizontal, 1);
+    bar.add_css_class("bp-msgactions");
+
+    let react = gtk::Button::new();
+    react.add_css_class("bp-msgbtn");
+    react.set_child(Some(&paint::icon_themed(Glyph::Smile, 13)));
+    react.set_tooltip_text(Some("React"));
+
+    let reply = gtk::Button::new();
+    reply.add_css_class("bp-msgbtn");
+    reply.set_child(Some(&paint::icon_themed(Glyph::Reply, 13)));
+    reply.set_tooltip_text(Some("Reply  ·  Ctrl+Shift+R"));
+
+    let more = gtk::Button::new();
+    more.add_css_class("bp-msgbtn");
+    let dots = gtk::Label::new(Some("⋯"));
+    dots.add_css_class("bp-msgbtn-dots");
+    more.set_child(Some(&dots));
+    more.set_tooltip_text(Some("More actions"));
+
+    bar.append(&react);
+    bar.append(&reply);
+    bar.append(&more);
+
+    {
+        let weak = obj.downgrade();
+        react.connect_clicked(move |btn| {
+            let Some(row) = weak.upgrade() else {
+                return;
+            };
+            let Some(pane) = pane_for(&row) else {
+                return;
+            };
+            let Some((msg, _)) = row_message(&row) else {
+                return;
+            };
+            if !pane.actions_enabled() {
+                pane.flash_read_only();
+                return;
+            }
+            quick_react_popover(btn, &row, &pane, &msg);
+        });
+    }
+    {
+        let weak = obj.downgrade();
+        reply.connect_clicked(move |_| {
+            let Some(row) = weak.upgrade() else {
+                return;
+            };
+            let Some(pane) = pane_for(&row) else {
+                return;
+            };
+            let Some((msg, _)) = row_message(&row) else {
+                return;
+            };
+            if !pane.actions_enabled() {
+                pane.flash_read_only();
+                return;
+            }
+            pane.start_reply(&msg);
+        });
+    }
+    {
+        let weak = obj.downgrade();
+        more.connect_clicked(move |btn| {
+            let Some(row) = weak.upgrade() else {
+                return;
+            };
+            open_context_menu_for(&row, Some(btn.upcast_ref()), 0.0, 0.0);
+        });
+    }
+
+    (bar, react, reply, more)
+}
+
+fn open_context_menu(row: &TimelineRow, x: f64, y: f64) {
+    open_context_menu_for(row, None, x, y);
+}
+
+fn open_context_menu_for(row: &TimelineRow, anchor: Option<&gtk::Widget>, x: f64, y: f64) {
+    let Some((msg, _)) = row_message(row) else {
+        return;
+    };
+    if msg.data().deleted {
+        return;
+    }
+    let Some(pane) = pane_for(row) else {
+        return;
+    };
+    let state = row.imp().state.borrow().as_ref().and_then(|w| w.upgrade());
+    let Some(state) = state else {
+        return;
+    };
+    let enabled = pane.actions_enabled();
+    let md = msg.data().clone();
+    let own = md.is_me;
+
+    let pop = gtk::Popover::new();
+    pop.add_css_class("bp-msgmenu");
+    pop.set_has_arrow(true);
+    if let Some(anchor) = anchor {
+        pop.set_parent(anchor);
+    } else {
+        pop.set_parent(row);
+    }
+    let wrap = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    wrap.add_css_class("bp-menubox");
+    pop.set_child(Some(&wrap));
+
+    // Quick reactions inside the context menu.
+    let quick = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    quick.add_css_class("bp-quickreact");
+    for emoji in ["❤️", "👍", "😂", "🎉", "😮", "😢"] {
+        let b = gtk::Button::with_label(emoji);
+        b.add_css_class("bp-quickemoji");
+        b.set_sensitive(enabled);
+        if !enabled {
+            b.set_tooltip_text(Some(read_only_tip()));
+        }
+        let pane2 = pane.clone();
+        let msg2 = msg.clone();
+        let pop2 = pop.clone();
+        b.connect_clicked(move |_| {
+            pane2.toggle_reaction(&msg2, emoji);
+            pop2.popdown();
+        });
+        quick.append(&b);
+    }
+    wrap.append(&quick);
+    let sep = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    sep.add_css_class("bp-menusep");
+    wrap.append(&sep);
+
+    let reply_ok = enabled && pane.composer.reply_supported();
+    let reply = menu_item(
+        "Reply",
+        reply_ok,
+        Some(if reply_ok {
+            "Reply  ·  Ctrl+Shift+R"
+        } else if !enabled {
+            read_only_tip()
+        } else {
+            "This network doesn't support replies"
+        }),
+    );
+    {
+        let pane = pane.clone();
+        let msg = msg.clone();
+        let pop = pop.clone();
+        reply.connect_clicked(move |_| {
+            pane.start_reply(&msg);
+            pop.popdown();
+        });
+    }
+    wrap.append(&reply);
+
+    let copy = menu_item("Copy text", true, None);
+    {
+        let body = md.body.clone();
+        let pop = pop.clone();
+        copy.connect_clicked(move |_| {
+            copy_to_clipboard(&body);
+            pop.popdown();
+        });
+    }
+    wrap.append(&copy);
+
+    if let Some(url) = message_url(&md) {
+        let copy_link = menu_item("Copy link", true, None);
+        {
+            let pop = pop.clone();
+            let url2 = url.clone();
+            copy_link.connect_clicked(move |_| {
+                copy_to_clipboard(&url2);
+                pop.popdown();
+            });
+        }
+        wrap.append(&copy_link);
+        let open_link = menu_item("Open link", true, None);
+        {
+            let pop = pop.clone();
+            let url2 = url.clone();
+            let row2 = row.clone();
+            open_link.connect_clicked(move |_| {
+                open_uri(&row2, &url2);
+                pop.popdown();
+            });
+        }
+        wrap.append(&open_link);
+    }
+
+    if own {
+        let edit = menu_item(
+            "Edit message",
+            enabled,
+            Some(if enabled {
+                "Up in an empty composer edits your last message"
+            } else {
+                read_only_tip()
+            }),
+        );
+        {
+            let pane = pane.clone();
+            let msg = msg.clone();
+            let pop = pop.clone();
+            edit.connect_clicked(move |_| {
+                pane.start_edit(&msg);
+                pop.popdown();
+            });
+        }
+        wrap.append(&edit);
+
+        let delete = menu_item(
+            "Delete message",
+            enabled,
+            Some(if enabled {
+                "Delete for everyone"
+            } else {
+                read_only_tip()
+            }),
+        );
+        delete.add_css_class("destructive");
+        {
+            let pane = pane.clone();
+            let msg = msg.clone();
+            let pop = pop.clone();
+            delete.connect_clicked(move |_| {
+                pane.delete_message(&msg);
+                pop.popdown();
+            });
+        }
+        wrap.append(&delete);
+    }
+
+    let source = menu_item(
+        "View source",
+        true,
+        Some("Event id, timestamp and delivery state"),
+    );
+    {
+        let state = state.clone();
+        let md = md.clone();
+        let pop = pop.clone();
+        let msg2 = msg.clone();
+        source.connect_clicked(move |btn| {
+            show_source(&state, btn, &md, &msg2);
+            pop.popdown();
+        });
+    }
+    wrap.append(&source);
+
+    let cleanup = pop.clone();
+    pop.connect_closed(move |_| {
+        cleanup.unparent();
+    });
+    if anchor.is_none() {
+        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    }
+    pop.popup();
+}
+
+fn quick_react_popover(
+    anchor: &gtk::Button,
+    row: &TimelineRow,
+    pane: &Rc<ChatPane>,
+    msg: &MessageObject,
+) {
+    let pop = gtk::Popover::new();
+    pop.set_parent(anchor);
+    pop.add_css_class("bp-quickreact-pop");
+    let box_ = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    for emoji in ["❤️", "👍", "😂", "🎉", "😮", "😢"] {
+        let b = gtk::Button::with_label(emoji);
+        b.add_css_class("bp-quickemoji");
+        let pane = pane.clone();
+        let msg = msg.clone();
+        let pop2 = pop.clone();
+        b.connect_clicked(move |_| {
+            pane.toggle_reaction(&msg, emoji);
+            pop2.popdown();
+        });
+        box_.append(&b);
+    }
+    pop.set_child(Some(&box_));
+    let cleanup = pop.clone();
+    pop.connect_closed(move |_| {
+        cleanup.unparent();
+    });
+    let _ = row;
+    pop.popup();
+}
+
+/// "+N": every reaction on the message, each row toggles it.
+fn reaction_list_popover(
+    anchor: &gtk::Widget,
+    _row: &TimelineRow,
+    pane: &Rc<ChatPane>,
+    msg: &MessageObject,
+) {
+    let pop = gtk::Popover::new();
+    pop.set_parent(anchor);
+    let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    list.add_css_class("bp-menubox");
+    for r in msg.data().reactions.clone() {
+        let b = gtk::Button::new();
+        b.add_css_class("bp-menuitem");
+        let rowbox = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let emoji = gtk::Label::new(Some(&r.emoji));
+        let count = gtk::Label::new(Some(&r.count.to_string()));
+        count.add_css_class("bp-reaction-count");
+        let mine = gtk::Label::new(if r.mine { Some("You") } else { None });
+        mine.add_css_class("bp-reaction-mine");
+        mine.set_hexpand(true);
+        mine.set_xalign(1.0);
+        rowbox.append(&emoji);
+        rowbox.append(&count);
+        rowbox.append(&mine);
+        b.set_child(Some(&rowbox));
+        b.set_sensitive(pane.actions_enabled());
+        if !pane.actions_enabled() {
+            b.set_tooltip_text(Some(read_only_tip()));
+        }
+        let pane = pane.clone();
+        let msg = msg.clone();
+        let emoji = r.emoji.clone();
+        let pop2 = pop.clone();
+        b.connect_clicked(move |_| {
+            pane.toggle_reaction(&msg, &emoji);
+            pop2.popdown();
+        });
+        list.append(&b);
+    }
+    pop.set_child(Some(&list));
+    let cleanup = pop.clone();
+    pop.connect_closed(move |_| {
+        cleanup.unparent();
+    });
+    pop.popup();
+}
+
+fn copy_to_clipboard(text: &str) {
+    if let Some(display) = gtk::gdk::Display::default() {
+        display.clipboard().set_text(text);
+    }
+}
+
+/// First `http(s)`/`www.` URL in a message body.
+fn first_url(body: &str) -> Option<String> {
+    let mut rest = body;
+    while let Some(pos) = rest.find("http") {
+        let tail = &rest[pos..];
+        if tail.starts_with("http://") || tail.starts_with("https://") {
+            let end = tail.find(|c: char| c.is_whitespace()).unwrap_or(tail.len());
+            return Some(trim_url(&tail[..end]).to_string());
+        }
+        rest = &tail[4..];
+    }
+    if let Some(pos) = body.find("www.") {
+        let tail = &body[pos..];
+        let end = tail.find(|c: char| c.is_whitespace()).unwrap_or(tail.len());
+        return Some(format!("https://{}", trim_url(&tail[..end])));
+    }
+    None
+}
+
+fn trim_url(url: &str) -> &str {
+    url.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\''])
+}
+
+fn message_url(md: &MsgData) -> Option<String> {
+    if let Some(preview) = &md.link_preview {
+        if !preview.url.is_empty() {
+            return Some(preview.url.clone());
+        }
+        return Some(format!("https://{}", preview.domain));
+    }
+    first_url(&md.body)
+}
+
+/// Pango markup for a message body: escaped text with URLs turned into links
+/// (underlined, accent-tinted on incoming bubbles, white on own bubbles).
+fn linkify(body: &str, own: bool) -> (String, bool) {
+    let link_color = if own {
+        "#ffffff".to_string()
+    } else {
+        paint::hex(paint::accent())
+    };
+    let mut out = String::new();
+    let mut rest = body;
+    let mut found = false;
+    while !rest.is_empty() {
+        let next = rest
+            .find("http://")
+            .map(|i| (i, "http://".len()))
+            .into_iter()
+            .chain(rest.find("https://").map(|i| (i, "https://".len())))
+            .chain(rest.find("www.").map(|i| (i, 0usize)))
+            .min_by_key(|(i, _)| *i);
+        let Some((start, prefix)) = next else {
+            out.push_str(&glib::markup_escape_text(rest));
+            break;
+        };
+        out.push_str(&glib::markup_escape_text(&rest[..start]));
+        let tail = &rest[start..];
+        let end = tail.find(|c: char| c.is_whitespace()).unwrap_or(tail.len());
+        let token = &tail[..end];
+        let trimmed = trim_url(token);
+        let trailing = &token[trimmed.len()..];
+        let href = if prefix == 0 {
+            format!("https://{trimmed}")
+        } else {
+            trimmed.to_string()
+        };
+        out.push_str(&format!(
+            "<span foreground=\"{link_color}\" underline=\"single\"><a href=\"{}\">{}</a></span>",
+            glib::markup_escape_text(&href),
+            glib::markup_escape_text(trimmed)
+        ));
+        out.push_str(&glib::markup_escape_text(trailing));
+        found = true;
+        rest = &tail[end..];
+    }
+    (out, found)
+}
+
+/// Open a URL with `GtkUriLauncher` (the portal-aware path on Wayland).
+pub(crate) fn open_uri(parent: &impl IsA<gtk::Widget>, uri: &str) {
+    if uri.is_empty() {
+        return;
+    }
+    let window = parent
+        .as_ref()
+        .root()
+        .and_then(|r| r.downcast::<gtk::Window>().ok());
+    let launcher = gtk::UriLauncher::new(uri);
+    launcher.launch(window.as_ref(), None::<&gio::Cancellable>, |res| {
+        if let Err(err) = res {
+            eprintln!("open uri failed: {err}");
+        }
+    });
+}
+
+fn show_source(state: &AppState, parent: &gtk::Button, md: &MsgData, msg: &MessageObject) {
+    let status = match md.status {
+        SendStatus::None => "—",
+        SendStatus::Sending => "Sending",
+        SendStatus::Sent => "Sent",
+        SendStatus::Delivered => "Delivered",
+        SendStatus::Read => "Read",
+        SendStatus::Failed => "Failed",
+    };
+    let reactions: Vec<String> = md
+        .reactions
+        .iter()
+        .map(|r| format!("{} ×{}", r.emoji, r.count))
+        .collect();
+    let mut lines = vec![
+        format!(
+            "Event id: {}",
+            md.event_id
+                .clone()
+                .unwrap_or_else(|| format!("mock-{}", md.id))
+        ),
+        format!("Sender: {}", md.sender),
+        format!("Time: {}", util::full_time(md.ts)),
+        format!("Delivery: {status}"),
+        format!("Message id: {}", md.id),
+    ];
+    if md.edited {
+        lines.push("Edited: yes".into());
+    }
+    if md.deleted {
+        lines.push("Redacted: yes".into());
+    }
+    if !reactions.is_empty() {
+        lines.push(format!("Reactions: {}", reactions.join(", ")));
+    }
+    if let Some(reply) = &md.reply_to {
+        lines.push(format!("Reply to {}: {}", reply.sender, reply.excerpt));
+    }
+    if let Some(preview) = &md.link_preview {
+        lines.push(format!("Link preview: {}", preview.url));
+    }
+
+    let win = gtk::Window::builder()
+        .title("Message source")
+        .default_width(460)
+        .build();
+    if let Some(parent) = parent
+        .root()
+        .and_then(|r| r.downcast::<gtk::Window>().ok())
+        .or_else(|| {
+            state
+                .window
+                .borrow()
+                .clone()
+                .map(|w| w.upcast::<gtk::Window>())
+        })
+    {
+        win.set_transient_for(Some(&parent));
+    }
+    win.set_modal(true);
+    win.add_css_class("bp-source-dialog");
+    let body = gtk::Label::new(Some(&lines.join("\n")));
+    body.set_selectable(true);
+    body.set_xalign(0.0);
+    body.set_wrap(true);
+    body.add_css_class("bp-source");
+    let close = gtk::Button::with_label("Close");
+    close.add_css_class("suggested-action");
+    close.set_halign(gtk::Align::End);
+    let win2 = win.clone();
+    close.connect_clicked(move |_| win2.close());
+    let bx = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    bx.set_margin_top(16);
+    bx.set_margin_bottom(16);
+    bx.set_margin_start(18);
+    bx.set_margin_end(18);
+    bx.append(&body);
+    bx.append(&close);
+    win.set_child(Some(&bx));
+    let keys = gtk::EventControllerKey::new();
+    let win3 = win.clone();
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            win3.close();
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    win.add_controller(keys);
+    // `msg` is kept for symmetry with the caller's source line, and to make the
+    // message identity obvious if a future build shows the raw JSON.
+    let _ = msg;
+    win.present();
+}
+
 /// Group consecutive messages from the same sender on the same day. Computed
 /// from the model at bind time so incremental timeline diffs never need a
 /// metadata rebuild.
@@ -896,8 +1801,9 @@ fn grouping(model: &gio::ListStore, pos: u32, current: &TimelineItem) -> (bool, 
     let prev = (0..pos).rev().find_map(|p| visible_neighbor(model, p));
     let next = (pos + 1..model.n_items()).find_map(|p| visible_neighbor(model, p));
     let same = |other: &TimelineItem| {
-        message_key(other)
-            .is_some_and(|(os, oi, ot)| os == sender && oi == is_me && util::day_key(ot) == day)
+        message_key(other).is_some_and(|(os, oi, ot)| {
+            os == sender && oi == is_me && util::day_key(ot) == day && within_group_window(ts, ot)
+        })
     };
     let first = prev.as_ref().is_none_or(|p| !same(p));
     let last = next.as_ref().is_none_or(|n| !same(n));
@@ -970,6 +1876,28 @@ fn duration_label(ms: Option<u64>) -> String {
     format!("{}:{:02}", total / 60, total % 60)
 }
 
+/// Mock timelines load this many messages at a time (back-pagination page).
+const MOCK_PAGE: usize = 30;
+
+fn truncate(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+fn is_ancestor(ancestor: &gtk::Widget, widget: &gtk::Widget) -> bool {
+    let mut current = Some(widget.clone());
+    while let Some(w) = current {
+        if w == *ancestor {
+            return true;
+        }
+        current = w.parent();
+    }
+    false
+}
+
 /// "Lucia Fischer" → "Lucia"; phone numbers are shown whole.
 fn short_name(name: &str) -> String {
     if util::is_phone_like(name) {
@@ -979,18 +1907,40 @@ fn short_name(name: &str) -> String {
     }
 }
 
-fn update_ticks(label: &gtk::Label, status: SendStatus) {
-    let (text, class) = match status {
-        SendStatus::None => ("", ""),
-        SendStatus::Sending => ("⋯", "sending"),
-        SendStatus::Sent => ("✓", "sent"),
-        SendStatus::Delivered => ("✓✓", "delivered"),
-        SendStatus::Read => ("✓✓", "read"),
-        SendStatus::Failed => ("Retry", "failed"),
+fn update_ticks(
+    area: &gtk::DrawingArea,
+    retry: &gtk::Button,
+    status: SendStatus,
+    network: Network,
+    own: bool,
+) {
+    if status == SendStatus::Failed {
+        area.set_visible(false);
+        retry.set_visible(true);
+        retry.set_css_classes(&["bp-tick", "bp-retry", "failed"]);
+        retry.set_tooltip_text(Some("Send failed — click to retry"));
+        return;
+    }
+    retry.set_visible(false);
+    if status == SendStatus::None {
+        area.set_visible(false);
+        return;
+    }
+    let state = match status {
+        SendStatus::Sending => "sending",
+        SendStatus::Sent => "sent",
+        SendStatus::Delivered => "delivered",
+        SendStatus::Read => "read",
+        _ => "",
     };
-    label.set_label(text);
-    label.set_css_classes(&["bp-tick", class]);
-    label.set_visible(!text.is_empty());
+    // Per-network hooks (`.bp-ticks.whatsapp.read`, …) so a custom stylesheet
+    // can restyle checks per bridge without touching code.
+    area.set_css_classes(&["bp-ticks", network.id(), state]);
+    area.set_visible(true);
+    let dark = paint::is_dark();
+    area.set_draw_func(move |_a, cr, w, h| {
+        paint::draw_delivery_ticks(cr, w as f64, h as f64, status, network, own, dark);
+    });
 }
 
 impl Default for TimelineRow {
@@ -1010,6 +1960,8 @@ pub struct ChatPane {
     pub subtitle: gtk::Label,
     pub avatar: gtk::DrawingArea,
     pub badge: gtk::DrawingArea,
+    /// "live" pill shown only in a live-send build.
+    live_badge: gtk::Label,
     /// The in-pane header (hidden in compact mode, where the window-level
     /// compact header takes over).
     pub header: gtk::Box,
@@ -1026,6 +1978,25 @@ pub struct ChatPane {
     pub info: Rc<ChatInfoPanel>,
     live: RefCell<Option<LiveTimeline>>,
     live_events: RefCell<HashMap<String, MessageObject>>,
+    /// Keyboard message selection (store position).
+    selected: Cell<Option<u32>>,
+    /// In-progress edit: (target message, original body).
+    editing: RefCell<Option<MessageObject>>,
+    /// Reply target: (event id, sender, excerpt). The id is `None` in the mock.
+    reply_target: RefCell<Option<(Option<String>, String, String)>>,
+    /// `com.beeper.room_features` for the open chat.
+    caps: Cell<crate::backend::ChatCaps>,
+    /// Mock timeline paging: the full message list for the open chat and the
+    /// index of the first loaded message.
+    mock_messages: RefCell<Vec<MessageObject>>,
+    mock_start: Cell<usize>,
+    mock_unread: Cell<u32>,
+    /// Store index of the row currently showing its hover action bar.
+    hovered: Cell<Option<u32>>,
+    hover_epoch: Cell<u64>,
+    /// Debounce for mock back-pagination (the anchor restore re-fires
+    /// `value-changed` while the value is still near zero).
+    paginate_guard: Cell<bool>,
 }
 
 impl ChatPane {
@@ -1050,9 +2021,17 @@ impl ChatPane {
         subtitle.add_css_class("bp-chatsub");
         subtitle.set_xalign(0.0);
         subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let live_badge = gtk::Label::new(None);
+        live_badge.add_css_class("bp-livebadge");
+        live_badge.set_valign(gtk::Align::Center);
+        live_badge.set_visible(false);
+        let name_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        name_row.set_valign(gtk::Align::Center);
+        name_row.append(&name);
+        name_row.append(&live_badge);
         let names = gtk::Box::new(gtk::Orientation::Vertical, 0);
         names.set_valign(gtk::Align::Center);
-        names.append(&name);
+        names.append(&name_row);
         names.append(&subtitle);
 
         let back_btn = paint::icon_button(Glyph::ChevronDown, 16, "Back to inbox");
@@ -1095,9 +2074,41 @@ impl ChatPane {
             let Some(ti) = item.item().and_then(|o| o.downcast::<TimelineItem>().ok()) else {
                 return;
             };
-            let (first, last) = grouping(&bind_store, item.position(), &ti);
-            let (gallery, collapse) = gallery_at(&bind_store, item.position());
+            let pos = item.position();
+            let (first, last) = grouping(&bind_store, pos, &ti);
+            let (gallery, collapse) = gallery_at(&bind_store, pos);
+            row.imp().index.set(pos);
+            row.imp().first.set(first);
+            row.imp().last.set(last);
+            row.imp().collapse.set(collapse);
             row.bind(&ti, &bind_state, first, last, gallery, collapse);
+
+            // Re-run bind with fresh grouping after a local mutation (reaction
+            // toggle / edit / delete) without touching the model.
+            let weak_row = row.downgrade();
+            let store2 = bind_store.clone();
+            let state2 = bind_state.clone();
+            let ti2 = ti.clone();
+            *row.imp().rebind.borrow_mut() = Some(Rc::new(move || {
+                let Some(row) = weak_row.upgrade() else {
+                    return;
+                };
+                let pos = (0..store2.n_items()).find(|i| {
+                    store2
+                        .item(*i)
+                        .and_then(|o| o.downcast::<TimelineItem>().ok())
+                        .is_some_and(|x| x == ti2)
+                });
+                let pos = pos.unwrap_or(row.imp().index.get());
+                let (first, last) = grouping(&store2, pos, &ti2);
+                let (gallery, collapse) = gallery_at(&store2, pos);
+                row.imp().index.set(pos);
+                row.imp().first.set(first);
+                row.imp().last.set(last);
+                row.imp().collapse.set(collapse);
+                row.bind(&ti2, &state2, first, last, gallery, collapse);
+                row.restore_selection();
+            }));
         });
         factory.connect_unbind(|_, item| {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else {
@@ -1224,6 +2235,7 @@ impl ChatPane {
             subtitle,
             avatar,
             badge,
+            live_badge: live_badge.clone(),
             header: header.clone(),
             store,
             list,
@@ -1238,6 +2250,16 @@ impl ChatPane {
             info: info.clone(),
             live: RefCell::new(None),
             live_events: RefCell::new(HashMap::new()),
+            selected: Cell::new(None),
+            editing: RefCell::new(None),
+            reply_target: RefCell::new(None),
+            caps: Cell::new(crate::backend::ChatCaps::default()),
+            mock_messages: RefCell::new(Vec::new()),
+            mock_start: Cell::new(0),
+            mock_unread: Cell::new(0),
+            paginate_guard: Cell::new(false),
+            hovered: Cell::new(None),
+            hover_epoch: Cell::new(0),
         });
 
         // Chat Info: header `i` toggles the OverlaySplitView sidebar.
@@ -1309,11 +2331,24 @@ impl ChatPane {
                 if adj.value() > 48.0 {
                     return;
                 }
-                if let Some(feed) = &*pane.live.borrow()
-                    && !feed.at_start()
-                {
-                    feed.paginate(30);
+                if let Some(feed) = &*pane.live.borrow() {
+                    if !feed.at_start() {
+                        feed.paginate(30);
+                    }
+                    return;
                 }
+                // Mock path: the page is held in memory and spliced back in.
+                if pane.mock_start.get() == 0 || pane.paginate_guard.get() {
+                    return;
+                }
+                pane.paginate_guard.set(true);
+                pane.paginate_mock();
+                let weak2 = Rc::downgrade(&pane);
+                glib::timeout_add_local_once(std::time::Duration::from_millis(350), move || {
+                    if let Some(pane) = weak2.upgrade() {
+                        pane.paginate_guard.set(false);
+                    }
+                });
             });
     }
 
@@ -1469,12 +2504,88 @@ impl ChatPane {
             }
         });
         let weak = Rc::downgrade(self);
+        self.composer.set_on_draft(move |text| {
+            if let Some(pane) = weak.upgrade()
+                && let Some(state) = pane.state.upgrade()
+                && let Some(chat) = pane.current.borrow().clone()
+            {
+                // Snapshot the id: `&chat.data().id` would keep the ChatData
+                // guard alive for the whole call, and `set_draft` emits a
+                // `changed` signal (the live RefCell abort).
+                let id = chat.data().id.clone();
+                state.set_draft(&id, &text);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.composer.set_on_up_empty(move || {
+            if let Some(pane) = weak.upgrade() {
+                pane.edit_last_own();
+            }
+        });
+        let weak = Rc::downgrade(self);
         *self.composer.on_typing.borrow_mut() = Some(Box::new(move || {
             if let Some(_pane) = weak.upgrade() {
                 // The mock has no outgoing typing notifications; the indicator we
                 // show is the *other* party typing, driven by the auto-reply.
             }
         }));
+
+        // Typing after clicking a message must still reach the composer.
+        // A selectable GtkLabel takes keyboard focus when clicked (needed for
+        // selection/copy), so characters typed while it holds focus are routed
+        // into the composer instead of going nowhere.
+        let weak = Rc::downgrade(self);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            let Some(pane) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if mods.intersects(
+                gtk::gdk::ModifierType::CONTROL_MASK
+                    | gtk::gdk::ModifierType::ALT_MASK
+                    | gtk::gdk::ModifierType::SUPER_MASK,
+            ) {
+                return glib::Propagation::Proceed;
+            }
+            if pane.composer.has_focus() {
+                return glib::Propagation::Proceed;
+            }
+            // Only redirect when the message label itself holds focus.
+            let window = pane
+                .root
+                .root()
+                .and_then(|r| r.downcast::<gtk::Window>().ok());
+            let Some(window) = window else {
+                return glib::Propagation::Proceed;
+            };
+            let Some(focus) = gtk::prelude::GtkWindowExt::focus(&window) else {
+                return glib::Propagation::Proceed;
+            };
+            if !is_ancestor(
+                pane.scroller.upcast_ref::<gtk::Widget>(),
+                focus.upcast_ref(),
+            ) {
+                return glib::Propagation::Proceed;
+            }
+            if key == gtk::gdk::Key::BackSpace {
+                pane.composer.delete_last_char();
+                return glib::Propagation::Stop;
+            }
+            if key == gtk::gdk::Key::Return || key == gtk::gdk::Key::KP_Enter {
+                pane.composer.focus();
+                return glib::Propagation::Stop;
+            }
+            if let Some(ch) = key.to_unicode()
+                && !ch.is_control()
+            {
+                pane.composer.focus();
+                pane.composer.insert_text(&ch.to_string());
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.root.add_controller(keys);
     }
 
     pub fn open(self: &Rc<Self>, chat: &ChatSummary) {
@@ -1539,7 +2650,18 @@ impl ChatPane {
         });
         self.composer.set_network(Some(network));
         self.composer.set_read_only(!state.backend.can_send());
-        self.composer.clear();
+        let caps = state.backend.chat_caps(&id);
+        self.caps.set(caps);
+        self.composer.set_caps(caps.text, caps.reply);
+        self.composer
+            .set_live_mode(state.backend.is_live() && state.backend.can_send());
+        self.live_badge
+            .set_label(state.backend.live_badge().unwrap_or_default());
+        self.live_badge
+            .set_visible(state.backend.live_badge().is_some());
+        // Restore this chat's draft instead of dropping whatever was typed.
+        let draft = state.draft(&id);
+        self.composer.set_text(&draft);
         self.root.set_visible_child_name("chat");
 
         self.generation.set(self.generation.get() + 1);
@@ -1563,19 +2685,18 @@ impl ChatPane {
         }
 
         // Mock path: build the flattened timeline from generated messages.
+        // Only the tail page is loaded; scrolling to the top paginates back
+        // (the mock keeps the remaining history in `mock_messages`).
         let messages = state.backend.messages(&id);
-        let items = build_timeline(messages, unread);
-        self.store.remove_all();
-        self.store.extend_from_slice(&items);
+        let total = messages.len();
+        let start = total.saturating_sub(MOCK_PAGE);
+        *self.mock_messages.borrow_mut() = messages;
+        self.mock_start.set(start);
+        self.mock_unread.set(unread);
+        self.rebuild_mock();
 
         // open at the bottom; with few unread messages the divider stays in view
-        let list = self.list.clone();
-        glib::idle_add_local_once(move || {
-            let n = list.model().map(|m| m.n_items()).unwrap_or(0);
-            if n > 0 {
-                list.scroll_to(n - 1, gtk::ListScrollFlags::NONE, None);
-            }
-        });
+        self.scroll_bottom();
 
         // typing indicator (deterministic per chat): a real participant, never
         // the group title
@@ -1596,6 +2717,10 @@ impl ChatPane {
         self.store.remove_all();
         *self.current.borrow_mut() = None;
         self.typing.set_reveal_child(false);
+        self.editing.borrow_mut().take();
+        self.selected.set(None);
+        self.mock_messages.borrow_mut().clear();
+        self.mock_start.set(0);
         self.composer.clear();
         self.root.set_visible_child_name("empty");
     }
@@ -1662,11 +2787,44 @@ impl ChatPane {
             return;
         };
         let id = chat.data().id.clone();
-        let msg = state.backend.send(&id, &text);
+        state.drop_draft(&id);
+
+        // Edit mode: Enter commits the edit instead of sending a new message.
+        if let Some(target) = self.editing.borrow_mut().take() {
+            self.apply_edit(&target, &text);
+            return;
+        }
+
+        let reply = self.reply_target.borrow_mut().take();
+        let reply_id = reply.as_ref().and_then(|r| r.0.clone());
+        let msg = state
+            .backend
+            .send_with_reply(&id, &text, reply_id.as_deref());
+        // Activity revives an archived chat (Beeper behaviour).
+        if let Some(chat_now) = state.chat_by_id(&id) {
+            state.note_activity(&chat_now);
+        }
+        self.composer.clear_reply();
+
+        if state.backend.echoes_via_timeline() {
+            // The timeline diff is the local echo; appending here would
+            // duplicate the bubble, and the mock delivery timers must not run.
+            self.scroll_bottom();
+            return;
+        }
+
+        // The mock returns the pending object; attach the reply quote locally
+        // (the live backend gets it from the timeline event).
+        if let Some((_, sender, excerpt)) = &reply {
+            let reply = ReplyRef {
+                sender: sender.clone(),
+                excerpt: excerpt.clone(),
+            };
+            msg.update(|d| d.reply_to = Some(reply));
+        }
         let item = TimelineItem::message(msg.clone(), true, true, 0, util::clock(msg.ts()), false);
         self.store.append(&item);
         self.scroll_bottom();
-        self.composer.clear_reply();
         // The backend moved the chat to the top and updated its preview; rebind
         // rows and re-sort so the inbox agrees with the timeline immediately.
         state.refresh_order();
@@ -1731,14 +2889,464 @@ impl ChatPane {
         }
     }
 
+    /// Scroll so the newest row is fully visible, not merely "partially
+    /// revealed". `ListScrollFlags::NONE` only guarantees partial visibility and
+    /// the ListView allocates new rows lazily, so the adjustment is pinned to
+    /// the true bottom over the next few frames (8 × 40 ms) until the new row
+    /// has been measured.
     fn scroll_bottom(&self) {
         let list = self.list.clone();
-        glib::idle_add_local_once(move || {
+        let scroller = self.scroller.clone();
+        let mut left = 10u32;
+        glib::timeout_add_local(std::time::Duration::from_millis(35), move || {
+            if scroller.root().is_none() {
+                return glib::ControlFlow::Break;
+            }
             let n = list.model().map(|m| m.n_items()).unwrap_or(0);
             if n > 0 {
                 list.scroll_to(n - 1, gtk::ListScrollFlags::NONE, None);
             }
+            let adj = scroller.vadjustment();
+            let max = (adj.upper() - adj.page_size()).max(0.0);
+            if (adj.value() - max).abs() > 0.5 {
+                adj.set_value(max);
+            }
+            left -= 1;
+            if left == 0 {
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
         });
+    }
+
+    // -- message actions ---------------------------------------------------
+
+    pub fn actions_enabled(&self) -> bool {
+        self.state.upgrade().map(|s| can_act(&s)).unwrap_or(false)
+    }
+
+    pub fn flash_read_only(&self) {
+        if let Some(state) = self.state.upgrade() {
+            state.flash_toast(read_only_tip());
+        }
+    }
+
+    pub fn selected_index(&self) -> Option<u32> {
+        self.selected.get()
+    }
+
+    /// Every live `TimelineRow` widget in the timeline (visible rows only;
+    /// recycled rows are detached). Used for cheap in-place styling.
+    fn for_each_row(&self, mut f: impl FnMut(&TimelineRow)) {
+        fn walk(widget: &gtk::Widget, f: &mut impl FnMut(&TimelineRow)) {
+            if let Some(row) = widget.downcast_ref::<TimelineRow>() {
+                f(row);
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                walk(&c, f);
+                child = c.next_sibling();
+            }
+        }
+        walk(self.list.upcast_ref::<gtk::Widget>(), &mut f);
+    }
+
+    fn row_for_message(&self, msg: &MessageObject) -> Option<TimelineRow> {
+        let mut found = None;
+        self.for_each_row(|row| {
+            if found.is_none() && row.bound_message().is_some_and(|bound| bound == *msg) {
+                found = Some(row.clone());
+            }
+        });
+        found
+    }
+
+    fn position_of(&self, msg: &MessageObject) -> Option<u32> {
+        (0..self.store.n_items()).find(|i| {
+            self.store
+                .item(*i)
+                .and_then(|o| o.downcast::<TimelineItem>().ok())
+                .and_then(|item| item.data().message.clone())
+                .is_some_and(|m| m == *msg)
+        })
+    }
+
+    fn rebind_message(&self, msg: &MessageObject) {
+        if let Some(row) = self.row_for_message(msg) {
+            row.rebind();
+        }
+    }
+
+    fn selected_message(&self) -> Option<MessageObject> {
+        let pos = self.selected.get()?;
+        self.message_at(pos)
+    }
+
+    fn message_at(&self, pos: u32) -> Option<MessageObject> {
+        let item = self.store.item(pos)?.downcast::<TimelineItem>().ok()?;
+        let data = item.data();
+        if data.kind == Some(TimelineKind::Message) {
+            data.message.clone()
+        } else {
+            None
+        }
+    }
+
+    fn refresh_hover(&self, target: Option<u32>) {
+        self.hovered.set(target);
+        let epoch = self.hover_epoch.get() + 1;
+        self.hover_epoch.set(epoch);
+        self.for_each_row(|row| {
+            let show = Some(row.imp().index.get()) == target;
+            row.parts().hover.set_visible(show);
+        });
+        if target.is_some() {
+            // Safety net: a missing `leave` (list recycling) must not leave a
+            // bar floating over an unrelated message.
+            let weak_state = self.state.upgrade().map(|s| Rc::downgrade(&s));
+            glib::timeout_add_local_once(std::time::Duration::from_secs(6), move || {
+                if let Some(state) = weak_state.as_ref().and_then(|w| w.upgrade())
+                    && let Some(pane) = state.chat.borrow().clone()
+                    && pane.hover_epoch.get() == epoch
+                {
+                    pane.refresh_hover(None);
+                }
+            });
+        }
+    }
+
+    fn flash_row(&self, pos: u32) {
+        let mut hits: Vec<TimelineRow> = Vec::new();
+        self.for_each_row(|row| {
+            if row.imp().index.get() == pos {
+                hits.push(row.clone());
+            }
+        });
+        for row in &hits {
+            row.add_css_class("flash");
+        }
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+            for row in &hits {
+                row.remove_css_class("flash");
+            }
+        });
+    }
+
+    pub fn start_reply(&self, msg: &MessageObject) {
+        let md = msg.data().clone();
+        let sender = if md.is_me {
+            "yourself".to_string()
+        } else {
+            md.sender.clone()
+        };
+        let excerpt = if md.body.is_empty() {
+            md.media.label().to_string()
+        } else {
+            md.body.clone()
+        };
+        if !self.composer.reply_supported() {
+            self.toast("This network doesn't support replies");
+            return;
+        }
+        let event_id = md.event_id.clone();
+        *self.reply_target.borrow_mut() = Some((event_id, md.sender.clone(), excerpt.clone()));
+        self.composer.show_reply(&sender, &truncate(&excerpt, 90));
+        *self.editing.borrow_mut() = None;
+    }
+
+    pub fn start_edit(&self, msg: &MessageObject) {
+        if !self.actions_enabled() {
+            self.flash_read_only();
+            return;
+        }
+        let md = msg.data().clone();
+        if !md.is_me || md.deleted {
+            return;
+        }
+        let chat = self.current.borrow().clone();
+        let Some(chat) = chat else {
+            return;
+        };
+        let name = chat.data().name.clone();
+        self.composer.show_edit(&name, &md.body);
+        *self.editing.borrow_mut() = Some(msg.clone());
+    }
+
+    pub fn reply_to_last(&self) {
+        let last = (0..self.store.n_items())
+            .rev()
+            .find_map(|i| self.message_at(i));
+        match last {
+            Some(msg) => self.start_reply(&msg),
+            None => {
+                if let Some(state) = self.state.upgrade() {
+                    state.flash_toast("No message to reply to yet");
+                }
+            }
+        }
+    }
+
+    /// ↑ in an empty composer: edit your last message (Beeper behaviour).
+    pub fn edit_last_own(&self) {
+        // Find the newest message *of ours* (not just the newest message).
+        let last = (0..self.store.n_items())
+            .rev()
+            .filter_map(|i| self.message_at(i))
+            .find(|m| m.data().is_me && !m.data().deleted);
+        match last {
+            Some(msg) => self.start_edit(&msg),
+            None => {
+                if let Some(state) = self.state.upgrade() {
+                    state.flash_toast(if self.actions_enabled() {
+                        "No message of yours to edit"
+                    } else {
+                        read_only_tip()
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn toggle_reaction(&self, msg: &MessageObject, emoji: &str) {
+        if !self.actions_enabled() {
+            self.flash_read_only();
+            return;
+        }
+        let chat = self.current.borrow().clone();
+        let Some(chat) = chat else {
+            return;
+        };
+        let id = chat.data().id.clone();
+        let accepted = self
+            .state
+            .upgrade()
+            .map(|state| state.backend.react(&id, msg, emoji))
+            .unwrap_or(false);
+        if !accepted {
+            self.toast("Reactions aren't available for this chat");
+            return;
+        }
+        self.rebind_message(msg);
+    }
+
+    pub fn delete_message(&self, msg: &MessageObject) {
+        if !self.actions_enabled() {
+            self.flash_read_only();
+            return;
+        }
+        if !msg.data().is_me {
+            return;
+        }
+        let chat = self.current.borrow().clone();
+        let Some(chat) = chat else {
+            return;
+        };
+        let id = chat.data().id.clone();
+        let accepted = self
+            .state
+            .upgrade()
+            .map(|state| state.backend.delete(&id, msg))
+            .unwrap_or(false);
+        if !accepted {
+            self.toast("Deleting isn't available for this chat");
+            return;
+        }
+        self.toast("Message deleted");
+        self.rebind_message(msg);
+    }
+
+    pub fn retry_message(&self, msg: &MessageObject) {
+        if !self.actions_enabled() {
+            self.flash_read_only();
+            return;
+        }
+        let id = self
+            .current
+            .borrow()
+            .as_ref()
+            .map(|c| c.data().id.clone())
+            .unwrap_or_default();
+        if let Some(state) = self.state.upgrade()
+            && state.backend.retry_send(&id, msg)
+        {
+            // Live backends abort the failed echo and resend; the timeline
+            // reports the new state.
+            return;
+        }
+        msg.set_status(SendStatus::Sending);
+        let msg2 = msg.clone();
+        let weak_state = self.state.upgrade().map(|s| Rc::downgrade(&s));
+        glib::timeout_add_local_once(std::time::Duration::from_millis(700), move || {
+            msg2.set_status(SendStatus::Delivered);
+            if let Some(state) = weak_state.as_ref().and_then(|w| w.upgrade())
+                && let Some(chat) = state.current_chat_snapshot()
+            {
+                let id = chat.data().id.clone();
+                state.set_send_status(&id, SendStatus::Delivered);
+            }
+        });
+    }
+
+    fn apply_edit(&self, target: &MessageObject, body: &str) {
+        let chat = self.current.borrow().clone();
+        let Some(chat) = chat else {
+            return;
+        };
+        let id = chat.data().id.clone();
+        let accepted = self
+            .state
+            .upgrade()
+            .map(|state| {
+                state.drop_draft(&id);
+                state.backend.edit(&id, target, body)
+            })
+            .unwrap_or(false);
+        if !accepted {
+            self.toast("Editing isn't available for this chat");
+            return;
+        }
+        self.toast("Message edited");
+        self.rebind_message(target);
+    }
+
+    /// Click a reply quote: scroll to the original and flash it. When the
+    /// original is older than the loaded page, paginate back a bounded number
+    /// of pages (mock and live) before giving up with a toast.
+    pub fn jump_to_reply(&self, reply: &ReplyRef) {
+        let needle = reply.excerpt.trim_end_matches('…').trim().to_lowercase();
+        if needle.is_empty() {
+            self.toast("The original message isn't loaded");
+            return;
+        }
+        let find = |pane: &ChatPane| -> Option<u32> {
+            (0..pane.store.n_items()).rev().find(|i| {
+                pane.message_at(*i).is_some_and(|m| {
+                    let md = m.data();
+                    let body = md.body.to_lowercase();
+                    (reply.sender.is_empty() || md.sender == reply.sender)
+                        && (body == needle || body.starts_with(&needle))
+                })
+            })
+        };
+        if let Some(pos) = find(self) {
+            self.list.scroll_to(pos, gtk::ListScrollFlags::NONE, None);
+            self.flash_later(pos);
+            return;
+        }
+        // Not loaded: paginate back, bounded.
+        if self.mock_start.get() > 0 {
+            let mut tries = 0;
+            while tries < 3 && self.mock_start.get() > 0 {
+                self.paginate_mock();
+                tries += 1;
+                if let Some(pos) = find(self) {
+                    self.list.scroll_to(pos, gtk::ListScrollFlags::NONE, None);
+                    self.flash_later(pos);
+                    return;
+                }
+            }
+        }
+        self.toast("The original message isn't loaded");
+    }
+
+    fn toast(&self, text: &str) {
+        if let Some(state) = self.state.upgrade() {
+            state.flash_toast(text);
+        }
+    }
+
+    /// Ctrl+Shift+↑/↓: move the message selection.
+    pub fn select_step(&self, delta: i32) {
+        let positions: Vec<u32> = (0..self.store.n_items())
+            .filter(|i| self.message_at(*i).is_some())
+            .collect();
+        if positions.is_empty() {
+            return;
+        }
+        let next = match self.selected.get() {
+            None => {
+                if delta < 0 {
+                    *positions.last().unwrap()
+                } else {
+                    positions[0]
+                }
+            }
+            Some(current) => {
+                let idx = positions
+                    .iter()
+                    .position(|p| *p == current)
+                    .unwrap_or(positions.len() - 1) as i32;
+                let next = (idx + delta).clamp(0, positions.len() as i32 - 1) as usize;
+                positions[next]
+            }
+        };
+        self.selected.set(Some(next));
+        self.for_each_row(|row| {
+            if row.imp().index.get() == next {
+                row.add_css_class("selected");
+            } else {
+                row.remove_css_class("selected");
+            }
+        });
+        self.list.scroll_to(next, gtk::ListScrollFlags::NONE, None);
+    }
+
+    /// Flash a row once the scroll has allocated it (rows are created lazily).
+    fn flash_later(&self, pos: u32) {
+        // Rows are created lazily by the scroll; retry once after the first
+        // allocation so the highlight lands on the real row.
+        for delay in [90u64, 350] {
+            let weak_state = self.state.upgrade().map(|s| Rc::downgrade(&s));
+            glib::timeout_add_local_once(std::time::Duration::from_millis(delay), move || {
+                if let Some(state) = weak_state.as_ref().and_then(|w| w.upgrade())
+                    && let Some(pane) = state.chat.borrow().clone()
+                {
+                    pane.flash_row(pos);
+                }
+            });
+        }
+    }
+
+    fn rebuild_mock(&self) {
+        let messages = self.mock_messages.borrow();
+        let start = self.mock_start.get().min(messages.len());
+        let tail = &messages[start..];
+        let unread = self.mock_unread.get();
+        let total = messages.len();
+        let first_unread = if unread > 0 && (unread as usize) <= total {
+            Some(total - unread as usize)
+        } else {
+            None
+        };
+        let local_unread = first_unread
+            .and_then(|idx| idx.checked_sub(start))
+            .map(|_| unread)
+            .unwrap_or(0);
+        let items = build_timeline(tail.to_vec(), local_unread);
+        self.store.remove_all();
+        self.store.extend_from_slice(&items);
+    }
+
+    fn paginate_mock(&self) {
+        let start = self.mock_start.get();
+        if start == 0 {
+            return;
+        }
+        let adj = self.scroller.vadjustment();
+        let anchor = (adj.upper() - adj.value()).max(0.0);
+        let new_start = start.saturating_sub(MOCK_PAGE);
+        self.mock_start.set(new_start);
+        self.rebuild_mock();
+        let scroller = self.scroller.clone();
+        glib::idle_add_local_once(move || {
+            let adj2 = scroller.vadjustment();
+            let value = (adj2.upper() - adj2.page_size() - anchor).max(0.0);
+            adj2.set_value(value);
+        });
+        if new_start == 0 {
+            self.toast("Beginning of the conversation");
+        }
     }
 
     pub fn redraw_badges(&self) {
@@ -1818,6 +3426,7 @@ fn build_timeline(messages: Vec<MessageObject>, unread: u32) -> Vec<TimelineItem
     let mut items: Vec<TimelineItem> = Vec::new();
     let mut prev_day: Option<i64> = None;
     let mut prev_sender: Option<String> = None;
+    let mut prev_ts: Option<i64> = None;
     let total = messages.len();
     let first_unread_idx = if unread > 0 && (unread as usize) < total {
         Some(total - unread as usize)
@@ -1832,10 +3441,12 @@ fn build_timeline(messages: Vec<MessageObject>, unread: u32) -> Vec<TimelineItem
             items.push(TimelineItem::divider(util::day_label(d.ts, now)));
             prev_day = Some(day);
             prev_sender = None;
+            prev_ts = None;
         }
         if Some(i) == first_unread_idx {
             items.push(TimelineItem::divider_accent("New messages"));
             prev_sender = None;
+            prev_ts = None;
         }
         if d.sender == "System" {
             let duplicate = matches!(
@@ -1846,13 +3457,18 @@ fn build_timeline(messages: Vec<MessageObject>, unread: u32) -> Vec<TimelineItem
                 items.push(TimelineItem::notice(d.body.clone()));
             }
             prev_sender = None;
+            prev_ts = None;
             continue;
         }
-        let first = prev_sender.as_deref() != Some(d.sender.as_str());
+        let first = prev_sender.as_deref() != Some(d.sender.as_str())
+            || prev_ts.is_none_or(|ts| !within_group_window(ts, d.ts));
         let last = match messages.get(i + 1) {
             Some(n) => {
                 let nd = n.data();
-                nd.sender != d.sender || util::day_key(nd.ts) != day || nd.is_me != d.is_me
+                nd.sender != d.sender
+                    || util::day_key(nd.ts) != day
+                    || nd.is_me != d.is_me
+                    || !within_group_window(d.ts, nd.ts)
             }
             None => true,
         };
@@ -1865,6 +3481,7 @@ fn build_timeline(messages: Vec<MessageObject>, unread: u32) -> Vec<TimelineItem
             d.show_sender,
         ));
         prev_sender = Some(d.sender.clone());
+        prev_ts = Some(d.ts);
     }
     items
 }

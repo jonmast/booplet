@@ -1,4 +1,11 @@
-//! Composer: auto-growing text view, Enter-to-send, reply bar, network hint.
+//! Composer: auto-growing text view, Enter-to-send, reply/edit bar, attachment
+//! staging, emoji chooser, per-chat drafts.
+//!
+//! The text view lives in a `GtkScrolledWindow` with `propagate-natural-height`
+//! and a maximum content height. Growing is then handled by GTK's own height
+//! measurement (the old code called `set_height_request()` from inside the
+//! buffer-changed signal, which could leave the text node allocated outside the
+//! visible frame — QA saw a blank input on one build).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -10,21 +17,39 @@ use gtk::prelude::*;
 use crate::model::Network;
 use crate::paint::{self, Glyph};
 
+/// Desktop cap for the growing input (~40 % of a 860 px chat pane, per spec).
+pub const MAX_INPUT_HEIGHT_DESKTOP: i32 = 260;
+/// Compact side-window cap (a whole line is expensive below 640 px wide).
+pub const MAX_INPUT_HEIGHT_COMPACT: i32 = 104;
+
 pub struct Composer {
     pub root: gtk::Box,
     pub text: gtk::TextView,
+    scroller: gtk::ScrolledWindow,
     send_btn: gtk::Button,
     placeholder: gtk::Label,
-    hint: gtk::Label,
     badge_holder: gtk::Box,
     reply_bar: gtk::Box,
     reply_sender: gtk::Label,
     reply_excerpt: gtk::Label,
+    attach_btn: gtk::Button,
+    pending: gtk::Box,
+    pending_label: gtk::Label,
     tip: gtk::Label,
     read_only: Rc<Cell<bool>>,
+    /// Per-chat capability: text may be composed (room_features).
+    compose: Rc<Cell<bool>>,
+    /// Per-chat capability: replies are supported by the network.
+    reply_ok: Rc<Cell<bool>>,
+    live_mode: Rc<Cell<bool>>,
     compact: Rc<Cell<bool>>,
+    editing: Rc<Cell<bool>>,
     on_send: RefCell<Option<Box<dyn Fn(String)>>>,
+    on_draft: RefCell<Option<Box<dyn Fn(String)>>>,
+    on_up_empty: RefCell<Option<Box<dyn Fn()>>>,
     pub on_typing: RefCell<Option<Box<dyn Fn()>>>,
+    /// Text captured when an edit started, so Esc can put it back.
+    text_before_edit: RefCell<String>,
 }
 
 impl Composer {
@@ -50,10 +75,25 @@ impl Composer {
         reply_excerpt.add_css_class("bp-replybar-excerpt");
         reply_texts.append(&reply_sender);
         reply_texts.append(&reply_excerpt);
-        let reply_close = paint::icon_button(Glyph::Close, 12, "Cancel reply");
+        let reply_close = paint::icon_button(Glyph::Close, 12, "Cancel  ·  Esc");
         reply_bar.append(&reply_accent);
         reply_bar.append(&reply_texts);
         reply_bar.append(&reply_close);
+
+        // staged attachment chip (mock only; nothing is ever uploaded)
+        let pending = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        pending.add_css_class("bp-pending");
+        pending.set_visible(false);
+        let pending_icon = paint::icon_themed(Glyph::Attach, 13);
+        let pending_label = gtk::Label::new(None);
+        pending_label.add_css_class("bp-pending-label");
+        pending_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        pending_label.set_hexpand(true);
+        pending_label.set_xalign(0.0);
+        let pending_close = paint::icon_button(Glyph::Close, 11, "Remove attachment");
+        pending.append(&pending_icon);
+        pending.append(&pending_label);
+        pending.append(&pending_close);
 
         // composer shell
         let shell = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -79,31 +119,42 @@ impl Composer {
         text.set_left_margin(2);
         text.set_right_margin(2);
         text.set_hexpand(true);
-        text.set_valign(gtk::Align::Center);
+        text.set_valign(gtk::Align::Fill);
         text.add_css_class("bp-input");
+
+        // Auto-grow without manual height requests: the scrolled window asks
+        // for the text view's natural height, clipped by the max content
+        // height, and scrolls internally past the cap.
+        let scroller = gtk::ScrolledWindow::new();
+        scroller.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroller.set_propagate_natural_height(true);
+        scroller.set_min_content_height(30);
+        scroller.set_max_content_height(MAX_INPUT_HEIGHT_DESKTOP);
+        scroller.set_has_frame(false);
+        scroller.set_kinetic_scrolling(false);
+        scroller.set_overlay_scrolling(false);
+        scroller.set_hexpand(true);
+        scroller.add_css_class("bp-input-scroll");
+        scroller.set_child(Some(&text));
 
         let placeholder = gtk::Label::new(Some("Write a message…"));
         placeholder.set_xalign(0.0);
         placeholder.set_halign(gtk::Align::Start);
-        placeholder.set_valign(gtk::Align::Start);
-        placeholder.set_margin_start(4);
-        placeholder.set_margin_top(16);
+        placeholder.set_valign(gtk::Align::Center);
+        placeholder.set_margin_start(5);
         placeholder.add_css_class("bp-placeholder");
+        placeholder.set_can_target(false);
 
         let badge_holder = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         badge_holder.set_valign(gtk::Align::End);
         badge_holder.set_margin_bottom(9);
         badge_holder.add_css_class("bp-composer-account");
 
-        let hint = gtk::Label::new(Some("Enter to send · Shift+Enter for a new line"));
-        hint.add_css_class("bp-composer-hint");
-        hint.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        hint.set_visible(false);
-
         let text_overlay = gtk::Overlay::new();
-        text_overlay.set_child(Some(&text));
+        text_overlay.set_child(Some(&scroller));
         text_overlay.add_overlay(&placeholder);
-        text_overlay.add_overlay(&hint);
+        text_overlay.set_hexpand(true);
+        text_overlay.set_valign(gtk::Align::Center);
 
         let send_btn = gtk::Button::new();
         send_btn.add_css_class("bp-sendbtn");
@@ -130,61 +181,88 @@ impl Composer {
         bottom.append(&tip);
 
         root.append(&reply_bar);
+        root.append(&pending);
         root.append(&shell);
         root.append(&bottom);
 
         let read_only = Rc::new(Cell::new(false));
+        let compose = Rc::new(Cell::new(true));
+        let reply_ok = Rc::new(Cell::new(true));
+        let live_mode = Rc::new(Cell::new(false));
         let compact = Rc::new(Cell::new(false));
+        let editing = Rc::new(Cell::new(false));
         let this = Rc::new(Composer {
             root,
             text: text.clone(),
+            scroller,
             send_btn: send_btn.clone(),
             placeholder: placeholder.clone(),
-            hint,
             badge_holder,
             reply_bar: reply_bar.clone(),
             reply_sender,
             reply_excerpt,
-            tip: tip.clone(),
+            attach_btn: attach.clone(),
+            pending: pending.clone(),
+            pending_label,
+            tip,
             read_only: read_only.clone(),
+            compose: compose.clone(),
+            reply_ok: reply_ok.clone(),
+            live_mode: live_mode.clone(),
             compact: compact.clone(),
+            editing: editing.clone(),
             on_send: RefCell::new(None),
+            on_draft: RefCell::new(None),
+            on_up_empty: RefCell::new(None),
             on_typing: RefCell::new(None),
+            text_before_edit: RefCell::new(String::new()),
         });
 
         // live-update the send button and placeholder
         let buffer = text.buffer();
         let send = send_btn.clone();
         let ph = placeholder.clone();
-        let tv = text.clone();
         let ro = read_only.clone();
-        let cp = compact.clone();
+        let compose_ok = compose.clone();
         buffer.connect_changed(move |b| {
             let empty = b
                 .text(&b.start_iter(), &b.end_iter(), false)
                 .trim()
                 .is_empty();
-            send.set_sensitive(!empty && !ro.get());
+            send.set_sensitive(!empty && !ro.get() && compose_ok.get());
             if empty || ro.get() {
                 send.add_css_class("is-empty");
             } else {
                 send.remove_css_class("is-empty");
             }
             ph.set_visible(empty);
-            let lines = b.line_count().max(1);
-            let cap = if cp.get() { 104 } else { 132 };
-            let h = (lines * 20).clamp(24, cap) + 14;
-            tv.set_height_request(h);
         });
         send_btn.add_css_class("is-empty");
 
-        // Enter sends, Shift+Enter inserts a newline
+        // Enter sends, Shift+Enter inserts a newline, Esc cancels a reply/edit.
         let key = gtk::EventControllerKey::new();
         let this_send = this.clone();
         key.connect_key_pressed(move |_, keyval, _, state| {
+            let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+            let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
             let enter = keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter;
-            if enter && !state.contains(gdk::ModifierType::SHIFT_MASK) {
+            let empty = this_send.text().trim().is_empty();
+            let up_empty = keyval == gdk::Key::Up
+                && !shift
+                && !ctrl
+                && !state.contains(gdk::ModifierType::ALT_MASK)
+                && empty;
+            if enter && !shift && !ctrl {
                 this_send.submit();
+                glib::Propagation::Stop
+            } else if up_empty {
+                // Beeper: ↑ in an empty composer edits your last message.
+                if let Some(f) = this_send.on_up_empty.borrow().as_ref() {
+                    f();
+                }
+                glib::Propagation::Stop
+            } else if keyval == gdk::Key::Escape && this_send.reply_bar.get_visible() {
+                this_send.cancel_reply();
                 glib::Propagation::Stop
             } else {
                 glib::Propagation::Proceed
@@ -192,18 +270,83 @@ impl Composer {
         });
         text.add_controller(key);
 
-        let this_btn = this.clone();
-        send_btn.connect_clicked(move |_| this_btn.submit());
-
-        let this_buf = this.clone();
+        // Draft persistence: every buffer change is reported to the chat pane,
+        // which keys it by chat id and updates the inbox preview.
+        let this_draft = this.clone();
         buffer.connect_changed(move |_| {
-            if let Some(f) = this_buf.on_typing.borrow().as_ref() {
+            if let Some(f) = this_draft.on_draft.borrow().as_ref() {
+                f(this_draft.text());
+            }
+            if let Some(f) = this_draft.on_typing.borrow().as_ref() {
                 f();
             }
         });
 
+        let this_btn = this.clone();
+        send_btn.connect_clicked(move |_| this_btn.submit());
+
+        // Clicking anywhere in the input row focuses the text view. GTK's
+        // overlay + scrolled-window combination does not always focus the
+        // nested GtkTextView on a click, which leaves typing with nowhere to go.
+        let this_focus = this.clone();
+        let click = gtk::GestureClick::new();
+        click.connect_released(move |_, _, _, _| this_focus.focus());
+        text_overlay.add_controller(click);
+
         let this_close = this.clone();
-        reply_close.connect_clicked(move |_| this_close.clear_reply());
+        reply_close.connect_clicked(move |_| this_close.cancel_reply());
+
+        // Emoji chooser (local insertion only; works in the read-only build).
+        let chooser = gtk::EmojiChooser::new();
+        let this_emoji = this.clone();
+        chooser.connect_emoji_picked(move |_, emoji| {
+            this_emoji.insert_text(emoji);
+            this_emoji.focus();
+        });
+        let emoji_popover = gtk::Popover::new();
+        emoji_popover.set_child(Some(&chooser));
+        emoji_popover.set_parent(&emoji);
+        emoji_popover.set_has_arrow(true);
+        let emoji_pop = emoji_popover.clone();
+        emoji.connect_clicked(move |_| {
+            if !emoji_pop.is_visible() {
+                emoji_pop.popup();
+            }
+        });
+
+        // Attach: a real file chooser. The mock stages the file as a chip; the
+        // live read-only build disables the control entirely (nothing may be
+        // uploaded, and there is no send path to attach it to).
+        let this_attach = this.clone();
+        attach.connect_clicked(move |btn| {
+            if this_attach.read_only.get() {
+                return;
+            }
+            let dialog = gtk::FileDialog::builder()
+                .title("Attach a file")
+                .modal(true)
+                .build();
+            let parent = btn.root().and_then(|r| r.downcast::<gtk::Window>().ok());
+            let this = this_attach.clone();
+            dialog.open(
+                parent.as_ref(),
+                None::<&gtk::gio::Cancellable>,
+                move |res| {
+                    if let Ok(file) = res
+                        && let Some(path) = file.path()
+                    {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_else(|| "file".to_string());
+                        this.stage_attachment(&name);
+                    }
+                },
+            );
+        });
+        let this_pending = this.clone();
+        pending_close.connect_clicked(move |_| this_pending.clear_attachment());
+
         this
     }
 
@@ -221,12 +364,39 @@ impl Composer {
         *self.on_send.borrow_mut() = Some(Box::new(f));
     }
 
+    /// Called on every buffer change with the current (unsent) text.
+    pub fn set_on_draft(&self, f: impl Fn(String) + 'static) {
+        *self.on_draft.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Called when ↑ is pressed in an empty composer.
+    pub fn set_on_up_empty(&self, f: impl Fn() + 'static) {
+        *self.on_up_empty.borrow_mut() = Some(Box::new(f));
+    }
+
+    pub fn has_focus(&self) -> bool {
+        self.text.has_focus()
+    }
+
+    /// Remove the last character (used when typing is routed here from a
+    /// focused message label).
+    pub fn delete_last_char(&self) {
+        let buffer = self.text.buffer();
+        let mut end = buffer.end_iter();
+        let mut start = buffer.end_iter();
+        if start.backward_char() {
+            buffer.delete(&mut start, &mut end);
+            let insert = buffer.end_iter();
+            buffer.place_cursor(&insert);
+        }
+    }
+
     /// Read-only test build: the text view stays usable for copying/selection,
     /// but neither Enter nor the send button ever dispatches a message.
     pub fn set_read_only(&self, on: bool) {
         self.read_only.set(on);
         self.tip.set_label(if on {
-            "Sending disabled in read-only test build"
+            "Read-only build — sending is disabled"
         } else {
             "Mock backend — nothing leaves this window"
         });
@@ -236,7 +406,7 @@ impl Composer {
         }
         self.tip.set_visible(!on && !self.compact.get());
         self.placeholder.set_label(if on {
-            "Read-only test build — sending is disabled"
+            "Read-only build — sending is disabled"
         } else if self.compact.get() {
             "Message…"
         } else {
@@ -247,12 +417,64 @@ impl Composer {
         } else {
             "Send  ·  Enter"
         }));
+        self.attach_btn.set_sensitive(!on);
+        self.attach_btn.set_tooltip_text(Some(if on {
+            "Read-only build — attachments are disabled"
+        } else {
+            "Attach a file"
+        }));
         self.send_btn.set_sensitive(false);
         self.send_btn.add_css_class("is-empty");
+        if on {
+            self.clear_attachment();
+        }
     }
 
-    /// Narrow-window tweaks: shorter placeholder, tighter padding, the mock/read-
-    /// only footer is hidden (it costs a whole line in a 360 px side window).
+    /// `com.beeper.room_features`: text and replies per chat. Disabling text
+    /// keeps the view usable for copying but stops Enter/send.
+    pub fn set_caps(&self, text: bool, reply: bool) {
+        self.compose.set(text);
+        self.reply_ok.set(reply);
+        if !text {
+            self.placeholder
+                .set_label("This network doesn't support messages here");
+            self.placeholder.set_visible(self.is_empty());
+            self.send_btn.set_sensitive(false);
+            self.send_btn.add_css_class("is-empty");
+        } else if !self.read_only.get() {
+            self.placeholder.set_label(if self.compact.get() {
+                "Message…"
+            } else {
+                "Write a message…"
+            });
+        }
+        if !reply {
+            self.clear_reply();
+        }
+    }
+
+    pub fn reply_supported(&self) -> bool {
+        self.reply_ok.get()
+    }
+
+    /// Live account with sending enabled: the footer says so instead of the
+    /// mock/read-only hint.
+    pub fn set_live_mode(&self, live: bool) {
+        self.live_mode.set(live);
+        let text = if live {
+            "Live account — sending enabled"
+        } else if self.read_only.get() {
+            "Read-only build — sending is disabled"
+        } else {
+            "Mock backend — nothing leaves this window"
+        };
+        self.tip.set_label(text);
+        self.tip.set_visible(!self.compact.get());
+    }
+
+    /// Narrow-window tweaks: shorter placeholder, tighter padding, a lower
+    /// input cap, and no mock/read-only footer (it costs a whole line in a
+    /// 360 px side window).
     pub fn set_compact(&self, on: bool) {
         self.compact.set(on);
         if on {
@@ -268,14 +490,15 @@ impl Composer {
         } else {
             "Write a message…"
         });
-        let b = self.text.buffer();
-        let lines = b.line_count().max(1);
-        let h = (lines * 20).clamp(24, if on { 104 } else { 132 }) + 14;
-        self.text.set_height_request(h);
+        self.scroller.set_max_content_height(if on {
+            MAX_INPUT_HEIGHT_COMPACT
+        } else {
+            MAX_INPUT_HEIGHT_DESKTOP
+        });
     }
 
     pub fn submit(&self) {
-        if self.read_only.get() {
+        if self.read_only.get() || !self.compose.get() {
             return;
         }
         let buffer = self.text.buffer();
@@ -290,24 +513,94 @@ impl Composer {
             f(text);
         }
         buffer.set_text("");
+        self.clear_reply();
+        self.clear_attachment();
         self.text.grab_focus();
+    }
+
+    pub fn text(&self) -> String {
+        let b = self.text.buffer();
+        b.text(&b.start_iter(), &b.end_iter(), false).to_string()
+    }
+
+    pub fn set_text(&self, text: &str) {
+        self.text.buffer().set_text(text);
+        let b = self.text.buffer();
+        let end = b.end_iter();
+        b.place_cursor(&end);
+    }
+
+    pub fn insert_text(&self, text: &str) {
+        self.text.buffer().insert_at_cursor(text);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text().trim().is_empty()
     }
 
     pub fn clear(&self) {
         self.text.buffer().set_text("");
         self.clear_reply();
+        self.clear_attachment();
         self.text.grab_focus();
     }
 
     pub fn show_reply(&self, sender: &str, excerpt: &str) {
-        self.reply_sender.set_label(sender);
+        if !self.reply_ok.get() {
+            return;
+        }
+        self.editing.set(false);
+        self.reply_sender
+            .set_label(&format!("Replying to {sender}"));
         self.reply_excerpt.set_label(excerpt);
         self.reply_bar.set_visible(true);
         self.text.grab_focus();
     }
 
+    /// Editing an existing message: the body is put in the input and the bar
+    /// explains what Enter will do. The previous draft text is restored if the
+    /// user cancels.
+    pub fn show_edit(&self, sender: &str, body: &str) {
+        if !self.editing.get() {
+            *self.text_before_edit.borrow_mut() = self.text();
+        }
+        self.editing.set(true);
+        self.reply_sender
+            .set_label(&format!("Editing your message to {sender}"));
+        self.reply_excerpt.set_label(body);
+        self.reply_bar.set_visible(true);
+        self.set_text(body);
+        self.text.grab_focus();
+    }
+
+    pub fn is_editing(&self) -> bool {
+        self.editing.get()
+    }
+
     pub fn clear_reply(&self) {
         self.reply_bar.set_visible(false);
+        self.editing.set(false);
+    }
+
+    fn cancel_reply(&self) {
+        if self.editing.get() {
+            let previous = self.text_before_edit.borrow().clone();
+            self.set_text(&previous);
+        }
+        self.clear_reply();
+    }
+
+    fn stage_attachment(&self, name: &str) {
+        self.pending_label.set_label(name);
+        self.pending.set_visible(true);
+        self.pending.set_tooltip_text(Some(
+            "Staged locally only — this build never uploads attachments",
+        ));
+    }
+
+    fn clear_attachment(&self) {
+        self.pending.set_visible(false);
+        self.pending_label.set_label("");
     }
 
     pub fn focus(&self) {

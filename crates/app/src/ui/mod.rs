@@ -77,9 +77,10 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
         .build();
     // A side window reopens the shape it was left in. QA can force a size.
     if let Ok(size) = std::env::var("BEEPER_WINDOW_SIZE") {
-        if let Some((w, h)) = size.split_once('x').and_then(|(w, h)| {
-            Some((w.trim().parse::<i32>().ok()?, h.trim().parse::<i32>().ok()?))
-        }) {
+        if let Some((w, h)) = size
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.trim().parse::<i32>().ok()?, h.trim().parse::<i32>().ok()?)))
+        {
             window.set_default_size(w, h);
         }
     } else if let Some((w, h)) = crate::ui::compact::saved_window_size() {
@@ -763,6 +764,26 @@ fn install_shell(state: &Rc<AppState>) {
                 s.set_space(next);
                 glib::Propagation::Stop
             }
+            // Message actions: reply to the last message, move the keyboard
+            // message selection.
+            (gtk::gdk::Key::r, true, true) | (gtk::gdk::Key::R, true, true) => {
+                if let Some(pane) = &*s.chat.borrow() {
+                    pane.reply_to_last();
+                }
+                glib::Propagation::Stop
+            }
+            (gtk::gdk::Key::Up, true, true) => {
+                if let Some(pane) = &*s.chat.borrow() {
+                    pane.select_step(-1);
+                }
+                glib::Propagation::Stop
+            }
+            (gtk::gdk::Key::Down, true, true) => {
+                if let Some(pane) = &*s.chat.borrow() {
+                    pane.select_step(1);
+                }
+                glib::Propagation::Stop
+            }
             (gtk::gdk::Key::e, true, false) | (gtk::gdk::Key::E, true, false) => {
                 s.archive_current();
                 glib::Propagation::Stop
@@ -819,6 +840,13 @@ fn install_shell(state: &Rc<AppState>) {
                     {
                         pane.info.refresh(&chat);
                     }
+                }
+                glib::Propagation::Stop
+            }
+            (gtk::gdk::Key::_0, true, false) => {
+                // Keyboard path to the inbox list (Up/Down/Enter then work).
+                if let Some(inbox) = &*s.inbox.borrow() {
+                    inbox.focus_list();
                 }
                 glib::Propagation::Stop
             }

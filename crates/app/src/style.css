@@ -371,8 +371,24 @@ popover.bp-menu > contents {
   box-shadow: inset 2px 0 0 0 @bp_accent, inset 0 0 0 1px alpha(@bp_accent, 0.12);
 }
 
-.bp-row:focus {
-  outline: none;
+/* A visible, accent-tinted focus ring for keyboard users. `:focus-visible`
+   keeps it off mouse clicks; the message label's caret is not a focus ring. */
+.bp-row:focus-visible {
+  outline: 2px solid alpha(@bp_accent, 0.85);
+  outline-offset: -2px;
+}
+
+.bp-quickrow:focus-visible,
+.bp-recent button:focus-visible,
+.bp-recent .bp-quickrow:focus-visible {
+  outline: 2px solid alpha(@bp_accent, 0.85);
+  outline-offset: -2px;
+}
+
+button:focus-visible,
+entry:focus-visible {
+  outline: 2px solid alpha(@bp_accent, 0.8);
+  outline-offset: -1px;
 }
 
 .bp-name {
@@ -425,6 +441,42 @@ popover.bp-menu > contents {
 .bp-tick.failed {
   color: @bp_danger;
   letter-spacing: 0;
+}
+
+/* Delivery checks are drawn, not text; the area carries network hooks
+   (`.bp-ticks.whatsapp.read`, `.bp-ticks.signal.sent`, …) so a custom
+   stylesheet can restyle them per bridge. */
+.bp-ticks {
+  margin-left: 1px;
+}
+
+.bp-bubble.own .bp-tick.failed {
+  color: @bp_danger;
+  letter-spacing: 0;
+}
+
+.bp-retry {
+  font-size: 9.5px;
+  font-weight: 800;
+  min-height: 0;
+  padding: 0 3px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+
+.bp-retry.failed {
+  color: @bp_danger;
+}
+
+.bp-bubble.own .bp-retry.failed {
+  color: #ffd2d2;
+}
+
+.bp-retry:hover {
+  background-color: alpha(@bp_danger, 0.18);
 }
 
 .bp-pill {
@@ -480,8 +532,8 @@ popover.bp-menu > contents {
 }
 
 .bp-rowaction {
-  min-width: 26px;
-  min-height: 26px;
+  min-width: 28px;
+  min-height: 28px;
   padding: 0;
   border-radius: 8px;
   border: 1px solid @bp_line;
@@ -2023,7 +2075,183 @@ window.bp-viewer {
   padding: 3px 5px 3px 9px;
 }
 
-.bp-composer-area.compact .bp-composer-foot {
-  display: none;
+
+/* ------------------------------------------------- message actions -- */
+
+.bp-msgactions {
+  background-color: @bp_pane;
+  border: 1px solid @bp_line;
+  border-radius: 9px;
+  padding: 1px;
+  box-shadow: 0 6px 18px alpha(#000000, 0.16);
 }
 
+.bp-msgbtn {
+  min-width: 22px;
+  min-height: 22px;
+  padding: 1px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+
+.bp-msgbtn:hover {
+  background-color: alpha(@bp_text, 0.10);
+}
+
+.bp-msgbtn-dots {
+  font-size: 16px;
+  font-weight: 800;
+  color: @bp_text_dim;
+  margin-top: -3px;
+}
+
+popover.bp-msgmenu > contents,
+popover.bp-quickreact-pop > contents {
+  background-color: @bp_pane;
+  border: 1px solid @bp_line;
+  border-radius: 12px;
+  box-shadow: 0 16px 42px alpha(#000000, 0.30);
+  padding: 5px;
+}
+
+.bp-menuitem {
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 9px;
+  min-height: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+
+.bp-menuitem:hover {
+  background-color: alpha(@bp_text, 0.07);
+}
+
+.bp-menuitem.destructive {
+  color: @bp_danger;
+}
+
+.bp-menusep {
+  min-height: 1px;
+  background-color: alpha(@bp_text, 0.09);
+  margin: 3px 6px;
+}
+
+.bp-quickreact {
+  padding: 1px;
+}
+
+.bp-quickemoji {
+  font-size: 15px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  background-image: none;
+  box-shadow: none;
+}
+
+.bp-quickemoji:hover {
+  background-color: alpha(@bp_text, 0.09);
+}
+
+.bp-reaction:hover {
+  background-color: alpha(@bp_text, 0.12);
+}
+
+.bp-reaction-more {
+  font-weight: 700;
+  font-size: 10px;
+}
+
+.bp-reaction-count {
+  font-weight: 700;
+}
+
+.bp-reaction-mine {
+  font-size: 10px;
+  color: @bp_accent;
+}
+
+/* keyboard message selection + reply-jump flash */
+
+.bp-trow.selected .bp-bubble {
+  box-shadow: 0 0 0 2px alpha(@bp_accent, 0.75);
+}
+
+.bp-trow.flash .bp-bubble {
+  box-shadow:
+    0 0 0 2px @bp_accent,
+    0 0 18px alpha(@bp_accent, 0.45);
+  transition: box-shadow 220ms ease;
+}
+
+/* redacted messages */
+
+.bp-bubble.deleted {
+  background-color: alpha(@bp_text, 0.035);
+  box-shadow: none;
+}
+
+.bp-body.deleted {
+  font-size: 12px;
+  font-style: italic;
+  color: @bp_text_dim;
+}
+
+/* staged attachment chip (mock only) */
+
+.bp-pending {
+  background-color: alpha(@bp_accent, 0.10);
+  border: 1px solid alpha(@bp_accent, 0.24);
+  border-radius: 10px;
+  padding: 4px 8px;
+  margin-bottom: 5px;
+}
+
+.bp-pending-label {
+  font-size: 11px;
+  color: @bp_text;
+}
+
+/* link preview URL line reads as a link */
+
+.bp-linkdomain {
+  text-decoration-line: underline;
+}
+
+/* message source dialog body is monospace-ish and left aligned */
+
+.bp-source-dialog label {
+  font-family: monospace;
+  font-size: 11.5px;
+}
+
+/* compact header network subtitle */
+.bp-compactnet {
+  font-size: 10px;
+  font-weight: 600;
+  color: @bp_text_dim;
+  margin-left: 2px;
+  margin-right: 4px;
+}
+
+/* live-send build marker next to the chat title */
+.bp-livebadge {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.6px;
+  color: @bp_on_accent;
+  background-color: @bp_accent;
+  border-radius: 6px;
+  padding: 1px 6px;
+  margin-top: 1px;
+}

@@ -18,3 +18,9 @@
 @define-color bp_ok #1f8f4e;
 @define-color bp_warn #9a6200;
 @define-color bp_shadow rgba(24, 20, 40, 0.14);
+
+/* Use the app accent for selection, focus rings and switches instead of the
+   system blue (matches Beeper's purple on light surfaces). */
+@define-color accent_color @bp_accent;
+@define-color accent_bg_color @bp_accent;
+@define-color accent_fg_color #ffffff;

@@ -1599,3 +1599,179 @@ pin/etc.) remain disabled.
   then `Backend::send_with_reply` is live but the composer still calls `send`.
 - Disk: `target/` 9.0 GB, root filesystem 18 GB free (92 % used) after the
   `matrix-sdk-test`/wiremock dev-dependency build.
+
+---
+
+# Fix batch 2 — composer, message actions, live crash, media/inbox/compact (2026-11-14)
+
+Agent: fix agent (batch 2). Scope: `crates/app` (composer, chat/timeline, viewer,
+inbox, compact, model/state, mock backend) + `docs`. Mock backend only for
+verification; the live account was not touched. Builds via
+`nix develop -c cargo build -p beeper-lite-app`.
+
+## P0 — live crash: `RefCell already borrowed` (`model.rs:392`)
+
+The user's live session aborted **when typing in the composer**. Cause: the new
+per-chat draft preview did
+
+```rust
+if chat.data().preview != preview { chat.modify(|c| …) }   // guard held across modify
+```
+
+and `ChatSummary::modify` emits `changed`, whose row rebind re-enters
+`ChatSummary::data()` → abort. Fixed at the root and in every copy of the shape:
+
+- `ChatSummary::modify` drops the write guard in an explicit scope before
+  emitting `changed`.
+- `set_draft` / the debounced preview / `drop_draft` never hold a `ChatData`
+  guard across `modify`; the inbox preview update is coalesced (one `changed`
+  per 140 ms instead of one per keystroke). The composer's `on_draft` snapshots
+  the chat id first (`&chat.data().id` was another guard-across-call).
+- `apply_chat_updates` copies `chat_index` instead of borrowing it across the
+  loop, and re-filters/re-sorts once on an idle callback (live sync sends 200+
+  `Updated` rows in a burst).
+- Chat Info mute/pin handlers and `toggle_archive` snapshot the flag before
+  toggling.
+
+Commit **d55cf10**. Regression tests: `changed_handlers_can_re_enter_modify`
+(plain) and `drafts_and_batched_room_updates_do_not_reenter_chatdata`
+(`#[gtk::test]`, run under the QA session).
+
+## Composer (QA composer probe, coordinator list)
+
+- **Input text invisible on some builds** (P1): the manual
+  `set_height_request()` from inside `buffer::changed` is gone. The text view now
+  lives in a `GtkScrolledWindow` with `propagate-natural-height` + a max content
+  height (260 desktop / 104 compact ≈ spec §12 “~40 %”), and the overlay fills.
+  Text, caret and placeholder verified at 1× and 2× with 1–12 lines.
+- Clicking anywhere in the input row focuses the text view (GTK did not always
+  focus the nested `GtkTextView` through overlay+scroller).
+- **Reply bar wired** (`show_reply` had no callers): reply/edit bar with the
+  sender + excerpt, × to cancel, **Esc** cancels. It is driven by the message
+  actions below.
+- **Emoji chooser** on the smiley (GtkEmojiChooser popover, inserts at the
+  caret). **Attach** opens a file dialog and stages a removable attachment chip;
+  disabled in the read-only build (nothing is ever uploaded).
+- **Per-chat drafts** in `AppState::drafts`, mirrored to the inbox as
+  `Draft: …` (debounced) and restored when switching back. Sending/editing
+  drops the draft and restores/writes the preview.
+- The dead “Enter to send” hint label was removed; the footer now says
+  “Mock backend…”, “Read-only build…”, or (live-send builds) “Live account —
+  sending enabled”.
+
+## Message actions (QA P1-7 / timeline-rich P2-1/P2-3)
+
+- **Hover toolbar** (React · Reply · ⋯) floats over the hovered row without
+  changing row height. Reveal is driven by per-row motion + leave (GTK does not
+  emit `enter` for rows inside a `GtkListView` on this GTK; motion/leave do).
+- **Context menu** (right-click and long-press): quick emoji row, Reply, Copy
+  text, Copy link/Open link (when the message has one), Edit/Delete for own
+  messages, View source (event id, sender, time, delivery, reactions, reply,
+  preview URL) in a small window.
+- **Reaction pills toggle** your reaction; up to 4 pills + a `+N` chip that
+  opens a popover listing every reaction (each row toggles).
+- **Keyboard**: `Ctrl+Shift+R` replies to the last message, `Ctrl+Shift+↑/↓`
+  moves a keyboard message selection (accent ring, scrolls into view), `↑` in
+  an empty composer edits your last message (Enter saves, Esc restores the
+  draft), and typing while a message label has focus is routed to the composer
+  (clicking a message no longer leaves typing with nowhere to go).
+- **Reply quote click** scrolls to and flashes the original (bounded mock
+  pagination if it is older than the loaded page, toast otherwise).
+- **Live safety**: all composing actions are gated on `backend.can_send()`
+  (off unless the `live-send` feature is compiled in); disabled items carry the
+  “Read-only build — …” tooltip. Copy/view-source stay available.
+
+## Timeline rendering
+
+- **Linkified URLs** in message text (Pango markup, escaped, accent/white
+  underline per bubble side, pointer cursor, `gtk::UriLauncher`); link-preview
+  cards are clickable, the card's URL line is underlined, and a preview without
+  an OG image uses a text-only layout.
+- **Grouping window**: runs break after a 5-minute gap (and every run tail shows
+  a time).
+- **Delivery ticks** are drawn, not glyph text: one check = sent, two = delivered
+  (muted), two bright/blue = read (WhatsApp blue via the `whatsapp` CSS hook),
+  three dots = sending, red “Retry” button = failed (click retries). The
+  `.bp-bubble.own .bp-tick.failed` specificity bug is fixed; the ticks area
+  carries `.bp-ticks.<network>.<state>` hooks for per-bridge styling.
+- **Edits** show `… · edited` (recomputed on rebind), redactions render a quiet
+  “Message deleted” row.
+- **Sender-name colours** are tuned for AA contrast on the bubble surface in
+  both themes (unit-tested against the palette).
+- **Scroll to true bottom** after sending: the adjustment is pinned to
+  `upper - page_size` for 10 frames so the new row is fully visible.
+- **Mock back-pagination**: only the last 30 messages load; scrolling to the
+  top pages back 30 at a time (anchor-preserving), toast at the beginning.
+
+## Media viewer
+
+- **Esc works without clicking first**: the window is modal, grabs focus and
+  re-presents on the next frame; `+`/`-`/arrows work immediately after opening
+  (verified: `195%` after three `+` presses with no click, Esc closes).
+- **Zoom actually zooms**: `zoom`/`pan` are `Rc<Cell<…>>` shared with the draw
+  closure (cloning a `Cell<f64>` had snapshotted the value). Wheel, `Ctrl+±`
+  (plain `+`/`-`), buttons, drag-pan, double-click Fit ↔ 100 % (2× for
+  synthetic mock tiles).
+
+## Inbox / compact / cleanups
+
+- Inbox uses `SingleSelection` (synced with the open chat); `Ctrl+0` focuses the
+  list, Up/Down/PageUp/PageDown/Home/End move the cursor, Enter opens, and
+  typing forwards to the composer. `.selected` is derived from the open chat and
+  stale classes are cleared on the live rows.
+- Visible `:focus-visible` rings (accent, not system blue) on inbox rows,
+  switcher rows and buttons; the app defines `accent_color`/`accent_bg_color`
+  from the app palette, so the light-theme Ctrl+K selection and focus rings are
+  purple.
+- Empty state updates for every space/filter/search change (not only on
+  `items-changed`).
+- The compact header shows the network name beside the title (and a tooltip with
+  name · network · participants).
+- Sending into an archived/low-priority chat moves it back to the Inbox
+  (`note_activity`).
+- **Gtk-CRITICAL count: 0** (fixed: compact switcher attached one
+  `EventControllerKey` to two widgets; the `display: none` CSS rule is gone —
+  the composer hides its footer in code).
+- Mock data now includes edited messages, redactions, failed sends, 6-reaction
+  messages, multi-reaction messages and image-less link previews.
+
+## Live-send UI wiring (feature-gated; never built with the feature here)
+
+- `start_reply` records the target event id and `send` calls
+  `send_with_reply`. When `echoes_via_timeline()` is true the UI does not append
+  the returned object and skips the mock delivered/auto-reply timers.
+- `retry_message` calls `retry_send` first and skips the mock timer when it is
+  handled.
+- On open: `chat_caps()` disables the composer (`!caps.text`) and reply
+  affordances (`!caps.reply`, tooltip) per `com.beeper.room_features`.
+- `live_badge()` renders a small “live” pill next to the chat title.
+- `cargo check -p beeper-lite-app --features live-send` passes.
+
+## Evidence / checks
+
+```
+cargo test --workspace                                 30 app (5 ignored) + 71 core
+                                                       + 8 provision + 11 roomlist: all pass
+cargo test -p beeper-lite-app state::tests -- --ignored --test-threads=1   (QA session)
+                                                       5 passed (incl. the new draft/batch test)
+scripts/check-readonly.sh                              OK
+cargo check -p beeper-lite-app --features live-send    OK (not run live)
+Gtk-CRITICAL                                          0 in every session above
+```
+
+Screenshots: `docs/screenshots/fix-batch2-*.png` (message actions, context menu,
+edit composer, drafts, sent-at-bottom + Retry, reactions/links/edited, viewer
+zoom, compact header, compact switcher accent, back-pagination, pin).
+
+## Deferred / notes
+
+- Hover/pill clicks are reliable on rows created/rebound for the visible window,
+  but a few recycled rows in a long scrolled timeline can miss pointer events in
+  the headless harness (GTK row recycling); the context menu and keyboard paths
+  still work there. Needs one check on a real display.
+- The viewer is still a separate window (P2-7 asks for an in-app overlay); focus
+  works through modal+present, but a real compositor check is worthwhile.
+- `Ctrl+0` is the new “focus the inbox list” shortcut (the spec did not name
+  one).
+- Wheel scroll step is untouched GTK (`GtkScrolledWindow`); the harness reports
+  ~1 px per notch, which looks like a harness artefact.

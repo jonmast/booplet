@@ -158,6 +158,11 @@ pub struct LinkPreview {
     pub domain: String,
     pub description: String,
     pub seed: u64,
+    /// Canonical URL the card opens (falls back to `https://domain`).
+    pub url: String,
+    /// Some networks send a preview without the OG image; the card then gives
+    /// the text the full width instead of a coloured placeholder tile.
+    pub has_image: bool,
 }
 
 /// The full `com.beeper.bridge_state` vocabulary a client has to render

@@ -214,8 +214,8 @@ pub struct AppState {
     draft_prev_preview: RefCell<HashMap<String, String>>,
     /// One pending debounced inbox-preview flush for drafts: (chat, latest text).
     draft_pending: Rc<RefCell<Option<(ChatSummary, String)>>>,
-    /// True while the debounce timer above is armed.
-    draft_flush_pending: Cell<bool>,
+    /// True while the debounce timer above is armed (shared with the timer).
+    draft_flush_pending: Rc<Cell<bool>>,
 }
 
 impl AppState {
@@ -305,7 +305,7 @@ impl AppState {
             compact_mode: Cell::new(false),
             drafts: RefCell::new(HashMap::new()),
             draft_prev_preview: RefCell::new(HashMap::new()),
-            draft_flush_pending: Cell::new(false),
+            draft_flush_pending: Rc::new(Cell::new(false)),
             draft_pending: Rc::new(RefCell::new(None)),
         })
     }
@@ -720,6 +720,11 @@ impl AppState {
     pub fn refresh(&self) {
         self.filter.changed(gtk::FilterChange::Different);
         self.refresh_counts();
+        // A space/network/kind/search change that leaves the model empty emits
+        // no items-changed signal, so the empty state is refreshed explicitly.
+        if let Some(inbox) = &*self.inbox.borrow() {
+            inbox.update_empty();
+        }
     }
 
     pub fn counts(&self) -> Counts {
@@ -907,7 +912,9 @@ impl AppState {
             return;
         }
         let pending = self.draft_pending.clone();
+        let armed = self.draft_flush_pending.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(140), move || {
+            armed.set(false);
             let Some((chat, text)) = pending.borrow_mut().take() else {
                 return;
             };
@@ -929,11 +936,26 @@ impl AppState {
         });
     }
 
-    /// Drop a draft without restoring the old preview (used after sending:
-    /// the backend has already written the new preview).
+    /// Drop a draft after sending/editing. The caller writes the new preview
+    /// right after (a send) or keeps the old one (an edit); either way the
+    /// `Draft:` marker must not survive.
     pub fn drop_draft(&self, chat_id: &str) {
         self.drafts.borrow_mut().remove(chat_id);
-        self.draft_prev_preview.borrow_mut().remove(chat_id);
+        let previous = self.draft_prev_preview.borrow_mut().remove(chat_id);
+        let Some(chat) = self.chat_by_id(chat_id) else {
+            return;
+        };
+        let was_draft = chat.data().draft;
+        if !was_draft {
+            return;
+        }
+        match previous {
+            Some(previous) => chat.modify(|c| {
+                c.preview = previous;
+                c.draft = false;
+            }),
+            None => chat.modify(|c| c.draft = false),
+        }
     }
 
     pub fn archive(&self, chat: &ChatSummary) {
@@ -1266,7 +1288,10 @@ mod tests {
         }
         // A draft still belongs to the chat after the batch.
         st.set_draft(&id, "");
-        assert!(!chat.data().draft, "clearing the draft restores the preview");
+        assert!(
+            !chat.data().draft,
+            "clearing the draft restores the preview"
+        );
     }
 
     /// Archiving twice is a no-op rather than a second toast/close, and a
