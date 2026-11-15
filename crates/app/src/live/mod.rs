@@ -111,16 +111,15 @@ impl MatrixBackend {
     }
 
     fn start_inner(error: Option<String>) -> Result<Rc<Self>> {
-        // A live-send build can write to the real account; say so in the window
-        // title (the shell has no in-app title bar). Read-only builds keep the
-        // plain application name. The UI can also render `Backend::live_badge`.
+        // A live-send build can write to the real account; say so wherever the
+        // desktop reports the running program. `application-name` is not a
+        // GApplication property (setting it by name panicked), so use GLib's
+        // typed setter. No window exists yet at this point — the backend is
+        // built before the window in `ui::build` — and the UI already renders
+        // `Backend::live_badge`, so the window title is left alone. Read-only
+        // builds keep the plain application name.
         #[cfg(feature = "live-send")]
-        {
-            use gtk::prelude::*;
-            if let Some(app) = gtk::gio::Application::default() {
-                app.set_property("application-name", "beeper-lite · live send");
-            }
-        }
+        gtk::glib::set_application_name("beeper-lite · live send");
         let config = Config::from_env().unwrap_or_else(|_| Config {
             data_dir: std::env::temp_dir().join("beeper-lite"),
             domain: beeper_lite_core::config::DEFAULT_DOMAIN.to_owned(),
