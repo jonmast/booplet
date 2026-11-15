@@ -1,0 +1,33 @@
+[package]
+name = "beeper-lite-rune"
+description = "beeper-lite on Rune: the Rune UI port (inbox, timeline, composer, responsive shell)"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[[bin]]
+# A distinct name so the shared target dir never clobbers `beeper-lite`.
+name = "beeper-lite-rune"
+path = "src/main.rs"
+
+[lib]
+name = "beeper_lite_rune"
+path = "src/lib.rs"
+
+[features]
+default = []
+# The read-only live backend (beeper-lite-core + matrix-sdk). Never on by
+# default: mock builds, snapshots and tests must not open a session.
+live = ["beeper-lite-ui-model/live"]
+# Outgoing messages. The account is READ-ONLY by policy; this feature exists so
+# the GTK feature semantics carry over exactly. It must never be enabled by
+# default and no agent may run it against the live account.
+live-send = ["live", "beeper-lite-core/live-send"]
+
+[dependencies]
+rune = { workspace = true }
+beeper-lite-core = { path = "../core" }
+beeper-lite-ui-model = { path = "../ui-model" }
+anyhow.workspace = true
+chrono.workspace = true

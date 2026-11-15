@@ -1,0 +1,196 @@
+//! The root view: a function of `&AppState`.
+//!
+//! Layout is computed from the current width every frame: there is no persisted
+//! mode and no "compact pin". At or above `WIDE_AT` the sidebar is present and
+//! animated; below it the chat takes the full width and Ctrl+K switches chats.
+
+pub mod composer;
+pub mod inbox;
+pub mod lightbox;
+pub mod switcher;
+pub mod timeline;
+pub mod widgets;
+
+use rune::{Cx, El, TextStyle, col, el, row, text};
+
+use crate::app::{AppState, WIDE_AT};
+use crate::keys::{LabKey, RootKey, SidebarKey};
+use crate::theme::Skin;
+
+pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
+    let dark = cx.system_dark();
+    let sk = Skin::new(dark);
+    let [w, h] = cx
+        .layout_size(RootKey::raw().as_str())
+        .unwrap_or([s.width, s.height]);
+    if s.lab {
+        return emoji_lab(&sk, w, h, s);
+    }
+
+    let wide = w >= WIDE_AT;
+    let max_bubble = if wide {
+        (w - 48.0 - crate::app::SIDEBAR_MIN - 120.0).clamp(260.0, 520.0)
+    } else {
+        (w - 49.0 - 70.0).clamp(170.0, 420.0)
+    };
+
+    let mut body = row()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(inbox::rail(s, &sk))
+        .child(el().w(1.0).h_full().fill(sk.border));
+    if wide {
+        // Presence: crossing `WIDE_AT` slides the sidebar in from the leading
+        // edge and springs the conversation's edge open; crossing back
+        // withdraws it.
+        body = body
+            .child(inbox::sidebar(s, &sk))
+            .child(el().w(1.0).h_full().fill(sk.border));
+    }
+
+    let chat = col()
+        .key(crate::keys::ConversationKey::raw())
+        .grow(1.0)
+        .min_w(0.0)
+        .h_full()
+        .min_h(0.0)
+        .fill(sk.bg)
+        .motion(rune::tok::motion::REFLOW)
+        .child(timeline::conversation(s, &sk, wide, max_bubble))
+        .child(el().h(1.0).w_full().fill(sk.border))
+        .child(composer::composer(s, &sk, wide));
+    body = body.child(chat);
+
+    let mut root = col()
+        .key(RootKey::raw())
+        .w_full()
+        .h_full()
+        .fill(sk.bg)
+        .child(body);
+
+    if s.switcher_open {
+        root = root.child(switcher::switcher(s, &sk));
+    }
+    if s.lightbox.is_some() {
+        root = root.child(lightbox::lightbox(s, &sk, w, h));
+    }
+    if !s.toasts.is_empty() {
+        let mut stack = col().gap(6.0).items_center();
+        for toast in &s.toasts {
+            stack = stack.child(
+                el()
+                    .h(30.0)
+                    .px(12.0)
+                    .radius(15.0)
+                    .fill(sk.card)
+                    .border(1.0, sk.border)
+                    .shadow(4.0, 18.0, rune::Color::BLACK.alpha(0.4))
+                    .center()
+                    .transition(crate::motion::latest_pill())
+                    .child(
+                        text(toast.text.clone())
+                            .font(TextStyle::new(11.5, 500.0))
+                            .color(sk.text),
+                    ),
+            );
+        }
+        root = root.child(
+            el()
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .pin(None, None, None, Some(84.0))
+                .child(stack),
+        );
+    }
+    // The sidebar key is registered through this no-op child so the key exists
+    // even in compact mode; `tests/keys.rs` asserts every view key resolves.
+    let _ = SidebarKey::raw();
+    root
+}
+
+/// The emoji lab: 48 px isolation for every case the brief cares about, then the
+/// same strings at message size. Rendered headlessly at `--scale 2` by
+/// `scripts/qa/rune-snap.sh`; a fontconfig packaging regression fails there.
+fn emoji_lab(sk: &Skin, w: f32, h: f32, s: &AppState) -> El {
+    let big: &[(&str, &str)] = &[
+        ("single", "👍 🎉 😂 📌 😍"),
+        ("VS16", "❤️ ☺️ ✈️ ☎️"),
+        ("skin tones", "👍🏻 👍🏽 👍🏿 🫶🏿"),
+        ("flags", "🇯🇵 🇩🇪 🇪🇺"),
+        ("ZWJ flags", "🏳️‍🌈 🏴‍☠️"),
+        ("ZWJ people", "👨‍👩‍👧‍👦 👩‍❤️‍💋‍👨 🧑🏾‍💻 👩🏽‍🚀"),
+        ("keycaps", "1️⃣ #️⃣ *️⃣"),
+    ];
+    let mut rows = col().w_full().gap(10.0);
+    for (label, glyphs) in big {
+        rows = rows.child(
+            row()
+                .w_full()
+                .gap(18.0)
+                .items_center()
+                .child(
+                    el().w(120.0).child(
+                        text(*label)
+                            .font(TextStyle::new(12.0, 500.0))
+                            .color(sk.dim),
+                    ),
+                )
+                .child(
+                    text(*glyphs)
+                        .font(TextStyle::new(40.0, 400.0))
+                        .color(sk.text),
+                ),
+        );
+    }
+    let sample = "Mixed 13.5: see you ❤️ — family 👨‍👩‍👧‍👦, tones 👍🏽, flags 🇯🇵🇩🇪🇪🇺, keys 1️⃣, CJK 日本語, Arabic مرحبا, Cyrillic Привет";
+    let sample15 = "Mixed 15: see you ❤️ — ☺️ ✈️ ☎️ — 👨‍👩‍👧‍👦 👩🏽‍🚀 — 👍🏻 👍🏽 👍🏿 — 🇯🇵 🇩🇪 🇪🇺 — 1️⃣ #️⃣";
+
+    col()
+        .key(LabKey::raw())
+        .w_full()
+        .h_full()
+        .fill(sk.bg)
+        .px(28.0)
+        .py(24.0)
+        .gap(14.0)
+        .child(
+            row()
+                .w_full()
+                .items_center()
+                .gap(12.0)
+                .child(
+                    text("Emoji lab")
+                        .font(TextStyle::new(20.0, 650.0))
+                        .color(sk.text),
+                )
+                .child(
+                    text("Rune · Parley + HarfRust · 40 / 15 / 13.5 pt")
+                        .font(TextStyle::new(12.0, 400.0))
+                        .color(sk.faint),
+                ),
+        )
+        .child(rows)
+        .child(el().h(1.0).w_full().fill(sk.border))
+        .child(
+            text(sample)
+                .font(TextStyle::new(13.5, 400.0))
+                .color(sk.text)
+                .wrap()
+                .max_w((w - 56.0).max(200.0)),
+        )
+        .child(
+            text(sample15)
+                .font(TextStyle::new(15.0, 400.0))
+                .color(sk.text)
+                .wrap()
+                .max_w((w - 56.0).max(200.0)),
+        )
+        .child(el().grow(1.0))
+        .child(
+            text(format!("chats in state: {} · frame {h:.0} pt", s.chats.len()))
+                .font(TextStyle::new(11.0, 400.0))
+                .color(sk.faint),
+        )
+}

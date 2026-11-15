@@ -1,0 +1,114 @@
+//! The backend boundary, in plain data.
+//!
+//! A backend is a *source*: it produces chat rows, timeline pages and events.
+//! It never owns UI state. The one exception is the mock's send path: the app
+//! appends its own local echo, then tells the mock to remember it so reopening
+//! the chat keeps it. That keeps the Rune state model single-owner.
+
+use std::sync::mpsc::Receiver;
+
+use crate::model::{Account, Chat, Msg};
+
+/// An incremental inbox change, so a sync does not rebuild 1,000 rows.
+#[derive(Clone, Debug)]
+pub enum ChatDiff {
+    /// Warm start or a full re-read.
+    Reset(Vec<Chat>),
+    Added(Chat),
+    Set(Chat),
+    Remove(String),
+}
+
+/// Everything a live backend needs to tell the UI. Plain values only: this is
+/// the one channel between the Matrix thread and the UI thread.
+#[derive(Clone, Debug)]
+pub enum BackendEvent {
+    ChatsReset(Vec<Chat>),
+    ChatDiffs(Vec<ChatDiff>),
+    Accounts(Vec<Account>),
+    SessionReady { account_name: String },
+    TimelineReset { chat_id: String, rows: Vec<Msg> },
+    TimelineAppend { chat_id: String, msg: Msg },
+    /// Older history prepended *after* a backend-driven load (the view keeps
+    /// its reader anchor via `scroll_anchor`).
+    TimelinePrepend { chat_id: String, rows: Vec<Msg> },
+    /// A non-fatal notice for the status line (sync warnings, decryption gaps).
+    Notice(String),
+    /// The stored session could not be opened; the UI should show onboarding.
+    NeedsLogin(Option<String>),
+}
+
+pub trait Backend {
+    /// Human name for the header/badge: `mock`, `live`.
+    fn label(&self) -> &str;
+
+    fn is_live(&self) -> bool {
+        false
+    }
+
+    /// Whether the composer may send at all. The live adapter returns false
+    /// unless the `live-send` feature is compiled in; the mock is true.
+    fn can_send(&self) -> bool {
+        false
+    }
+
+    fn account_name(&self) -> String {
+        "Beeper".to_string()
+    }
+
+    /// A snapshot of the inbox at startup.
+    fn chats(&self) -> Vec<Chat>;
+
+    fn accounts(&self) -> Vec<Account> {
+        Vec::new()
+    }
+
+    /// The newest page of a chat's timeline.
+    fn open_chat(&self, chat_id: &str) -> Vec<Msg>;
+
+    /// One page of history strictly older than `before_ts`.
+    fn older(&self, _chat_id: &str, _before_ts: i64, _limit: usize) -> Vec<Msg> {
+        Vec::new()
+    }
+
+    /// Ask a live backend to open a room (the timeline arrives as
+    /// [`BackendEvent::TimelineReset`]). The mock is synchronous and returns
+    /// its page via [`Backend::open_chat`].
+    fn request_chat(&self, _chat_id: &str) {}
+
+    /// Ask for a page of older history; the live adapter answers with
+    /// [`BackendEvent::TimelinePrepend`].
+    fn request_older(&self, _chat_id: &str, _limit: usize) {}
+
+    /// Hand a composed message to the backend. The UI owns the local echo; the
+    /// mock only records that the send was accepted, and the live adapter has
+    /// no outgoing path in this port stage (it returns false). The whole call
+    /// site is gated by `AppState::can_compose`, which is false for live builds
+    /// without `live-send`.
+    fn send(&self, _chat_id: &str, _body: &str) -> bool {
+        false
+    }
+
+    /// Local-only reaction toggle (mock). Live returns false: the account is
+    /// read-only by policy.
+    fn react(&self, _chat_id: &str, _msg_id: &str, _emoji: &str) -> bool {
+        false
+    }
+
+    /// Local-only edit/redaction (mock). Live returns false.
+    fn edit(&self, _chat_id: &str, _msg_id: &str, _body: &str) -> bool {
+        false
+    }
+
+    fn redact(&self, _chat_id: &str, _msg_id: &str) -> bool {
+        false
+    }
+
+    /// Take the event channel once (live only).
+    fn take_events(&self) -> Option<Receiver<BackendEvent>> {
+        None
+    }
+
+    /// Lazily fetch an avatar; the UI calls this when a row is first mounted.
+    fn request_avatar(&self, _chat_id: &str, _px: u32) {}
+}

@@ -1,0 +1,922 @@
+//! Deterministic fixtures: the same 1,000-chat Beeper account the GTK app's
+//! `MockBackend` fabricates (same PRNG, seed, pools and weights), in plain data.
+//!
+//! The account is a fixture, not a simulation: the UI owns sending, drafts and
+//! local mutations. That is what keeps the Rune state single-owner and makes the
+//! mock reproducible in a test without a window.
+
+use std::sync::mpsc::Receiver;
+
+use beeper_lite_core::util::preview_body;
+
+use crate::backend::Backend;
+use crate::model::{
+    Account, Chat, Media, Msg, Network, Reaction, ReplyRef, Tick, inbox_order,
+};
+
+// ---------------------------------------------------------------------------
+// Deterministic PRNG (identical to crates/app/src/backend.rs)
+// ---------------------------------------------------------------------------
+
+pub struct Rng(u64);
+
+impl Rng {
+    pub fn new(seed: u64) -> Self {
+        Rng(seed ^ 0x9e37_79b9_7f4a_7c15)
+    }
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.0 = x;
+        x.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        if n == 0 { 0 } else { self.next() % n }
+    }
+    fn range(&mut self, lo: i64, hi: i64) -> i64 {
+        if hi <= lo {
+            lo
+        } else {
+            lo + (self.next() % ((hi - lo) as u64)) as i64
+        }
+    }
+    fn chance(&mut self, p: f64) -> bool {
+        (self.next() as f64 / u64::MAX as f64) < p
+    }
+    fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T {
+        &v[self.below(v.len() as u64) as usize]
+    }
+}
+
+pub fn hash64(s: &str) -> u64 {
+    // fxhash-style, as crates/app/src/util.rs
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+pub const DAY: i64 = 86_400;
+
+/// Aspect ratios (w / h) of the procedural photos the mock references by index.
+pub const PHOTO_RATIO: [f32; 3] = [3.0 / 2.0, 3.0 / 4.0, 16.0 / 9.0];
+
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+// ---------------------------------------------------------------------------
+// Pools (copied from crates/app/src/backend.rs)
+// ---------------------------------------------------------------------------
+
+const FIRST: &[&str] = &[
+    "Maya", "Daniel", "Priya", "Tom", "Sofia", "Liam", "Noor", "Ethan", "Amara", "Jonas", "Elena",
+    "Marcus", "Yuki", "Ines", "Omar", "Clara", "Felix", "Rosa", "Hugo", "Nadia", "Sam", "Leah",
+    "Ben", "Anika", "Diego", "Freya", "Kai", "Zoe", "Ravi", "Mila", "Oskar", "Tess", "Andre",
+    "Lina", "Noah", "Ivy", "Kofi", "Ruth", "Viktor", "Hana", "Miles", "Nora", "Pablo", "Sana",
+    "Eli", "Greta", "Jae", "Lucia", "Theo", "Wren",
+];
+
+const LAST: &[&str] = &[
+    "Chen", "Okafor", "Bauer", "Silva", "Kowalski", "Nakamura", "Haddad", "Larsen", "Moreau",
+    "Rossi", "Novak", "Fischer", "Reyes", "Walter", "Ibrahim", "Sato", "Klein", "Duarte", "Meyer",
+    "Ali", "Berger", "Costa", "Nguyen", "Olsen", "Petrov", "Quinn", "Rahman", "Varga", "Weiss",
+    "Lindqvist", "Osei", "Ferreira", "Hartmann", "Yilmaz", "Kim", "Dubois", "Bianchi", "Andersen",
+];
+
+const GROUP_NAMES: &[(Network, &[&str])] = &[
+    (
+        Network::IMessage,
+        &[
+            "Sunday Hikers",
+            "Family",
+            "Apartment 4B",
+            "Book Club",
+            "Cabin Trip 🏔️",
+            "Soccer Parents",
+            "Maya & Tom",
+            "Roomies",
+            "Thanksgiving Plans",
+            "Neighborhood Watch",
+            "D&D Tuesdays",
+        ],
+    ),
+    (
+        Network::WhatsApp,
+        &[
+            "Familia ❤️",
+            "München Crew",
+            "Flat 12",
+            "Choir Practice",
+            "Ravi's Wedding",
+            "Neighbours",
+            "CS Study Group",
+            "Lisbon Trip",
+            "Cousins",
+            "Wine & Cheese",
+            "Football ⚽",
+        ],
+    ),
+    (
+        Network::Signal,
+        &[
+            "Privacy Book Club",
+            "Node Ops",
+            "Trail Running",
+            "Crypto Tea",
+            "Local Mesh",
+            "Board Games",
+            "Bike Repair",
+            "Alice & Bob",
+        ],
+    ),
+    (
+        Network::Telegram,
+        &[
+            "Rust Daily · Updates",
+            "Frontend Weekly",
+            "Berlin Meetups",
+            "Design Critique",
+            "Cookbook Club",
+            "Home Automation",
+            "Photo Walks",
+            "Type Nerdery",
+            "Local First",
+        ],
+    ),
+    (
+        Network::Discord,
+        &[
+            "general — Rust Guild",
+            "design-system",
+            "gaming-night",
+            "frontend-help",
+            "MEE6",
+            "Dyno",
+            "Carl-bot",
+            "release-plz",
+            "off-topic",
+        ],
+    ),
+    (
+        Network::Sms,
+        &["Mom", "Dad", "Soccer Team", "Pizza Night", "Landlord"],
+    ),
+];
+
+const OWN: &[&str] = &[
+    "on my way",
+    "haha yes",
+    "sounds good, see you then",
+    "I'll take a look after lunch",
+    "just sent you the file",
+    "perfect, thanks!",
+    "I can do Thursday",
+    "that's wild 😂",
+    "let me know how it goes",
+    "grabbing coffee, want anything?",
+    "I think we're overthinking it",
+    "OK — booking it now",
+    "will be there in 5",
+    "sure thing",
+    "let's talk about it tomorrow",
+    "nice work on this 🎉",
+    "adding it to the list",
+    "good call",
+];
+
+const INCOMING: &[&str] = &[
+    "did you see the new place?",
+    "we're outside whenever you're ready",
+    "that was a great call",
+    "sending the photos now",
+    "can you send me the address?",
+    "I booked the table for 8",
+    "the build finally went green",
+    "how did the interview go?",
+    "we should do this again soon",
+    "I'm running about ten minutes late",
+    "are you free tomorrow morning?",
+    "the train is delayed again",
+    "just landed, will call after I get my bag",
+    "that's exactly what I meant",
+    "no worries at all",
+    "let me check and get back to you",
+];
+
+const DISCORD_BODIES: &[&str] = &[
+    "anyone around for a game later?",
+    "pushed a fix to main",
+    "this crate is so nice to use",
+    "lol",
+    "does anyone have the link to the design file?",
+    "CI is failing on windows again",
+    "making some coffee, back in 10",
+    "that's a skill issue",
+    "the new renderer is buttery smooth",
+    "who's reviewing #482?",
+    "gg",
+    "I'll take a look after work",
+    "we hit 1000 stars ⭐",
+    "the type inference here is wild",
+];
+
+const TELEGRAM_BODIES: &[&str] = &[
+    "📌 Weekly digest: 12 new crates, 3 releases",
+    "the meetup is on the 21st, RSVP in the pinned message",
+    "new nightly is out, no regressions",
+    "does anyone want to pair on the parser?",
+    "slides from last night are up",
+    "this talk is worth an hour of your time",
+];
+
+const WA_BODIES: &[&str] = &[
+    "ok see you there 👍",
+    "did you get the groceries?",
+    "call me when you can",
+    "the kids are asleep",
+    "I'll pick up the parcel tomorrow",
+    "send me the recipe please",
+    "we're at the park if you want to join",
+    "that photo is amazing 😍",
+];
+
+const SIGNAL_BODIES: &[&str] = &[
+    "key rotation is done",
+    "moved us to the new group",
+    "the doc is encrypted, link works",
+    "verified your safety number",
+    "no metadata, no problem",
+    "call at 9?",
+];
+
+const SMS_BODIES: &[&str] = &[
+    "Your verification code is 481-902",
+    "Appointment confirmed for Tue 10:30",
+    "Package delivered to the front desk",
+    "Reply STOP to unsubscribe",
+    "Dinner at 7?",
+];
+
+const IMESSAGE_BODIES: &[&str] = &[
+    "reacted ❤️ to your message",
+    "laughed at your message",
+    "shared a photo",
+    "you: see you soon!",
+    "checking in — how's the new apartment?",
+];
+
+fn pick_body(rng: &mut Rng, net: Network) -> &'static str {
+    match net {
+        Network::Discord => rng.pick(DISCORD_BODIES),
+        Network::Telegram => rng.pick(TELEGRAM_BODIES),
+        Network::WhatsApp => rng.pick(WA_BODIES),
+        Network::Signal => rng.pick(SIGNAL_BODIES),
+        Network::Sms => rng.pick(SMS_BODIES),
+        Network::IMessage => rng.pick(IMESSAGE_BODIES),
+        Network::Other => rng.pick(INCOMING),
+    }
+}
+
+fn phone(rng: &mut Rng) -> String {
+    let area = [415, 510, 646, 954, 312, 206, 787, 833][rng.below(8) as usize];
+    format!("({area}) {}-{:04}", 555 + rng.below(100), rng.below(10_000))
+}
+
+fn group_members(chat_id: &str, count: u32) -> Vec<String> {
+    let mut rng = Rng::new(hash64(&format!("members-{chat_id}")));
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut guard = 0;
+    while names.len() < count.min(5) as usize && guard < 60 {
+        guard += 1;
+        let name = format!("{} {}", rng.pick(FIRST), rng.pick(LAST));
+        if seen.insert(name.clone()) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+// ---------------------------------------------------------------------------
+// The account
+// ---------------------------------------------------------------------------
+
+pub fn chats(count: usize) -> Vec<Chat> {
+    let mut rng = Rng::new(0xB33F_E12A_9D5C_0042);
+    let now = now_secs();
+    let mut out: Vec<Chat> = Vec::with_capacity(count);
+    let mut used: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+
+    let networks = [
+        (Network::WhatsApp, 29),
+        (Network::IMessage, 22),
+        (Network::Telegram, 16),
+        (Network::Sms, 14),
+        (Network::Signal, 13),
+        (Network::Discord, 6),
+    ];
+
+    for i in 0..count {
+        let mut roll = rng.below(100) as u32;
+        let mut net = Network::WhatsApp;
+        for (n, w) in networks {
+            if roll < w {
+                net = n;
+                break;
+            }
+            roll -= w;
+        }
+
+        let is_group = rng.chance(0.34);
+        let name = if is_group {
+            let pool = GROUP_NAMES
+                .iter()
+                .find(|(n, _)| *n == net)
+                .map(|(_, v)| *v)
+                .unwrap_or(&["Group"][..]);
+            let named_after_member = rng.chance(0.25);
+            let base = if named_after_member {
+                format!("{} {}", rng.pick(FIRST), rng.pick(LAST))
+            } else {
+                rng.pick(pool).to_string()
+            };
+            let entry = used.entry(format!("{net:?}{base}")).or_insert(0);
+            *entry += 1;
+            if *entry == 1 {
+                base
+            } else if net == Network::Sms {
+                format!("{}, and {} others", phone(&mut rng), rng.range(2, 6))
+            } else if named_after_member {
+                format!("{base} & {}", rng.pick(FIRST))
+            } else {
+                format!("{base} · {}", rng.pick(FIRST))
+            }
+        } else {
+            let name = format!("{} {}", rng.pick(FIRST), rng.pick(LAST));
+            let entry = used.entry(format!("{net:?}{name}")).or_insert(0);
+            *entry += 1;
+            if *entry > 1 {
+                format!("{name} {}", *entry + 1)
+            } else {
+                name
+            }
+        };
+        let name = if net == Network::Sms && !is_group && rng.chance(0.55) {
+            phone(&mut rng)
+        } else {
+            name
+        };
+
+        let id = format!("chat-{i:04}");
+        let members = if is_group { rng.range(3, 42) as u32 } else { 2 };
+        let member_names = if is_group {
+            group_members(&id, members)
+        } else {
+            Vec::new()
+        };
+
+        let ii = i as i64;
+        let minutes = 3 + ii * 23 + (ii * ii) / 34 + rng.range(0, 240);
+        let ts = now - minutes * 60;
+
+        let unread = if ii < 12 {
+            rng.range(1, 4) as u32
+        } else if rng.chance(0.31) {
+            let r = rng.next();
+            if r % 7 == 0 {
+                rng.range(8, 30) as u32
+            } else if r % 3 == 0 {
+                1
+            } else {
+                rng.range(2, 7) as u32
+            }
+        } else {
+            0
+        };
+
+        let muted = rng.chance(0.13);
+        let mention = unread > 0 && rng.chance(0.14);
+        let draft = rng.chance(0.09);
+
+        let own = rng.chance(0.32);
+        let group_sender = if is_group {
+            Some(rng.pick(FIRST).to_string())
+        } else {
+            None
+        };
+        let base_body = pick_body(&mut rng, net);
+        let preview = if draft {
+            format!("Draft: {}", rng.pick(OWN))
+        } else if own {
+            format!("You: {base_body}")
+        } else if let Some(s) = &group_sender {
+            if rng.chance(0.55) {
+                format!("{s}: {base_body}")
+            } else {
+                base_body.to_string()
+            }
+        } else {
+            base_body.to_string()
+        };
+
+        let tick = if own {
+            match net {
+                Network::Discord => Tick::None,
+                Network::Sms => Tick::Sent,
+                _ if rng.chance(0.4) => Tick::Read,
+                _ => Tick::Delivered,
+            }
+        } else {
+            Tick::None
+        };
+
+        out.push(Chat {
+            id: id.clone(),
+            name: name.clone(),
+            network: net,
+            is_dm: !is_group,
+            members,
+            member_names,
+            avatar_seed: hash64(&format!("{name}{}", i % 7)),
+            ts,
+            unread,
+            mention,
+            muted,
+            pinned: ii < 3,
+            archived: false,
+            draft,
+            preview: preview_body(&preview, 120),
+            tick,
+            can_send_text: true,
+            can_reply: net != Network::Sms,
+        });
+    }
+    out.sort_by(inbox_order);
+    out
+}
+
+/// A plausible timeline for one chat: grouped by day, with group notices, reply
+/// quotes, reactions, media and delivery ticks. Chat 0 gets a curated tail that
+/// exercises every bubble variant.
+pub fn messages(chat: &Chat) -> Vec<Msg> {
+    let now = now_secs();
+    let mut rng = Rng::new(hash64(&chat.id));
+    let mut out = Vec::new();
+    let mut ts = now - 3 * DAY + rng.range(0, 5000);
+    let mut last: Option<(String, String)> = None;
+    let mut n = 0u32;
+
+    while ts < now - 90 {
+        if !chat.is_dm && rng.chance(0.09) {
+            let who = chat
+                .member_names
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "Sam".into());
+            let action = match rng.below(4) {
+                0 => "joined the chat",
+                1 => "changed the subject",
+                2 => "added a photo to the album",
+                _ => "pinned a message",
+            };
+            let mut m = Msg::new(
+                format!("{}-n{n}", chat.id),
+                String::new(),
+                format!("{who} {action}"),
+                false,
+                ts,
+            );
+            m.notice = true;
+            out.push(m);
+            n += 1;
+        }
+
+        let mine = rng.chance(if chat.is_dm { 0.42 } else { 0.34 });
+        let sender = if mine {
+            "You".to_string()
+        } else if chat.is_dm {
+            chat.name.clone()
+        } else {
+            chat.member_names
+                .get(rng.below(chat.member_names.len().max(1) as u64) as usize)
+                .cloned()
+                .unwrap_or_else(|| chat.name.clone())
+        };
+
+        let body = if chat.network == Network::Discord {
+            rng.pick(DISCORD_BODIES).to_string()
+        } else if mine {
+            rng.pick(OWN).to_string()
+        } else if rng.chance(0.4) {
+            pick_body(&mut rng, chat.network).to_string()
+        } else {
+            rng.pick(INCOMING).to_string()
+        };
+
+        let media = if rng.chance(0.05) {
+            match rng.below(4) {
+                0 => Media::Image,
+                1 => Media::Voice,
+                2 => Media::Video,
+                _ => Media::Image,
+            }
+        } else {
+            Media::None
+        };
+
+        let mut m = Msg::new(
+            format!("{}-m{n}", chat.id),
+            sender.clone(),
+            body.clone(),
+            mine,
+            ts,
+        );
+        m.media = media;
+        if media == Media::Image {
+            m.photo = Some((n as usize + rng.below(3) as usize) % 3);
+        }
+        m.reply = match (&last, rng.chance(0.16)) {
+            (Some((s, b)), true) => Some(ReplyRef {
+                sender: s.clone(),
+                excerpt: preview_body(b, 60),
+                event_id: None,
+            }),
+            _ => None,
+        };
+        m.reactions = if rng.chance(0.18) {
+            let mut r = Vec::new();
+            for emoji in ["❤️", "😂", "👍", "🎉"] {
+                if rng.chance(0.35) {
+                    r.push(Reaction {
+                        emoji: emoji.to_string(),
+                        count: rng.range(1, 4) as u32,
+                        mine: false,
+                    });
+                }
+            }
+            r
+        } else {
+            Vec::new()
+        };
+        m.tick = if mine {
+            match chat.network {
+                Network::Discord => Tick::None,
+                _ if rng.chance(0.35) => Tick::Read,
+                _ => Tick::Delivered,
+            }
+        } else {
+            Tick::None
+        };
+
+        last = Some((sender, body));
+        out.push(m);
+        n += 1;
+        ts += rng.range(40, 2600);
+    }
+
+    if chat.id == "chat-0000" {
+        curated_tail(chat, &mut out, now);
+    }
+    out
+}
+
+/// The first chat's last screenful: a short line, a long wrapped paragraph, a
+/// reply quote, a 3:2 photo, a tall portrait, reactions on an incoming message
+/// and a voice note.
+fn curated_tail(chat: &Chat, out: &mut Vec<Msg>, now: i64) {
+    let name = chat.name.clone();
+    let base = out.last().map(|m| m.ts + 300).unwrap_or(now - 5400);
+    let step = 240;
+    let mut at = base;
+    let mut push = |m: Msg| {
+        out.push(m);
+    };
+
+    push(Msg::new(
+        "cur-1",
+        name.clone(),
+        "did you see the new place?",
+        false,
+        at,
+    ));
+    at += step;
+
+    let mut mine = Msg::new("cur-2", "You", "on my way", true, at);
+    mine.tick = Tick::Read;
+    push(mine);
+    at += step;
+
+    push(Msg::new(
+        "cur-3",
+        name.clone(),
+        "So the short version is: the landlord finally fixed the radiator, the neighbours are \
+         quiet, and there's a balcony that gets sun until about four. I think we should take it — \
+         the only catch is the kitchen is smaller than the one we looked at on Tuesday.",
+        false,
+        at,
+    ));
+    at += step;
+
+    let mut reply = Msg::new(
+        "cur-4",
+        name.clone(),
+        "that's exactly what I meant",
+        false,
+        at,
+    );
+    reply.reply = Some(ReplyRef {
+        sender: name.clone(),
+        excerpt: "on my way".into(),
+        event_id: None,
+    });
+    push(reply);
+    at += step;
+
+    let mut photo = Msg::new("cur-5", name.clone(), "the view from the roof", false, at);
+    photo.media = Media::Image;
+    photo.photo = Some(0);
+    push(photo);
+    at += step;
+
+    let mut tall = Msg::new("cur-6", "You", "shot this on the walk over", true, at);
+    tall.media = Media::Image;
+    tall.photo = Some(1);
+    tall.tick = Tick::Delivered;
+    push(tall);
+    at += step;
+
+    let mut reacted = Msg::new(
+        "cur-7",
+        name.clone(),
+        "we're outside whenever you're ready",
+        false,
+        at,
+    );
+    reacted.reactions = vec![
+        Reaction {
+            emoji: "❤️".into(),
+            count: 3,
+            mine: true,
+        },
+        Reaction {
+            emoji: "😂".into(),
+            count: 1,
+            mine: false,
+        },
+        Reaction {
+            emoji: "🎉".into(),
+            count: 2,
+            mine: false,
+        },
+    ];
+    push(reacted);
+    at += step;
+
+    let mut voice = Msg::new("cur-8", "You", String::new(), true, at);
+    voice.media = Media::Voice;
+    voice.tick = Tick::Read;
+    push(voice);
+    at += step;
+
+    let mut pano = Msg::new("cur-9", name, "and the long way home", false, at);
+    pano.media = Media::Image;
+    pano.photo = Some(2);
+    push(pano);
+}
+
+/// One page of history older than `before`, for back-pagination. Same pools,
+/// seeded so a page loads the same rows every time.
+pub fn older(chat: &Chat, before: i64, n: usize) -> Vec<Msg> {
+    let mut rng = Rng::new(hash64(&chat.id) ^ hash64(&format!("older-{before}")));
+    let mut ts = before - rng.range(120, 900);
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let mine = rng.chance(if chat.is_dm { 0.42 } else { 0.34 });
+        let sender = if mine {
+            "You".to_string()
+        } else if chat.is_dm {
+            chat.name.clone()
+        } else {
+            chat.member_names
+                .get(rng.below(chat.member_names.len().max(1) as u64) as usize)
+                .cloned()
+                .unwrap_or_else(|| chat.name.clone())
+        };
+        let body = if mine {
+            rng.pick(OWN).to_string()
+        } else if rng.chance(0.45) {
+            rng.pick(INCOMING).to_string()
+        } else {
+            pick_body(&mut rng, chat.network).to_string()
+        };
+        let mut m = Msg::new(format!("{}-old{ts}-{i}", chat.id), sender, body, mine, ts);
+        if rng.chance(0.06) {
+            m.media = Media::Image;
+            m.photo = Some(rng.below(3) as usize);
+        }
+        m.tick = if mine { Tick::Read } else { Tick::None };
+        out.push(m);
+        ts -= rng.range(120, 2800);
+    }
+    out
+}
+
+/// One incoming message for the mock stream: the pill, preview and timeline all
+/// animate.
+pub fn incoming(chat: &Chat, seq: u64, now: i64) -> Msg {
+    let mut rng = Rng::new(hash64(&chat.id) ^ hash64(&format!("stream-{seq}")));
+    let body = if rng.chance(0.25) {
+        rng.pick(INCOMING).to_string()
+    } else {
+        pick_body(&mut rng, chat.network).to_string()
+    };
+    let sender = if chat.is_dm {
+        chat.name.clone()
+    } else {
+        chat.member_names
+            .get(rng.below(chat.member_names.len().max(1) as u64) as usize)
+            .cloned()
+            .unwrap_or_else(|| chat.name.clone())
+    };
+    let mut m = Msg::new(format!("{}-s{seq}", chat.id), sender, body, false, now);
+    m.fresh = true;
+    if rng.chance(0.10) {
+        m.media = Media::Image;
+        m.photo = Some(rng.below(3) as usize);
+    }
+    if rng.chance(0.20) {
+        m.reactions = vec![Reaction {
+            emoji: "❤️".into(),
+            count: 1,
+            mine: false,
+        }];
+    }
+    m
+}
+
+// ---------------------------------------------------------------------------
+// The mock backend
+// ---------------------------------------------------------------------------
+
+/// An in-memory fixture account. Immutable: local sends/drafts belong to the UI
+/// state, so a test can hold `&MockBackend` for the whole run.
+pub struct MockBackend {
+    chats: Vec<Chat>,
+    accounts: Vec<Account>,
+}
+
+impl MockBackend {
+    /// The realistic 1,000-chat account.
+    pub fn new(count: usize) -> Self {
+        MockBackend {
+            chats: chats(count),
+            accounts: mock_accounts(),
+        }
+    }
+
+    /// A small fixture for tests and snapshots (12 chats, instant).
+    pub fn small() -> Self {
+        MockBackend::new(12)
+    }
+
+    pub fn chat(&self, chat_id: &str) -> Option<&Chat> {
+        self.chats.iter().find(|c| c.id == chat_id)
+    }
+}
+
+impl Backend for MockBackend {
+    fn label(&self) -> &str {
+        "mock"
+    }
+
+    fn can_send(&self) -> bool {
+        true
+    }
+
+    fn account_name(&self) -> String {
+        "Jon".to_string()
+    }
+
+    fn chats(&self) -> Vec<Chat> {
+        self.chats.clone()
+    }
+
+    fn accounts(&self) -> Vec<Account> {
+        self.accounts.clone()
+    }
+
+    fn open_chat(&self, chat_id: &str) -> Vec<Msg> {
+        self.chat(chat_id)
+            .map(messages)
+            .unwrap_or_default()
+    }
+
+    fn older(&self, chat_id: &str, before_ts: i64, limit: usize) -> Vec<Msg> {
+        self.chat(chat_id)
+            .map(|c| older(c, before_ts, limit))
+            .unwrap_or_default()
+    }
+
+    fn send(&self, _chat_id: &str, _body: &str) -> bool {
+        true
+    }
+
+    fn react(&self, _chat_id: &str, _msg_id: &str, _emoji: &str) -> bool {
+        true
+    }
+
+    fn edit(&self, _chat_id: &str, _msg_id: &str, _body: &str) -> bool {
+        true
+    }
+
+    fn redact(&self, _chat_id: &str, _msg_id: &str) -> bool {
+        true
+    }
+
+    fn take_events(&self) -> Option<Receiver<crate::backend::BackendEvent>> {
+        None
+    }
+}
+
+/// The accounts rail's fixtures, one per first-class network.
+pub fn mock_accounts() -> Vec<Account> {
+    use crate::model::AccountState;
+    [
+        (Network::IMessage, "iMessage · Apple ID"),
+        (Network::Sms, "SMS · Google Messages"),
+        (Network::WhatsApp, "WhatsApp · +1 415 555 0142"),
+        (Network::Signal, "Signal · linked device"),
+        (Network::Telegram, "Telegram · @jon"),
+        (Network::Discord, "Discord · jon#4021"),
+    ]
+    .into_iter()
+    .map(|(network, name)| Account {
+        network,
+        display_name: name.to_string(),
+        state: AccountState::Connected,
+        bridge_id: network.id().to_string(),
+        login_id: None,
+        username: None,
+        message: None,
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_account_is_deterministic() {
+        let a = chats(50);
+        let b = chats(50);
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 50);
+        assert!(a.iter().all(|c| c.id.starts_with("chat-")));
+    }
+
+    #[test]
+    fn curated_chat_has_every_variant() {
+        let cs = chats(1000);
+        let tl = messages(&cs[0]);
+        assert!(tl.iter().any(|m| m.media == Media::Image && m.photo == Some(1)));
+        assert!(tl.iter().any(|m| m.reply.is_some()));
+        assert!(tl.iter().any(|m| m.reactions.len() == 3));
+        assert!(tl.iter().any(|m| m.media == Media::Voice));
+        assert!(tl.iter().any(|m| m.body.chars().count() > 200));
+        assert!(tl.windows(2).all(|w| w[0].ts <= w[1].ts));
+        assert!(tl.iter().any(|m| m.id == "cur-7"));
+    }
+
+    #[test]
+    fn older_pages_are_ordered_and_strictly_before_the_cursor() {
+        let cs = chats(20);
+        let page = older(&cs[1], 1_700_000_000, 25);
+        assert_eq!(page.len(), 25);
+        assert!(page.windows(2).all(|w| w[0].ts >= w[1].ts));
+        assert!(page.iter().all(|m| m.ts < 1_700_000_000));
+    }
+
+    #[test]
+    fn inbox_rows_are_sorted_pinned_then_recent() {
+        let cs = chats(100);
+        assert!(cs.windows(2).all(|w| inbox_order(&w[0], &w[1]) != std::cmp::Ordering::Greater));
+    }
+
+    #[test]
+    fn the_mock_is_read_only_as_a_source_and_sendable() {
+        let b = MockBackend::new(20);
+        assert!(b.can_send());
+        assert!(!b.is_live());
+        assert_eq!(b.chats().len(), 20);
+        assert!(!b.open_chat("missing").iter().any(|m| m.mine));
+    }
+}

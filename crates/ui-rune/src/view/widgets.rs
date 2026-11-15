@@ -1,0 +1,264 @@
+//! Small shared pieces: avatars, drawn icons, pills and filter chips.
+//!
+//! Everything is hand-built: Rune has no widget library for Beeper idioms, and
+//! these are the pieces every package (inbox, timeline, switcher) needs.
+
+use beeper_lite_ui_model::model::{Chat, Network};
+use rune::{Color, El, TextStyle, col, el, row, text, tok};
+
+use crate::theme::{Skin, avatar_color, avatar_top, initials};
+
+pub fn avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -> El {
+    let badge = el()
+        .absolute(size - 15.0, size - 15.0)
+        .size(15.0, 15.0)
+        .radius(7.5)
+        .fill(tok::accent(net.accent_slot(), sk.dark))
+        .border(2.0, sk.sidebar)
+        .center()
+        .child(
+            text(net.badge())
+                .font(TextStyle::new(8.5, 700.0))
+                .color(Color::WHITE)
+                .a11y_hidden(),
+        );
+    el().size(size, size)
+        .child(
+            el().size(size, size)
+                .radius(size / 2.0)
+                .gradient(avatar_top(seed, sk.dark), avatar_color(seed, sk.dark))
+                .center()
+                .child(
+                    text(initials(name))
+                        .font(TextStyle::new(size * 0.34, 600.0))
+                        .color(Color::WHITE)
+                        .a11y_hidden(),
+                ),
+        )
+        .child(badge)
+}
+
+/// The 2×2 composite avatar Beeper uses for groups.
+pub fn group_avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -> El {
+    if name.starts_with('(') {
+        return avatar(seed, name, size, net, sk);
+    }
+    let cell = (size - 3.0) / 2.0;
+    let tint = |k: u64| avatar_color(seed.wrapping_add(k * 977), sk.dark);
+    let dot = |k: u64| {
+        el()
+            .size(cell, cell)
+            .radius(cell / 2.0)
+            .fill(tint(k))
+            .center()
+            .child(
+                text(
+                    initials(name)
+                        .chars()
+                        .next()
+                        .map(|c| c.to_string())
+                        .unwrap_or_default(),
+                )
+                .font(TextStyle::new(cell * 0.42, 600.0))
+                .color(Color::WHITE.alpha(0.9))
+                .a11y_hidden(),
+            )
+    };
+    el().size(size, size)
+        .child(
+            col()
+                .size(size, size)
+                .gap(3.0)
+                .justify_between()
+                .children([
+                    row().gap(3.0).justify_between().child(dot(1)).child(dot(2)),
+                    row().gap(3.0).justify_between().child(dot(3)).child(dot(4)),
+                ]),
+        )
+        .child(
+            el()
+                .absolute(size - 15.0, size - 15.0)
+                .size(15.0, 15.0)
+                .radius(7.5)
+                .fill(tok::accent(net.accent_slot(), sk.dark))
+                .border(2.0, sk.sidebar)
+                .center()
+                .child(
+                    text(net.badge())
+                        .font(TextStyle::new(8.5, 700.0))
+                        .color(Color::WHITE)
+                        .a11y_hidden(),
+                ),
+        )
+}
+
+pub fn chat_avatar(chat: &Chat, size: f32, sk: &Skin) -> El {
+    if chat.is_dm {
+        avatar(chat.avatar_seed, &chat.name, size, chat.network, sk)
+    } else {
+        group_avatar(chat.avatar_seed, &chat.name, size, chat.network, sk)
+    }
+}
+
+/// A pill whose number springs when it changes: the count is keyed, so a new
+/// count mounts with a pop while the pill's width eases on the layout spring.
+pub fn unread_pill(n: u32, muted: bool, mention: bool, sk: &Skin) -> El {
+    let fill = if muted {
+        sk.faint
+    } else if mention {
+        tok::accent(3, sk.dark)
+    } else {
+        sk.accent
+    };
+    let label = if n > 99 { "99+".to_string() } else { n.to_string() };
+    el()
+        .h(18.0)
+        .min_w(18.0)
+        .px(5.0)
+        .radius(9.0)
+        .fill(fill)
+        .center()
+        .child(
+            el()
+                .key(format!("n{n}-{muted}-{mention}"))
+                .transition(crate::motion::pop_in(0.55))
+                .motion(tok::motion::POP)
+                .child(
+                    text(label)
+                        .font(TextStyle::new(10.5, 600.0))
+                        .color(if mention || !muted {
+                            Color::WHITE
+                        } else {
+                            sk.bg
+                        })
+                        .a11y_hidden(),
+                ),
+        )
+        .label(format!("{n} unread"))
+}
+
+pub fn icon_search(color: Color) -> El {
+    el()
+        .size(14.0, 14.0)
+        .child(
+            el()
+                .absolute(0.0, 0.0)
+                .size(10.0, 10.0)
+                .radius(5.0)
+                .border(1.6, color),
+        )
+        .child(
+            el()
+                .absolute(8.6, 8.6)
+                .size(5.4, 1.6)
+                .radius(0.8)
+                .fill(color)
+                .rotate(-0.72),
+        )
+}
+
+pub fn icon_chat(color: Color) -> El {
+    el()
+        .size(15.0, 14.0)
+        .child(
+            el()
+                .absolute(0.0, 0.5)
+                .size(15.0, 10.5)
+                .radius(3.5)
+                .border(1.6, color),
+        )
+        .child(
+            el()
+                .absolute(3.6, 10.4)
+                .size(4.6, 4.6)
+                .radius(1.0)
+                .fill(color)
+                .rotate(0.78),
+        )
+}
+
+pub fn icon_plus(color: Color) -> El {
+    el()
+        .size(14.0, 14.0)
+        .child(el().absolute(0.0, 6.2).size(14.0, 1.6).radius(0.8).fill(color))
+        .child(el().absolute(6.2, 0.0).size(1.6, 14.0).radius(0.8).fill(color))
+}
+
+pub fn icon_gear(color: Color) -> El {
+    el()
+        .size(14.0, 14.0)
+        .child(el().absolute(0.0, 0.0).size(14.0, 14.0).radius(7.0).border(2.0, color))
+        .child(el().absolute(5.0, 5.0).size(4.0, 4.0).radius(2.0).fill(color))
+}
+
+pub fn icon_back(color: Color) -> El {
+    el()
+        .size(15.0, 14.0)
+        .child(el().absolute(0.0, 6.2).size(14.0, 1.6).radius(0.8).fill(color))
+        .child(
+            el()
+                .absolute(0.0, 3.0)
+                .size(7.0, 1.6)
+                .radius(0.8)
+                .fill(color)
+                .rotate(0.78),
+        )
+        .child(
+            el()
+                .absolute(0.0, 9.4)
+                .size(7.0, 1.6)
+                .radius(0.8)
+                .fill(color)
+                .rotate(-0.78),
+        )
+}
+
+pub fn rail_button(icon: El, active: bool, sk: &Skin) -> El {
+    el()
+        .size(34.0, 34.0)
+        .radius(10.0)
+        .center()
+        .fill(if active { sk.card } else { Color::TRANSPARENT })
+        .hover(if active {
+            Color::TRANSPARENT
+        } else {
+            sk.hover.alpha(0.7)
+        })
+        .press_scale(0.92)
+        .child(icon)
+}
+
+/// A filter chip; the selected one gets a filled accent pill.
+pub fn filter_chip(label: &str, active: bool, sk: &Skin) -> El {
+    el()
+        .h(26.0)
+        .px(9.0)
+        .radius(13.0)
+        .center()
+        .fill(if active { sk.accent.alpha(0.9) } else { sk.card })
+        .border(1.0, if active { Color::TRANSPARENT } else { sk.border })
+        .hover(if active { Color::TRANSPARENT } else { sk.hover })
+        .press_scale(0.95)
+        .transition(crate::motion::pop_in(0.9))
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(11.0, if active { 600.0 } else { 500.0 }))
+                .color(if active { Color::WHITE } else { sk.dim }),
+        )
+}
+
+/// The rail's five network dots, in Beeper's order.
+pub fn network_dot(net: Network, sk: &Skin) -> El {
+    el()
+        .size(20.0, 20.0)
+        .radius(10.0)
+        .fill(tok::accent(net.accent_slot(), sk.dark).alpha(0.9))
+        .center()
+        .child(
+            text(net.badge())
+                .font(TextStyle::new(9.0, 700.0))
+                .color(Color::WHITE)
+                .a11y_hidden(),
+        )
+        .label(net.label())
+}
