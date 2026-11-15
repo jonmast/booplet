@@ -50,7 +50,7 @@ pub const FIRST_SCREEN_ROWS: usize = 24;
 /// Concurrent read-only history fetches while filling previews.
 pub const PREVIEW_CONCURRENCY: usize = 3;
 const PREVIEW_CHARS: usize = 40;
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 /// How long the server may hold a long-poll `/sync` request.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -80,7 +80,9 @@ pub struct RoomRow {
     /// Joined members (non-self, displayed names) for composite avatars.
     #[serde(default)]
     pub member_names: Vec<String>,
-    /// Recency used for sorting (latest event timestamp, ms).
+    /// Sort key: timestamp (ms) of the newest *real message* in the room, in
+    /// or out, including bridged ones. State, membership, bridge-status notices,
+    /// receipts, reactions and edits do not move it.
     #[serde(default)]
     pub ts_ms: i64,
     /// Latest message body (already shortened for the inbox).
@@ -150,7 +152,12 @@ impl RoomRow {
         self.preview.is_some() || self.preview_utd
     }
 
-    /// Sorting key: pinned chats first, then most recent activity.
+    /// Sorting key: pinned chats first, then the newest real message.
+    ///
+    /// This is Beeper's inbox order: a chat only moves when someone sends a
+    /// message (`m.room.message` / `m.sticker`, or an encrypted event that
+    /// decrypts to one). State events, membership changes, bridge status
+    /// notices, receipts, reactions and edits leave the position alone.
     pub fn sort_key(&self) -> (bool, i64) {
         (self.pinned, self.ts_ms)
     }
@@ -318,6 +325,10 @@ pub struct MessagePreview {
     pub decrypted: bool,
     #[serde(default)]
     pub ts_ms: Option<i64>,
+    /// Timestamp that may move the inbox row. `None` for edits: they update
+    /// the preview text but must not bump the chat.
+    #[serde(default)]
+    pub sort_ts_ms: Option<i64>,
 }
 
 /// Newest message-like event in `events` (oldest → newest). Reactions, edits'
@@ -375,11 +386,15 @@ pub fn preview_from_event(event: &TimelineEvent, me: &str) -> Option<MessagePrev
             deleted: false,
             decrypted: false,
             ts_ms,
+            sort_ts_ms: ts_ms,
         });
     }
 
     let body = message_preview_from_json(&raw)?;
     let deleted = is_redacted(&raw) || is_redaction(&raw);
+    // An edit is newer than the message it replaces, but the chat must not
+    // jump: only the original message has a sort timestamp.
+    let sort_ts_ms = if is_edit(&raw) { None } else { ts_ms };
     Some(MessagePreview {
         body: preview_body(&body, PREVIEW_CHARS),
         sender,
@@ -389,6 +404,7 @@ pub fn preview_from_event(event: &TimelineEvent, me: &str) -> Option<MessagePrev
         deleted,
         decrypted: matches!(event.kind, TimelineEventKind::Decrypted(_)),
         ts_ms,
+        sort_ts_ms,
     })
 }
 
@@ -464,18 +480,60 @@ fn is_redaction(raw: &serde_json::Value) -> bool {
     raw.get("type").and_then(|v| v.as_str()) == Some("m.room.redaction")
 }
 
+/// An edit (`m.replace`) of an earlier message. Edits change the preview body
+/// but must not reorder the inbox.
+fn is_edit(raw: &serde_json::Value) -> bool {
+    raw.pointer("/content/m.relates_to/rel_type")
+        .and_then(|v| v.as_str())
+        == Some("m.replace")
+}
+
+/// A bridge status notice (`m.notice` carrying the bridgev2 state blob). These
+/// are gateway chatter, not a message from a person.
+fn is_bridge_status_notice(raw: &serde_json::Value) -> bool {
+    raw.get("type").and_then(|v| v.as_str()) == Some("m.room.message")
+        && raw.pointer("/content/msgtype").and_then(|v| v.as_str()) == Some("m.notice")
+        && (raw.pointer("/content/fi.mau.bridge_state").is_some()
+            || raw.pointer("/content/com.beeper.bridge_state").is_some())
+}
+
 fn is_redacted(raw: &serde_json::Value) -> bool {
     raw.get("unsigned")
         .and_then(|u| u.get("redacted_because"))
         .is_some()
 }
 
-/// Newest timestamp in a timeline window, whether or not it is a message.
-pub fn newest_event_ts(events: &[TimelineEvent]) -> i64 {
+/// Newest timestamp (ms) that may move a chat in the inbox.
+///
+/// Only real messages count: `m.room.message` (except edits and bridge status
+/// notices), `m.sticker`, and encrypted events that either decrypted to one of
+/// those or are still undecryptable (they are an incoming message we cannot
+/// read yet). State events, membership changes, receipts, reactions, redactions
+/// and bridge metadata are ignored.
+pub fn newest_message_ts(events: &[TimelineEvent]) -> i64 {
     events
         .iter()
-        .filter_map(|event| event.timestamp.map(|t| u64::from(t.0) as i64))
-        .max()
+        .rev()
+        .find_map(|event| {
+            let ts = event.timestamp.map(|t| u64::from(t.0) as i64)?;
+            if let TimelineEventKind::UnableToDecrypt { .. } = &event.kind {
+                // Cannot inspect the content; it is an incoming message.
+                return Some(ts);
+            }
+            let raw = serde_json::to_value(event.kind.raw()).ok()?;
+            if is_redaction(&raw)
+                || is_redacted(&raw)
+                || is_edit(&raw)
+                || is_bridge_status_notice(&raw)
+            {
+                return None;
+            }
+            matches!(
+                raw.get("type").and_then(|v| v.as_str()),
+                Some("m.room.message" | "m.sticker")
+            )
+            .then_some(ts)
+        })
         .unwrap_or(0)
 }
 
@@ -501,6 +559,20 @@ pub fn load_cache(path: &Path) -> Vec<RoomRow> {
     };
     match serde_json::from_str::<CacheFile>(&text) {
         Ok(file) if file.version == CACHE_VERSION => file.rows,
+        // v2 sorted by the newest event of *any* kind (state, membership,
+        // receipts, reactions, edits). Re-key rows to the newest real message
+        // we know (the preview timestamp) and re-check rows with no preview so
+        // the background fill can fill them.
+        Ok(mut file) if file.version == 2 => {
+            info!("migrating the inbox row cache from v2 to v3");
+            for row in &mut file.rows {
+                row.ts_ms = row.preview_ts_ms.unwrap_or(0).max(0);
+                if row.preview.is_none() && !row.preview_utd {
+                    row.preview_checked = false;
+                }
+            }
+            file.rows
+        }
         Ok(file) => {
             warn!(
                 version = file.version,
@@ -1117,16 +1189,13 @@ impl ClassicRoomList {
                 .or_else(|| latest_from_room(room, &self.me)),
             None => latest_from_room(room, &self.me),
         };
-        let event_ts = update
-            .map(|u| newest_event_ts(&u.timeline.events))
+        // Only a real message moves a chat. The sync batch also carries state,
+        // membership, receipts, reactions and edits; none of those may bump the
+        // inbox row (Beeper ordering).
+        let message_ts = update
+            .map(|u| newest_message_ts(&u.timeline.events))
             .unwrap_or(0);
-        let ts_ms = event_ts
-            .max(
-                room.latest_event_timestamp()
-                    .map(|t| u64::from(t.0) as i64)
-                    .unwrap_or(0),
-            )
-            .max(preview.as_ref().and_then(|p| p.ts_ms).unwrap_or(0));
+        let ts_ms = message_ts.max(preview.as_ref().and_then(|p| p.sort_ts_ms).unwrap_or(0));
 
         let mut row = RoomRow {
             room_id: facts.room_id.clone(),
@@ -1215,7 +1284,7 @@ fn apply_preview(row: &mut RoomRow, preview: &MessagePreview) {
     } else {
         Some(preview.body.clone())
     };
-    if let Some(ts) = preview.ts_ms {
+    if let Some(ts) = preview.sort_ts_ms {
         row.ts_ms = row.ts_ms.max(ts);
     }
 }
@@ -1337,6 +1406,36 @@ mod preview_retry_tests {
     }
 
     #[test]
+    fn v2_cache_migrates_to_message_timestamps() {
+        let dir = std::env::temp_dir().join(format!("bl-cache-v2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("inbox-rows-v1.json");
+
+        let mut bumped = row(false, true, None, false);
+        bumped.ts_ms = 9_000; // a state event had bumped the old key
+        bumped.preview = Some("hello".to_owned());
+        bumped.preview_ts_ms = Some(1_000);
+
+        let mut empty = row(false, true, None, false);
+        empty.room_id = "!empty:beeper.local".to_owned();
+        empty.ts_ms = 5_000;
+        empty.preview = None;
+        empty.preview_ts_ms = None;
+
+        let file = CacheFile {
+            version: 2,
+            saved_at_ms: 0,
+            rows: vec![bumped, empty],
+        };
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).expect("write cache");
+        let rows = load_cache(&path);
+        assert_eq!(rows[0].ts_ms, 1_000, "v2 sort key becomes the message time");
+        assert!(rows[0].preview_checked);
+        assert_eq!(rows[1].ts_ms, 0, "no message means no sort timestamp");
+        assert!(!rows[1].preview_checked, "empty rows are rechecked");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn a_fresh_row_is_fetched_and_a_checked_plain_row_is_not() {
         assert!(preview_needs_fetch(&row(false, false, None, false)));
         assert!(!preview_needs_fetch(&row(false, true, None, false)));
@@ -1373,6 +1472,7 @@ mod preview_retry_tests {
             deleted: false,
             decrypted: true,
             ts_ms: Some(1),
+            sort_ts_ms: Some(1),
         };
         apply_preview(&mut r, &preview);
         assert!(!r.preview_utd);

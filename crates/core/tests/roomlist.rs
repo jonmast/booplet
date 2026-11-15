@@ -252,3 +252,155 @@ fn per_message_profile_prefix_is_stripped() {
         Some("shipped v1.2")
     );
 }
+
+// ---------------------------------------------------------------------------
+// Inbox ordering: only real messages move a chat
+// ---------------------------------------------------------------------------
+
+fn timeline_event(
+    event_type: &str,
+    ts: i64,
+    content: serde_json::Value,
+) -> matrix_sdk::deserialized_responses::TimelineEvent {
+    use matrix_sdk::deserialized_responses::TimelineEvent;
+    use matrix_sdk::ruma::events::AnySyncTimelineEvent;
+    use matrix_sdk::ruma::serde::Raw;
+
+    let json = json!({
+        "type": event_type,
+        "event_id": format!("$e{ts}:test"),
+        "sender": "@alice:test",
+        "origin_server_ts": ts,
+        "content": content,
+    });
+    let raw: Raw<AnySyncTimelineEvent> = Raw::new(&json).expect("raw event").cast_unchecked();
+    TimelineEvent::from_plaintext(raw)
+}
+
+fn message(ts: i64, body: &str) -> matrix_sdk::deserialized_responses::TimelineEvent {
+    timeline_event(
+        "m.room.message",
+        ts,
+        json!({"msgtype": "m.text", "body": body}),
+    )
+}
+
+#[test]
+fn state_and_membership_events_do_not_move_the_inbox() {
+    use beeper_lite_core::roomlist::{newest_message_ts, preview_from_events};
+
+    let events = [
+        message(1_000, "hello"),
+        timeline_event("m.room.name", 3_000, json!({"name": "Renamed"})),
+        timeline_event(
+            "m.room.member",
+            4_000,
+            json!({"membership": "join", "displayname": "Bob"}),
+        ),
+        timeline_event("com.beeper.room_features", 5_000, json!({})),
+    ];
+    assert_eq!(newest_message_ts(&events), 1_000);
+    let preview = preview_from_events(&events, "@me:test").expect("message preview");
+    assert_eq!(preview.body, "hello");
+    assert_eq!(preview.sort_ts_ms, Some(1_000));
+}
+
+#[test]
+fn reactions_and_edits_do_not_move_the_inbox() {
+    use beeper_lite_core::roomlist::{newest_message_ts, preview_from_events};
+
+    let events = [
+        message(1_000, "old"),
+        timeline_event(
+            "m.reaction",
+            2_000,
+            json!({"m.relates_to": {"rel_type": "m.annotation", "event_id": "$e1000:test", "key": "👍"}}),
+        ),
+        timeline_event(
+            "m.room.message",
+            3_000,
+            json!({
+                "msgtype": "m.text",
+                "body": "* new",
+                "m.new_content": {"msgtype": "m.text", "body": "new"},
+                "m.relates_to": {"rel_type": "m.replace", "event_id": "$e1000:test"},
+            }),
+        ),
+    ];
+    assert_eq!(
+        newest_message_ts(&events),
+        1_000,
+        "edits/reactions must not bump"
+    );
+    let preview = preview_from_events(&events, "@me:test").expect("edited preview");
+    assert_eq!(
+        preview.body, "new",
+        "the edit still updates the preview text"
+    );
+    assert_eq!(preview.sort_ts_ms, None, "edit timestamp is not a sort key");
+    assert_eq!(preview.ts_ms, Some(3_000));
+}
+
+#[test]
+fn a_new_message_moves_the_chat() {
+    use beeper_lite_core::roomlist::{newest_message_ts, preview_from_events};
+
+    let events = [message(1_000, "one"), message(5_000, "two")];
+    assert_eq!(newest_message_ts(&events), 5_000);
+    let preview = preview_from_events(&events, "@me:test").expect("preview");
+    assert_eq!(preview.body, "two");
+    assert_eq!(preview.sort_ts_ms, Some(5_000));
+}
+
+#[test]
+fn redactions_and_bridge_notices_do_not_move_the_inbox() {
+    use beeper_lite_core::roomlist::newest_message_ts;
+
+    let events = [
+        message(1_000, "hello"),
+        timeline_event("m.room.redaction", 2_000, json!({"redacts": "$e1000:test"})),
+        timeline_event(
+            "m.room.message",
+            3_000,
+            json!({
+                "msgtype": "m.notice",
+                "body": "State update for WhatsApp: CONNECTING",
+                "fi.mau.bridge_state": {"state": "CONNECTING"},
+            }),
+        ),
+    ];
+    assert_eq!(newest_message_ts(&events), 1_000);
+}
+
+#[test]
+fn stickers_count_as_messages() {
+    use beeper_lite_core::roomlist::newest_message_ts;
+
+    let events = [
+        message(1_000, "hello"),
+        timeline_event(
+            "m.sticker",
+            2_000,
+            json!({"body": "wave", "url": "mxc://x/y"}),
+        ),
+    ];
+    assert_eq!(newest_message_ts(&events), 2_000);
+}
+
+#[test]
+fn a_room_without_a_message_sorts_last_not_first() {
+    let mut model = RoomListModel::new();
+    model.seed(fixture());
+    let mut empty = fixture()
+        .into_iter()
+        .find(|row| row.room_id == "!plain:beeper.local")
+        .unwrap();
+    empty.room_id = "!empty:beeper.local".to_owned();
+    empty.ts_ms = 0;
+    empty.preview = None;
+    empty.preview_ts_ms = None;
+    empty.pinned = false;
+    model.upsert([empty]);
+    let rows = model.snapshot();
+    assert_eq!(rows.last().unwrap().room_id, "!empty:beeper.local");
+}
