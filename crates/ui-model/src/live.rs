@@ -20,6 +20,7 @@
 //!    UI as incremental [`TimelineChange`]s, not as a full page per batch.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -67,6 +68,10 @@ pub struct LiveBackend {
     me: Arc<Mutex<String>>,
     /// The one open timeline and its cancellation channel.
     open: Arc<Mutex<Option<OpenTimeline>>>,
+    /// Bumped for every `request_chat`. A build that finishes after a newer
+    /// request must not publish: otherwise a slow older room would replace (and
+    /// cancel) the timeline the user is actually looking at.
+    generation: Arc<AtomicU64>,
     rt: tokio::runtime::Runtime,
 }
 
@@ -88,6 +93,7 @@ impl LiveBackend {
         let client = Arc::new(Mutex::new(None));
         let me = Arc::new(Mutex::new(String::new()));
         let open = Arc::new(Mutex::new(None));
+        let generation = Arc::new(AtomicU64::new(0));
         let rt = Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
@@ -104,6 +110,7 @@ impl LiveBackend {
             client: client.clone(),
             me: me.clone(),
             open,
+            generation,
             rt,
         };
 
@@ -135,6 +142,7 @@ async fn run_session(
     client_slot: Arc<Mutex<Option<matrix_sdk::Client>>>,
     me: Arc<Mutex<String>>,
 ) -> Result<()> {
+    let started = std::time::Instant::now();
     let Some(record) = session::load(&config)
         .await
         .context("reading the stored session")?
@@ -146,6 +154,10 @@ async fn run_session(
         .await
         .context("opening the Matrix client")?;
     let _ = client.event_cache().subscribe();
+    trace(format_args!(
+        "inbox: session opened in {:?}",
+        started.elapsed()
+    ));
     if let Some(user) = client.user_id() {
         if let Ok(mut m) = me.lock() {
             *m = user.to_string();
@@ -177,10 +189,20 @@ async fn run_session(
     // Warm start: the row cache paints without a store or network read.
     let cached = list.load_cached();
     if !cached.is_empty() {
+        trace(format_args!(
+            "inbox: {} warm rows in {:?}",
+            diff_rows(&cached),
+            started.elapsed()
+        ));
         publish(tx.clone(), chats.clone(), cached);
     }
     let reconciled = list.reconcile_store().await;
     if !reconciled.is_empty() {
+        trace(format_args!(
+            "inbox: {} store rows in {:?}",
+            diff_rows(&reconciled),
+            started.elapsed()
+        ));
         publish(tx.clone(), chats.clone(), reconciled);
     }
     list.run(move |event| match event {
@@ -196,6 +218,19 @@ async fn run_session(
     })
     .await;
     Ok(())
+}
+
+/// How many inbox rows a batch carries (a `Reset` carries a page, the others one
+/// row), for the diagnostics line only.
+fn diff_rows(diffs: &[RoomDiff]) -> usize {
+    diffs
+        .iter()
+        .map(|diff| match diff {
+            RoomDiff::Reset(rows) => rows.len(),
+            RoomDiff::Added(_) | RoomDiff::Updated(_) => 1,
+            RoomDiff::Removed { .. } => 0,
+        })
+        .sum()
 }
 
 /// Turn core `RoomDiff`s into UI diffs and keep the backend's own snapshot in
@@ -354,6 +389,7 @@ impl Backend for LiveBackend {
         };
         let tx = self.tx.clone();
         let open_slot = self.open.clone();
+        let generation = self.generation.clone();
         let me = self.me.lock().map(|m| m.clone()).unwrap_or_default();
         let room_id = chat_id.to_string();
         let network = self
@@ -372,25 +408,37 @@ impl Backend for LiveBackend {
                 let _ = old.cancel.send(());
             }
         }
+        // A build already in flight for an older room must not publish when it
+        // finishes; it takes the room label and never touches the slot again.
+        let build = generation.fetch_add(1, Ordering::SeqCst) + 1;
 
         self.rt.spawn(async move {
             let ctx = MapContext {
                 me: me.clone(),
                 network,
             };
-            if let Err(e) = run_timeline(client, room_id, ctx, tx.clone(), open_slot).await {
+            if let Err(e) = run_timeline(
+                client,
+                room_id,
+                ctx,
+                tx.clone(),
+                open_slot,
+                generation,
+                build,
+            )
+            .await
+            {
                 let _ = tx.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
             }
         });
     }
 
-    fn request_older(&self, _chat_id: &str, limit: usize) {
-        let Some(timeline) = self
-            .open
-            .lock()
-            .ok()
-            .and_then(|o| o.as_ref().map(|o| o.timeline.clone()))
-        else {
+    fn request_older(&self, chat_id: &str, limit: usize) {
+        let Some(timeline) = self.open.lock().ok().and_then(|o| {
+            o.as_ref()
+                .filter(|o| o.room_id == chat_id)
+                .map(|o| o.timeline.clone())
+        }) else {
             return;
         };
         let limit = limit.clamp(1, u16::MAX as usize) as u16;
@@ -424,6 +472,8 @@ async fn run_timeline(
     ctx: MapContext,
     tx: Sender<BackendEvent>,
     open_slot: Arc<Mutex<Option<OpenTimeline>>>,
+    generation: Arc<AtomicU64>,
+    build: u64,
 ) -> Result<()> {
     let id = RoomId::parse(&room_id).context("parsing the room id")?;
     let Some(room) = client.get_room(&id) else {
@@ -431,10 +481,15 @@ async fn run_timeline(
     };
     let label = room_label(&room_id);
     let opened_at = std::time::Instant::now();
+    let current = || generation.load(Ordering::SeqCst) == build;
 
     // What the event cache can hand a live timeline *before* this open. Only a
     // non-empty cache can have a stale tail.
     let cached_tail = cache_tail(&client, &id).await;
+    if !current() {
+        trace(format_args!("{label}: superseded before it opened"));
+        return Ok(());
+    }
     if cached_tail.is_none() {
         // No cached timeline and therefore no pagination token: matrix-sdk would
         // wait 3 s for a `prev_batch`. Seed the newest page from history.
@@ -442,6 +497,16 @@ async fn run_timeline(
     }
 
     let timeline = open_timeline(&room).await?;
+    // The user moved on while this room was building: a live matrix-sdk-ui
+    // timeline keeps working from the event cache, so the room's own build must
+    // not take the slot (that would cancel the timeline the user is reading).
+    if !current() {
+        trace(format_args!(
+            "{label}: superseded after building in {:?}; not publishing",
+            opened_at.elapsed()
+        ));
+        return Ok(());
+    }
     // Publish the timeline before the first page so a scroll during the initial
     // fill can page history (the UI's "older" request targets it by room).
     let (cancel_tx, mut cancel_rx) = oneshot::channel();
@@ -465,7 +530,19 @@ async fn run_timeline(
     // pays for history before the first paint.
     let mut at_start = false;
     if window.visible_len() == 0 {
-        at_start = fill_initial(&timeline, &mut stream, &mut window, &mut items, &ctx).await;
+        at_start = fill_initial(
+            &timeline,
+            &mut stream,
+            &mut window,
+            &mut items,
+            &ctx,
+            &label,
+        )
+        .await;
+    }
+    if !current() {
+        trace(format_args!("{label}: superseded before the first page"));
+        return Ok(());
     }
     if tx
         .send(BackendEvent::TimelineReset {
@@ -489,10 +566,10 @@ async fn run_timeline(
             clock(cached_newest),
             server_newest.map_or_else(|| "-".to_owned(), clock)
         ));
-        if let Some(server_newest) = server_newest.filter(|s| *s > cached_newest) {
+        if let Some(server_newest) = stale_tail(cached_newest, server_newest) {
             trace(format_args!(
-                "{label}: STALE TAIL: server is {} s ahead; clearing the event cache",
-                (server_newest - cached_newest) / 1000
+                "{label}: STALE TAIL: server is {} ms ahead; clearing the event cache",
+                server_newest - cached_newest
             ));
             // `forget_room` leaves a state entry behind in matrix-sdk 0.19 and
             // later `event_cache().room()` calls fail; the documented
@@ -501,8 +578,15 @@ async fn run_timeline(
                 Ok(()) => {
                     drain_until_cleared(&mut stream, &mut window, &mut items, &ctx).await;
                     seed_history(&client, &room, &label).await;
-                    at_start =
-                        fill_initial(&timeline, &mut stream, &mut window, &mut items, &ctx).await;
+                    at_start = fill_initial(
+                        &timeline,
+                        &mut stream,
+                        &mut window,
+                        &mut items,
+                        &ctx,
+                        &label,
+                    )
+                    .await;
                     let late = drain_quiet(&mut stream, &mut window, &mut items, &ctx).await;
                     trace(format_args!(
                         "{label}: repaired: {late} late batches, {} rows",
@@ -604,6 +688,7 @@ async fn fill_initial<S>(
     window: &mut TimelineWindow,
     items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<TimelineItem>>,
     ctx: &MapContext,
+    label: &str,
 ) -> bool
 where
     S: futures_util::Stream<Item = Vec<VectorDiff<Arc<TimelineItem>>>> + Unpin,
@@ -618,7 +703,17 @@ where
                     return true;
                 }
             }
-            Err(_) => break,
+            Err(e) => {
+                // A room holding only hidden state events (membership, profile
+                // changes, redactions) has no visible row and may have no
+                // pagination token either; say so instead of looking blank with
+                // no clue in the trace.
+                trace(format_args!(
+                    "{label}: back-pagination failed after {pages} pages ({} rows): {e}",
+                    window.visible_len()
+                ));
+                break;
+            }
         }
     }
     false
@@ -644,6 +739,19 @@ async fn cache_tail(client: &matrix_sdk::Client, room_id: &RoomId) -> Option<(i6
         .map(|ts| u64::from(ts.0) as i64)
         .max()?;
     Some((newest, events.len()))
+}
+
+/// The server's newest timestamp when the cache genuinely lost a batch.
+///
+/// The probe and the cache can hold the *same* newest event with a sub-second
+/// difference: a live sync may land while the `/messages` page is in flight, and
+/// the two paths round differently. Only a real gap means the store dropped a
+/// batch (the incident this repairs was ~9,900 s). Repairing clears every room's
+/// event cache and costs a reseed plus a full refill, so jitter must never
+/// trigger it.
+fn stale_tail(cached_newest: i64, server_newest: Option<i64>) -> Option<i64> {
+    const TAIL_SLACK_MS: i64 = 2_000;
+    server_newest.filter(|server| *server > cached_newest + TAIL_SLACK_MS)
 }
 
 /// Newest event timestamp according to the server. One read-only `/messages`
@@ -1033,4 +1141,27 @@ fn clock(ms: i64) -> String {
         (secs % 3600) / 60,
         secs % 60
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stale_tail;
+
+    #[test]
+    fn a_same_event_tail_difference_is_not_stale() {
+        // Live jitter: the cache and `/messages` returned the same event with a
+        // 400 ms timestamp difference. A repair would clear every room's cache.
+        assert_eq!(stale_tail(1_794_776_409_000, Some(1_794_776_409_400)), None);
+        assert_eq!(stale_tail(1_794_776_409_000, Some(1_794_776_411_000)), None);
+    }
+
+    #[test]
+    fn a_dropped_batch_is_stale() {
+        // The stored incident: the cache was 9,907 s behind the server.
+        assert_eq!(
+            stale_tail(1_794_776_409_000, Some(1_794_786_316_000)),
+            Some(1_794_786_316_000)
+        );
+        assert_eq!(stale_tail(1_000, None), None);
+    }
 }
