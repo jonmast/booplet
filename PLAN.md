@@ -19,6 +19,13 @@ Research: docs/research/01-environment.md, 02-beeper-protocol.md, 03-tech-stack.
   voice messages, stickers, typing, read receipts, disappearing timers. Respect com.beeper.room_features
   (grey out unsupported actions per network).
 - Priority networks for polish/testing: iMessage + SMS (Google Messages), WhatsApp, Signal.
+- Compact "side window" mode (primary daily use case!): user often tiles the app as a narrow,
+  full-height window beside another app showing a single chat — chat pane full height, composer at the
+  bottom, NO inbox sidebar (at most a thin strip of a few icons), and Ctrl+K to switch chats. Must be
+  excellent at ~360–600px logical width: auto-enter by width breakpoint (and a manual toggle), compact
+  header (chat name + network badge, unread-elsewhere indicator), Ctrl+K switcher sized for narrow
+  windows with recent/unread chats first, Ctrl+Tab / Alt+Up/Down to cycle recent/unread chats,
+  remembers last open chat across restarts.
 - Performance targets (923-room account): idle RSS <= 150 MB stretch / <= 250 MB hard; cold start to
   interactive inbox < 1 s from cache; 60 fps scrolling of inbox and timelines.
 
@@ -30,6 +37,10 @@ Research: docs/research/01-environment.md, 02-beeper-protocol.md, 03-tech-stack.
 - Desktop is Hyprland/Wayland on NixOS (not GNOME): no GNOME-only services; secrets via
   org.freedesktop.secrets (ksecretd is present) with file fallback. Dev env via flake.nix devshell.
 - Beeper endpoints missing: /relations, /timestamp_to_event — degrade gracefully.
+- MEASURED (live, 2026-11-14): Beeper's native Simplified Sliding Sync only returns ~12 Synapse shell
+  rooms; all `:beeper.local` bridged rooms are missing. => Classic `/sync` (v2) is the sync transport.
+  RoomListService is NOT usable; the inbox list is built in-house from classic sync (sorted by recency).
+  matrix-sdk-ui Timeline (per room) is still fine. Account has 245 joined rooms (Fractal's 923 incl. left).
 
 ## Constraints for all agents
 - Disk is ~93% full: one shared CARGO_TARGET_DIR (/home/jon/beeper-lite/target), debug = "line-tables-only"
@@ -38,7 +49,10 @@ Research: docs/research/01-environment.md, 02-beeper-protocol.md, 03-tech-stack.
 - Live account: STRICTLY READ-ONLY. The user said "don't text anyone": never send messages, reactions,
   typing notifications, read receipts/read markers, edits, redactions, or account-data/tag changes to the
   live account — not even a test room. Disable outgoing read receipts/typing in test builds. Test send
-  paths with unit tests / mock servers only. Never print or commit tokens/recovery codes.
+  paths with unit tests / mock servers only.
+  EXCEPTION (user request, 2026-11-15): a `live-send` build may send text messages + replies ONLY
+  when the user personally types and sends them. Agents still never send anything live, never run a
+  live-send build against the real account, and receipts/typing/inbox writes stay disabled. Never print or commit tokens/recovery codes.
 - Interactive secrets (email code, recovery code) are entered by the user in their own terminal — build a
   CLI/prompt for it; do not ask for them in chat.
 - Keep docs/STATUS.md updated with what was done, measurements, and open issues.
