@@ -30,9 +30,23 @@ counts (`bl inbox-report` reads the row cache and still shows 6 unread rooms).
 
 | Preview state | Count |
 |---|---|
-| decrypted/plaintext body | 10 |
+| decrypted/plaintext body (before the retry fix) | 10 |
 | **UTD ("Waiting for message keys")** | **175** |
 | no message-like event in the fetched window | 29 |
+
+After the retry fix, one 25 s pass (bounded concurrency 3, read-only history
+GETs plus `GET /room_keys/keys/...` for rows with a session id):
+
+| Preview state | After |
+|---|---|
+| decrypted body | **203** |
+| UTD | **0** |
+| no message-like event | 11 |
+
+The next warm run fills previews in **0.73 s** with 0 UTD. `preview_checked` no
+longer blocks a refetch for UTD rows; the session id is persisted and a missing
+backup session is remembered (`preview_key_missing`) until a key arrives, at
+which point `room_keys_received_stream` clears it and re-derives the row.
 
 But the UTD flag is **stale cache state, not a current decryption failure**.
 `bl key-report` (new, read-only) fetched a small latest-event window per joined
@@ -52,20 +66,27 @@ messages (verified live), so this is an inbox-only stale flag.
 
 ### Is the key backup complete?
 
-Yes, as far as the server has it: `GET /room_keys/version` reports **686 keys
-in backup version 1**, and verification imported 664 distinct sessions (22 more
-were downloaded/imported later during this session's diagnostics). The backup
-therefore holds only ~2.8 Megolm sessions per room for a 245-room account with
-years of history — Beeper's backup does not contain most historical sessions,
-so older history genuinely cannot decrypt (MissingMegolmSession, withheld
-code absent). This is not a client download bug; matrix-sdk's `OneShot`
-strategy performs a single non-paginated `GET /room_keys/keys` and imported the
-whole backup.
+Yes. `GET /room_keys/version` reports **686 keys in backup version 1**, and
+verification imported 664 distinct sessions (22 more were imported during the
+diagnostics). The backup covers the account's actual Megolm sessions: a raw
+history scan (no event cache) found **0 UTDs among 1160 events** in the busiest
+room and 0 in eight more rooms / five pages each (`bl utd-watch --raw`), and
+`bl key-report` found 0 UTD among all 245 latest events. The earlier "171 UTD"
+previews were stale client flags, not missing keys.
 
-On-demand per-session download is available and read-only
-(`GET /room_keys/keys/{room}/{session}`); `bl key-report --try-backup` will use
-it once stale preview flags carry a session id. That wiring is the remaining
-fix (see issues).
+The account therefore has no missing room keys to request from Fractal right
+now. Automatic room-key forwarding (`m.room_key_request` /
+`m.forwarded_room_key` to the user's own verified devices) is enabled in
+`Cargo.toml` and asserted by `scripts/check-readonly.sh`, so it will cover any
+future gap: keep Fractal logged in and verified while beeper-lite is open for a
+minute or two.
+
+Fractal 14.1 ships an **Import/Export keys** page (Account Settings →
+Encryption), so its store is available as a file fallback:
+
+```console
+bl import-keys ~/fractal-keys.txt   # prompts for the export passphrase (hidden)
+```
 
 ## Open-room timeline (blank chat pane) — root cause and fix
 
@@ -122,11 +143,20 @@ RSS ~57 s after launch     262 MB (debug build; code pages dominate)
 
 Visual/data problems seen in the live run:
 
-1. **Stale UTD inbox previews** (above): 175 rows say "Waiting for message
-   keys" although opening them decrypts.
-2. **Media thumbnails do not render** for a real Google Messages/SMS image:
-   the bubble shows the MXC filename and a broken-image placeholder, no image,
-   no blurhash. (Mock media works; live encrypted/plain media path needs work.)
+1. **Stale UTD inbox previews** (above): 175 rows said "Waiting for message
+   keys" although opening them decrypts. Fixed in core.
+2. **Media thumbnails did not render** for a real Google Messages/SMS image:
+   the bubble showed the MXC filename and a broken-image placeholder, no image,
+   no blurhash. Fixed in `live/`:
+   - `bl media-report` shows the requests themselves succeed on the live
+     account (authenticated media endpoints = yes; both the thumbnail path and
+     the full encrypted file return decrypted bytes, 5.8 MB / 113 KB).
+   - The failure was client-side: the app binary is not wrapped by GTK, and the
+     GDK pixbuf loader cache on this host has **no JPEG module** (0 jpeg
+     entries in `GDK_PIXBUF_MODULE_FILE`). Images that already fit the display
+     were passed to `gdk::Texture::from_bytes` as raw JPEG. `downscale_image`
+     now always re-encodes to PNG; plain-media thumbnail failures fall back to
+     the original file and downscale locally. Unit test asserts PNG output.
 3. A WhatsApp room's history is dominated by bridge state/profile-change
    events; after full pagination it only had two real messages. The pane
    correctly reaches "Beginning of conversation", but such chats look almost
@@ -136,24 +166,44 @@ Visual/data problems seen in the live run:
    batch 2 owns it.
 5. App RSS in the debug build is above the 150 MB stretch target (262 MB,
    hard cap 250 MB is also exceeded at this sample); a release build should
-   cut the file-backed code pages (~140 MB of the total). Not re-measured here
-   because disk is at 91%.
+   cut the file-backed code pages (~140 MB of the total). **Release RSS not
+   measured:** the user was running a full-screen remote-play session and only
+   14 GB of disk was free (a release app build + deps would consume most of it).
+   This is the one open measurement; run it on request when the machine is idle
+   and delete `target/release` afterwards.
 
 ## Prioritized issues
 
 1. **P0 (fixed):** blank chat pane — event cache subscription + initial
    back-pagination (diagnostic before/after above).
-2. **P0 (open):** inbox UTD previews never retry after keys arrive. They should
-   store the UTD session id, call `Backups::download_room_key` for each missing
-   session (read-only GET), refetch that room's history once, and persist
-   "not in backup" so rooms whose keys the server does not have stop retrying.
-3. **P1:** live image/video thumbnails for bridged media (Google Messages/SMS
-   image rendered as filename + broken placeholder).
-4. **P1:** timeline opens scrolled to a position that cut off the previous
-   bubble at the top in one screenshot; verify the initial scroll anchors to
-   the newest message after pagination.
+2. **P0 (fixed):** inbox UTD previews never retried after keys arrive —
+   session id persisted, on-demand backup lookup, history refetch, and
+   `room_keys_received_stream` re-derive. 175 UTD -> 0.
+3. **P1 (fixed):** live bridged image thumbnails — always re-encode PNG (no GDK
+   JPEG loader on this host) and fall back to the original file when a
+   thumbnail request fails.
+4. **P1 (checked):** initial scroll — `TimelineDiff::Reset` triggers
+   `scroll_bottom()` when the pane was at the bottom, and the live screenshot
+   after the pagination fix shows the newest bubble at the bottom with older
+   content above. No code change was needed.
 5. **P2:** empty-history state for rooms whose only events are bridge metadata.
-6. **P2:** debug-build RSS > 250 MB; measure a release build when disk allows.
+6. **P2 (open measurement):** release-build RSS — blocked by the user's active
+   full-screen session and 14 GB free disk.
+
+## Room-key forwarding / Fractal fallback
+
+- `matrix-sdk`'s `automatic-room-key-forwarding` feature is enabled in
+  `Cargo.toml`; it sends `m.room_key_request` to the user's own verified devices
+  on MissingMegolmSession and serves incoming requests. This is to-device crypto
+  only; `scripts/check-readonly.sh` documents and asserts it.
+- There are currently **no UTDs** on this account to measure: raw history scans
+  (1160 events in one room; 8 rooms × 5 pages) found 0, and all 245 latest
+  events decrypt. The 686-key backup is sufficient.
+- If a future room does show "Waiting for message keys": keep Fractal 14.1 open
+  (logged in, device verified) for ~1–2 minutes while beeper-lite is open, then
+  reopen the chat. Verify with `bl utd-watch --wait 120 --raw`.
+- File fallback: Fractal → Account Settings → Encryption → Import/Export keys →
+  Export (choose a passphrase), then `bl import-keys <file>` (hidden prompt).
 
 ## Evidence / reproducibility
 
@@ -164,8 +214,11 @@ bl sync-report
 bl inbox-report --sample 25 --json
 bl key-report                    # add --try-backup for on-demand key GETs
 bl timeline-report --rooms 3     # item counts/kinds only, no bodies
+bl utd-watch --rooms 8 --pages 5 --raw   # deep history UTD scan
+bl media-report <room-id>        # live media request results, metadata only
 ```
 
 All commands are read-only; `bl key-report --try-backup` issues
 `GET /room_keys/keys/...` and imports downloaded keys into the local crypto
-store only.
+store only. `bl import-keys` is the only user-initiated key import and does not
+write to any room.
