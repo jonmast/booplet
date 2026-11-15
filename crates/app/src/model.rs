@@ -383,8 +383,17 @@ impl ChatSummary {
         self.imp().data.borrow()
     }
 
+    /// Mutate the row and notify bound widgets.
+    ///
+    /// The write guard is dropped **before** `changed` is emitted. Handlers may
+    /// re-enter this object (a row rebind reading `data()`, the live room-diff
+    /// adapter, a draft preview update), and emitting while the `RefCell` is
+    /// borrowed aborts the process (`RefCell already borrowed`).
     pub fn modify(&self, f: impl FnOnce(&mut ChatData)) {
-        f(&mut self.imp().data.borrow_mut());
+        {
+            let mut data = self.imp().data.borrow_mut();
+            f(&mut data);
+        }
         // Rows keep their item object when the sort model reorders them, so a
         // model diff alone does not re-bind them. Emit so bound rows refresh
         // labels in place (preview, time, ticks, unread state).
@@ -513,6 +522,14 @@ impl MessageObject {
             return;
         }
         self.imp().data.borrow_mut().status = status;
+        self.emit_by_name::<()>("status-changed", &[]);
+    }
+
+    /// Mutate the message in place (edit, reaction toggle, redaction) and
+    /// notify bound rows. The object identity is preserved so the timeline
+    /// store and the backend keep agreeing.
+    pub fn update(&self, f: impl FnOnce(&mut MsgData)) {
+        f(&mut self.imp().data.borrow_mut());
         self.emit_by_name::<()>("status-changed", &[]);
     }
 }
@@ -695,6 +712,32 @@ impl AccountObject {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Regression: `changed` handlers may re-enter the same summary (row
+    /// rebind, draft preview, live batch update). The write guard must be gone
+    /// before the signal is emitted, otherwise GTK aborts with
+    /// `RefCell already borrowed`.
+    #[test]
+    fn changed_handlers_can_re_enter_modify() {
+        let chat = ChatSummary::new(ChatData::new("chat-1", "Tess Larsen", Network::Sms));
+        let called = std::rc::Rc::new(std::cell::Cell::new(false));
+        {
+            let c2 = chat.clone();
+            let called2 = called.clone();
+            chat.connect_local("changed", false, move |_| {
+                if !called2.replace(true) {
+                    // Re-enter while the emission is in progress.
+                    let muted = c2.data().muted;
+                    c2.modify(|d| d.muted = !muted);
+                }
+                None
+            });
+        }
+        chat.modify(|d| d.unread = 3);
+        assert!(called.get(), "changed handler ran");
+        assert!(chat.data().muted, "nested modify applied");
+        assert_eq!(chat.data().unread, 3);
+    }
 
     #[test]
     fn bridge_state_vocabulary_maps_to_chips_and_actions() {

@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gtk::gio;
+use gtk::glib;
 use gtk::prelude::*;
 use libadwaita as adw;
 
@@ -205,6 +206,16 @@ pub struct AppState {
     /// True while the compact layout is active. Read by row/timeline code so
     /// narrow-specific sizing does not need a second source of truth.
     pub compact_mode: Cell<bool>,
+    /// Per-chat composer drafts (chat id → text). Kept in memory only; the
+    /// inbox row shows `Draft: …` while one exists.
+    pub drafts: RefCell<HashMap<String, String>>,
+    /// The preview a chat had before a draft replaced it, restored when the
+    /// draft is emptied or sent.
+    draft_prev_preview: RefCell<HashMap<String, String>>,
+    /// One pending debounced inbox-preview flush for drafts: (chat, latest text).
+    draft_pending: Rc<RefCell<Option<(ChatSummary, String)>>>,
+    /// True while the debounce timer above is armed.
+    draft_flush_pending: Cell<bool>,
 }
 
 impl AppState {
@@ -292,6 +303,10 @@ impl AppState {
             viewer: RefCell::new(None),
             compact: RefCell::new(None),
             compact_mode: Cell::new(false),
+            drafts: RefCell::new(HashMap::new()),
+            draft_prev_preview: RefCell::new(HashMap::new()),
+            draft_flush_pending: Cell::new(false),
+            draft_pending: Rc::new(RefCell::new(None)),
         })
     }
 
@@ -605,7 +620,10 @@ impl AppState {
     pub fn apply_chat_updates(&self, updates: Vec<ChatData>) {
         let mut sort_changed = false;
         {
-            let index = self.chat_index.borrow();
+            // Copy the index out: `changed` handlers (row rebinds, the live
+            // adapter's own lookups) may re-enter `chat_index`, so never hold a
+            // guard while `modify` emits.
+            let index = self.chat_index.borrow().clone();
             for data in updates {
                 let Some(&i) = index.get(&data.id) else {
                     continue;
@@ -627,16 +645,23 @@ impl AppState {
                 chat.modify(|c| *c = data);
             }
         }
-        self.filter.changed(gtk::FilterChange::Different);
-        if sort_changed {
-            // `set_sorter` with the same sorter is a no-op; clear it first so
-            // pinned rows move to the top after classification.
-            self.sort_model.set_sorter(None::<&gtk::CustomSorter>);
-            self.sort_model.set_sorter(Some(&self.sorter));
-            if let Some(inbox) = &*self.inbox.borrow() {
-                inbox.refresh_favorites();
+        // One coalesced re-filter/re-sort per burst (live sync can deliver 200+
+        // Updated rows at once). Widgets are cloned so the idle callback never
+        // needs an `AppState` borrow.
+        let filter = self.filter.clone();
+        let sort_model = self.sort_model.clone();
+        let sorter = self.sorter.clone();
+        let inbox = self.inbox.borrow().clone();
+        glib::idle_add_local_once(move || {
+            filter.changed(gtk::FilterChange::Different);
+            if sort_changed {
+                sort_model.set_sorter(None::<&gtk::CustomSorter>);
+                sort_model.set_sorter(Some(&sorter));
+                if let Some(inbox) = &inbox {
+                    inbox.refresh_favorites();
+                }
             }
-        }
+        });
     }
 
     /// Look up a row by id (used when a diff or a status refers to a room that
@@ -787,7 +812,8 @@ impl AppState {
             else {
                 continue;
             };
-            if chat.data().id == id {
+            let is_it = chat.data().id == id;
+            if is_it {
                 chat.modify(|c| {
                     if read {
                         c.unread = 0;
@@ -810,6 +836,104 @@ impl AppState {
     /// callback is what aborted the app in the Chat Info archive path.
     pub fn current_chat_snapshot(&self) -> Option<ChatSummary> {
         self.current_chat.borrow().clone()
+    }
+
+    // -- drafts -------------------------------------------------------------
+
+    pub fn draft(&self, chat_id: &str) -> String {
+        self.drafts
+            .borrow()
+            .get(chat_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Store a per-chat draft and mirror it into the inbox preview
+    /// (`Draft: …`), Beeper-style. An empty draft restores the previous
+    /// preview and clears the marker.
+    pub fn set_draft(&self, chat_id: &str, text: &str) {
+        let Some(chat) = self.chat_by_id(chat_id) else {
+            return;
+        };
+        if text.trim().is_empty() {
+            let had = self.drafts.borrow_mut().remove(chat_id).is_some();
+            let (was_draft, preview_now) = {
+                let d = chat.data();
+                (d.draft, d.preview.clone())
+            };
+            if !had && !was_draft {
+                return;
+            }
+            let previous = self.draft_prev_preview.borrow_mut().remove(chat_id);
+            if let Some(previous) = previous {
+                if preview_now != previous || was_draft {
+                    chat.modify(|c| {
+                        c.preview = previous;
+                        c.draft = false;
+                    });
+                }
+            } else if was_draft {
+                chat.modify(|c| c.draft = false);
+            }
+            return;
+        }
+
+        let first = self
+            .drafts
+            .borrow_mut()
+            .insert(chat_id.to_owned(), text.to_owned())
+            .is_none();
+        if first {
+            // Snapshot the preview *without* holding the guard for later work.
+            let preview = chat.data().preview.clone();
+            self.draft_prev_preview
+                .borrow_mut()
+                .insert(chat_id.to_owned(), preview);
+        }
+
+        let preview = format!("Draft: {text}");
+        let (same_preview, is_draft) = {
+            let d = chat.data();
+            (d.preview == preview, d.draft)
+        };
+        if same_preview && is_draft {
+            return;
+        }
+        // Coalesce the inbox update: typing must not emit one model change per
+        // keystroke (each `changed` emission re-binds a row and can re-enter
+        // model code). The latest (chat, text) wins.
+        *self.draft_pending.borrow_mut() = Some((chat, text.to_owned()));
+        if self.draft_flush_pending.replace(true) {
+            return;
+        }
+        let pending = self.draft_pending.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(140), move || {
+            let Some((chat, text)) = pending.borrow_mut().take() else {
+                return;
+            };
+            if text.trim().is_empty() {
+                return;
+            }
+            let preview = format!("Draft: {text}");
+            let (same, is_draft) = {
+                let d = chat.data();
+                (d.preview == preview, d.draft)
+            };
+            if same && is_draft {
+                return;
+            }
+            chat.modify(|c| {
+                c.preview = preview;
+                c.draft = true;
+            });
+        });
+    }
+
+    /// Drop a draft without restoring the old preview (used after sending:
+    /// the backend has already written the new preview).
+    pub fn drop_draft(&self, chat_id: &str) {
+        self.drafts.borrow_mut().remove(chat_id);
+        self.draft_prev_preview.borrow_mut().remove(chat_id);
     }
 
     pub fn archive(&self, chat: &ChatSummary) {
@@ -850,10 +974,30 @@ impl AppState {
         self.flash_toast(format!("Moved {name} to Inbox"));
     }
 
+    /// Sending into an archived (or low-priority) chat is activity: Beeper
+    /// moves the chat back to the Inbox. Used by the mock sender.
+    pub fn note_activity(&self, chat: &ChatSummary) {
+        let was_archived = chat.data().archived;
+        let was_low = chat.data().low_priority;
+        if !was_archived && !was_low {
+            return;
+        }
+        chat.modify(|c| {
+            c.archived = false;
+            c.low_priority = false;
+            c.unread = 0;
+        });
+        self.refresh();
+        let name = chat.data().name.clone();
+        self.flash_toast(format!("Moved {name} to Inbox"));
+    }
+
     /// Archive or unarchive, whichever the chat's current state calls for. Used
     /// by the Inbox row hover action, Chat Info and `Ctrl+E`.
     pub fn toggle_archive(&self, chat: &ChatSummary) {
-        if chat.data().archived {
+        // Read the flag into a local: both branches emit `changed`.
+        let archived = chat.data().archived;
+        if archived {
             self.unarchive(chat);
         } else {
             self.archive(chat);
@@ -1070,6 +1214,59 @@ mod tests {
             st.current_chat_snapshot().is_some(),
             "syncing the panel must not close the chat"
         );
+    }
+
+    /// Live-sync regression: typing a draft and a burst of room updates must
+    /// never hold a `ChatData` guard across `ChatSummary::modify` (the
+    /// `RefCell already borrowed` abort the user hit on a live chat). This is
+    /// the exact call shape of the composer's `on_draft` plus the live
+    /// adapter's `apply_chat_updates` (237 `Updated` rows in one sync).
+    #[gtk::test]
+    #[ignore = "needs a GTK display; run with --ignored under scripts/qa"]
+    fn drafts_and_batched_room_updates_do_not_reenter_chatdata() {
+        let st = state(40);
+        let chat = chat_where(&st, |c| !c.archived);
+        let id = chat.data().id.clone();
+        st.open_chat(&chat);
+
+        // Every keystroke of a composer draft.
+        for text in ["h", "he", "hel", "hell", "hello"] {
+            st.set_draft(&id, text);
+        }
+        // Let the debounced preview flush run.
+        let ctx = glib::MainContext::default();
+        for _ in 0..20 {
+            while ctx.pending() {
+                ctx.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(chat.data().draft, "draft marker set");
+        assert_eq!(chat.data().preview, "Draft: hello");
+
+        // A live batch: many updates, mixed pins/timestamps and a re-sort while
+        // the filter/sort models are attached.
+        let mut updates = Vec::new();
+        for i in 0..st.store.n_items() {
+            let Some(c) = st
+                .store
+                .item(i)
+                .and_then(|o| o.downcast::<ChatSummary>().ok())
+            else {
+                continue;
+            };
+            let mut d = c.data().clone();
+            d.ts += 1;
+            d.unread = (d.unread + 1) % 3;
+            updates.push(d);
+        }
+        st.apply_chat_updates(updates);
+        while ctx.pending() {
+            ctx.iteration(false);
+        }
+        // A draft still belongs to the chat after the batch.
+        st.set_draft(&id, "");
+        assert!(!chat.data().draft, "clearing the draft restores the preview");
     }
 
     /// Archiving twice is a no-op rather than a second toast/close, and a

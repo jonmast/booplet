@@ -192,7 +192,11 @@ impl ChatInfoPanel {
             self.mute.connect_state_set(move |_, active| {
                 if let Some(panel) = weak.upgrade() {
                     if let Some(chat) = panel.state.current_chat_snapshot() {
-                        if chat.data().muted != active {
+                        // Take the snapshot value, never hold the ChatData guard
+                        // across `toggle_mute` (it emits `changed`, which
+                        // re-enters ChatSummary::data()).
+                        let muted = chat.data().muted;
+                        if muted != active {
                             panel.state.toggle_mute(&chat);
                         }
                     }
@@ -205,7 +209,8 @@ impl ChatInfoPanel {
             self.pin.connect_state_set(move |_, active| {
                 if let Some(panel) = weak.upgrade() {
                     if let Some(chat) = panel.state.current_chat_snapshot() {
-                        if chat.data().pinned != active {
+                        let pinned = chat.data().pinned;
+                        if pinned != active {
                             panel.state.toggle_pin(&chat);
                         }
                     }
