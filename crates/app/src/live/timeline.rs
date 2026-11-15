@@ -180,7 +180,6 @@ impl LiveTimeline {
             .unwrap_or_default();
 
         let task_shared = shared.clone();
-        let task_paginating = paginating.clone();
         let task_at_start = at_start.clone();
         let task_slot = timeline_slot.clone();
         rt.spawn(async move {
@@ -191,7 +190,6 @@ impl LiveTimeline {
                 network,
                 tx,
                 cancel_rx,
-                task_paginating,
                 task_at_start,
                 task_slot,
             )
@@ -259,7 +257,6 @@ async fn run_timeline(
     network: Network,
     tx: std::sync::mpsc::Sender<TimelineDiff>,
     mut cancel: oneshot::Receiver<()>,
-    paginating: Arc<AtomicBool>,
     at_start: Arc<AtomicBool>,
     timeline_slot: Arc<Mutex<Option<Arc<Timeline>>>>,
 ) -> Result<()> {
@@ -291,38 +288,70 @@ async fn run_timeline(
         *slot = Some(timeline.clone());
     }
 
-    let (items, mut stream) = timeline.subscribe().await;
+    let (mut items, mut stream) = timeline.subscribe().await;
     let mut mapper = Mapper::new(shared, me, network);
+
+    // matrix-sdk-ui starts a live timeline with only the events it can read from
+    // the event cache. On a first open (classic sync, no sliding-sync room) that
+    // is often empty, and a chat that is shorter than the viewport never fires a
+    // scroll-to-top event, so nothing would ever request history and the pane
+    // stays blank. Page backwards until roughly a screenful of *visible* rows
+    // exists (state events, dividers and hidden content do not count) or the
+    // start of the room is reached.
+    let mut pages = 0usize;
+    while visible_rows(&items) < INITIAL_VISIBLE_TARGET && pages < MAX_INITIAL_PAGES {
+        match timeline.paginate_backwards(30).await {
+            Ok(hit_start) => {
+                pages += 1;
+                drain_one_batch(&mut stream, &mut items).await;
+                if hit_start {
+                    at_start.store(true, Ordering::SeqCst);
+                    break;
+                }
+            }
+            Err(e) => {
+                tracing::warn!(%e, "initial back-pagination failed");
+                break;
+            }
+        }
+    }
+
     let rows = mapper.map_initial(&items);
     if tx.send(TimelineDiff::Reset(rows)).is_err() {
         return Ok(());
     }
 
-    let mut first_paginate = true;
+    let mut fill_tick = tokio::time::interval(std::time::Duration::from_millis(400));
+    fill_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             _ = &mut cancel => break,
+            _ = fill_tick.tick() => {
+                // Safety net for a timeline that was still empty when it was
+                // built (event cache warming up, slow history fetch): keep
+                // requesting history until the pane can fill a viewport.
+                if !at_start.load(Ordering::SeqCst)
+                    && visible_rows(&items) < INITIAL_VISIBLE_TARGET
+                {
+                    match timeline.paginate_backwards(30).await {
+                        Ok(true) => at_start.store(true, Ordering::SeqCst),
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!(%e, "back-pagination failed"),
+                    }
+                }
+            }
             batch = futures_util::StreamExt::next(&mut stream) => {
                 match batch {
                     Some(diffs) => {
                         for diff in diffs {
                             let (mapped, statuses) = mapper.map_diff(&diff);
+                            apply_diff(&mut items, diff);
                             if tx.send(mapped).is_err() {
                                 return Ok(());
                             }
                             for (event_id, status) in statuses {
                                 if tx.send(TimelineDiff::Status { event_id, status }).is_err() {
                                     return Ok(());
-                                }
-                            }
-                        }
-                        if first_paginate && items.len() < 4 {
-                            first_paginate = false;
-                            if !paginating.swap(true, Ordering::SeqCst) {
-                                let hit = timeline.paginate_backwards(30).await.unwrap_or(false);
-                                paginating.store(false, Ordering::SeqCst);
-                                if hit {
-                                    at_start.store(true, Ordering::SeqCst);
                                 }
                             }
                         }
@@ -333,6 +362,102 @@ async fn run_timeline(
         }
     }
     Ok(())
+}
+
+/// How many visible rows an opened chat should have before the initial
+/// pagination loop stops. A tall window shows roughly 20–30 bubbles.
+const INITIAL_VISIBLE_TARGET: usize = 40;
+/// Upper bound on initial history pages (30 events each).
+const MAX_INITIAL_PAGES: usize = 8;
+
+/// Wait for one batch of timeline diffs and apply it to the local mirror, so the
+/// initial `Reset` contains the newly paginated events.
+async fn drain_one_batch<S>(
+    stream: &mut S,
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+) where
+    S: futures_util::Stream<
+            Item = Vec<VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>>,
+        > + Unpin,
+{
+    use futures_util::StreamExt;
+    if let Ok(Some(diffs)) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await
+    {
+        for diff in diffs {
+            apply_diff(items, diff);
+        }
+    }
+}
+
+/// Apply one `VectorDiff` to the local mirror used for visibility counting.
+fn apply_diff(
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+    diff: VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+) {
+    match diff {
+        VectorDiff::Append { values } => items.extend(values),
+        VectorDiff::Clear => items.clear(),
+        VectorDiff::PushFront { value } => items.insert(0, value),
+        VectorDiff::PushBack { value } => items.push_back(value),
+        VectorDiff::PopFront => {
+            items.pop_front();
+        }
+        VectorDiff::PopBack => {
+            items.pop_back();
+        }
+        VectorDiff::Insert { index, value } => items.insert(index, value),
+        VectorDiff::Set { index, value } => {
+            if index < items.len() {
+                items.set(index, value);
+            }
+        }
+        VectorDiff::Remove { index } => {
+            if index < items.len() {
+                items.remove(index);
+            }
+        }
+        VectorDiff::Truncate { length } => items.truncate(length),
+        VectorDiff::Reset { values } => *items = values,
+    }
+}
+
+/// Does the mapper turn this item into visible content? Mirrors `Mapper::map_item`
+/// (messages, stickers, redactions, UTDs, membership notices, dividers).
+fn visible_item(item: &matrix_sdk_ui::timeline::TimelineItem) -> bool {
+    use matrix_sdk_ui::timeline::{
+        MsgLikeKind, TimelineItemContent, VirtualTimelineItem,
+    };
+    if item.as_virtual().is_some() {
+        return matches!(
+            item.as_virtual(),
+            Some(
+                VirtualTimelineItem::DateDivider(_)
+                    | VirtualTimelineItem::ReadMarker
+                    | VirtualTimelineItem::TimelineStart
+            )
+        );
+    }
+    let Some(event) = item.as_event() else {
+        return false;
+    };
+    match event.content() {
+        TimelineItemContent::MsgLike(msglike) => matches!(
+            msglike.kind,
+            MsgLikeKind::Message(_)
+                | MsgLikeKind::Sticker(_)
+                | MsgLikeKind::Redacted
+                | MsgLikeKind::UnableToDecrypt(_)
+        ),
+        TimelineItemContent::MembershipChange(_) => true,
+        _ => false,
+    }
+}
+
+fn visible_rows(
+    items: &matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+) -> usize {
+    items.iter().filter(|item| visible_item(item)).count()
 }
 
 // ---------------------------------------------------------------------------

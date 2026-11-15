@@ -181,6 +181,12 @@ async fn restore(shared: Arc<Shared>) {
 /// reconciled and the long-running sync loop takes over. Beeper's Simplified
 /// Sliding Sync only exposes ~12 shell rooms, so this always uses classic sync.
 pub async fn begin_session(shared: Arc<Shared>, record: SessionRecord, client: Client) {
+    // Timelines read from matrix-sdk's event cache. It must be subscribed
+    // before classic /sync starts, otherwise sync events are never retained and
+    // every open room builds an empty Timeline.
+    if let Err(e) = client.event_cache().subscribe() {
+        warn!(%e, "could not subscribe the event cache");
+    }
     // Read the cached account data only: on a warm start this is a single
     // store read, and waiting for a /whoami network round-trip here would
     // directly delay the first inbox paint.
