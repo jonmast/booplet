@@ -54,7 +54,7 @@ clear+reseed on top of that in either profile.
 | Previews: no UUID/opaque sender labels | **pass** — 40 sampled previews, 0 matches for UUID/`@user:server`/raw room ids; 24 rows inspected visually |
 | DMs have no sender prefix | **pass** — core's `preview_line` returns the body verbatim for `ChatType::Dm` (`crates/core/src/roomlist.rs:289`). Three shortcode rooms show a name-like prefix in the body itself (`X: …`), not a client-added label |
 | Images load in open chats | **fail** — 2 image messages opened (1 incoming, 1 own): both render a flat tinted placeholder; no fetch call path exists, so 0 bytes are requested (see P1-3) |
-| Stickers load | **fail by code** — `timeline_bubble.rs:465` draws nothing for `Media::Sticker`; no sticker existed in the opened rooms to photograph |
+| Stickers load | **fail by code** — `timeline_bubble.rs:465` (`Media::Sticker => {}`) draws nothing for `Media::Sticker`; no sticker existed in the opened rooms to photograph |
 | Newest message in each opened chat matches the server | **pass** — 10/10 rooms: cache tail == `/messages` tail; 2 confirmed from the screenshot (server 19:23:07Z = 14:23 local; 23:02:39Z = 18:02 local) |
 | No panics | **pass** — 0 panics, 0 `timeline failed` notices across 8 live runs |
 | No stuck animations (`--trace`) | **pass at rest; fail on budget** — the last frame has `animating: false` and 0 elements left animating in every run, but chat switches run 277 row-enter animations at **1300 ms**, over the 1.2 s cap (P1-5) |
@@ -87,7 +87,7 @@ None found. No crash, no stuck frame, no wrong-room write, no panics.
    sizes, keys) is not called from anywhere; `ui-model::live_media::fetch` has no caller; the
    bubble paints `s.photos` only when `msg.photo` is set, which only the mock sets
    (`mock.rs:568`); a live `MediaSpec` therefore stays a static tint.
-   Owner: P2/P6 wiring onto P8's plumbing (`timeline_media.rs:117`,
+   Owner: P2/P6 wiring onto P8's plumbing (`timeline_media::picture`,
    `crates/ui-model/src/live_media.rs:82`).
 4. **Chat opens are not cancelled while building.** The generation guard stops stale *publishes*
    but the stale builds still run (seed + timeline build) against the shared client/event cache, so
@@ -104,10 +104,10 @@ None found. No crash, no stuck frame, no wrong-room write, no panics.
    only the timestamp. Verified by code; no live sticker available to screenshot.
 7. **The image placeholder is a flat tint with a tiny glyph.** A real photo bubble is a solid
    block the size of the photo with a ~16×11 white rounded rectangle in the middle (the camera
-   outline at `timeline_media.rs:159`); no blurhash, no filename, no "loading" state, and it never
+   outline in `timeline_media::photo_glyph`); no blurhash, no filename, no "loading" state, and it never
    resolves. It reads as a broken image, not as a photo arriving.
 8. **The read-only composer looks editable.** It is focused on launch, draws a caret and accepts
-   text; "Read-only account" is a *placeholder* shown only when unfocused (`composer.rs:66`).
+   text; "Read-only account" is a *placeholder* shown only when unfocused (`view/composer.rs:69`).
    On live it should be visibly disabled (or the label should stay visible while focused).
 9. **The chat header fabricates presence.** Every DM header says `"<network> · online"`
    (`view/timeline.rs:63`) — observed as `SMS · online` and `Telegram · online`, which the client
