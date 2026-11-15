@@ -1454,3 +1454,31 @@ bl verify         # verify the new device with Fractal (emoji)
 The device-key preflight in `bl verify` verifies consistency before any
 verification event is sent. A stale `Login Request` from the broken device can
 be declined/ignored; the broken device should be signed out from Fractal.
+
+---
+
+# Follow-up: SAS start glare — Fractal spinner, no emoji (2026-11-14, verification agent)
+
+`verify.log` (debug logging for `matrix_sdk_crypto::verification`) shows
+Fractal (`MUGLMTYCLY`) did send `m.key.verification.start` for flow
+`ff07d6dd…` with `m.sas.v1` (`short_authentication_string: ["decimal","emoji"]`).
+To-device decryption was fine; the only warnings were unrelated room-event
+UTDs and "no backup key".
+
+The problem was **start glare**: after the request became `Ready`, both sides
+started SAS. matrix-sdk logged "Started a new SAS verification, replacing an
+already started one" and swapped the SAS object inside the request. `bl verify`
+had already captured the handle returned by its own `start_sas()`, and only
+looked for a SAS while its handle was `None`, so it kept polling a stale
+`Created` object and never accepted Fractal's `Started` flow. Fractal waited
+for that accept (spinner); no keys were exchanged.
+
+Fix (`71dc580`): re-read the SAS handle from the request's current
+`Transitioned` state on every iteration, and accept whenever the SAS is
+`Started` (a no-op once accepted; a SAS we started ourselves is `Created` and
+needs no accept). The pure transition table and its test were updated.
+
+Retry after Ctrl+C'ing the stuck `bl verify` and dismissing/declining the stale
+spinner in Fractal: `bl verify`, then Verifications → Login Request → **Verify**
+in Fractal. The terminal should move to the emoji within a second or two; type
+`y`, and click **Match** in Fractal.
