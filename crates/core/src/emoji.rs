@@ -351,10 +351,8 @@ pub fn group_glyph(group: Group) -> &'static str {
 fn recents_path() -> Option<PathBuf> {
     let dir = if let Some(dir) = std::env::var_os("BEEPERLITE_DATA_DIR") {
         PathBuf::from(dir)
-    } else if let Some(base) = std::env::var_os("XDG_DATA_HOME") {
-        PathBuf::from(base).join("beeper-lite")
     } else {
-        PathBuf::from(std::env::var_os("HOME")?).join(".local/share/beeper-lite")
+        crate::config::Config::default_data_dir()?
     };
     Some(dir.join(RECENTS_FILE))
 }

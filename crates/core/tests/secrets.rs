@@ -7,7 +7,7 @@
 
 use beeper_lite_core::{
     Config,
-    secrets::{SecretStore, Storage},
+    secrets::{PlatformStore, SecretStore, Storage},
 };
 
 #[tokio::test]
@@ -20,15 +20,21 @@ async fn secret_service_roundtrip() {
     };
     config.ensure_dirs().unwrap();
 
-    let store = SecretStore::new(&config);
+    let store = PlatformStore::new(&config);
     let backend = store
         .save("selftest", b"beeper-lite-selftest")
         .await
         .unwrap();
     eprintln!("secret backend: {backend}");
+    #[cfg(target_os = "linux")]
     assert!(
         matches!(backend, Storage::SecretService),
         "expected Secret Service, got {backend}"
+    );
+    #[cfg(target_os = "macos")]
+    assert!(
+        matches!(backend, Storage::Keychain),
+        "expected macOS Keychain, got {backend}"
     );
 
     let loaded = store.load("selftest").await.unwrap();

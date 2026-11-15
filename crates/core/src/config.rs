@@ -1,12 +1,18 @@
-//! Paths and defaults. One data dir, no GNOME dependencies.
+//! Paths and defaults. One data dir, no desktop-environment dependencies.
 //!
-//! Everything lives under `$XDG_DATA_HOME/beeper-lite` (normally
-//! `~/.local/share/beeper-lite`). The directory is 0700 and every secret file
-//! is written 0600 (the CLI additionally sets umask 0077 at startup).
+//! Platform paths come from the `directories` crate, which resolves the
+//! historical Linux paths exactly as before:
+//!
+//! * Linux: `$XDG_DATA_HOME/beeper-lite` (normally `~/.local/share/beeper-lite`)
+//! * macOS: `~/Library/Application Support/beeper-lite`
+//!
+//! `BEEPERLITE_DATA_DIR` always wins. The directory is 0700 and every secret
+//! file is written 0600 (the CLI additionally sets umask 0077 at startup).
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
+use directories::ProjectDirs;
 
 pub const APP_DIR_NAME: &str = "beeper-lite";
 pub const DEFAULT_DOMAIN: &str = "beeper.com";
@@ -21,7 +27,7 @@ impl Config {
     pub fn from_env() -> Result<Self> {
         let data_dir = std::env::var_os("BEEPERLITE_DATA_DIR")
             .map(PathBuf::from)
-            .or_else(|| dirs_data_dir().map(|d| d.join(APP_DIR_NAME)))
+            .or_else(|| Self::default_data_dir())
             .context("could not determine a data directory (set HOME or BEEPERLITE_DATA_DIR)")?;
         let domain = std::env::var("BEEPERLITE_DOMAIN")
             .ok()
@@ -40,7 +46,16 @@ impl Config {
 
     /// The data dir used when `BEEPERLITE_DATA_DIR` is not set.
     pub fn default_data_dir() -> Option<PathBuf> {
-        dirs_data_dir().map(|d| d.join(APP_DIR_NAME))
+        project_dirs().map(|d| d.data_dir().to_path_buf())
+    }
+
+    /// Cache dir for non-durable files (media staging, thumbnails).
+    ///
+    /// Linux: `$XDG_CACHE_HOME/beeper-lite` (normally `~/.cache/beeper-lite`);
+    /// macOS: `~/Library/Caches/beeper-lite`. Nothing in core writes here yet;
+    /// the new UI should use this instead of a hard-coded `/tmp` path.
+    pub fn default_cache_dir() -> Option<PathBuf> {
+        project_dirs().map(|d| d.cache_dir().to_path_buf())
     }
 
     /// Stable identifier for this store, used to scope Secret Service items.
@@ -109,14 +124,12 @@ impl Config {
     }
 }
 
-fn dirs_data_dir() -> Option<PathBuf> {
-    if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
-        let p = PathBuf::from(x);
-        if p.is_absolute() {
-            return Some(p);
-        }
-    }
-    std::env::var_os("HOME").map(|h| Path::new(&h).join(".local").join("share"))
+fn project_dirs() -> Option<ProjectDirs> {
+    // Empty qualifier/organization keeps the id identical to the historical
+    // directory: `beeper-lite`. On macOS `ProjectDirs` resolves this to
+    // `~/Library/Application Support/beeper-lite` (the platform convention);
+    // on Linux the XDG rules are byte-for-byte the ones this crate used before.
+    ProjectDirs::from("", "", APP_DIR_NAME)
 }
 
 fn scope_of(path: &Path) -> String {
@@ -162,6 +175,66 @@ fn set_private_dir(_path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The paths that earlier builds used, kept here as the compatibility
+    /// oracle. `directories` must resolve to exactly these.
+    #[cfg(target_os = "linux")]
+    fn legacy_linux_data_dir() -> Option<PathBuf> {
+        if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
+            let p = PathBuf::from(x);
+            if p.is_absolute() {
+                return Some(p.join(APP_DIR_NAME));
+            }
+        }
+        std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/share").join(APP_DIR_NAME))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn legacy_linux_cache_dir() -> Option<PathBuf> {
+        if let Some(x) = std::env::var_os("XDG_CACHE_HOME") {
+            let p = PathBuf::from(x);
+            if p.is_absolute() {
+                return Some(p.join(APP_DIR_NAME));
+            }
+        }
+        std::env::var_os("HOME").map(|h| Path::new(&h).join(".cache").join(APP_DIR_NAME))
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_data_and_cache_paths_are_unchanged() {
+        // No env mutation (edition 2024): compare against the current env.
+        // With HOME unset, `directories` falls back to the passwd entry while
+        // the old code returned None; that is an error-path change, not a path
+        // change, so the comparison only covers the normal (HOME set) case.
+        if std::env::var_os("HOME").is_none() {
+            return;
+        }
+        assert_eq!(Config::default_data_dir(), legacy_linux_data_dir());
+        assert_eq!(Config::default_cache_dir(), legacy_linux_cache_dir());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_data_dir_is_not_inside_xdg_config() {
+        let dir = Config::default_data_dir().expect("HOME or XDG_DATA_HOME");
+        assert!(dir.ends_with(APP_DIR_NAME));
+        assert!(!dir.to_string_lossy().contains("/.config/"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_paths_follow_apple_conventions() {
+        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+        assert_eq!(
+            Config::default_data_dir(),
+            Some(home.join("Library/Application Support").join(APP_DIR_NAME))
+        );
+        assert_eq!(
+            Config::default_cache_dir(),
+            Some(home.join("Library/Caches").join(APP_DIR_NAME))
+        );
+    }
 
     #[test]
     fn data_dir_scope_distinguishes_stores() {

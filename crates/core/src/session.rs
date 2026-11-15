@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use tracing::info;
 
 use crate::config::Config;
-use crate::secrets::{SecretStore, Storage};
+use crate::secrets::{PlatformStore, SecretStore, Storage};
 use crate::util::now_ms;
 
 pub const SESSION_KEY: &str = "session";
@@ -68,13 +68,13 @@ impl SessionRecord {
 pub async fn save(config: &Config, record: &SessionRecord) -> Result<Storage> {
     config.ensure_dirs()?;
     let bytes = serde_json::to_vec(record).context("serialising session")?;
-    let storage = SecretStore::new(config).save(SESSION_KEY, &bytes).await?;
+    let storage = PlatformStore::new(config).save(SESSION_KEY, &bytes).await?;
     info!(backend = %storage, "session saved");
     Ok(storage)
 }
 
 pub async fn load(config: &Config) -> Result<Option<SessionRecord>> {
-    let Some(bytes) = SecretStore::new(config).load(SESSION_KEY).await? else {
+    let Some(bytes) = PlatformStore::new(config).load(SESSION_KEY).await? else {
         return Ok(None);
     };
     let record: SessionRecord =
@@ -89,5 +89,5 @@ pub async fn load(config: &Config) -> Result<Option<SessionRecord>> {
 }
 
 pub async fn delete(config: &Config) -> Result<()> {
-    SecretStore::new(config).delete(SESSION_KEY).await
+    PlatformStore::new(config).delete(SESSION_KEY).await
 }

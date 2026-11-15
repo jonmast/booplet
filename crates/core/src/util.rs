@@ -98,7 +98,10 @@ pub fn normalize_recovery_code(input: &str) -> String {
     }
 }
 
-/// `(VmRSS, VmHWM)` in kilobytes, from /proc/self/status. `None` off Linux.
+/// `(VmRSS, VmHWM)` in kilobytes, from `/proc/self/status`.
+///
+/// `None` off Linux: diagnostics simply omit RSS there instead of guessing.
+#[cfg(target_os = "linux")]
 pub fn proc_rss_kb() -> Option<(u64, u64)> {
     let status = std::fs::read_to_string("/proc/self/status").ok()?;
     let mut rss = None;
@@ -114,6 +117,12 @@ pub fn proc_rss_kb() -> Option<(u64, u64)> {
         (Some(r), Some(p)) => Some((r, p)),
         _ => None,
     }
+}
+
+/// `None` off Linux (macOS has no `/proc`; use `footprint`/Instruments).
+#[cfg(not(target_os = "linux"))]
+pub fn proc_rss_kb() -> Option<(u64, u64)> {
+    None
 }
 
 #[cfg(test)]

@@ -34,7 +34,14 @@ matrix-sdk-base = "0.19.1"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 
 # Secret Service (org.freedesktop.secrets) over zbus; no libdbus build dependency.
+# Linux-only; the macOS backend uses `keyring` (Apple Keychain).
 secret-service = { version = "5.2", features = ["rt-tokio-crypto-rust"] }
+# Cross-platform standard paths. On Linux this resolves exactly the old XDG
+# paths; on macOS it yields ~/Library/Application Support and ~/Library/Caches.
+directories = "6"
+# macOS Keychain backend. 3.x keeps the simple Entry API; only the apple-native
+# feature is used, so no D-Bus/keyutils dependency is pulled in.
+keyring = { version = "3.6", default-features = false, features = ["apple-native"] }
 
 # CLI + secrets UX
 clap = { version = "4", features = ["derive"] }

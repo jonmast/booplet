@@ -24,11 +24,20 @@ matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
 matrix-sdk-base.workspace = true
 reqwest.workspace = true
-secret-service.workspace = true
+directories.workspace = true
 getrandom.workspace = true
 # Emoji metadata + gemoji/Slack shortcodes for the picker and `:name:`
 # completion. UI-agnostic so every frontend shares one dataset/ranking.
 emojis = "0.9"
+
+# Platform secret stores. Linux keeps `secret-service` so the existing
+# org.freedesktop.secrets attributes (and therefore the live session record)
+# are unchanged; macOS uses the Apple Keychain through `keyring`.
+[target.'cfg(target_os = "linux")'.dependencies]
+secret-service.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
