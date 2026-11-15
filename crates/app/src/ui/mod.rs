@@ -5,6 +5,7 @@ pub mod blur;
 pub mod chat;
 pub mod compact;
 pub mod composer;
+pub mod emoji;
 pub mod inbox;
 pub mod info;
 pub mod onboarding;
