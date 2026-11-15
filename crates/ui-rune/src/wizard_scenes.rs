@@ -153,18 +153,26 @@ pub fn form_invalid(s: &mut AppState) {
     msg(s, WizardMsg::Submit);
 }
 
-/// The cookie fallback for Slack.
+/// The cookie fallback for Slack: the workspace form answered, then the cookie
+/// step with both values typed (secure fields draw bullets, not the value).
 pub fn cookies(s: &mut AppState) {
     open_accounts(s);
     msg(s, WizardMsg::AddAccount);
     msg(s, WizardMsg::ChooseNetwork("slack"));
     if let Some(field) = s.wizard.add.fields.first_mut() {
-        field.edit.text = "xoxd-demo".into();
+        field.edit.text = "acme.slack.com".into();
     }
     if let Some(field) = s.wizard.add.fields.get_mut(1) {
-        field.edit.text = "xoxp-demo".into();
+        field.edit.text = "you@example.com".into();
     }
     msg(s, WizardMsg::Submit);
+    if let Some(field) = s.wizard.add.fields.first_mut() {
+        field.edit.text = "xoxd-demo-value".into();
+    }
+    if let Some(field) = s.wizard.add.fields.get_mut(1) {
+        field.edit.text = "xoxp-demo-value".into();
+    }
+    // Two typed cookies leave the hint line: the well shows the mask only.
 }
 
 /// The complete screen, after the mock scan confirmed.

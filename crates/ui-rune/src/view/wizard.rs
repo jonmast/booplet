@@ -557,8 +557,6 @@ pub(super) fn cancel_row(sk: &Skin) -> El {
 
 /// One labelled field: a real editor inside a bordered well, the hint under it,
 /// and the friendly issue in place of the hint when this field is the one that
-/// failed. The ring is drawn here because `El::invalid` only carries the a11y
-/// state.
 /// Which list a field's editor lives in. `on_edit` only attaches to an element
 /// that *has* an input spec, so it must go on the `text_input` itself — on the
 /// well around it Rune would silently ignore it and the field would look
@@ -582,16 +580,7 @@ pub(super) fn field_view(
         .w_full()
         .single_line()
         .label(spec.label)
-        // A placeholder under a drawn caret reads as doubled glyphs (the
-        // composer's bake-off bug); the label and hint carry the instruction.
-        .placeholder(
-            if field.edit.focused {
-                ""
-            } else {
-                spec.placeholder
-            },
-            sk.faint,
-        )
+        .placeholder("", sk.faint)
         .caret(sk.accent, sk.accent.alpha(0.22))
         .selection_color(sk.accent.alpha(0.26))
         .invalid(invalid)
@@ -629,9 +618,16 @@ pub(super) fn field_view(
         .border(if invalid { 1.5 } else { 1.0 }, ring)
         .transition(motion::pop_in(0.98))
         .child(input);
-    if !spec.hint.is_empty() && !invalid {
+    let hint = if !spec.hint.is_empty() {
+        spec.hint.to_string()
+    } else if !spec.placeholder.is_empty() {
+        format!("e.g. {}", spec.placeholder)
+    } else {
+        String::new()
+    };
+    if !hint.is_empty() && !invalid {
         well = well.child(
-            text(spec.hint)
+            text(hint)
                 .font(TextStyle::new(10.0, 400.0))
                 .color(sk.faint),
         );
