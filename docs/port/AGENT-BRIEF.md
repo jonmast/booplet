@@ -12,6 +12,12 @@ package. Several package agents work **in this same worktree at the same time**.
 - Commit only your own paths: `git add <your paths> && git commit -m ...` (or `git commit <paths>`).
   Never `git add -A`/`.`, `stash`, `reset`, `checkout -- <file>`, `rebase`, `commit --amend`, or
   touch another package's files. Never rewrite `main` or `ui/rune` history.
+- Shared files (`app.rs`, `keys.rs`, `lib.rs`, `main.rs`, `theme.rs`, `motion.rs`, `anim.rs`,
+  `ui-model/src/model.rs`, `scripts/qa/rune-snap.sh`, `docs/qa/rune/.gitignore`) carry several
+  packages' hunks. There is no separate integrator: whenever `cargo test -p beeper-lite-rune` and
+  `scripts/check-readonly.sh` are green, commit those shared files **in full** as
+  `ui-rune: checkpoint shared files (<your package>)`. HEAD must never depend on uncommitted
+  shared-file hunks for longer than your next green test run.
 - If the tree doesn't compile because of another agent's in-progress edit, wait a minute and retry
   (don't "fix" their file), unless it's a one-line obvious break blocking you for >10 min; then fix
   minimally and mention it in your reply.
