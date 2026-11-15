@@ -31,6 +31,7 @@ pub(crate) fn rank_of(d: &crate::model::ChatData) -> Rank<'_> {
     Rank {
         id: &d.id,
         name: &d.name,
+        members: &d.member_names,
         network: d.network.label(),
         ts: d.ts,
         unread: d.unread,

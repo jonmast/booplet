@@ -12,6 +12,9 @@ use std::cmp::Ordering;
 pub struct Rank<'a> {
     pub id: &'a str,
     pub name: &'a str,
+    /// Group participants. They are searchable, but always rank below a title
+    /// match: typing "tess" must open "Tess Larsen" before a group she is in.
+    pub members: &'a [String],
     pub network: &'a str,
     pub ts: i64,
     pub unread: u32,
@@ -61,30 +64,48 @@ fn token_score(token: &str, haystack: &str) -> Option<i32> {
     Some(score)
 }
 
-/// Best score across the fields a person can reasonably type: the chat name
-/// dominates and the network name is searchable. Previews are deliberately not
-/// matched: a switcher hit with no visible reason in the row is confusing.
+/// Score a multi-token query against one haystack (every token must match).
+fn field_score(query: &str, text: &str) -> Option<i32> {
+    let mut total = 0;
+    for token in query.split_whitespace() {
+        total += token_score(token, text)?;
+    }
+    Some(total)
+}
+
+/// Best score across the fields a person can reasonably type:
+///   1. the chat title (highest),
+///   2. group participants (so "tess" still finds the group after Tess Larsen),
+///   3. the network name.
+/// A title match always outranks a member match, and both always outrank a
+/// network-only hit. Previews are deliberately not matched: a switcher hit with
+/// no visible reason in the row is confusing.
 pub fn score(query: &str, rank: &Rank) -> Option<i32> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Some(0);
     }
-    let name = rank.name.to_lowercase();
-    let mut best: Option<i32> = None;
-    for (text, penalty) in [(name.as_str(), 0), (rank.network.to_lowercase().as_str(), 120)] {
-        let mut total = 0;
-        let mut matched = true;
-        for token in q.split_whitespace() {
-            match token_score(token, text) {
-                Some(s) => total += s,
-                None => {
-                    matched = false;
-                    break;
-                }
+    let mut best = field_score(&q, &rank.name.to_lowercase());
+    if rank.members.is_empty() {
+        if let Some(s) = field_score(&q, &rank.network.to_lowercase()) {
+            let value = s - 700;
+            best = Some(best.map_or(value, |b: i32| b.max(value)));
+        }
+    } else {
+        // Best member match, penalised below every title hit.
+        let mut member_best: Option<i32> = None;
+        for member in rank.members {
+            if let Some(s) = field_score(&q, &member.to_lowercase()) {
+                let value = s - 400;
+                member_best = Some(member_best.map_or(value, |b: i32| b.max(value)));
             }
         }
-        if matched {
-            let value = total - penalty;
+        best = match (best, member_best) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        if let Some(s) = field_score(&q, &rank.network.to_lowercase()) {
+            let value = s - 700;
             best = Some(best.map_or(value, |b: i32| b.max(value)));
         }
     }
@@ -193,6 +214,7 @@ mod tests {
         Rank {
             id,
             name,
+            members: &[],
             network: "WhatsApp",
             ts,
             unread,
@@ -206,6 +228,23 @@ mod tests {
         let exact = score("mila", &rank("1", "Mila Fischer", 0, 0)).unwrap();
         let inside = score("mila", &rank("2", "Camila Something", 0, 0)).unwrap();
         assert!(exact > inside, "word-start match must rank higher");
+    }
+
+    #[test]
+    fn title_beats_member_match() {
+        let members = ["Tess".to_string(), "Ruth".to_string()];
+        let group = Rank {
+            members: &members,
+            ..rank("g", "Trail Running", 500, 0)
+        };
+        let person = rank("p", "Tess Larsen", 10, 0);
+        assert!(matches("tess", &group), "members remain searchable");
+        let mut ids = vec!["g", "p"];
+        ids.sort_by(|a, b| {
+            let pick = |id: &str| if id == "g" { group } else { person };
+            compare(&pick(a), &pick(b), "tess")
+        });
+        assert_eq!(ids.first(), Some(&"p"), "title match must rank first");
     }
 
     #[test]
