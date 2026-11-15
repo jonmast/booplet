@@ -86,6 +86,29 @@ enum Command {
     Logout,
     /// Unauthenticated, read-only reachability probe.
     Probe,
+    /// Read-only E2EE diagnostics: active key-backup version + key count, why
+    /// latest events are undecryptable, and whether the missing room keys can be
+    /// pulled from the backup on demand.
+    KeyReport {
+        /// Ask the backup for every missing session by name and refetch the
+        /// event once (read-only GETs; imports keys into the local crypto store).
+        #[arg(long)]
+        try_backup: bool,
+        /// Print machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read-only open-room timeline diagnostic: item counts and item kinds for
+    /// a few already-read rooms, before and after back-pagination. Prints no
+    /// message bodies.
+    TimelineReport {
+        /// How many rooms to inspect.
+        #[arg(long, default_value_t = 3)]
+        rooms: usize,
+        /// Print machine-readable JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Read-only diagnostics: home server, REST joined-room count, local rooms,
     /// and the whoami routing fields. Never prints tokens.
     Inspect {
@@ -152,6 +175,8 @@ async fn main() -> Result<()> {
         Command::Status { json } => cmd_status(json).await,
         Command::Logout => cmd_logout().await,
         Command::Probe => cmd_probe().await,
+        Command::KeyReport { try_backup, json } => cmd_key_report(try_backup, json).await,
+        Command::TimelineReport { rooms, json } => cmd_timeline_report(rooms, json).await,
         Command::Inspect { rooms } => cmd_inspect(rooms).await,
         Command::InboxReport {
             sample,
@@ -628,6 +653,334 @@ async fn cmd_status(json: bool) -> Result<()> {
         println!("key backup:  {}", status.backup_state);
     }
     Ok(())
+}
+
+async fn cmd_key_report(try_backup: bool, json: bool) -> Result<()> {
+    let config = Config::from_env()?;
+    let opened = open_session(config).await?;
+    let status = settle_e2ee(&opened.client).await;
+    let backups = opened.client.encryption().backups();
+    // Give a still-running OneShot download a moment to settle before reporting.
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        backups.wait_for_steady_state(),
+    )
+    .await;
+
+    // Rooms only expose a latest event after at least one sync has populated the
+    // room info; this is the same read-only classic /sync the app uses.
+    let _ = opened.client.event_cache().subscribe();
+    let _ = opened
+        .client
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)))
+        .await;
+    let report = beeper_lite_core::diagnose::utd_report(&opened.client, try_backup).await?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!("device:      {}", opened.record.device_id);
+    println!("recovery:    {}", status.recovery_state);
+    println!("verified:    {}", status.device_verification);
+    println!("backup:      {}", report.local_backup_state);
+    match &report.backup {
+        Some(info) => {
+            println!("backup version: {}", info.version);
+            println!("keys in backup: {}", info.count);
+        }
+        None => println!(
+            "backup version: none{}",
+            report
+                .backup_error
+                .as_deref()
+                .map(|e| format!(" ({e})"))
+                .unwrap_or_default()
+        ),
+    }
+    println!(
+        "rooms: {}  latest event: {}  decrypted: {}  plaintext: {}  utd: {}",
+        report.rooms, report.latest_events, report.decrypted, report.plaintext, report.utd
+    );
+    for (reason, count) in &report.reasons {
+        println!("  utd {reason}: {count}");
+    }
+    let mut outcomes: std::collections::BTreeMap<String, usize> = Default::default();
+    for row in &report.rows {
+        if let Some(backup) = &row.backup {
+            let key = backup.split(':').next().unwrap_or(backup).to_owned();
+            *outcomes.entry(key).or_default() += 1;
+        }
+    }
+    for (outcome, count) in &outcomes {
+        println!("  backup {outcome}: {count}");
+    }
+    let decrypted_after = report
+        .rows
+        .iter()
+        .filter(|row| row.decrypted_after == Some(true))
+        .count();
+    if try_backup {
+        println!("  decrypted after on-demand download: {decrypted_after}");
+    }
+    for row in &report.rows {
+        println!(
+            "  {}  {}  session={}  withheld={}  backup={}  decrypted_after={}",
+            row.room_id,
+            row.reason,
+            row.session_id.as_deref().unwrap_or("-"),
+            row.withheld_code.as_deref().unwrap_or("-"),
+            row.backup.as_deref().unwrap_or("-"),
+            row.decrypted_after
+                .map(|ok| ok.to_string())
+                .unwrap_or_else(|| "-".to_owned())
+        );
+    }
+    Ok(())
+}
+
+async fn cmd_timeline_report(rooms: usize, json: bool) -> Result<()> {
+    use futures_util::StreamExt;
+    use matrix_sdk_ui::eyeball_im::Vector;
+
+    let config = Config::from_env()?;
+    let cache = beeper_lite_core::roomlist::cache_path(&config);
+    let rows = beeper_lite_core::roomlist::load_cache(&cache);
+    let opened = open_session(config).await?;
+    let _ = settle_e2ee(&opened.client).await;
+    // The app must do this too: without an event-cache subscription, classic
+    // sync events are not retained for timelines.
+    let _ = opened.client.event_cache().subscribe();
+    let _ = opened
+        .client
+        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)))
+        .await;
+
+    let mut selected: Vec<beeper_lite_core::roomlist::RoomRow> = Vec::new();
+    for network in ["gmessages", "whatsapp", "signal"] {
+        if let Some(row) = rows
+            .iter()
+            .filter(|row| row.in_inbox() && row.unread_messages == 0)
+            .filter(|row| row.network.as_deref() == Some(network))
+            .max_by_key(|row| row.ts_ms)
+        {
+            selected.push(row.clone());
+        }
+    }
+    if selected.len() < rooms {
+        for row in rows
+            .iter()
+            .filter(|row| row.in_inbox() && row.unread_messages == 0)
+        {
+            if selected.len() >= rooms {
+                break;
+            }
+            if !selected.iter().any(|r| r.room_id == row.room_id) {
+                selected.push(row.clone());
+            }
+        }
+    }
+    selected.truncate(rooms);
+
+    let mut out = Vec::new();
+    for row in &selected {
+        let Ok(room_id) = matrix_sdk::ruma::RoomId::parse(&row.room_id) else {
+            continue;
+        };
+        let Some(room) = opened.client.get_room(&room_id) else {
+            continue;
+        };
+        let cached_events = match opened.client.event_cache().room(&room_id).await {
+            Ok((cache, _)) => cache.events().await.map(|e| e.len()).unwrap_or(0),
+            Err(_) => 0,
+        };
+        let timeline = match matrix_sdk_ui::timeline::TimelineBuilder::new(&room)
+            .with_focus(matrix_sdk_ui::timeline::TimelineFocus::Live {
+                hide_threaded_events: false,
+            })
+            .track_read_marker_and_receipts(
+                matrix_sdk_ui::timeline::TimelineReadReceiptTracking::AllEvents,
+            )
+            .build()
+            .await
+        {
+            Ok(timeline) => timeline,
+            Err(e) => {
+                eprintln!("timeline build failed for {}: {e}", row.room_id);
+                continue;
+            }
+        };
+        let (initial_items, mut stream) = timeline.subscribe().await;
+        let initial = visible_count(&initial_items);
+        let initial_kinds = kind_counts(&initial_items);
+        let mut items: Vector<std::sync::Arc<matrix_sdk_ui::timeline::TimelineItem>> =
+            initial_items;
+        let mut pages = 0usize;
+        let mut hit_start = false;
+        while visible_count(&items) < 40 && pages < 6 && !hit_start {
+            match timeline.paginate_backwards(30).await {
+                Ok(hit) => {
+                    pages += 1;
+                    hit_start = hit;
+                    // Apply the diffs the pagination produced to the local copy.
+                    if let Ok(Some(diffs)) = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        stream.next(),
+                    )
+                    .await
+                    {
+                        for diff in diffs {
+                            apply_diff(&mut items, diff);
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("paginate failed for {}: {e}", row.room_id);
+                    break;
+                }
+            }
+        }
+        out.push(serde_json::json!({
+            "room_id": row.room_id,
+            "network": row.network,
+            "cached_events": cached_events,
+            "initial_items": initial,
+            "initial_kinds": initial_kinds,
+            "after_items": visible_count(&items),
+            "after_kinds": kind_counts(&items),
+            "pages": pages,
+            "hit_start": hit_start,
+        }));
+        drop(timeline);
+    }
+
+    if json {
+        println!("{}", serde_json::to_string_pretty(&out)?);
+    } else {
+        for entry in &out {
+            println!(
+                "{} [{}] cache_events={} initial={} {} -> after={} {} (pages={}, start={})",
+                entry["room_id"].as_str().unwrap_or("?"),
+                entry["network"].as_str().unwrap_or("?"),
+                entry["cached_events"],
+                entry["initial_items"],
+                entry["initial_kinds"],
+                entry["after_items"],
+                entry["after_kinds"],
+                entry["pages"],
+                entry["hit_start"],
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Rows the app's mapper turns into visible content (everything else becomes a
+/// hidden row).
+fn visible_count(
+    items: &matrix_sdk_ui::eyeball_im::Vector<std::sync::Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+) -> usize {
+    items.iter().filter(|item| !item_hidden(item)).count()
+}
+
+fn item_hidden(item: &matrix_sdk_ui::timeline::TimelineItem) -> bool {
+    use matrix_sdk_ui::timeline::{
+        MsgLikeKind, TimelineItemContent, VirtualTimelineItem,
+    };
+    if let Some(virtual_item) = item.as_virtual() {
+        return !matches!(
+            virtual_item,
+            VirtualTimelineItem::DateDivider(_)
+                | VirtualTimelineItem::ReadMarker
+                | VirtualTimelineItem::TimelineStart
+        );
+    }
+    let Some(event) = item.as_event() else {
+        return true;
+    };
+    !match event.content() {
+        TimelineItemContent::MsgLike(msglike) => matches!(
+            msglike.kind,
+            MsgLikeKind::Message(_)
+                | MsgLikeKind::Sticker(_)
+                | MsgLikeKind::Redacted
+                | MsgLikeKind::UnableToDecrypt(_)
+        ),
+        TimelineItemContent::MembershipChange(_) => true,
+        _ => false,
+    }
+}
+
+fn kind_counts(
+    items: &matrix_sdk_ui::eyeball_im::Vector<std::sync::Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+) -> std::collections::BTreeMap<String, usize> {
+    use matrix_sdk_ui::timeline::{MsgLikeKind, TimelineItemContent, VirtualTimelineItem};
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    for item in items {
+        let key = if let Some(virtual_item) = item.as_virtual() {
+            match virtual_item {
+                VirtualTimelineItem::DateDivider(_) => "divider".to_owned(),
+                VirtualTimelineItem::ReadMarker => "read_marker".to_owned(),
+                VirtualTimelineItem::TimelineStart => "start".to_owned(),
+            }
+        } else if let Some(event) = item.as_event() {
+            match event.content() {
+                TimelineItemContent::MsgLike(msglike) => match &msglike.kind {
+                    MsgLikeKind::Message(_) => "message".to_owned(),
+                    MsgLikeKind::Sticker(_) => "sticker".to_owned(),
+                    MsgLikeKind::Redacted => "redacted".to_owned(),
+                    MsgLikeKind::UnableToDecrypt(_) => "utd".to_owned(),
+                    other => format!("msglike:{other:?}")
+                        .split(['{', ' ', '('])
+                        .next()
+                        .unwrap_or("msglike")
+                        .to_owned(),
+                },
+                TimelineItemContent::MembershipChange(_) => "membership".to_owned(),
+                other => format!("{other:?}")
+                    .split(['{', ' ', '('])
+                    .next()
+                    .unwrap_or("other")
+                    .to_owned(),
+            }
+        } else {
+            "unknown".to_owned()
+        };
+        *counts.entry(key).or_default() += 1;
+    }
+    counts
+}
+
+fn apply_diff<T: Clone>(
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<T>,
+    diff: matrix_sdk_ui::eyeball_im::VectorDiff<T>,
+) {
+    use matrix_sdk_ui::eyeball_im::VectorDiff;
+    match diff {
+        VectorDiff::Append { values } => items.extend(values),
+        VectorDiff::Clear => items.clear(),
+        VectorDiff::PushFront { value } => items.insert(0, value),
+        VectorDiff::PushBack { value } => items.push_back(value),
+        VectorDiff::PopFront => {
+            items.pop_front();
+        }
+        VectorDiff::PopBack => {
+            items.pop_back();
+        }
+        VectorDiff::Insert { index, value } => items.insert(index, value),
+        VectorDiff::Set { index, value } => {
+            if index < items.len() {
+                items.set(index, value);
+            }
+        }
+        VectorDiff::Remove { index } => {
+            if index < items.len() {
+                items.remove(index);
+            }
+        }
+        VectorDiff::Truncate { length } => items.truncate(length),
+        VectorDiff::Reset { values } => *items = values,
+    }
 }
 
 async fn cmd_logout() -> Result<()> {
