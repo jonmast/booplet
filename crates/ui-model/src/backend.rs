@@ -5,10 +5,30 @@
 //! appends its own local echo, then tells the mock to remember it so reopening
 //! the chat keeps it. That keeps the Rune state model single-owner.
 
+use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use crate::live_diff::TimelineChange;
-use crate::model::{Account, Chat, Msg};
+use crate::model::{Account, Chat, MediaSpec, Msg};
+
+/// The UI's wake handle: a background thread calls it when it has queued work
+/// for `AppSpec::poll` to drain. Rune hands one out in `AppSpec::setup`; the
+/// backend stores it so a live event wakes a resting window instead of the UI
+/// polling on a timer (the idle-CPU fix, P8).
+pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
+
+/// One media blob the UI wants fetched, at a display size.
+///
+/// `key` is the texture-cache key ([`MediaSpec::cache_key`]), computed by the
+/// UI's planner (which owns the pixel sizes and the de-duplication), so the
+/// result and the request that caused it always agree.
+#[derive(Clone, Debug)]
+pub struct MediaRequest {
+    pub key: String,
+    pub spec: MediaSpec,
+    /// Display size in device pixels: a thumbnail is requested at this size.
+    pub px: u32,
+}
 
 /// An incremental inbox change, so a sync does not rebuild 1,000 rows.
 #[derive(Clone, Debug)]
@@ -27,8 +47,13 @@ pub enum BackendEvent {
     ChatsReset(Vec<Chat>),
     ChatDiffs(Vec<ChatDiff>),
     Accounts(Vec<Account>),
-    SessionReady { account_name: String },
-    TimelineReset { chat_id: String, rows: Vec<Msg> },
+    SessionReady {
+        account_name: String,
+    },
+    TimelineReset {
+        chat_id: String,
+        rows: Vec<Msg>,
+    },
     /// Incremental changes to the open room's visible rows (inserts, removes,
     /// in-place updates, delivery ticks). The live adapter sends these instead
     /// of re-sending the page for every sync batch.
@@ -36,10 +61,30 @@ pub enum BackendEvent {
         chat_id: String,
         changes: Vec<TimelineChange>,
     },
-    TimelineAppend { chat_id: String, msg: Msg },
+    TimelineAppend {
+        chat_id: String,
+        msg: Msg,
+    },
     /// Older history prepended *after* a backend-driven load (the view keeps
     /// its reader anchor via `scroll_anchor`).
-    TimelinePrepend { chat_id: String, rows: Vec<Msg> },
+    TimelinePrepend {
+        chat_id: String,
+        rows: Vec<Msg>,
+    },
+    /// A media blob arrived: `key` is the [`MediaRequest::key`] that asked for
+    /// it, and the bytes are still encoded (JPEG/PNG/WebP/HEIC); the UI decodes
+    /// them on Rune's image worker. Only ever sent for a request the UI made, so
+    /// a row that scrolled away (and was cancelled) cannot arrive late and
+    /// overwrite anything.
+    Media {
+        key: String,
+        bytes: Arc<[u8]>,
+    },
+    /// A media fetch failed. The UI remembers the key and does not retry it
+    /// while the room is open (a broken blob must not be a request loop).
+    MediaFailed {
+        key: String,
+    },
     /// A non-fatal notice for the status line (sync warnings, decryption gaps).
     Notice(String),
     /// The stored session could not be opened; the UI should show onboarding.
@@ -117,6 +162,21 @@ pub trait Backend {
         None
     }
 
+    /// Install the UI's wake handle (see [`WakeFn`]). A backend that queues
+    /// events calls it after each one, so `poll` runs on arrival rather than on
+    /// a timer. The default is for backends without a background thread.
+    fn set_waker(&self, _waker: WakeFn) {}
+
     /// Lazily fetch an avatar; the UI calls this when a row is first mounted.
     fn request_avatar(&self, _chat_id: &str, _px: u32) {}
+
+    /// Ask for one media blob. The result arrives as
+    /// [`BackendEvent::Media`] (or [`BackendEvent::MediaFailed`]) carrying the
+    /// request's key. The default does nothing: the mock paints its own
+    /// procedural photos.
+    fn request_media(&self, _request: MediaRequest) {}
+
+    /// Drop a request the UI no longer wants (its row scrolled out of view, or
+    /// the chat was left). Cancelling a key that already finished is a no-op.
+    fn cancel_media(&self, _key: &str) {}
 }

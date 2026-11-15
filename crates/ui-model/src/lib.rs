@@ -20,5 +20,5 @@ pub mod live;
 #[cfg(feature = "live")]
 pub mod live_media;
 
-pub use backend::{Backend, BackendEvent, ChatDiff};
+pub use backend::{Backend, BackendEvent, ChatDiff, MediaRequest, WakeFn};
 pub use model::*;

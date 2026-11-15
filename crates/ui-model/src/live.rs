@@ -19,7 +19,7 @@
 //! 3. matrix-sdk-ui diffs are applied to a [`TimelineWindow`] and sent to the
 //!    UI as incremental [`TimelineChange`]s, not as a full page per batch.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -43,12 +43,13 @@ use serde_json::Value;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
 
-use crate::backend::{Backend, BackendEvent, ChatDiff};
+use crate::backend::{Backend, BackendEvent, ChatDiff, MediaRequest, WakeFn};
 use crate::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
 use crate::live_map::{
     self, EventInput, Kind, MapContext, Membership, ReactionInput, ReplyInput, SendState,
 };
-use crate::model::{Account, AccountState, Chat, Msg, Network, Tick, inbox_order};
+use crate::live_media::{self, Fetch};
+use crate::model::{Account, AccountState, Chat, MediaSpec, Msg, Network, Tick, inbox_order};
 
 /// How many visible rows an opened chat should have before the initial
 /// pagination loop stops. A tall window shows roughly 20–30 bubbles.
@@ -56,10 +57,36 @@ const INITIAL_VISIBLE_TARGET: usize = 40;
 /// Events requested from `/messages` for the read-only tail check.
 const TAIL_PROBE_EVENTS: u32 = 20;
 
+/// The backend's side of the event channel: every send also wakes the UI, so a
+/// resting window runs `poll` only when there is something to drain.
+#[derive(Clone)]
+struct Events {
+    tx: Sender<BackendEvent>,
+    wake: Arc<Mutex<Option<WakeFn>>>,
+}
+
+impl Events {
+    /// Returns false when the UI has gone away (the receiver was dropped).
+    fn send(&self, event: BackendEvent) -> bool {
+        let ok = self.tx.send(event).is_ok();
+        self.wake_now();
+        ok
+    }
+
+    /// Wake the UI's `poll` without sending anything (used when a fetch was
+    /// cancelled so the UI can drop its in-flight mark).
+    fn wake_now(&self) {
+        let waker = self.wake.lock().ok().and_then(|slot| slot.clone());
+        if let Some(wake) = waker {
+            wake();
+        }
+    }
+}
+
 /// One live account, one session, one timeline. Dropping this stops the sync
 /// loop and the open timeline.
 pub struct LiveBackend {
-    tx: Sender<BackendEvent>,
+    events: Events,
     rx: Mutex<Option<Receiver<BackendEvent>>>,
     chats: Arc<Mutex<Vec<Chat>>>,
     accounts: Arc<Mutex<Vec<Account>>>,
@@ -72,6 +99,16 @@ pub struct LiveBackend {
     /// request must not publish: otherwise a slow older room would replace (and
     /// cancel) the timeline the user is actually looking at.
     generation: Arc<AtomicU64>,
+    /// The task building the requested chat, so a newer request can *abort* it
+    /// instead of letting it run to completion against the shared client and
+    /// event cache (which made the chat the user actually wanted wait behind).
+    build_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Media fetches in flight, by texture-cache key. Aborted when the row that
+    /// asked scrolls out of view or the chat is left.
+    media: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    /// `room id -> avatar mxc`, from the room list rows (the row cache keeps it,
+    /// the plain `Chat` shape does not).
+    avatars: Arc<Mutex<HashMap<String, String>>>,
     rt: tokio::runtime::Runtime,
 }
 
@@ -94,6 +131,14 @@ impl LiveBackend {
         let me = Arc::new(Mutex::new(String::new()));
         let open = Arc::new(Mutex::new(None));
         let generation = Arc::new(AtomicU64::new(0));
+        let wake = Arc::new(Mutex::new(None::<WakeFn>));
+        let events = Events {
+            tx: tx.clone(),
+            wake,
+        };
+        let build_task = Arc::new(Mutex::new(None));
+        let media = Arc::new(Mutex::new(HashMap::new()));
+        let avatars = Arc::new(Mutex::new(HashMap::new()));
         let rt = Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
@@ -102,7 +147,7 @@ impl LiveBackend {
             .context("building the live runtime")?;
 
         let backend = LiveBackend {
-            tx: tx.clone(),
+            events: events.clone(),
             rx: Mutex::new(Some(rx)),
             chats: chats.clone(),
             accounts: accounts.clone(),
@@ -111,22 +156,26 @@ impl LiveBackend {
             me: me.clone(),
             open,
             generation,
+            build_task,
+            media,
+            avatars: avatars.clone(),
             rt,
         };
 
         backend.rt.spawn(async move {
             if let Err(e) = run_session(
                 config,
-                tx.clone(),
+                events.clone(),
                 chats,
                 accounts,
                 account_name,
                 client,
                 me,
+                avatars,
             )
             .await
             {
-                let _ = tx.send(BackendEvent::NeedsLogin(Some(format!("{e:#}"))));
+                events.send(BackendEvent::NeedsLogin(Some(format!("{e:#}"))));
             }
         });
         Ok(backend)
@@ -135,19 +184,20 @@ impl LiveBackend {
 
 async fn run_session(
     config: Config,
-    tx: Sender<BackendEvent>,
+    events: Events,
     chats: Arc<Mutex<Vec<Chat>>>,
     accounts: Arc<Mutex<Vec<Account>>>,
     account_name: Arc<Mutex<String>>,
     client_slot: Arc<Mutex<Option<matrix_sdk::Client>>>,
     me: Arc<Mutex<String>>,
+    avatars: Arc<Mutex<HashMap<String, String>>>,
 ) -> Result<()> {
     let started = std::time::Instant::now();
     let Some(record) = session::load(&config)
         .await
         .context("reading the stored session")?
     else {
-        let _ = tx.send(BackendEvent::NeedsLogin(None));
+        events.send(BackendEvent::NeedsLogin(None));
         return Ok(());
     };
     let client = build_client(&config, &record)
@@ -182,8 +232,8 @@ async fn run_session(
     let direct: HashSet<OwnedRoomId> = beeper_lite_core::report::load_direct_rooms(&client).await;
     let known = inventory.bridge_ids();
 
-    let _ = tx.send(BackendEvent::SessionReady { account_name: name });
-    let _ = tx.send(BackendEvent::Accounts(account_list));
+    events.send(BackendEvent::SessionReady { account_name: name });
+    events.send(BackendEvent::Accounts(account_list));
 
     let mut list = ClassicRoomList::new(client, &config, known, direct);
     // Warm start: the row cache paints without a store or network read.
@@ -194,7 +244,7 @@ async fn run_session(
             diff_rows(&cached),
             started.elapsed()
         ));
-        publish(tx.clone(), chats.clone(), cached);
+        publish(&events, chats.clone(), &avatars, cached);
     }
     let reconciled = list.reconcile_store().await;
     if !reconciled.is_empty() {
@@ -203,17 +253,17 @@ async fn run_session(
             diff_rows(&reconciled),
             started.elapsed()
         ));
-        publish(tx.clone(), chats.clone(), reconciled);
+        publish(&events, chats.clone(), &avatars, reconciled);
     }
     list.run(move |event| match event {
         RoomListEvent::Diffs(diffs) => {
-            publish(tx.clone(), chats.clone(), diffs);
+            publish(&events, chats.clone(), &avatars, diffs);
         }
         RoomListEvent::Accounts(inventory) => {
-            let _ = tx.send(BackendEvent::Accounts(accounts_from_inventory(&inventory)));
+            events.send(BackendEvent::Accounts(accounts_from_inventory(&inventory)));
         }
         RoomListEvent::Warning(text) => {
-            let _ = tx.send(BackendEvent::Notice(text));
+            events.send(BackendEvent::Notice(text));
         }
     })
     .await;
@@ -235,21 +285,30 @@ fn diff_rows(diffs: &[RoomDiff]) -> usize {
 
 /// Turn core `RoomDiff`s into UI diffs and keep the backend's own snapshot in
 /// step, so a late `chats()` call (a test, a second window) sees the same rows.
-fn publish(tx: Sender<BackendEvent>, chats: Arc<Mutex<Vec<Chat>>>, diffs: Vec<RoomDiff>) {
+/// Room avatar mxc URIs are kept here too: the plain `Chat` shape carries a
+/// gradient seed, not the live blob, and the media layer asks by mxc.
+fn publish(
+    events: &Events,
+    chats: Arc<Mutex<Vec<Chat>>>,
+    avatars: &Arc<Mutex<HashMap<String, String>>>,
+    diffs: Vec<RoomDiff>,
+) {
     let mut out = Vec::with_capacity(diffs.len());
     let mut snapshot = chats.lock().unwrap_or_else(|e| e.into_inner());
     for diff in diffs {
         match diff {
             RoomDiff::Reset(rows) => {
-                let mut rows: Vec<Chat> = rows.iter().map(chat_from_row).collect();
-                rows.sort_by(inbox_order);
-                *snapshot = rows.clone();
-                out = vec![ChatDiff::Reset(rows)];
+                let mut rows_out: Vec<Chat> = rows.iter().map(chat_from_row).collect();
+                rows_out.sort_by(inbox_order);
+                *snapshot = rows_out.clone();
+                note_avatars(avatars, &rows);
+                out = vec![ChatDiff::Reset(rows_out)];
             }
             RoomDiff::Added(row) => {
                 let chat = chat_from_row(&row);
                 snapshot.push(chat.clone());
                 snapshot.sort_by(inbox_order);
+                note_avatar(avatars, &row);
                 out.push(ChatDiff::Added(chat));
             }
             RoomDiff::Updated(row) => {
@@ -257,17 +316,44 @@ fn publish(tx: Sender<BackendEvent>, chats: Arc<Mutex<Vec<Chat>>>, diffs: Vec<Ro
                 if let Some(slot) = snapshot.iter_mut().find(|c| c.id == chat.id) {
                     *slot = chat.clone();
                 }
+                note_avatar(avatars, &row);
                 out.push(ChatDiff::Set(chat));
             }
             RoomDiff::Removed { room_id } => {
                 snapshot.retain(|c| c.id != room_id);
+                if let Ok(mut map) = avatars.lock() {
+                    map.remove(&room_id);
+                }
                 out.push(ChatDiff::Remove(room_id));
             }
         }
     }
     drop(snapshot);
     if !out.is_empty() {
-        let _ = tx.send(BackendEvent::ChatDiffs(out));
+        events.send(BackendEvent::ChatDiffs(out));
+    }
+}
+
+fn note_avatars(avatars: &Arc<Mutex<HashMap<String, String>>>, rows: &[RoomRow]) {
+    let mut map = avatars.lock().unwrap_or_else(|e| e.into_inner());
+    map.clear();
+    for row in rows {
+        if let Some(url) = row.avatar_url.as_deref().filter(|u| !u.is_empty()) {
+            map.insert(row.room_id.clone(), url.to_owned());
+        }
+    }
+}
+
+fn note_avatar(avatars: &Arc<Mutex<HashMap<String, String>>>, row: &RoomRow) {
+    if let Ok(mut map) = avatars.lock() {
+        match row.avatar_url.as_deref().filter(|u| !u.is_empty()) {
+            Some(url) => {
+                map.insert(row.room_id.clone(), url.to_owned());
+            }
+            None => {
+                map.remove(&row.room_id);
+            }
+        }
     }
 }
 
@@ -387,9 +473,11 @@ impl Backend for LiveBackend {
         let Some(client) = self.client.lock().ok().and_then(|c| c.clone()) else {
             return;
         };
-        let tx = self.tx.clone();
+        let events = self.events.clone();
         let open_slot = self.open.clone();
         let generation = self.generation.clone();
+        let build_task = self.build_task.clone();
+        let media = self.media.clone();
         let me = self.me.lock().map(|m| m.clone()).unwrap_or_default();
         let room_id = chat_id.to_string();
         let network = self
@@ -399,20 +487,37 @@ impl Backend for LiveBackend {
             .and_then(|cs| cs.iter().find(|c| c.id == chat_id).map(|c| c.network))
             .unwrap_or(Network::Other);
 
-        // Cancel the previous room's subscription before opening the next.
+        // The room is already open (and its live loop is running): keep it
+        // rather than tearing it down and building it again. Dropping the
+        // open slot's cancel sender here would have ended its stream.
+        let open_now = self
+            .open
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|o| o.room_id.clone()));
+        if keeps_open_timeline(open_now.as_deref(), &room_id) {
+            return;
+        }
+        // Cancel the previous room's subscription before opening the next, and
+        // abort a build that is still running: it would compete with this one
+        // for the shared client and event cache, and the room the user just
+        // picked would wait behind it.
         if let Ok(mut slot) = open_slot.lock() {
             if let Some(old) = slot.take() {
-                if old.room_id == room_id {
-                    return;
-                }
                 let _ = old.cancel.send(());
+            }
+        }
+        cancel_media(&media);
+        if let Ok(mut task) = build_task.lock() {
+            if let Some(previous) = task.take() {
+                previous.abort();
             }
         }
         // A build already in flight for an older room must not publish when it
         // finishes; it takes the room label and never touches the slot again.
         let build = generation.fetch_add(1, Ordering::SeqCst) + 1;
 
-        self.rt.spawn(async move {
+        let handle = self.rt.spawn(async move {
             let ctx = MapContext {
                 me: me.clone(),
                 network,
@@ -421,16 +526,19 @@ impl Backend for LiveBackend {
                 client,
                 room_id,
                 ctx,
-                tx.clone(),
+                events.clone(),
                 open_slot,
                 generation,
                 build,
             )
             .await
             {
-                let _ = tx.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
+                events.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
             }
         });
+        if let Ok(mut task) = build_task.lock() {
+            *task = Some(handle);
+        }
     }
 
     fn request_older(&self, chat_id: &str, limit: usize) {
@@ -450,6 +558,108 @@ impl Backend for LiveBackend {
     fn take_events(&self) -> Option<Receiver<BackendEvent>> {
         self.rx.lock().ok().and_then(|mut rx| rx.take())
     }
+
+    fn set_waker(&self, waker: WakeFn) {
+        if let Ok(mut slot) = self.events.wake.lock() {
+            *slot = Some(waker);
+        }
+    }
+
+    fn request_avatar(&self, chat_id: &str, px: u32) {
+        let mxc = self
+            .avatars
+            .lock()
+            .ok()
+            .and_then(|map| map.get(chat_id).cloned());
+        let Some(mxc) = mxc else {
+            return;
+        };
+        self.request_media(MediaRequest {
+            key: MediaSpec::avatar(mxc.clone()).cache_key(px),
+            spec: MediaSpec::avatar(mxc),
+            px,
+        });
+    }
+
+    fn request_media(&self, request: MediaRequest) {
+        let Some(client) = self.client.lock().ok().and_then(|c| c.clone()) else {
+            return;
+        };
+        // One fetch per key: a second request for a key already in flight is a
+        // no-op, and the UI's planner de-duplicates before it gets here.
+        if self
+            .media
+            .lock()
+            .map(|map| map.contains_key(&request.key))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let events = self.events.clone();
+        let key = request.key.clone();
+        let spec = request.spec;
+        let px = request.px;
+        let started = std::time::Instant::now();
+        let handle = self.rt.spawn(async move {
+            match live_media::fetch(&client, &spec, px, Fetch::Thumbnail).await {
+                Ok(bytes) => {
+                    trace(format_args!(
+                        "media: {} {} bytes ({}), {} px, {:?}",
+                        key_label(&key),
+                        bytes.len(),
+                        live_media::sniff_image(&bytes),
+                        px,
+                        started.elapsed()
+                    ));
+                    events.send(BackendEvent::Media {
+                        key,
+                        bytes: Arc::from(bytes.into_boxed_slice()),
+                    });
+                }
+                Err(e) => {
+                    trace(format_args!(
+                        "media: {} failed after {:?}: {e:#}",
+                        key_label(&key),
+                        started.elapsed()
+                    ));
+                    events.send(BackendEvent::MediaFailed { key });
+                }
+            }
+        });
+        if let Ok(mut map) = self.media.lock() {
+            map.insert(request.key, handle);
+        }
+    }
+
+    fn cancel_media(&self, key: &str) {
+        if let Ok(mut map) = self.media.lock() {
+            if let Some(handle) = map.remove(key) {
+                handle.abort();
+                self.events.wake_now();
+            }
+        }
+    }
+}
+
+/// The room already open (and its live loop running) is the one just asked
+/// for: keep it. Dropping the open slot's cancel sender would end its stream.
+fn keeps_open_timeline(open: Option<&str>, room: &str) -> bool {
+    open == Some(room)
+}
+
+/// Abort every media fetch (the chat is being left, or the app is closing).
+fn cancel_media(media: &Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>) {
+    if let Ok(mut map) = media.lock() {
+        for (_, handle) in map.drain() {
+            handle.abort();
+        }
+    }
+}
+
+/// A cache key in the trace without the mxc (a media id is account data; the
+/// trace carries hashes, sizes and times only).
+fn key_label(key: &str) -> String {
+    format!("{:08x}", (crate::mock::hash64(key) >> 32) as u32)
 }
 
 impl Drop for LiveBackend {
@@ -459,6 +669,12 @@ impl Drop for LiveBackend {
                 let _ = old.cancel.send(());
             }
         }
+        if let Ok(mut task) = self.build_task.lock() {
+            if let Some(previous) = task.take() {
+                previous.abort();
+            }
+        }
+        cancel_media(&self.media);
     }
 }
 
@@ -470,7 +686,7 @@ async fn run_timeline(
     client: matrix_sdk::Client,
     room_id: String,
     ctx: MapContext,
-    tx: Sender<BackendEvent>,
+    events: Events,
     open_slot: Arc<Mutex<Option<OpenTimeline>>>,
     generation: Arc<AtomicU64>,
     build: u64,
@@ -544,13 +760,10 @@ async fn run_timeline(
         trace(format_args!("{label}: superseded before the first page"));
         return Ok(());
     }
-    if tx
-        .send(BackendEvent::TimelineReset {
-            chat_id: room_id.clone(),
-            rows: window.rows(),
-        })
-        .is_err()
-    {
+    if !events.send(BackendEvent::TimelineReset {
+        chat_id: room_id.clone(),
+        rows: window.rows(),
+    }) {
         return Ok(());
     }
 
@@ -592,13 +805,10 @@ async fn run_timeline(
                         "{label}: repaired: {late} late batches, {} rows",
                         window.visible_len()
                     ));
-                    if tx
-                        .send(BackendEvent::TimelineReset {
-                            chat_id: room_id.clone(),
-                            rows: window.rows(),
-                        })
-                        .is_err()
-                    {
+                    if !events.send(BackendEvent::TimelineReset {
+                        chat_id: room_id.clone(),
+                        rows: window.rows(),
+                    }) {
                         return Ok(());
                     }
                 }
@@ -638,12 +848,10 @@ async fn run_timeline(
                             apply_source(&mut window, &mut items, diff, &ctx, &mut changes);
                         }
                         if !changes.is_empty()
-                            && tx
-                                .send(BackendEvent::TimelineChanges {
-                                    chat_id: room_id.clone(),
-                                    changes,
-                                })
-                                .is_err()
+                            && !events.send(BackendEvent::TimelineChanges {
+                                chat_id: room_id.clone(),
+                                changes,
+                            })
                         {
                             return Ok(());
                         }
@@ -1145,7 +1353,9 @@ fn clock(ms: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::stale_tail;
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn a_same_event_tail_difference_is_not_stale() {
@@ -1163,5 +1373,43 @@ mod tests {
             Some(1_794_786_316_000)
         );
         assert_eq!(stale_tail(1_000, None), None);
+    }
+
+    /// The idle-CPU contract: every queued event wakes the UI's poll, and a
+    /// backend with no events wakes nothing (no timer, no polling loop).
+    #[test]
+    fn every_queued_event_wakes_the_ui() {
+        let (tx, rx) = channel();
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let counter = wakes.clone();
+        let events = Events {
+            tx,
+            wake: Arc::new(Mutex::new(Some(Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }) as WakeFn))),
+        };
+        assert_eq!(wakes.load(Ordering::SeqCst), 0);
+        assert!(events.send(BackendEvent::Notice("a".into())));
+        assert!(events.send(BackendEvent::MediaFailed { key: "k".into() }));
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            2,
+            "one wake per queued event, nothing on a timer"
+        );
+        assert_eq!(rx.try_iter().count(), 2, "both events are queued for poll");
+
+        // The UI went away: a send reports it instead of waking nobody forever.
+        drop(rx);
+        assert!(!events.send(BackendEvent::Notice("b".into())));
+    }
+
+    #[test]
+    fn a_reopened_same_room_is_not_torn_down() {
+        // `request_chat` used to take the open slot, see the same room and return,
+        // dropping the cancel sender: the live timeline then ended silently. The
+        // decision is a peek now, so the slot (and its sender) stays.
+        assert!(keeps_open_timeline(Some("!room:x"), "!room:x"));
+        assert!(!keeps_open_timeline(Some("!room:x"), "!room:y"));
+        assert!(!keeps_open_timeline(None, "!room:x"));
     }
 }

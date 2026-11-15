@@ -61,6 +61,12 @@ impl<T> BoundedCache<T> {
         self.map.contains_key(key)
     }
 
+    /// Look up without marking it recently used: a view building a frame asks
+    /// for hundreds of handles and must not reorder the LRU as a side effect.
+    pub fn peek(&self, key: &str) -> Option<&T> {
+        self.map.get(key)
+    }
+
     pub fn insert(&mut self, key: String, value: T) {
         if self.map.insert(key.clone(), value).is_none() {
             self.order.push_back(key.clone());
