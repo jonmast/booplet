@@ -3,6 +3,10 @@
 //! It is deliberately small: login (interactive prompts), recovery-code unlock,
 //! a read-only sync report, status, logout and an unauthenticated probe.
 
+// The sync subcommands nest a few more async layers than the default limit
+// allows (the retaining-sync helpers add one).
+#![recursion_limit = "256"]
+
 use std::io::{self, Write};
 use std::time::Instant;
 
@@ -728,14 +732,13 @@ async fn cmd_key_report(try_backup: bool, json: bool) -> Result<()> {
     .await;
 
     // Rooms only expose a latest event after at least one sync has populated the
-    // room info; this is the same read-only classic /sync the app uses.
-    let _ = opened.client.event_cache().subscribe();
-    let _ = opened
-        .client
-        .sync_once(
-            matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
-        )
-        .await;
+    // room info; this is the same read-only classic /sync the app uses, and it
+    // retains the events so the next process still sees them.
+    let _ = beeper_lite_core::eventcache::sync_once_retaining(
+        &opened.client,
+        matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
+    )
+    .await;
     let report = beeper_lite_core::diagnose::utd_report(&opened.client, try_backup).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -827,14 +830,13 @@ async fn cmd_timeline_report(rooms: usize, json: bool) -> Result<()> {
     let opened = open_session(config).await?;
     let _ = settle_e2ee(&opened.client).await;
     // The app must do this too: without an event-cache subscription, classic
-    // sync events are not retained for timelines.
-    let _ = opened.client.event_cache().subscribe();
-    let _ = opened
-        .client
-        .sync_once(
-            matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
-        )
-        .await;
+    // sync events are not retained for timelines. Syncing through the retaining
+    // helper also keeps them for the next process.
+    let _ = beeper_lite_core::eventcache::sync_once_retaining(
+        &opened.client,
+        matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
+    )
+    .await;
 
     let mut selected: Vec<beeper_lite_core::roomlist::RoomRow> = Vec::new();
     for network in ["gmessages", "whatsapp", "signal"] {
@@ -1093,12 +1095,11 @@ async fn cmd_import_keys(file: std::path::PathBuf) -> Result<()> {
     }
     // Flush any pending to-device work (the import may trigger a backup upload)
     // before the runtime is dropped.
-    let _ = opened
-        .client
-        .sync_once(
-            matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(5)),
-        )
-        .await;
+    let _ = beeper_lite_core::eventcache::sync_once_retaining(
+        &opened.client,
+        matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(5)),
+    )
+    .await;
     let _ = settle_e2ee(&opened.client).await;
     println!("Done. Open the app (or run `bl inbox-report`) to see decrypted history.");
     Ok(())
@@ -1113,12 +1114,11 @@ async fn cmd_media_report(room_id: String, limit: u32) -> Result<()> {
     let config = Config::from_env()?;
     let opened = open_session(config).await?;
     let _ = settle_e2ee(&opened.client).await;
-    let _ = opened
-        .client
-        .sync_once(
-            matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
-        )
-        .await;
+    let _ = beeper_lite_core::eventcache::sync_once_retaining(
+        &opened.client,
+        matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
+    )
+    .await;
     let room_id = matrix_sdk::ruma::RoomId::parse(&room_id).context("invalid room id")?;
     let room = opened
         .client
@@ -1380,12 +1380,11 @@ async fn cmd_utd_watch(
     let rows = beeper_lite_core::roomlist::load_cache(&cache);
     let opened = open_session(config).await?;
     let _ = settle_e2ee(&opened.client).await;
-    let _ = opened
-        .client
-        .sync_once(
-            matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
-        )
-        .await;
+    let _ = beeper_lite_core::eventcache::sync_once_retaining(
+        &opened.client,
+        matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
+    )
+    .await;
 
     let targets: Vec<matrix_sdk::Room> = if let Some(room_id) = room {
         let room_id = matrix_sdk::ruma::RoomId::parse(&room_id).context("invalid room id")?;
@@ -1433,14 +1432,21 @@ async fn cmd_utd_watch(
         settings = settings.filter(
             matrix_sdk::ruma::api::client::sync::sync_events::v3::Filter::FilterDefinition(filter),
         );
+        // Retain every window's events: this process exits afterwards and must
+        // not leave the shared sync token ahead of the event cache.
+        let _ = opened.client.event_cache().subscribe();
         let mut stream = Box::pin(opened.client.sync_stream(settings).await);
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(wait);
         loop {
             tokio::select! {
                 _ = tokio::time::sleep_until(deadline) => break,
                 next = futures_util::StreamExt::next(&mut stream) => {
-                    if next.is_none() {
-                        break;
+                    match next {
+                        Some(Ok(response)) => {
+                            beeper_lite_core::eventcache::retain_events(&opened.client, &response)
+                                .await;
+                        }
+                        Some(Err(_)) | None => break,
                     }
                 }
             }
