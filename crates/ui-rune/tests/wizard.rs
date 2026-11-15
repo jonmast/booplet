@@ -57,16 +57,12 @@ fn msg(rt: &mut Runtime<AppState>, m: WizardMsg) {
     settle(rt);
 }
 
+/// Open the surface through the message every entry point ends at (the rail's
+/// gear, Ctrl+, and the scenes all send this). `ctrl_comma_opens_the_accounts_surface`
+/// below drives the real chord, so a broken binding fails one named test rather
+/// than every test in this file.
 fn open_accounts(rt: &mut Runtime<AppState>) {
-    rt.key(KeyEvent {
-        key: Key::Command(','),
-        mods: Mods {
-            cmd: true,
-            ctrl: true,
-            ..Mods::default()
-        },
-    });
-    settle(rt);
+    msg(rt, WizardMsg::Open);
 }
 
 fn escape(rt: &mut Runtime<AppState>) {
@@ -111,7 +107,15 @@ fn type_into(rt: &mut Runtime<AppState>, key: &str, text: &str) {
 fn ctrl_comma_opens_the_accounts_surface() {
     let mut rt = runtime(1200.0);
     assert!(rt.presented(AccountsKey::raw().as_str()).is_none());
-    open_accounts(&mut rt);
+    rt.key(KeyEvent {
+        key: Key::Command(','),
+        mods: Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt);
     assert_eq!(rt.state.wizard.layer, Layer::Accounts);
     assert!(rt.presented(AccountsKey::raw().as_str()).is_some());
     assert!(rt.presented(AccountAddKey::raw().as_str()).is_some());
