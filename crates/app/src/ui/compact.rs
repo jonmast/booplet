@@ -617,29 +617,23 @@ impl CompactShell {
         }
         self.window.add_breakpoint(compact);
 
-        let narrow = adw::Breakpoint::new(
-            adw::BreakpointCondition::parse(&format!("max-width: {}px", STRIP_HIDE_WIDTH - 1))
-                .expect("valid breakpoint"),
-        );
-        {
-            let weak = Rc::downgrade(self);
-            narrow.connect_apply(move |_| {
+        // AdwWindow keeps a single *current* breakpoint (the last matching
+        // one), so a second breakpoint for < 420 px would unapply the compact
+        // one at exactly the widths the side window uses (400 px): the desktop
+        // layout stayed in place and the window clipped. Track the narrow
+        // sub-state from the real width instead, and use its transition to
+        // re-run `apply`.
+        let weak = Rc::downgrade(self);
+        self.window
+            .connect_notify_local(Some("width"), move |window, _| {
                 if let Some(shell) = weak.upgrade() {
-                    shell.bp_narrow.set(true);
-                    shell.apply();
+                    let width = window.width();
+                    let narrow = width > 0 && width < STRIP_HIDE_WIDTH;
+                    if shell.bp_narrow.get() != narrow {
+                        shell.apply();
+                    }
                 }
             });
-        }
-        {
-            let weak = Rc::downgrade(self);
-            narrow.connect_unapply(move |_| {
-                if let Some(shell) = weak.upgrade() {
-                    shell.bp_narrow.set(false);
-                    shell.apply();
-                }
-            });
-        }
-        self.window.add_breakpoint(narrow);
     }
 
     // -- mode --------------------------------------------------------------
@@ -663,8 +657,13 @@ impl CompactShell {
             self.save_soon();
         }
         let mode = self.mode.get();
+        // `AdwWindow` keeps one current breakpoint, so the < 420 px sub-state
+        // comes from the real allocation rather than a second breakpoint.
+        let width = self.window.width();
+        let bp_narrow = width > 0 && width < STRIP_HIDE_WIDTH;
+        self.bp_narrow.set(bp_narrow);
         let compact = resolve_compact(mode, self.bp_compact.get());
-        let narrow = compact && self.bp_narrow.get();
+        let narrow = compact && bp_narrow;
         if self.effective.replace(compact) != compact {
             state.compact_mode.set(compact);
             self.chat.set_compact(compact);
