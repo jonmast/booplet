@@ -1718,6 +1718,7 @@ async fn cmd_inbox_report(
     let preview_ms = preview_started.elapsed().as_millis() as u64;
 
     let rows: Vec<RoomRow> = list.model().snapshot();
+    let order: Vec<&RoomRow> = rows.iter().filter(|row| row.in_inbox()).take(40).collect();
     let visible: Vec<&RoomRow> = rows.iter().filter(|row| row.in_inbox()).collect();
     let hidden = rows.iter().filter(|row| row.hidden).count();
     let visible_not_hidden = rows.iter().filter(|row| !row.hidden).count();
@@ -1904,6 +1905,19 @@ async fn cmd_inbox_report(
         for (network, count) in &networks {
             println!("  {:<18} {:>4} rooms", network, count);
         }
+        println!();
+        println!("Inbox order (pinned first, then newest real message)");
+        for (index, row) in order.iter().enumerate() {
+            let (kind, latest_ts) = inbox_latest_event(&opened.client, &row.room_id);
+            println!(
+                "  {:>2}. {:<46} pin={:<5} sort_ts={:>13} preview_ts={:>13} latest={kind}@{latest_ts}",
+                index + 1,
+                row.room_id,
+                row.pinned,
+                row.ts_ms,
+                row.preview_ts_ms.unwrap_or(0),
+            );
+        }
         if let Some((initial, after)) = timeline_rows {
             println!();
             println!(
@@ -1964,6 +1978,45 @@ fn timeline_diff_len<T>(diff: &matrix_sdk_ui::eyeball_im::VectorDiff<T>) -> usiz
         | VectorDiff::Insert { .. }
         | VectorDiff::Set { .. } => 1,
         _ => 0,
+    }
+}
+
+/// Type and timestamp of the SDK's latest suitable event (the same value the
+/// inbox preview falls back to). Used by `inbox-report` to show why a row has
+/// its sort key.
+fn inbox_latest_event(client: &matrix_sdk::Client, room_id: &str) -> (String, i64) {
+    use matrix_sdk_base::latest_event::LatestEventValue;
+
+    let Some(room) = matrix_sdk::ruma::RoomId::parse(room_id)
+        .ok()
+        .and_then(|id| client.get_room(&id))
+    else {
+        return ("missing".to_owned(), 0);
+    };
+    match room.latest_event() {
+        LatestEventValue::Remote(event) => {
+            let kind = serde_json::to_value(event.kind.raw())
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("type")
+                        .and_then(|t| t.as_str())
+                        .map(str::to_owned)
+                })
+                .unwrap_or_else(|| "unknown".to_owned());
+            (
+                kind,
+                event.timestamp.map(|t| u64::from(t.0) as i64).unwrap_or(0),
+            )
+        }
+        LatestEventValue::RemoteInvite { timestamp, .. } => (
+            "m.room.member (invite)".to_owned(),
+            u64::from(timestamp.0) as i64,
+        ),
+        LatestEventValue::LocalIsSending(_)
+        | LatestEventValue::LocalHasBeenSent { .. }
+        | LatestEventValue::LocalCannotBeSent(_) => ("local echo".to_owned(), 0),
+        LatestEventValue::None => ("none".to_owned(), 0),
     }
 }
 
