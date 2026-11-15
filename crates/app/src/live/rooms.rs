@@ -171,62 +171,20 @@ fn chat_data(row: &RoomRow) -> ChatData {
     chat.archived = row.archived;
     chat.low_priority = row.low_priority;
 
-    let sender = row.preview_sender.as_deref().map(pretty_sender);
-    chat.last_sender = sender.clone().unwrap_or_else(|| chat.name.clone());
-    chat.preview = preview_text(row, sender.as_deref(), chat.is_dm);
+    let sender = row.sender_label();
+    chat.last_sender = if row.preview_own {
+        "You".to_owned()
+    } else {
+        sender.unwrap_or_else(|| chat.name.clone())
+    };
+    // Core owns the Beeper preview format (DM = no prefix, own = `You:`).
+    chat.preview = row.preview_line();
     chat.send_status = if row.preview_own && !row.preview_utd && row.preview.is_some() {
         SendStatus::Sent
     } else {
         SendStatus::None
     };
     chat
-}
-
-/// Beeper-style one-line preview: `You:`, `Sender:`, or just the body for DMs.
-fn preview_text(row: &RoomRow, sender: Option<&str>, is_dm: bool) -> String {
-    if row.preview_utd {
-        // Quiet placeholder while the recovery key has not been imported. Deliberately
-        // not an error: most of the account looks like this before recovery.
-        return "Waiting for message keys".to_owned();
-    }
-    let Some(body) = row.preview.as_deref() else {
-        return String::new();
-    };
-    if row.preview_own {
-        format!("You: {body}")
-    } else if is_dm || sender.is_none() {
-        body.to_owned()
-    } else {
-        format!("{}: {body}", sender.unwrap_or_default())
-    }
-}
-
-fn pretty_sender(user_id: &str) -> String {
-    let local = user_id
-        .split(':')
-        .next()
-        .unwrap_or(user_id)
-        .trim_start_matches('@');
-    pretty_localpart(local)
-}
-
-fn pretty_localpart(local: &str) -> String {
-    let base = local.rsplit_once('.').map(|(_, b)| b).unwrap_or(local);
-    let base = base.split_once('_').map(|(_, b)| b).unwrap_or(base);
-    let mut out = String::with_capacity(base.len());
-    let mut capitalize = true;
-    for c in base.chars() {
-        if c == '_' || c == '.' || c == '-' {
-            out.push(' ');
-            capitalize = true;
-        } else if capitalize {
-            out.extend(c.to_uppercase());
-            capitalize = false;
-        } else {
-            out.push(c);
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -243,36 +201,47 @@ mod tests {
     }
 
     #[test]
-    fn preview_formatting_matches_beeper() {
-        let mut direct = row(|r| {
+    fn dm_previews_have_no_sender_prefix() {
+        let direct = row(|r| {
+            r.chat_type = ChatType::Dm;
             r.preview = Some("Dinner at 7".into());
-            r.preview_sender = Some("@whatsapp_15551234567:beeper.com".into());
+            r.preview_sender = Some("Alex".into());
+            r.preview_sender_id = Some("@whatsapp_15551234567:beeper.com".into());
             r.preview_own = false;
         });
-        assert_eq!(
-            preview_text(&direct, Some("15551234567"), true),
-            "Dinner at 7"
-        );
-        direct.preview_own = true;
-        assert_eq!(preview_text(&direct, None, true), "You: Dinner at 7");
-        direct.preview_utd = true;
-        assert_eq!(
-            preview_text(&direct, None, true),
-            "Waiting for message keys"
-        );
+        let chat = chat_data(&direct);
+        assert_eq!(chat.preview, "Dinner at 7");
+        assert_eq!(chat.last_sender, chat.name);
+
+        let mut mine = direct;
+        mine.preview_own = true;
+        assert_eq!(chat_data(&mine).preview, "You: Dinner at 7");
     }
 
     #[test]
-    fn group_previews_are_prefixed_with_the_sender() {
+    fn group_previews_are_prefixed_with_the_resolved_sender() {
         let group = row(|r| {
             r.chat_type = ChatType::Group;
             r.preview = Some("See you there".into());
-            r.preview_sender = Some("@signal_abcdef:beeper.com".into());
+            r.preview_sender = Some("Sheila".into());
+            r.preview_sender_id = Some("@signal_abc:beeper.local".into());
+            r.preview_own = false;
         });
-        assert_eq!(
-            preview_text(&group, Some("Abcdef"), false),
-            "Abcdef: See you there"
-        );
+        assert_eq!(chat_data(&group).preview, "Sheila: See you there");
+    }
+
+    #[test]
+    fn a_ghost_id_never_reaches_the_sender_label() {
+        let group = row(|r| {
+            r.chat_type = ChatType::Group;
+            r.preview = Some("See you there".into());
+            r.preview_sender =
+                Some("@signal_c7975360-26a0-4f64-a51d-737534d3bb21:beeper.local".into());
+            r.preview_own = false;
+        });
+        let chat = chat_data(&group);
+        assert_eq!(chat.preview, "Someone: See you there");
+        assert_eq!(chat.last_sender, "Someone");
     }
 
     /// A room with no real message must sort at the bottom, not at "now".
@@ -285,12 +254,5 @@ mod tests {
         });
         let chat = chat_data(&empty);
         assert_eq!(chat.ts, 0);
-    }
-
-    #[test]
-    fn localpart_pretty_printing() {
-        assert_eq!(pretty_localpart("whatsapp_15551234567"), "15551234567");
-        assert_eq!(pretty_localpart("discord_Deploy_Bot"), "Deploy Bot");
-        assert_eq!(pretty_localpart("alice"), "Alice");
     }
 }
