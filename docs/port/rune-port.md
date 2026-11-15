@@ -326,7 +326,9 @@ verification is coordinator-gated.
   `crates/app` dependency on `ui-model` and a `Cargo.lock` edit owned by P9, plus the GTK
   mock-server tests re-run; not low-risk in this pass). `Tick` has no "sending" stage yet, so
   `PENDING` draws no glyph (GTK draws a clock); the read-marker/start rows are mapped but P2 owns
-  their presentation; live smoke pending (coordinator).
+  their presentation; live smoke pending (coordinator). `scripts/check-readonly.sh` currently
+  fails on P2's local `AppMsg::Redact` → `self.redact(...)` call in `app.rs` (a mock-only UI
+  action, not a live write); P8 adds no mutating API.
 
 ### P9 — Rune bump, vendoring and CI hardening
 **Owns:** `Cargo.toml`, `Cargo.lock`, `scripts/qa/check-rune-pin.sh`, `vendor/rune/` (new),
