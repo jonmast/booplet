@@ -29,6 +29,13 @@ onboarding ses_e23fcfed6ffeX3WLs7fn0jb5Vj; later: 3-instance stress, a11y, compa
   media/embeds, emoji, memory numbers, any open-sourced components.
   Also re-check Rune with the same narrowed criteria: was emoji tofu a font-fallback config issue
   (e.g. Noto Color Emoji not registered) or a renderer limitation? Start when a slot frees (after live P0s).
+  DONE (exp/gpui 529fcd2). Verdict: stay on GTK; Rune > GPUI on fit.
+- Toolkit desk survey (no builds): Iced, Slint, Freya, Xilem, Makepad, Dioxus-native (egui dropped:
+  poor fit on looks/colour emoji). User WANTS to move off GTK to a newer toolkit (for the fun of it);
+  goal is picking the successor, GTK stays the daily driver until the new UI reaches parity (+ re-score GTK, Rune, GPUI). NEW CRITERION: macOS is a
+  planned second target — score macOS support quality (native feel, menus/Cmd keys, emoji, text
+  selection, packaging/notarization) alongside Linux RAM/CPU/emoji/selection. Also audit core for
+  Linux-only deps (Secret Service, XDG paths, D-Bus) and list what a macOS port of core needs.
 
 ## Packaging backlog
 - App binary isn't GTK-wrapped: host GDK_PIXBUF_MODULE_FILE has no JPEG loader (worked around by PNG

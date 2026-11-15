@@ -4,6 +4,11 @@ Owner goal: a Linux desktop client for the user's Beeper account that feels like
 Matrix client), with first-class bridge handling and Beeper's rich features, at a fraction of the RAM.
 The user does not want to approve technical decisions — agents decide within this plan.
 
+Platforms: Linux (Hyprland/Wayland, NixOS) first; **macOS is a planned second target**. Keep
+`crates/core` platform-neutral (no Linux-only deps: secrets behind a trait — Secret Service on Linux,
+Keychain on macOS; no hard-coded XDG paths; no D-Bus assumptions). macOS weighs heavily in any future
+UI-toolkit decision (native feel, Cmd shortcuts, .app bundling, signing/notarization).
+
 Research: docs/research/01-environment.md, 02-beeper-protocol.md, 03-tech-stack.md (read the relevant ones).
 
 ## Product requirements
@@ -19,6 +24,8 @@ Research: docs/research/01-environment.md, 02-beeper-protocol.md, 03-tech-stack.
   voice messages, stickers, typing, read receipts, disappearing timers. Respect com.beeper.room_features
   (grey out unsupported actions per network).
 - Priority networks for polish/testing: iMessage + SMS (Google Messages), WhatsApp, Signal.
+- Layout is responsive: the full desktop layout (inbox sidebar + chat) stays the default whenever the
+  window is wide enough; compact mode is an additional layout, never the only one.
 - Compact "side window" mode (primary daily use case!): user often tiles the app as a narrow,
   full-height window beside another app showing a single chat — chat pane full height, composer at the
   bottom, NO inbox sidebar (at most a thin strip of a few icons), and Ctrl+K to switch chats. Must be
