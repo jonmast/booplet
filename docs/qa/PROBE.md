@@ -8,6 +8,13 @@ Context to skim: docs/design/ux-spec.md (intended behaviour; search for your are
 (product requirements), scripts/qa/README.md (harness usage — follow it exactly).
 
 Harness:
+- **Never let a headless session touch the real desktop.** The harness gives you a private
+  `XDG_RUNTIME_DIR`, a private D-Bus bus with **no service activation**, and forces
+  `GDK_DEBUG=no-portals GTK_USE_PORTAL=0`. Do not bypass this with
+  `--dbus-run-session`/`--env` overrides, do not run `xdg-open`, and do not point
+  `WAYLAND_DISPLAY` at `wayland-1` unless you are deliberately testing the user's compositor
+  (never do that). If a portal dialog ever appears on the real screen, stop and run
+  `scripts/qa/kill-leaked-portals.sh`, then report it.
 - Use the frozen binary: `scripts/qa/snapshot-bin.sh` is already run by the coordinator; do NOT
   rebuild (other agents are mid-edit). Just use /tmp/blqa/bin/current.
 - Start your own session with a unique name `<probe-id>-<n>`:

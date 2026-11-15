@@ -21,6 +21,10 @@ export XDG_STATE_HOME="$DIR/state"
 export HOME="$DIR/home"
 export XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland XDG_SESSION_DESKTOP=sway
 export GDK_BACKEND=wayland
+# Never let GTK ask the (private, activation-free) bus for a portal: the
+# in-process GtkFileDialog implementation stays on the headless display.
+export GDK_DEBUG=no-portals
+export GTK_USE_PORTAL=0
 export GSETTINGS_BACKEND=memory
 export GTK_A11Y=none NO_AT_BRIDGE=1
 # Headless pixman has no usable EGL/Vulkan device; cairo is deterministic and

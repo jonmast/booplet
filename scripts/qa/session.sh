@@ -149,8 +149,39 @@ EOF
 
     printf 'name=%q\ndir=%q\nstatus=starting\n' "$name" "$DIR" >"$DIR/session.meta"
 
+    # Private, *activation-free* session bus.
+    #
+    # The old harness ran dbus-run-session with the caller's environment: the
+    # bus inherited XDG_RUNTIME_DIR=/run/user/<uid> and the user's
+    # WAYLAND_DISPLAY, and the standard session config (with servicedirs)
+    # activated xdg-desktop-portal / -kde on the real desktop. Clicking Attach
+    # in a headless test then opened the KDE file chooser on the user's screen.
+    # The bus now has no servicedirs at all, and the private runtime dir means
+    # anything activated here still cannot reach the user's compositor.
+    cat >"$DIR/dbus.conf" <<EOF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <keep_umask/>
+  <listen>unix:tmpdir=$DIR/runtime</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+  <!-- Deliberately NO <standard_session_servicedirs/>, <servicedir> or
+       <includedir>: nothing (portals included) can be activated on this bus. -->
+</busconfig>
+EOF
+
     msg "starting session '$name' ${width}x${height}@${scale}x theme=$theme chats=${chats:-default}${preview:+ preview=$preview}"
-    setsid --fork dbus-run-session -- env \
+    setsid --fork env \
+        -u DBUS_SESSION_BUS_ADDRESS \
+        XDG_RUNTIME_DIR="$DIR/runtime" \
+        WAYLAND_DISPLAY="headless-no-such-display-$name" \
+        dbus-run-session --config-file "$DIR/dbus.conf" -- env \
         BLQA_SESSION_DIR="$DIR" \
         BLQA_APP_BIN="$APP_BIN" \
         BLQA_APP_ID="$BLQA_APP_ID" \

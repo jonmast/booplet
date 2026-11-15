@@ -6,6 +6,16 @@ config/data/cache dirs under `/tmp/blqa/<name>`, so many agents can run at once.
 `BEEPER_MOCK=1` is always forced; the D-Bus bus is private, so the real Secret
 Service/keyring is never reachable.
 
+**No portals, ever.** The private bus is started with a generated
+`$DIR/dbus.conf` that has **no servicedirs and no includes**, so nothing
+(including `xdg-desktop-portal`) can be D-Bus-activated on it. The bus daemon
+also inherits the session's private `XDG_RUNTIME_DIR` and a non-existent
+`WAYLAND_DISPLAY`, and the app runs with `GDK_DEBUG=no-portals` /
+`GTK_USE_PORTAL=0`, so GTK's file chooser opens inside the headless session
+instead of on the user's Hyprland desktop. `session.sh stop` sweeps any portal
+process that still ended up on that session's bus
+(`scripts/qa/kill-leaked-portals.sh <address>`). Do not bypass this.
+
 ```console
 scripts/qa/snapshot-bin.sh                 # build once, freeze /tmp/blqa/bin/current
 scripts/qa/session.sh start qa1 --size 1280x800 --theme dark --chats 100

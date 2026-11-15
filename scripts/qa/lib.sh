@@ -206,6 +206,13 @@ stop_session() {
     if proc_alive "$wrapper"; then kill -KILL "$wrapper" 2>/dev/null || true; fi
 
     if [ -d "$dir" ]; then
+        # Portals this session's private bus activated (if any) must not
+        # outlive it. Match on the bus address so the user's own portals and
+        # other sessions are untouched.
+        if [ -s "$dir/dbus.addr" ]; then
+            "$REPO_ROOT/scripts/qa/kill-leaked-portals.sh" "$(cat "$dir/dbus.addr")" \
+                >/dev/null 2>&1 || true
+        fi
         local pid
         while read -r pid; do
             [ -n "$pid" ] || continue
