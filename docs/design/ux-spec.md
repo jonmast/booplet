@@ -169,6 +169,11 @@ Above the list: a **grid of circular avatars** for Favorites (and, in some setti
   Low Priority, Copy, Label, Remind Me, Report a Problem, Begin Selecting.
 - **Empty states**: Inbox empty → encouraging "inbox zero" state with a shortcut to Archive;
   Archive empty → plain empty text.
+- **Order**: pinned chats first (chronologically among themselves), then by the timestamp of the
+  newest **real message** — `m.room.message` / `m.sticker`, including bridged and decrypted ones, in
+  or out. State events, membership changes, bridge status notices, receipts, **reactions** and
+  **edits** do not move a row (a reaction can still unarchive per §3.5, but it does not reorder).
+  A chat with no message yet sorts last and shows no timestamp.
 
 ### 3.5 Inbox semantics (must match Beeper exactly)
 
