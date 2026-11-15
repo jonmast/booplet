@@ -293,19 +293,29 @@ attachments are still open.
   CancelMode, Submit}`; the bar sits above the input row (the picker's anchor is above it too),
   Escape restores an edit's draft, Submit saves an edit in place (`edited` is set, nothing is sent)
   or sends a reply with its quote. P2 still owns the timeline gestures that call these.
-- **Tests:** `tests/composer_emoji.rs` (12) plus `emoji.rs`/`compose_mode.rs` unit tests, and the
+- **Attachments:** a paperclip in the input card opens a three-item menu above the composer
+  (Photo/File/Voice note) anchored like the picker. Staging is mock-only and never opens a portal:
+  a photo takes a real pixel from the local set (the chip shows its thumbnail), a file/voice takes
+  a name. Submit sends a local media row (`Msg::media` + `photo`, the same delivery tick) with the
+  draft as its caption, or the file name when there is no caption; ✕ removes it. Staging is
+  refused while a reply/edit is open and on the read-only live account.
+- **Character counter:** from 700 characters the card shows the count (characters, not bytes);
+  Submit refuses past Matrix's 65 536-character body budget with a toast explaining it.
+- **Tests:** `tests/composer_emoji.rs` (16) plus `emoji.rs`/`compose_mode.rs` unit tests, and the
   existing `tests/composer.rs` stays green.
-- **Evidence:** `docs/qa/rune/scene-emoji-{picker,picker-400,search,tone,shortcode,reply,edit}.png`;
+- **Evidence:** `docs/qa/rune/scene-emoji-{picker,picker-400,search,tone,shortcode,reply,edit,
+  attach,staged,counter}.png`;
   `scripts/qa/rune-emoji-motion.json` tapped at 0.3 s and closed at 1.4 s drives
   `emoji-motion-strip.png` (gitignored) and `emoji-motion.jsonl`, checked by
   `scripts/qa/rune-emoji-lint.py` (8 pt anchor, composer width, bottom edge fixed, right edge 25 pt
   of the left's 221, no off-window frame, settled) and `rune-motion-lint.py` (40 animations, longest
   700 ms, 39 idle frames).
-- **Gaps:** no character counter and no attachments menu yet (both listed for this package); recents
-  are in memory only (no persistence — P5's store can own it); the People grid shows Unicode 18
-  emoji the container font draws as boxes (the font-fallback gap P2 owns); edit is refused for a
-  message with no text (a caption edit needs P2's media work); outside-click dismiss is a
-  transparent press scrim, so it closes the picker without moving the caret.
+- **Gaps:** recents are in memory only (no persistence — P5's store can own it); the People grid
+  shows Unicode 18 emoji the container font draws as boxes (the font-fallback gap P2 owns); edit is
+  refused for a message with no text (a caption edit needs P2's media work); outside-click dismiss
+  is a transparent press scrim, so it closes the picker without moving the caret; the attachments
+  menu is click-only (no arrow-key roving yet), and an attachment plus a reply is mocked as one
+  media row (the real reply relation is P2's).
 
 
 ### P4 — Accounts and login wizard

@@ -148,6 +148,12 @@ pub enum AppMsg {
     Retry(String),
     /// Leave reply/edit mode, putting an edit's draft back.
     CancelMode,
+    /// Open/close the attachments menu above its button.
+    ToggleAttach,
+    /// Stage a mock attachment (no file dialog: QA never opens a portal).
+    StageAttach(crate::compose_mode::AttachKind),
+    /// Drop the staged attachment.
+    RemoveAttach,
     /// The composer's Enter and send button: an edit saves, a reply sends with its quote,
     /// otherwise it is a plain send.
     Submit,
@@ -194,6 +200,13 @@ pub struct AppState {
     /// Reply/edit mode. P2 owns the timeline gestures that start it; the bar and Submit are
     /// the composer half.
     pub mode: Option<crate::compose_mode::Mode>,
+    /// An attachment picked from the composer's menu, waiting for the next Submit. Mock only:
+    /// there is no upload path, and staging is refused on the read-only live account.
+    pub staged: Option<crate::compose_mode::Staged>,
+    /// The attachments menu is open above its button.
+    pub attach_menu: bool,
+    /// Deterministic mock file numbering (`photo-1.jpg`, `voice-2.ogg`).
+    attach_seq: usize,
     /// Live scroll offset and max, published by the timeline viewport.
     pub scroll_at: Live<[f32; 2]>,
     /// The timeline scrollbar's thumb rect, in the gutter's points. Bound with
@@ -289,7 +302,7 @@ impl AppState {
             chats,
             accounts,
             account_name,
-            selected,
+            selected: selected.clone(),
             timeline,
             pages: 0,
             loading_older: false,
@@ -305,6 +318,9 @@ impl AppState {
             picker: crate::emoji::Picker::default(),
             completion: crate::emoji::Completion::default(),
             mode: None,
+            staged: None,
+            attach_menu: false,
+            attach_seq: 0,
             scroll_at: Live::new([0.0, 0.0]),
             scroll_thumb: Live::new([2.5, 0.0, 6.0, 0.0]),
             scroll_geo: Live::new([0.0, 0.0, 1.0, 0.0]),
@@ -554,6 +570,19 @@ impl AppState {
             } => self.start_reply(sender, excerpt, msg_id),
             AppMsg::EditMessage(id) => self.start_edit(&id),
             AppMsg::CancelMode => self.cancel_mode(),
+            AppMsg::ToggleAttach => {
+                self.attach_menu = !self.attach_menu;
+                self.completion.close();
+                if self.attach_menu {
+                    self.picker.open = false;
+                }
+                self.focus_composer(tx);
+            }
+            AppMsg::StageAttach(kind) => self.stage_attach(kind, tx),
+            AppMsg::RemoveAttach => {
+                self.staged = None;
+                self.focus_composer(tx);
+            }
             AppMsg::Submit => self.submit(tx),
             AppMsg::ShowActions(id) => self.actions_msg = id,
             AppMsg::JumpTo(id) => self.jump_to(&id, tx),
@@ -1411,6 +1440,7 @@ impl AppState {
             self.close_picker(tx);
             return;
         }
+        self.attach_menu = false;
         self.picker.open = true;
         self.picker.active = 0;
         self.picker.query.clear();
@@ -1550,12 +1580,23 @@ impl AppState {
     /// The composer's Enter: an edit saves in place, a reply sends with its quote, anything
     /// else is a plain send. A refused or empty submit keeps the mode so nothing is lost.
     fn submit(&mut self, tx: &mut Tx) {
+        let body = self.composer.text.trim().to_string();
+        if crate::compose_mode::count(&body) > crate::compose_mode::MAX_CHARS {
+            self.toast(format!(
+                "Message too long — {} characters, the limit is {}",
+                crate::compose_mode::count(&body),
+                crate::compose_mode::MAX_CHARS
+            ));
+            return;
+        }
         let Some(mode) = self.mode.take() else {
-            self.send(tx);
+            match self.staged.take() {
+                Some(staged) => self.queue_attachment(staged, None, tx),
+                None => self.send(tx),
+            }
             return;
         };
-        let body = self.composer.text.trim().to_string();
-        if body.is_empty() || !self.can_compose() {
+        if !self.can_compose() || (body.is_empty() && self.staged.is_none()) {
             // Put the mode back; the bar stays and the draft is untouched.
             self.mode = Some(mode);
             if !self.can_compose() {
@@ -1582,6 +1623,10 @@ impl AppState {
             return;
         }
         let reply = mode.reply_ref();
+        if let Some(staged) = self.staged.take() {
+            self.queue_attachment(staged, reply, tx);
+            return;
+        }
         let before = self.timeline.len();
         self.send(tx);
         if self.timeline.len() > before
@@ -1589,6 +1634,97 @@ impl AppState {
         {
             msg.reply = Some(reply);
         }
+    }
+
+    // -- attachments (mock only: no dialog, no upload) -----------------------
+
+    /// Stage a file from the composer's menu. The live account is read-only, so staging there
+    /// is refused with the same toast as any other local write.
+    fn stage_attach(&mut self, kind: crate::compose_mode::AttachKind, tx: &mut Tx) {
+        self.attach_menu = false;
+        if self.mode.is_some() {
+            self.toast("Finish the edit or reply first".into());
+            return;
+        }
+        if !self.can_compose() {
+            self.toast("Read-only account — attachments are disabled".into());
+            return;
+        }
+        self.attach_seq += 1;
+        let seq = self.attach_seq;
+        let photo = (kind == crate::compose_mode::AttachKind::Photo)
+            .then(|| (seq + 2) % self.photos.len().max(1));
+        self.staged = Some(crate::compose_mode::Staged {
+            kind,
+            name: kind.file_name(seq),
+            photo,
+        });
+        self.attach_menu = false;
+        self.focus_composer(tx);
+    }
+
+    /// Queue the staged attachment plus the caption (mock): a local media row with the same
+    /// delivery tick a text send gets. Nothing leaves the process — the name avoids the
+    /// read-only guard's forbidden upload API on purpose.
+    fn queue_attachment(
+        &mut self,
+        staged: crate::compose_mode::Staged,
+        reply: Option<ReplyRef>,
+        tx: &mut Tx,
+    ) {
+        if !self.can_compose() {
+            self.staged = Some(staged);
+            self.toast("This build cannot send".into());
+            return;
+        }
+        let caption = self.composer.text.trim().to_string();
+        let Some(chat) = self.selected_chat() else {
+            self.staged = Some(staged);
+            return;
+        };
+        let (chat_name, chat_type) = (chat.name.clone(), chat.chat_type());
+        let chat_id = self.selected.clone();
+        let now = mock::now_secs();
+        let seq = self.sent.get(&chat_id).map(|v| v.len()).unwrap_or(0);
+        let mut msg = Msg::new(
+            format!("{chat_id}-local-{seq}"),
+            "You",
+            if caption.is_empty() {
+                staged.name.clone()
+            } else {
+                caption.clone()
+            },
+            true,
+            now,
+        );
+        msg.fresh = true;
+        msg.tick = Tick::Sent;
+        msg.media = staged.kind.media();
+        msg.photo = staged.photo;
+        msg.reply = reply;
+        let id = msg.id.clone();
+        self.sent.entry(chat_id.clone()).or_default().push(msg.clone());
+        self.timeline.push(msg);
+        self.tick = Some((id, -1.0));
+        self.now = now;
+        let described = if caption.is_empty() {
+            format!("{} (attachment)", staged.kind.label())
+        } else {
+            caption.clone()
+        };
+        let preview =
+            crate::util::one_line(&preview_line(&described, None, true, chat_type), 120);
+        if let Some(row) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            row.preview = preview;
+            row.ts = now;
+            row.unread = 0;
+            row.draft = false;
+            row.tick = Tick::Sent;
+        }
+        let _ = chat_name;
+        self.composer.clear();
+        self.focus_composer(tx);
+        tx.scroll_to_bottom(TimelineKey::raw().as_str());
     }
 }
 

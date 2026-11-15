@@ -71,6 +71,12 @@ fn scene_lab(s: &mut AppState) {
     s.lab = true;
 }
 
+// P7 — the keyboard shortcut sheet. It is rendered from `shortcuts::ROWS`, so the
+// still is the table at this platform's spelling, not a second copy.
+fn scene_shortcuts(s: &mut AppState) {
+    s.quiet(AppMsg::Help(true));
+}
+
 // P1 — inbox states. The rail is visible at every width; the sidebar needs
 // `width >= WIDE_AT`, so the 400/700 frames exercise the rail counts and dots.
 
@@ -208,6 +214,29 @@ fn scene_edit(s: &mut AppState) {
     }
 }
 
+fn scene_attach(s: &mut AppState) {
+    s.quiet(AppMsg::ToggleAttach);
+}
+
+fn scene_attach_staged(s: &mut AppState) {
+    s.quiet(AppMsg::ToggleAttach);
+    s.quiet(AppMsg::StageAttach(
+        beeper_lite_rune::compose_mode::AttachKind::Photo,
+    ));
+    s.composer.text = "from the roof".into();
+    s.composer.focus = s.composer.text.len();
+    s.composer.anchor = s.composer.focus;
+}
+
+fn scene_counter(s: &mut AppState) {
+    // Past `compose_mode::COUNT_AT`, so the counter is on screen; the body is a plausible
+    // long message, not a wall of one character.
+    s.composer.text = "Long story short: the plumber came back, the boiler is fine, and the \
+leak was the radiator valve. ".repeat(9);
+    s.composer.focus = s.composer.text.len();
+    s.composer.anchor = s.composer.focus;
+}
+
 fn main() {
     rune::run(AppSpec::<AppState> {
         scenes: &[
@@ -219,6 +248,7 @@ fn main() {
             ("lightbox", scene_lightbox),
             ("group", scene_group),
             ("lab", scene_lab),
+            ("shortcuts", scene_shortcuts),
             ("inbox-unread", scene_inbox_unread),
             ("inbox-pinned", scene_inbox_pinned),
             ("inbox-network", scene_inbox_network),
@@ -273,6 +303,9 @@ fn main() {
             ("timeline-group", beeper_lite_rune::timeline_scenes::group),
             ("timeline-heic", beeper_lite_rune::timeline_scenes::heic),
             ("timeline-text", beeper_lite_rune::timeline_scenes::text),
+            ("attach", scene_attach),
+            ("attach-staged", scene_attach_staged),
+            ("counter", scene_counter),
         ],
         on_key: Some(on_key),
         poll: Some(poll),

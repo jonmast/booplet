@@ -226,6 +226,31 @@ keyed!(
     "composer-mode"
 );
 keyed!(
+    /// The composer's attach button (the attachments menu's anchor).
+    AttachButtonKey,
+    "composer-attach"
+);
+keyed!(
+    /// The attachments menu above the attach button.
+    AttachMenuKey,
+    "attach-menu"
+);
+keyed!(
+    /// One attachment kind in the menu; the id is the kind's index.
+    AttachOptionKey,
+    "attach-option-"
+);
+keyed!(
+    /// The staged attachment chip above the input row.
+    StagedChipKey,
+    "composer-staged"
+);
+keyed!(
+    /// The draft's character count, shown for a long message.
+    ComposerCountKey,
+    "composer-count"
+);
+keyed!(
     /// The accounts surface's own close button.
     AccountsCloseKey,
     "accounts-close"

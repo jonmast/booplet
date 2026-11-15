@@ -81,6 +81,9 @@ snap "scene-emoji-tone.png" --size 1000x800 --scale 1.5 --at 0.6 --scene emoji-t
 snap "scene-emoji-shortcode.png" --size 700x800 --scale 2 --at 0.4 --scene shortcode
 snap "scene-emoji-reply.png" --size 1000x800 --scale 1.5 --at 0.5 --scene reply
 snap "scene-emoji-edit.png" --size 700x800 --scale 1.5 --at 0.5 --scene edit
+snap "scene-emoji-attach.png" --size 1000x800 --scale 1.5 --at 0.5 --scene attach
+snap "scene-emoji-staged.png" --size 700x800 --scale 1.5 --at 0.5 --scene attach-staged
+snap "scene-emoji-counter.png" --size 700x800 --scale 1.5 --at 0.3 --scene counter
 
 # A contact sheet of the motion script (Ctrl+K → switch → type → send) and the
 # trace the lint reads. `--strip` writes one PNG of every `--every`-th frame.
@@ -105,7 +108,7 @@ python3 scripts/qa/rune-motion-lint.py "$OUT/inbox-motion.jsonl" --width 1000 --
 # edge nearly so), no off-window frame, and a settled window after the close.
 "$BIN" --script scripts/qa/rune-emoji-motion.json --size 1000x800 --scale 1 \
   --theme "$THEME" --strip "$OUT/emoji-motion-strip.png" --every 3 --cols 6 \
-  --crop 350,510,650,290 --duration 2.6
+  --crop 350,500,650,300 --duration 2.6
 "$BIN" --script scripts/qa/rune-emoji-motion.json --size 1000x800 --scale 1 \
   --theme "$THEME" --trace "$OUT/emoji-motion.jsonl" --duration 2.6
 python3 scripts/qa/rune-emoji-lint.py "$OUT/emoji-motion.jsonl" --width 1000 --height 800
@@ -144,6 +147,43 @@ python3 scripts/qa/rune-motion-lint.py "$OUT/accounts-motion.jsonl" --width 1000
 "$BIN" --scene wizard-qr --size 1200x800 --scale 1 --theme "$THEME" \
   --trace "$OUT/accounts-qr-wait.jsonl" --duration 4.5
 python3 scripts/qa/rune-motion-lint.py "$OUT/accounts-qr-wait.jsonl" --width 1200 --height 800
+
+# P2 — the timeline. One still per bubble variant: the `timeline_fixtures` timelines put each
+# variant at a readable size instead of wherever it lands in the real account, and the 400 frame
+# shows the wrapped/compact case. The emoji lint reads `scene-emoji.png`'s pixels, because a
+# monochrome fallback still renders something a reviewer's eye can miss.
+snap "scene-timeline-media.png" --size 1000x800 --scale 1.5 --at 0.4 --scene timeline-media
+snap "scene-timeline-replies.png" --size 1000x800 --scale 1.5 --at 0.4 --scene timeline-replies
+snap "scene-timeline-reactions.png" --size 1000x800 --scale 1.5 --at 0.4 --scene timeline-reactions
+snap "scene-timeline-links.png" --size 1000x800 --scale 1.5 --at 0.4 --scene timeline-links
+snap "scene-timeline-states.png" --size 1000x800 --scale 1.5 --at 0.4 --scene timeline-states
+snap "scene-timeline-group.png" --size 1000x800 --scale 1.5 --at 0.4 --scene timeline-group
+snap "scene-timeline-heic.png" --size 1000x800 --scale 1.5 --at 0.4 --scene timeline-heic
+snap "scene-timeline-text-400.png" --size 400x800 --scale 2 --at 0.4 --scene timeline-text
+python3 scripts/qa/rune-emoji-colour.py "$OUT/scene-emoji.png"
+
+# The timeline's own motions: open a message's action bar, react, un-react. The strip is
+# cropped to the chat pane so the bar's pop and the count's spring are legible; the trace
+# lint is the budget half (in-window, ≤1.2 s, nothing animating at the tail).
+"$BIN" --scene timeline-reactions --script scripts/qa/rune-timeline-motion.json \
+  --size 1000x800 --scale 1 --theme "$THEME" --strip "$OUT/timeline-motion-strip.png" \
+  --every 6 --cols 8 --crop 380,80,600,700 --duration 3.2
+"$BIN" --scene timeline-reactions --script scripts/qa/rune-timeline-motion.json \
+  --size 1000x800 --scale 1 --theme "$THEME" --trace "$OUT/timeline-motion.jsonl" --duration 3.2
+python3 scripts/qa/rune-motion-lint.py "$OUT/timeline-motion.jsonl" --width 1000 --height 800
+
+# P7 — the keyboard shortcut sheet. It is rendered from `shortcuts::ROWS`, so these
+# stills are the table at this platform's spelling (Ctrl on Linux, ⌘ on macOS), and
+# the 400 frame proves the sheet reflows to one column. The motion script opens and
+# closes it twice: the lint checks the entrance and the reverse exit stay in-window,
+# under 1.2 s, and that the window is at rest afterwards.
+snap "scene-shortcuts-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene shortcuts
+snap "scene-shortcuts-400.png" --size 400x800 --scale 2 --at 0.6 --scene shortcuts
+"$BIN" --script scripts/qa/rune-shortcuts-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --strip "$OUT/shortcuts-motion-sheet.png" --every 4 --cols 8 --duration 4.0
+"$BIN" --script scripts/qa/rune-shortcuts-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --trace "$OUT/shortcuts-motion.jsonl" --duration 4.0
+python3 scripts/qa/rune-motion-lint.py "$OUT/shortcuts-motion.jsonl" --width 1000 --height 800
 
 if [[ "${RUNE_SNAP_STRICT:-0}" == "1" ]]; then
   if ! git diff --exit-code --stat -- "$OUT" >/dev/null; then
