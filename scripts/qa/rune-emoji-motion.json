@@ -1,0 +1,6 @@
+{
+  "events": [
+    { "t": 0.3, "type": "tap", "key": "composer-emoji" },
+    { "t": 1.4, "type": "key", "name": "Escape" }
+  ]
+}
