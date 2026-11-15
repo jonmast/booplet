@@ -155,11 +155,9 @@ fn chat_data(row: &RoomRow) -> ChatData {
         .map(Network::from_bridge_id)
         .unwrap_or(Network::Other);
     let mut chat = ChatData::new(row.room_id.clone(), &row.name, network);
-    chat.ts = if row.ts_ms > 0 {
-        row.ts_ms / 1000
-    } else {
-        crate::util::now_secs()
-    };
+    // `0` means "no message yet" and must sort last, not "now": the old fallback
+    // to `now_secs()` put empty rooms at the top of the inbox.
+    chat.ts = row.ts_ms.max(0) / 1000;
     chat.avatar_url = row.avatar_url.clone();
     chat.hidden = row.hidden || row.is_space || row.chat_type == ChatType::Space;
     chat.is_dm = row.chat_type == ChatType::Dm;
@@ -275,6 +273,18 @@ mod tests {
             preview_text(&group, Some("Abcdef"), false),
             "Abcdef: See you there"
         );
+    }
+
+    /// A room with no real message must sort at the bottom, not at "now".
+    #[test]
+    fn a_message_less_room_sorts_last_not_now() {
+        let empty = row(|r| {
+            r.ts_ms = 0;
+            r.preview = None;
+            r.preview_ts_ms = None;
+        });
+        let chat = chat_data(&empty);
+        assert_eq!(chat.ts, 0);
     }
 
     #[test]

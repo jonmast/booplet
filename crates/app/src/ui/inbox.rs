@@ -247,9 +247,12 @@ impl InboxRow {
         let self_ref = self.clone();
 
         parts.name.set_label(&d.name);
-        parts
-            .time
-            .set_label(&util::relative_time(d.ts, util::now_secs()));
+        // A room with no real message has no time to show (it sorts last).
+        parts.time.set_label(&if d.ts > 0 {
+            util::relative_time(d.ts, util::now_secs())
+        } else {
+            String::new()
+        });
 
         // preview markup (mentions highlighted)
         let preview_class = if d.draft {

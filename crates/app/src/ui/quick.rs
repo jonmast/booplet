@@ -216,12 +216,15 @@ pub(crate) fn chat_row_factory(state: &Rc<AppState>) -> gtk::SignalListItemFacto
                 {
                     // In a narrow window the time column is hidden and folded
                     // into this line, leaving the name the full row width.
-                    let mut line = if compact {
-                        format!(
-                            "{} · {}",
-                            d.network.label(),
-                            util::relative_time(d.ts, util::now_secs())
-                        )
+                    let when = if d.ts > 0 {
+                        util::relative_time(d.ts, util::now_secs())
+                    } else {
+                        String::new()
+                    };
+                    let mut line = if compact && !when.is_empty() {
+                        format!("{} · {}", d.network.label(), when)
+                    } else if compact {
+                        d.network.label().to_string()
                     } else {
                         format!(
                             "{} · {}",
@@ -266,7 +269,11 @@ pub(crate) fn chat_row_factory(state: &Rc<AppState>) -> gtk::SignalListItemFacto
                 .last_child()
                 .and_then(|c| c.downcast::<gtk::Label>().ok())
             {
-                time.set_label(&util::relative_time(d.ts, util::now_secs()));
+                time.set_label(&if d.ts > 0 {
+                    util::relative_time(d.ts, util::now_secs())
+                } else {
+                    String::new()
+                });
                 time.set_visible(!compact);
             }
         }
