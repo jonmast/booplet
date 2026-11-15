@@ -17,6 +17,7 @@ use gtk::prelude::*;
 use crate::model::Network;
 use crate::paint::{self, Glyph};
 use crate::ui::emoji::{EmojiAutocomplete, EmojiPicker};
+use beeper_lite_core::emoji as emoji_data;
 
 /// Desktop cap for the growing input (~40 % of a 860 px chat pane, per spec).
 pub const MAX_INPUT_HEIGHT_DESKTOP: i32 = 260;
@@ -39,7 +40,7 @@ pub struct Composer {
     tip: gtk::Label,
     /// Shared emoji dataset: picker grid and `:name:` completion agree on
     /// recents and skin tone.
-    emoji_store: Rc<crate::emoji::Store>,
+    emoji_store: Rc<emoji_data::Store>,
     emoji_picker: Rc<EmojiPicker>,
     emoji_auto: Rc<EmojiAutocomplete>,
     read_only: Rc<Cell<bool>>,
@@ -189,7 +190,7 @@ impl Composer {
         // The picker is an inline panel above the input: reliable in the
         // headless/software-rendered Wayland session and a natural fit at
         // 400 px, where a 370 px-tall popover covers the conversation.
-        let emoji_store = Rc::new(crate::emoji::Store::load());
+        let emoji_store = Rc::new(emoji_data::Store::load());
         let emoji_picker = EmojiPicker::new(emoji_store.clone());
         let emoji_auto = EmojiAutocomplete::new(emoji_store.clone());
         emoji_auto.popover.set_parent(&root);
@@ -617,7 +618,7 @@ impl Composer {
     }
 
     /// Emoji picked in the grid: insert at the caret, remember it.
-    fn insert_picked_emoji(&self, emoji: &'static crate::emoji::Emoji) {
+    fn insert_picked_emoji(&self, emoji: &'static emoji_data::Emoji) {
         let toned = self.emoji_store.toned(emoji);
         self.emoji_store.push_recent(emoji);
         self.text.buffer().insert_at_cursor(toned.as_str());
@@ -626,13 +627,13 @@ impl Composer {
 
     /// Emoji accepted from the `:shortcode:` popup: replace the active token
     /// (and add a trailing space) or insert at the caret if the token vanished.
-    fn accept_emoji_completion(&self, emoji: &'static crate::emoji::Emoji) {
+    fn accept_emoji_completion(&self, emoji: &'static emoji_data::Emoji) {
         let text = self.text();
         let cursor = self.text.buffer().cursor_position() as usize;
         let toned = self.emoji_store.toned(emoji);
         self.emoji_store.push_recent(emoji);
-        if let Some(t) = crate::emoji::active_query(&text, cursor) {
-            let (new, at) = crate::emoji::apply_completion(&text, t.start, cursor, toned.as_str());
+        if let Some(t) = emoji_data::active_query(&text, cursor) {
+            let (new, at) = emoji_data::apply_completion(&text, t.start, cursor, toned.as_str());
             self.set_text_at(&new, at);
         } else {
             self.text.buffer().insert_at_cursor(toned.as_str());
@@ -651,18 +652,18 @@ impl Composer {
         }
         let text = self.text();
         let cursor = buffer.cursor_position() as usize;
-        if let Some(t) = crate::emoji::active_query(&text, cursor) {
+        if let Some(t) = emoji_data::active_query(&text, cursor) {
             self.emoji_auto.update(t.query, self.root.width());
             return;
         }
         self.emoji_auto.hide();
         if allow_convert
-            && let Some((start, end, name)) = crate::emoji::complete_token(&text, cursor)
-            && let Some(emoji) = crate::emoji::lookup(name)
+            && let Some((start, end, name)) = emoji_data::complete_token(&text, cursor)
+            && let Some(emoji) = emoji_data::lookup(name)
         {
             let toned = self.emoji_store.toned(emoji);
             self.emoji_store.push_recent(emoji);
-            let (new, at) = crate::emoji::apply_completion(&text, start, end, toned.as_str());
+            let (new, at) = emoji_data::apply_completion(&text, start, end, toned.as_str());
             self.set_text_at(&new, at);
         }
     }

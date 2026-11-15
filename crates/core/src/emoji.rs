@@ -1,9 +1,10 @@
-//! Emoji data shared by the picker and the composer's `:shortcode:` completion.
+//! UI-agnostic emoji data for a picker and `:shortcode:` completion.
 //!
 //! One dataset (`emojis` crate: Unicode 18 / gemoji shortcodes, so `:+1:`,
 //! `:thumbsup:`, `:joy:`, `:heart:`, `:fire:`, `:pray:` and `:100:` all work)
-//! and one recents/skin-tone store feed both UIs. Nothing here touches GTK, so
-//! the trigger and ranking rules are unit-testable without a display.
+//! and one recents/skin-tone store feed every frontend. Nothing here touches a
+//! GUI toolkit, so the trigger and ranking rules are unit-testable without a
+//! display.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;

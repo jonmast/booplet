@@ -26,6 +26,9 @@ matrix-sdk-base.workspace = true
 reqwest.workspace = true
 secret-service.workspace = true
 getrandom.workspace = true
+# Emoji metadata + gemoji/Slack shortcodes for the picker and `:name:`
+# completion. UI-agnostic so every frontend shares one dataset/ranking.
+emojis = "0.9"
 
 [lints.rust]
 unsafe_code = "forbid"

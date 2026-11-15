@@ -34,9 +34,6 @@ tracing.workspace = true
 qrcode = { version = "0.14", default-features = false }
 # Blurhash placeholders for timeline media (small, pure Rust).
 blurhash = "0.2"
-# Emoji metadata + gemoji/Slack shortcodes, shared by the picker and the
-# composer's `:name:` completion (same dataset matrix-sdk-ui already pulls in).
-emojis = "0.9"
 # Beeper media is often returned at full resolution even when a thumbnail is
 # requested; decoding and downscaling before the texture cache keeps idle RSS
 # bounded (see live/timeline.rs).

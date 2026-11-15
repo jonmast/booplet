@@ -350,7 +350,6 @@ dependencies = [
  "anyhow",
  "beeper-lite-core",
  "blurhash",
- "emojis",
  "futures-util",
  "gstreamer",
  "gstreamer-app",
@@ -392,6 +391,7 @@ name = "beeper-lite-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "emojis",
  "futures-util",
  "getrandom 0.3.4",
  "matrix-sdk",

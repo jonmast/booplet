@@ -6,7 +6,6 @@
 //! until the Matrix/Beeper layer is wired up.
 
 mod backend;
-mod emoji;
 mod live;
 mod media;
 mod media_cache;
