@@ -323,6 +323,58 @@ result.
 **Acceptance:** mock flows for every step; wizard tests drive Back/Escape layering; snapshots at
 400 and 1200. **Depends:** none (mock); live login is integration-tested by the user only.
 
+**Status (P4, 2026-11-15):** done for mock flows; nothing here can open a live login.
+- **Layers as data:** `wizard::Wizard` owns exactly two layers — the accounts surface
+  (`Layer::Accounts`) and one sheet above it (`SheetKind::Add` or `SignIn`). `WizardMsg::Escape`
+  pops one per press; every layer draws its own ✕ (`accounts-close`, `wizard-close`). The GTK probe's
+  P1-1/P2-2 (Escape closing the window *behind* the wizard, then nothing closing at all) is
+  unrepresentable: there is no second window and no widget key controller.
+- **Flows:** `wizard_flows.rs` holds the network/flow/step scripts as data (7 networks; WhatsApp has
+  QR *and* phone-number flows). `Add.history` is a stack of whole screen snapshots, so Back from the
+  flow chooser returns to the network list (P2-4), Back from the first step returns to the chooser,
+  and typed values survive a round trip (2FA → Back → Apple ID).
+- **Validation:** `wizard_flows::validate` is field-attached and friendly ("Enter your email
+  address.", "The code is 6 digits — numbers only."), never the bridge's protocol text (P2-3). The
+  issue renders in place of the field's hint with a danger ring, and any edit clears it, so it cannot
+  go stale.
+- **Motion:** forward and back are different slides (`motion::step_forward` / `step_back`, a push
+  across the trailing or leading edge); the body is keyed by `WizardStepKey(seq)`, so a screen change
+  is a real mount/unmount. The card's height lands at once (`.instant_changes()`) and the body keeps
+  its slide (`.animated_changes()`) — letting the card spring every resize chained into one 1.27 s run,
+  over the lint's 1.2 s budget.
+- **The waiting state:** a QR panel drawn as `Pixels` from a deterministic module grid (never a real
+  payload), the demo pairing code (`DEMO–7H3K`), and a "waiting for your phone" dot with a *finite*
+  1.15 s two-breath sequence (`motion::wait_pulse`) that then holds still. The mock scan asks for one
+  frame a second only while a wait step is showing and only with `auto_scan` on; the binary has it on
+  (8 s to "confirm"), `AppState::fixture()` and every scene have it off, so goldens are reproducible
+  and a still QR asks for no frames at all.
+- **Accounts:** rows come from `s.accounts`; `ui-model::model::AccountState` grew the ten
+  `com.beeper.bridge_state` states with `label`/`detail`/`needs_attention`/`is_pending`/`action`, and
+  the row's chip and CTA are derived from `AccountState::action()` so the two cannot drift. Rows group
+  by On-this-device vs Cloud, broken accounts come first, and a banner offers Reconnect for the first
+  of them. Reconnect opens the wizard bound to that network.
+- **Toasts:** the surface is mounted before the toast stack in `view::view`, and the test asserts the
+  toast's element is mounted after the layer (P2-1).
+- **Codes:** code/password/cookie fields are secure `TextEdit`s (masked, no copy, redacted `Debug`);
+  the sign-in code screen shows only a masked address; no fixture, test, log or golden contains a
+  code. `tests/wizard.rs` types a synthetic one and asserts it appears nowhere in the element tree.
+- **Tests:** `tests/wizard.rs` (18) drives Ctrl+, Escape layering (including with a field focused),
+  both close buttons, Back through the chooser, friendly validation, reconnect handoff, sign-in and
+  recovery, a completed mock flow landing in the list, all ten states, the toast order, and the
+  bounded QR wait; plus unit tests in `wizard.rs`, `wizard_flows.rs` and `wizard_qr.rs`.
+- **Evidence:** `docs/qa/rune/scene-accounts-{1200,400,attention-1200,attention-400,empty-1200,
+  networks-1200,flows-1200,qr-1200,qr-400,code-1200,form-1200,invalid-1200,cookies-1200,
+  complete-1200,signin-1200,signin-code-1200,recovery-1200}.png`. `scripts/qa/rune-motion-accounts.json`
+  drives the forward/back strips and the trace (lint: 26 animations, longest 917 ms, 0 off-window,
+  0 left animating); the QR scene's own trace has exactly 1 animation of 1150 ms and 201/270 idle
+  frames.
+- **Gaps:** no live provisioning (by design — `live-send` only, and agents never run it); there is no
+  rail/settings entry point yet (Ctrl+, opens it; P5 owns the settings surface and the rail gear is
+  P1's file); delete-account and per-account notification toggles are P5's; the expiry line is static
+  ("about 30 minutes") rather than a per-second countdown, to keep the waiting screen at zero frames;
+  the timings (8 s scan, 30 min expiry) are mock constants.
+
+
 ### P5 — Settings
 **Owns:** `crates/ui-rune/src/view/settings.rs` (new), `crates/ui-rune/src/settings_*.rs`,
 `crates/ui-rune/tests/settings.rs`, `docs/qa/rune/scene-settings-*.png`.
@@ -456,6 +508,12 @@ already gated. **Acceptance:** mock-server tests only; the user performs any liv
   skin tones, keycaps, CJK, Arabic and Cyrillic are colour. `scripts/qa/rune-emoji-colour.py` now
   reads `scene-emoji.png` and fails on a real regression (a monochrome *fallback* everywhere), and it
   documents the family glyph as expected.
+- **A row-level hover handler swallows its children's presses.** Putting `on_hover_change` on a
+  timeline row (the obvious way to show per-message actions) made a press on the link card do
+  nothing and a drag across selectable text select nothing, in the same commit that made the same
+  press work without it. P2 therefore opens a message's action bar with a click on the bubble
+  (`on_press`) instead of a hover, which keeps text selection and inner buttons working. Worth a
+  Rune issue: "a hover handler must not take presses or selection drags from its subtree".
 - **Live sending is not implemented** behind `live-send` (P12); the gate is in place and the live
   adapter has no outgoing path, so even a `live-send` build cannot send today. This is deliberate:
   the gate exists so the port cannot accidentally gain a send path.
