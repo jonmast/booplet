@@ -655,11 +655,23 @@ pub fn kind_from_json(raw: &Value) -> Kind {
             None => Kind::Hidden,
         },
         Some("m.room.member") => {
-            let who = raw
-                .get("state_key")
+            let who = content
+                .get("displayname")
                 .and_then(Value::as_str)
-                .map(localpart)
-                .unwrap_or_else(|| "Someone".to_owned());
+                .map(str::to_owned)
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or_else(|| {
+                    let local = raw
+                        .get("state_key")
+                        .and_then(Value::as_str)
+                        .map(localpart)
+                        .unwrap_or_else(|| "someone".to_owned());
+                    let mut chars = local.chars();
+                    match chars.next() {
+                        Some(c) => c.to_uppercase().collect::<String>() + chars.as_str(),
+                        None => "Someone".to_owned(),
+                    }
+                });
             let membership = match content.get("membership").and_then(Value::as_str) {
                 Some("join") => Membership::Joined,
                 Some("leave") => Membership::Left,

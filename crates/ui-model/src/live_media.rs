@@ -158,8 +158,9 @@ mod tests {
         assert_eq!(thumbnail_size(360, 4.0 / 3.0, false), (360, 480));
         assert_eq!(thumbnail_size(32, 0.1, true), (32, 32));
         assert_eq!(thumbnail_size(0, 0.75, false), (16, 16));
-        // A hostile event cannot ask for a 1 px × 4096 px request.
-        assert_eq!(thumbnail_size(10_000, 0.01, false), (4096, 16));
+        // A hostile event cannot ask for an outsized height: the aspect is
+        // clamped before the multiply.
+        assert_eq!(thumbnail_size(10_000, 0.01, false), (4096, 819));
     }
 
     #[test]
