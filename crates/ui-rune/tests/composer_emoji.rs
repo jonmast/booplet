@@ -13,10 +13,13 @@
 //! Reply/edit mode is the composer half only (P2 owns the timeline gestures that start it).
 
 use beeper_lite_rune::app::{AppMsg, AppState};
+use beeper_lite_rune::compose_mode::{AttachKind, COUNT_AT, MAX_CHARS};
 use beeper_lite_rune::keys::{
-    ComposerBoxKey, ComposerKey, CompletionKey, EmojiButtonKey, ModeBarKey, PickerKey,
+    AttachMenuKey, ComposerBoxKey, ComposerCountKey, ComposerKey, CompletionKey, EmojiButtonKey,
+    ModeBarKey, PickerKey, StagedChipKey,
 };
 use beeper_lite_rune::view;
+use beeper_lite_ui_model::model::Media;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
 fn runtime() -> Runtime<AppState> {
@@ -483,4 +486,98 @@ fn the_picker_opens_above_the_reply_bar_not_over_it() {
         (gap - 8.0).abs() < 1.5,
         "the composer box is the anchor, bar included: gap {gap}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Attachments (mock, no dialog) and the length budget
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_attachments_menu_stages_a_mock_photo_and_submit_sends_it() {
+    let mut rt = runtime();
+    let composer = rect(&rt, ComposerBoxKey::raw().as_str());
+    update(&mut rt, AppMsg::ToggleAttach);
+    assert!(
+        rt.presented(AttachMenuKey::raw().as_str()).is_some(),
+        "the menu mounts"
+    );
+    let menu = rect(&rt, AttachMenuKey::raw().as_str());
+    assert!(
+        menu[1] + menu[3] <= composer[1] + 0.5,
+        "the attachments menu opens above the composer, like the picker"
+    );
+
+    update(&mut rt, AppMsg::StageAttach(AttachKind::Photo));
+    assert!(!rt.state.attach_menu, "a pick closes the menu");
+    let staged = rt.state.staged.clone().expect("the photo is staged");
+    assert_eq!(staged.kind, AttachKind::Photo);
+    assert!(staged.photo.is_some());
+    assert!(
+        rt.presented(StagedChipKey::raw().as_str()).is_some(),
+        "the staged chip is visible above the input"
+    );
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        rt.presented(AttachMenuKey::raw().as_str()).is_none(),
+        "the closed menu unmounts after its transition"
+    );
+
+    let before = rt.state.timeline.len();
+    update(&mut rt, AppMsg::Submit);
+    assert_eq!(rt.state.timeline.len(), before + 1);
+    let sent = rt.state.timeline.last();
+    assert_eq!(sent.map(|m| m.media.clone()), Some(Media::Image));
+    assert!(sent.and_then(|m| m.photo).is_some());
+    assert!(rt.state.staged.is_none(), "the chip clears after sending");
+    assert!(rt.state.composer.text.is_empty());
+    assert!(rt.state.composer.focused);
+}
+
+#[test]
+fn escape_closes_the_attachments_menu_only() {
+    let mut rt = runtime();
+    type_text(&mut rt, "hi there");
+    update(&mut rt, AppMsg::ToggleAttach);
+    key(&mut rt, Key::Escape);
+    assert!(!rt.state.attach_menu, "Escape closes the menu");
+    assert_eq!(rt.state.composer.text, "hi there");
+    assert!(rt.state.composer.focused);
+}
+
+#[test]
+fn a_staged_attachment_can_be_removed() {
+    let mut rt = runtime();
+    update(&mut rt, AppMsg::ToggleAttach);
+    update(&mut rt, AppMsg::StageAttach(AttachKind::File));
+    assert!(rt.state.staged.is_some());
+    update(&mut rt, AppMsg::RemoveAttach);
+    assert!(rt.state.staged.is_none());
+    let before = rt.state.timeline.len();
+    update(&mut rt, AppMsg::Submit);
+    assert_eq!(rt.state.timeline.len(), before, "nothing is sent without text");
+}
+
+#[test]
+fn a_long_draft_shows_its_count_and_the_limit_is_refused() {
+    let mut rt = runtime();
+    // Characters, not bytes: 700 emoji are 2 800 bytes.
+    rt.state.composer.replace_text("😀".repeat(COUNT_AT));
+    rt.update(|s, tx| s.update(AppMsg::ComposeChanged, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.presented(ComposerCountKey::raw().as_str()).is_some(),
+        "a long draft shows the counter"
+    );
+
+    rt.state.composer.replace_text("x".repeat(MAX_CHARS + 1));
+    let before = rt.state.timeline.len();
+    update(&mut rt, AppMsg::Submit);
+    assert_eq!(
+        rt.state.timeline.len(),
+        before,
+        "past the body limit nothing is sent"
+    );
+    assert_eq!(rt.state.composer.text.len(), MAX_CHARS + 1);
 }

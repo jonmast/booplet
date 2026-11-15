@@ -20,16 +20,17 @@
 //! before the editor does — without ever becoming focusable itself.
 
 use rune::{
-    Align, Color, Cx, El, Key, KeyEvent, ScrollSpec, Side, TextStyle, Tx, auto_grow, col, el, row,
-    text, text_input,
+    Align, Color, Cx, El, Key, KeyEvent, ScrollSpec, Side, SurfaceFit, TextStyle, Tx, auto_grow,
+    col, el, row, text, text_input,
 };
 
 use crate::app::{AppMsg, AppState};
-use crate::compose_mode::Mode;
+use crate::compose_mode::{self, AttachKind, Mode};
 use crate::emoji::{self, GROUPS, TONES};
 use crate::keys::{
-    ComposerBoxKey, ComposerKey, CompletionKey, CompletionRowKey, EmojiButtonKey, ModeBarKey,
-    PickerCellKey, PickerKey, PickerTabKey, PickerToneKey,
+    AttachButtonKey, AttachMenuKey, AttachOptionKey, ComposerBoxKey, ComposerCountKey, ComposerKey,
+    CompletionKey, CompletionRowKey, EmojiButtonKey, ModeBarKey, PickerCellKey, PickerKey,
+    PickerTabKey, PickerToneKey, StagedChipKey,
 };
 use crate::theme::Skin;
 use crate::motion;
@@ -128,31 +129,50 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         }))
         .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::TogglePicker, tx));
 
+    let attach = attach_button(s, sk);
+    let count = compose_mode::count(&s.composer.text);
+    let mut card = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .px(6.0)
+        .py(8.0)
+        .gap(4.0)
+        .items_end()
+        .radius(16.0)
+        .fill(sk.card)
+        .border(
+            1.0,
+            if open {
+                sk.accent.alpha(0.55)
+            } else {
+                sk.border
+            },
+        )
+        .shadow(1.0, 6.0, Color::BLACK.alpha(0.12))
+        .child(attach)
+        .child(auto_grow(field, 1, 5).grow(1.0).min_w(0.0));
+    if count >= compose_mode::COUNT_AT {
+        // The counter only appears for a long message, so it never crowds a normal one.
+        let over = count > compose_mode::MAX_CHARS;
+        card = card.child(
+            el()
+                .key(ComposerCountKey::raw())
+                .pb(2.0)
+                .label(format!("{count} characters"))
+                .child(
+                    text(count.to_string())
+                        .font(TextStyle::new(10.0, 500.0))
+                        .color(if over { sk.danger } else { sk.faint }),
+                ),
+        );
+    }
     let input = row()
         .w_full()
-        .px(12.0)
+        .px(6.0)
         .py(10.0)
         .gap(8.0)
         .items_end()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .px(12.0)
-                .py(8.0)
-                .radius(16.0)
-                .fill(sk.card)
-                .border(
-                    1.0,
-                    if open {
-                        sk.accent.alpha(0.55)
-                    } else {
-                        sk.border
-                    },
-                )
-                .shadow(1.0, 6.0, Color::BLACK.alpha(0.12))
-                .child(auto_grow(field, 1, 5)),
-        )
+        .child(card)
         .child(emoji)
         .child(send);
 
@@ -161,6 +181,9 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
     let mut boxed = col().key(ComposerBoxKey::raw()).w_full().min_w(0.0);
     if let Some(mode) = &s.mode {
         boxed = boxed.child(mode_bar(mode, sk));
+    }
+    if let Some(staged) = &s.staged {
+        boxed = boxed.child(staged_chip(s, staged, sk));
     }
     let _ = wide;
     boxed.child(input)
@@ -231,6 +254,211 @@ fn mode_bar(mode: &Mode, sk: &Skin) -> El {
                         .a11y_hidden(),
                 )
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::CancelMode, tx)),
+        )
+}
+
+/// The attach button, at the leading edge of the input card. It opens a menu of mock files;
+/// it never opens a file dialog (QA has no portal, and the live account is read-only).
+fn attach_button(s: &AppState, sk: &Skin) -> El {
+    let open = s.attach_menu;
+    let can = s.can_compose();
+    el()
+        .key(AttachButtonKey::raw())
+        .size(28.0, 28.0)
+        .radius(14.0)
+        .center()
+        .fill(if open {
+            sk.accent.alpha(0.22)
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover(sk.hover)
+        .press_scale(0.9)
+        .label(if open {
+            "Close attachments"
+        } else {
+            "Attach a file"
+        })
+        .child(
+            text("📎")
+                .font(TextStyle::new(13.0, 400.0))
+                .color(if !can {
+                    sk.faint
+                } else if open {
+                    sk.accent
+                } else {
+                    sk.dim
+                })
+                .a11y_hidden(),
+        )
+        .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::ToggleAttach, tx))
+}
+
+/// The attachments menu: three mock kinds, no portal. Anchored above the composer's top edge
+/// like the picker (it clears the whole composer box, reply bar included), so it belongs to the
+/// input rather than floating over the message pane.
+fn attach_menu(s: &AppState, sk: &Skin) -> El {
+    let mut list = col().w_full().gap(2.0);
+    for (i, kind) in AttachKind::ALL.iter().enumerate() {
+        let index = i;
+        let kind = *kind;
+        list = list.child(
+            row()
+                .key(AttachOptionKey::new(i.to_string()))
+                .w_full()
+                .h(40.0)
+                .px(8.0)
+                .gap(10.0)
+                .items_center()
+                .radius(8.0)
+                .hover(sk.hover)
+                .press_scale(0.98)
+                .label(kind.label())
+                .child(
+                    el()
+                        .size(26.0, 26.0)
+                        .radius(7.0)
+                        .fill(sk.hover)
+                        .center()
+                        .child(
+                            text(kind.glyph())
+                                .font(TextStyle::new(13.0, 400.0))
+                                .a11y_hidden(),
+                        ),
+                )
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(1.0)
+                        .child(
+                            text(kind.label())
+                                .font(TextStyle::new(12.0, 600.0))
+                                .color(sk.text),
+                        )
+                        .child(
+                            text(kind.hint())
+                                .font(TextStyle::new(10.0, 400.0))
+                                .color(sk.faint)
+                                .truncate(),
+                        ),
+                )
+                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                    s.update(AppMsg::StageAttach(AttachKind::ALL[index]), tx)
+                }),
+        );
+    }
+    let _ = s;
+    col()
+        .key(AttachMenuKey::raw())
+        .w(300.0)
+        .px(8.0)
+        .py(8.0)
+        .gap(4.0)
+        .radius(14.0)
+        .fill(sk.card)
+        .border(1.0, sk.border)
+        .shadow(14.0, 32.0, Color::BLACK.alpha(0.45))
+        .anchored(ComposerBoxKey::raw(), Side::Top, Align::Start, 8.0)
+        // The same 8 pt window-margin correction as the picker: the menu starts on the
+        // composer's leading edge, above the attach button.
+        .offset(8.0, 0.0)
+        .transition(motion::pop_in(0.94))
+        .child(
+            row()
+                .w_full()
+                .px(8.0)
+                .pb(4.0)
+                .items_center()
+                .child(
+                    text("Attach")
+                        .font(TextStyle::new(11.0, 700.0))
+                        .color(sk.dim),
+                )
+                .child(el().grow(1.0))
+                .child(
+                    text("mock files · no dialog")
+                        .font(TextStyle::new(9.5, 500.0))
+                        .color(sk.faint),
+                ),
+        )
+        .child(list)
+}
+
+/// The staged attachment, above the input row: a thumbnail (a real mock photo for an image),
+/// its name and kind, and a dismiss.
+fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
+    let preview = match (staged.kind, staged.photo) {
+        (AttachKind::Photo, Some(index)) => match s.photos.get(index) {
+            Some(pixels) => el()
+                .size(44.0, 32.0)
+                .radius(7.0)
+                .clip_rounded(7.0)
+                .pixels_fit(pixels, SurfaceFit::Fill),
+            None => el()
+                .size(44.0, 32.0)
+                .radius(7.0)
+                .fill(sk.hover)
+                .center()
+                .child(text("🖼").font(TextStyle::new(13.0, 400.0))),
+        },
+        _ => el()
+            .size(44.0, 32.0)
+            .radius(7.0)
+            .fill(sk.hover)
+            .center()
+            .child(
+                text(staged.kind.glyph())
+                    .font(TextStyle::new(14.0, 400.0))
+                    .a11y_hidden(),
+            ),
+    };
+    row()
+        .key(StagedChipKey::raw())
+        .w_full()
+        .px(14.0)
+        .pt(8.0)
+        .pb(2.0)
+        .gap(10.0)
+        .items_center()
+        .transition(motion::enter_smooth())
+        .child(preview)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text(staged.name.clone())
+                        .font(TextStyle::new(11.5, 600.0))
+                        .color(sk.text)
+                        .truncate(),
+                )
+                .child(
+                    text(match staged.kind {
+                        AttachKind::Photo => "Photo · ready to send",
+                        AttachKind::File => "File · ready to send",
+                        AttachKind::Voice => "Voice note · ready to send",
+                    })
+                    .font(TextStyle::new(10.0, 400.0))
+                    .color(sk.faint),
+                ),
+        )
+        .child(
+            el()
+                .size(22.0, 22.0)
+                .radius(11.0)
+                .center()
+                .hover(sk.hover)
+                .press_scale(0.88)
+                .label("Remove attachment")
+                .child(
+                    text("✕")
+                        .font(TextStyle::new(11.0, 600.0))
+                        .color(sk.dim)
+                        .a11y_hidden(),
+                )
+                .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::RemoveAttach, tx)),
         )
 }
 
@@ -322,6 +550,13 @@ pub fn input_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx, columns: usize) ->
             _ => false,
         };
     }
+    if s.attach_menu {
+        if e.key == Key::Escape {
+            s.update(AppMsg::ToggleAttach, tx);
+            return true;
+        }
+        return false;
+    }
     if e.key == Key::Escape && s.mode.is_some() {
         s.update(AppMsg::CancelMode, tx);
         return true;
@@ -351,6 +586,17 @@ pub fn overlays(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) 
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::PickerClose, tx)),
         );
         out.push(picker(s, sk, cx, w));
+    } else if s.attach_menu {
+        out.push(
+            el()
+                .fill(Color::TRANSPARENT)
+                .key("attach-scrim")
+                .absolute(0.0, 0.0)
+                .w_full()
+                .h_full()
+                .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::ToggleAttach, tx)),
+        );
+        out.push(attach_menu(s, sk));
     } else if s.completion.open
         && let Some(popup) = completion(s, sk, cx, w, h)
     {

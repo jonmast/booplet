@@ -1,15 +1,92 @@
-//! Composer-side reply and edit mode.
+//! Composer-side reply and edit mode, staged attachments and the length budget.
 //!
 //! P2 owns the timeline gestures that *start* a reply or an edit (swipe, context menu, ↑ on an
 //! empty composer); this is the composer half, against the mock: what the bar above the input
 //! says, what Escape puts back, and how Submit applies an edit instead of sending. The state is
 //! one `Option<Mode>` on `AppState`, so the bar cannot disagree with the draft.
 //!
-//! Live is read-only: `AppState::submit` refuses an edit when `can_compose()` is false, exactly
-//! as `send` refuses a message. An edit is a local write to the mock timeline (`edited` is
-//! already part of `Msg`), never a matrix-sdk call.
+//! Attachments are staged here (a mock photo, a file, a voice note) and sent by `submit` as a
+//! local media row — no portal dialog, no upload: the live account is read-only and QA never
+//! opens a file picker.
+//!
+//! Live is read-only: `AppState::submit` refuses an edit or an attachment when `can_compose()`
+//! is false, exactly as `send` refuses a message. An edit is a local write to the mock timeline
+//! (`edited` is already part of `Msg`), never a matrix-sdk call.
 
-use beeper_lite_ui_model::model::{Msg, ReplyRef};
+use beeper_lite_ui_model::model::{Media, Msg, ReplyRef};
+
+/// Matrix's `m.room.message` body budget, in characters. The composer refuses longer text and
+/// shows the count before that; Rune's editor has no max length of its own.
+pub const MAX_CHARS: usize = 65_536;
+/// The draft length at which the counter appears (a long message, not every message).
+pub const COUNT_AT: usize = 700;
+
+/// Characters in `text`, not bytes: an emoji is one character and four bytes.
+pub fn count(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// What a staged attachment is, in mock terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachKind {
+    Photo,
+    File,
+    Voice,
+}
+
+impl AttachKind {
+    pub const ALL: [AttachKind; 3] = [AttachKind::Photo, AttachKind::File, AttachKind::Voice];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AttachKind::Photo => "Photo",
+            AttachKind::File => "File",
+            AttachKind::Voice => "Voice note",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            AttachKind::Photo => "a mock photo from the local set",
+            AttachKind::File => "a small file chip",
+            AttachKind::Voice => "a waveform placeholder",
+        }
+    }
+
+    pub fn glyph(self) -> &'static str {
+        match self {
+            AttachKind::Photo => "🖼",
+            AttachKind::File => "📄",
+            AttachKind::Voice => "🎙",
+        }
+    }
+
+    pub fn media(self) -> Media {
+        match self {
+            AttachKind::Photo => Media::Image,
+            AttachKind::File => Media::File,
+            AttachKind::Voice => Media::Voice,
+        }
+    }
+
+    /// The chip's file name.
+    pub fn file_name(self, seq: usize) -> String {
+        match self {
+            AttachKind::Photo => format!("photo-{seq}.jpg"),
+            AttachKind::File => format!("notes-{seq}.pdf"),
+            AttachKind::Voice => format!("voice-{seq}.ogg"),
+        }
+    }
+}
+
+/// An attachment waiting to be sent with the next Submit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Staged {
+    pub kind: AttachKind,
+    pub name: String,
+    /// Index into `AppState::photos` for a photo; `None` for a file or a voice note.
+    pub photo: Option<usize>,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Mode {
