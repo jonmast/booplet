@@ -28,3 +28,4 @@ session.json
 
 # Live-account screenshots must stay local (may contain real contacts/messages).
 docs/screenshots/live-*.png
+docs/qa/live/
