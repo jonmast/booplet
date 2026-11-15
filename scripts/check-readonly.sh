@@ -129,4 +129,31 @@ if rg -n --glob '*.rs' \
   exit 1
 fi
 
+# ---------------------------------------------------------------------------
+# The Rune port (crates/ui-rune + crates/ui-model) keeps the same gate: the
+# default build cannot send, the live adapter has no outgoing call, and the
+# `live-send` feature is opt-in exactly like the GTK crate's.
+# ---------------------------------------------------------------------------
+for f in crates/ui-rune/Cargo.toml crates/ui-model/Cargo.toml crates/ui-rune/src/app.rs; do
+  if [[ ! -f "$f" ]]; then
+    echo "ERROR: the Rune port is missing $f" >&2
+    exit 1
+  fi
+done
+if ! rg -q 'cfg!\(feature = "live-send"\)' crates/ui-rune/src; then
+  echo "ERROR: crates/ui-rune must gate composing a live message on cfg!(feature = \"live-send\")." >&2
+  exit 1
+fi
+if rg -q '^default\s*=\s*\[.*live' crates/ui-rune/Cargo.toml; then
+  echo "ERROR: the Rune port's live/live-send features must not be enabled by default." >&2
+  exit 1
+fi
+# The live adapter is read-only: no outgoing timeline or room API may appear in
+# it, and no room/media/state write anywhere in the shared model crate.
+if rg -n 'timeline\.send|send_reply|toggle_reaction|send_read_receipt|typing_notice' \
+  crates/ui-model/src crates/ui-rune/src --glob '!**/tests/**' 2>/dev/null; then
+  echo "ERROR: the Rune port must not call outgoing Matrix APIs." >&2
+  exit 1
+fi
+
 echo "read-only guard: OK (sending is confined to the live-send module and off by default; no receipts/typing/account-data writes; receipt tracking is observation-only; device verification is to-device/crypto only)"

@@ -85,17 +85,6 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool) -> El {
         .child(emoji)
         .child(send);
 
-    if wide {
-        // A quiet hint; compact mode has no room for it.
-        bar = bar.child(
-            el()
-                .absolute(14.0, -16.0)
-                .child(
-                    text("Enter to send · Shift+Enter for a new line")
-                        .font(TextStyle::new(9.5, 400.0))
-                        .color(sk.faint),
-                ),
-        );
-    }
+    let _ = wide;
     bar
 }

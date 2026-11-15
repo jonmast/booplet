@@ -131,11 +131,13 @@
             # A predictable font stack for headless snapshots: emoji/CJK/Arabic
             # fallback must not depend on the user's ~/.config/fontconfig.
             export FONTCONFIG_FILE=${pkgs.makeFontsConf {
+              # Colour emoji before the monochrome "Noto Emoji" family: a
+              # ZWJ sequence (family, couple) must shape from the colour font.
               fontDirectories = [
-                pkgs.dejavu_fonts
+                pkgs.noto-fonts-color-emoji
                 pkgs.noto-fonts
                 pkgs.noto-fonts-cjk-sans
-                pkgs.noto-fonts-color-emoji
+                pkgs.dejavu_fonts
               ];
             }}
             # Rune draws through wgpu/Vulkan; on NixOS the ICDs live outside the store.

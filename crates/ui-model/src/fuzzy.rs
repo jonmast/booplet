@@ -48,6 +48,12 @@ pub fn fuzzy(q: &str, text: &str) -> Option<i32> {
             return None;
         }
     }
+    // A prefix match is what a user means by typing the first letters: it must
+    // outrank a subsequence that happens to hit two word starts ("des" should
+    // find "Design Critique", not "Daniel Sato").
+    if lower.starts_with(&q.to_lowercase()) {
+        score += 40;
+    }
     // Earlier matches in shorter names win ties.
     Some(score - (hay.len().min(120) as i32) / 8)
 }
@@ -63,6 +69,11 @@ mod tests {
         assert!(fuzzy("xyz", "Hugo Okafor").is_none());
         assert!(fuzzy("", "anything").is_some());
         assert!(fuzzy("dsy", "design-system").is_some());
+        // A prefix beats scattered word starts.
+        assert!(
+            fuzzy("des", "Design Critique").unwrap() > fuzzy("des", "Daniel Sato").unwrap(),
+            "prefix match must win"
+        );
     }
 
     #[test]

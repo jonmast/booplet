@@ -1,0 +1,10 @@
+{
+  "events": [
+    { "t": 0.2, "type": "key", "name": "k", "cmd": true },
+    { "t": 0.5, "type": "type", "text": "hugo" },
+    { "t": 1.0, "type": "key", "name": "Enter" },
+    { "t": 1.5, "type": "type", "text": "hello there" },
+    { "t": 2.1, "type": "key", "name": "Enter" },
+    { "t": 2.6, "type": "key", "name": "Escape" }
+  ]
+}

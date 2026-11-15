@@ -534,9 +534,10 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
                     .fill(sk.card)
                     .border(1.0, sk.border)
                     .center()
+                    .label(format!("{unread} chats unread elsewhere"))
                     .child(
-                        text(format!("{unread} unread elsewhere"))
-                            .font(TextStyle::new(10.0, 500.0))
+                        text(unread.to_string())
+                            .font(TextStyle::new(10.0, 600.0))
                             .color(sk.dim),
                     ),
             );
