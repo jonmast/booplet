@@ -377,3 +377,82 @@ ids.
 - Concurrent processes must not share the live store: a `bl` run during an app
   session can still consume a `/sync` batch the app never sees. The app now
   repairs the resulting gap on open instead of staying truncated.
+
+## Follow-up: diagnostic syncs no longer eat batches; chat opens in one round-trip
+
+Two fixes that came out of the stale-event-cache-tail bug above, both in
+`crates/core/src/eventcache.rs` so the app and the CLI share them.
+
+### 1. A `/sync` that advances the token must retain its events
+
+Every process that opens the store shares the persisted sync token, while the
+events only reach a timeline through the event cache. A diagnostic that synced
+and exited before the cache's background room-updates task handled the response
+left the store *ahead of its own cache* - exactly how the DM above lost its
+newest messages. All `bl` syncs (`sync-report`, `inbox-report`, `key-report`,
+`timeline-report`, `media-report`, `utd-watch --wait`, `import-keys`) now go
+through `sync_once_retaining`: subscribe, sync, then wait until every room's
+events from the response are readable through the cache (`retain_events`, 20 s
+bound, one `find_event` per room).
+
+Live evidence (read-only, `bl sync-report --fresh`, a full initial sync that
+actually carries events):
+
+```
+sync events retained in the event cache rooms=246 retained=246 missing=0
+```
+
+A fresh process reading the same store afterwards:
+
+| | before the run | after |
+|---|---|---|
+| rooms with events in the event cache | 7 | **246** |
+| rooms whose inbox row is newer than their cache | 242 | **0** |
+
+Scripted check: `scripts/qa/check-sync-retention.sh` runs two syncing `bl`
+commands and asserts `missing=0` (it refuses to run while the app holds the
+store). The invariant is also covered by
+`crates/core/tests/eventcache.rs::sync_once_retaining_leaves_the_events_in_the_cache`
+(mock homeserver; asserts the cache and a timeline built afterwards both see the
+synced event).
+
+### 2. The 3 s empty-cache wait on chat open
+
+matrix-sdk starts a live timeline from the event cache. For a room with no
+cached events it waits `DEFAULT_WAIT_FOR_TOKEN_DURATION` (3 s) for a `prev_batch`
+from a sync that a quiet room never sends, then paginates from the end anyway -
+223 of 245 rooms on this account. `seed_from_history` now fetches the room's
+newest `/messages?dir=b` page (30 events, read-only) before the timeline is
+built and feeds it to the cache as the limited-sync shape matrix-sdk would have
+seen (gap with the page's `end` token, then the page's decrypted events). The
+open path also paints the first page as soon as it exists instead of waiting for
+a 40-row viewport; the 400 ms fill tick keeps paginating in the background.
+
+Measured (headless app, real store, `BEEPER_TIMELINE_TRACE=1`, same room):
+
+| | first paint |
+|---|---|
+| before, cold cache (3 s token wait + page) | 3.897 s |
+| after, cold cache | **0.716 s** (0.541 s of it is the one history round-trip; ~0.18 s SDK/mapping work in the debug build) |
+| after, warm cache (events already cached) | **0.274 s** |
+
+Mock homeserver: the empty-cache first page went from **3.003 s to 1.5 ms**
+(`crates/core/tests/eventcache.rs::seed_pagination_makes_the_first_page_immediate`,
+which fails if the first page takes over a second). App-level:
+`live::timeline::tests::empty_cache_room_opens_without_the_token_wait` asserts the
+pane has rows in under a second through the real open path.
+
+Notes:
+
+- `EventCache::handle_room_updates` (the only public way to put events/tokens
+  into a room cache) is `#[doc(hidden)]` upstream and documented as
+  benchmarking-only. It is a thin passthrough to the SDK's own sync handling; if
+  a future matrix-sdk removes it, opening a chat falls back to the 3 s token wait
+  (the helper returns `false` instead of failing).
+- The seed is durable: the page is stored in the shared event cache, so a
+  seeded room is also a retained room.
+- Unread counts are unaffected (checked live: `store_unread=2 row_unread=2` after
+  opening a seeded room) - the recount uses the room's stored read receipt.
+- After the full initial sync above, all 246 rooms have a cached chunk with a
+  gap token, so the 3 s wait is gone structurally as well; the seed covers fresh
+  stores, cleared caches and the stale-tail repair.
