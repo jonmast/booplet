@@ -31,7 +31,7 @@ pub fn rail(s: &AppState, sk: &Skin) -> El {
         .child(text("b").font(TextStyle::new(15.0, 750.0)).color(rune::Color::WHITE));
     let mut c = col()
         .key(crate::keys::RailKey::raw())
-        .w(48.0)
+        .w(crate::app::RAIL_W)
         .h_full()
         .min_h(0.0)
         .py(10.0)

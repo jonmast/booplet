@@ -19,8 +19,13 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool) -> El {
         .w_full()
         .label("Message")
         .role("textbox")
+        // No placeholder while focused: the caret is drawn at the text origin,
+        // so a placeholder underneath it reads as doubled glyphs (reviewer B
+        // caught this in the bake-off).
         .placeholder(
-            if can_send {
+            if s.composer.focused {
+                ""
+            } else if can_send {
                 "Message…"
             } else {
                 "Read-only account"

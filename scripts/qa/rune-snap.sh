@@ -37,9 +37,10 @@ snap() {
   "$BIN" --snap "$OUT/$name" --theme "$THEME" "$@"
 }
 
-# The responsive matrix: below the breakpoint (400), exactly at it (700),
-# desktop (1000) and wide (1400), at 1x, 1.5x and 2x. 700 is WIDE_AT
-# (sidebar 320 + chat 380), so it is the boundary the presence animation crosses.
+# The responsive matrix: narrow (400), just below the breakpoint (700),
+# desktop (1000) and wide (1400), at 1x, 1.5x and 2x. WIDE_AT is 748
+# (rail 48 + sidebar 320 + chat 380), so 700 exercises the compact layout and
+# 1000 the presence-mounted sidebar.
 for w in 400 700 1000 1400; do
   for s in 1 1.5 2; do
     snap "wide-${w}-${s}x.png" --size "${w}x800" --scale "$s" --at 0.4

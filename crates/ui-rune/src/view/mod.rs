@@ -13,7 +13,7 @@ pub mod widgets;
 
 use rune::{Cx, El, TextStyle, col, el, row, text};
 
-use crate::app::{AppState, WIDE_AT};
+use crate::app::{AppState, RAIL_W, WIDE_AT};
 use crate::keys::{LabKey, RootKey, SidebarKey};
 use crate::theme::Skin;
 
@@ -29,9 +29,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     let wide = w >= WIDE_AT;
     let max_bubble = if wide {
-        (w - 48.0 - crate::app::SIDEBAR_MIN - 120.0).clamp(260.0, 520.0)
+        (w - RAIL_W - crate::app::SIDEBAR_MIN - 120.0).clamp(260.0, 520.0)
     } else {
-        (w - 49.0 - 70.0).clamp(170.0, 420.0)
+        (w - RAIL_W - 1.0 - 70.0).clamp(170.0, 420.0)
     };
 
     let mut body = row()
