@@ -176,6 +176,10 @@ and stringly-typed lookups; enforce with clippy lints where possible.
   adapter, live-send gate, animation primitives, responsive shell, snap/trace harness + motion-lint,
   mock slice with proven multi-line composer, docs/port/rune-port.md work packages. Feature agents fan
   out from those packages.
+- Sync hygiene + open delay FIXED (32b53e0..e49db3b): every bl sync retains events in the event
+  cache (live: retained 246/246, missing 0); empty-cache rooms seeded with one /messages call; first
+  paint cold 3.9 s -> 0.72 s (one round-trip), warm 0.27 s. Git tangle: dangling dd14adb/88259f4
+  re-applied as 8e620a7. Rule: agents never reset/amend main.
 - Coordinator launched live-send for the user from beeper-lite-wt/smoke @b488168 (all fixes:
   images, divider, sidebar, order, emoji, missing messages). Log /tmp/beeper-lite-user-run.log.
 - macOS core audit/refactor started (SecretStore trait, directories crate, Linux paths/keys
