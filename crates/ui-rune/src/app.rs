@@ -495,7 +495,7 @@ impl AppState {
         }
         self.stream_seq += 1;
         let now = mock::now_secs();
-        let n = self.chats.len().min(40).max(1);
+        let n = self.chats.len().clamp(1, 40);
         let index = ((self.stream_seq as usize) * 13 + 3) % n;
         let chat = self.chats[index].clone();
         let msg = mock::incoming(&chat, self.stream_seq, now);
@@ -713,6 +713,12 @@ impl AppState {
         }
         let _ = dt;
         changed
+    }
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

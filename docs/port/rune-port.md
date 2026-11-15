@@ -1,0 +1,367 @@
+# beeper-lite on Rune — port architecture and work packages
+
+- **Status:** foundation merged on `ui/rune`; GTK remains the daily driver until parity.
+- **Decision:** `docs/decisions/ui-toolkit.md` (Rune wins; rev pinned).
+- **Bake-off evidence:** `docs/experiments/rune/REPORT.md`, reviews A and B.
+- **Crate:** `crates/ui-rune` (bin `beeper-lite-rune`) + `crates/ui-model` (shared, UI-agnostic).
+
+This document is the map for parallel agents: what exists, the rules that keep the port from
+repeating GTK's crash classes, how to verify a change without a compositor, and a package split
+with explicit file ownership so two agents never edit the same file.
+
+---
+
+## 1. Architecture
+
+```
+crates/core                     auth, session, sync, roomlist, inbox state, emoji data, media ids
+      │
+crates/app (GTK4)               daily driver; unchanged
+      │
+crates/ui-model                 plain view models + fixtures + backend adapters
+   model.rs      Chat, Msg, Network, Tick, Media, InboxFilter, Account (no UI types)
+   backend.rs    Backend trait + BackendEvent/ChatDiff (the one cross-thread channel)
+   mock.rs       deterministic 1,000-chat fixtures, timelines, older pages, stream
+   fuzzy.rs      subsequence scoring for Ctrl+K
+   live.rs       READ-ONLY live adapter (core roomlist + matrix-sdk-ui timeline), feature `live`
+      │
+crates/ui-rune                  one owner, one view function, Rune
+   app.rs        AppState + AppMsg + update(): the single owner
+   input.rs      on_key (Ctrl+K, Escape layering, Ctrl+Up/Down, Page/Home/End) + frame poll
+   keys.rs       typed key newtypes (RowKey/ScrollKey/MatchedKey/…)
+   anim.rs       spring/fade/slide/presence/matched math, pure and unit-tested
+   motion.rs     named transitions for call sites (1–2 lines each)
+   theme.rs      palette/type scale
+   photos.rs     procedural mock photos (real Pixels through the GPU path)
+   util.rs       clock/day/preview formatting
+   view/         mod.rs (responsive shell + toasts), inbox.rs, timeline.rs,
+                 composer.rs, switcher.rs, lightbox.rs, widgets.rs
+   main.rs       AppSpec, scenes; no logic beyond wiring
+   tests/        composer.rs, layout.rs, keys.rs, timeline.rs (in-process Runtime)
+```
+
+### State model (the "if it compiles, it works" part)
+
+- **One owner:** `AppState`. Handlers and `poll` receive `&mut AppState`; the view is a pure
+  `&AppState -> El` function. There is no widget tree, no callback into a widget, and no
+  `RefCell`, `Rc<RefCell<_>>` or interior mutability in UI code. Re-entrant signal handlers cannot
+  be expressed, which removes GTK crash class 1.
+- **Messages:** every mutation is an `AppMsg` variant applied by `AppState::update`. A new
+  behaviour is a new variant plus one arm; it is greppable and unit-testable with `Tx::default()`.
+- **No panicking calls on UI paths:** `crates/ui-rune/src/lib.rs` denies clippy
+  `unwrap_used`/`expect_used`/`panic` outside tests. Indexing is avoided: lookups by id return
+  `Option`, and a missing id is a no-op, never a wrong-chat action.
+- **Typed keys:** Rune resolves `key()`/`Cx::layout()`/`scroll_*`/`matched()` by string, and a typo
+  is a silent no-op. Every key is a newtype in `keys.rs`; `tests/keys.rs` asserts the slice's keys
+  resolve at runtime. A new view feature must add a newtype, not a literal.
+- **Backend boundary:** `Backend` is a *source*. Sending is owned by `AppState` (local echo); the
+  live adapter has no outgoing call. `take_events()` is the only channel from the Matrix thread.
+- **Live-send gate:** `crates/ui-rune/Cargo.toml` has `default = []`, `live = [...]`,
+  `live-send = ["live", "beeper-lite-core/live-send"]`. `AppState::can_compose` returns false for
+  a live backend unless `cfg!(feature = "live-send")` **and** the backend reports it can send.
+  The live adapter reports false (live sending is package P12). `scripts/check-readonly.sh` and
+  `scripts/qa/check-rune-pin.sh` enforce both halves of the gate.
+
+### Responsive shell
+
+`WIDE_AT = SIDEBAR_MIN (320) + CHAT_MIN (380) = 700`. The layout is computed from the current
+width on every frame — there is **no persisted mode and no compact pin**. At or above `WIDE_AT`
+the sidebar mounts with a presence transition (`motion::presence_sidebar`); below it the chat is
+full width, the header's leading control opens Ctrl+K, and the header shows an unread-elsewhere
+count. `tests/layout.rs` covers crossing the breakpoint in both directions and re-entering wide
+from a compact start (the GTK 8fcbd17 trap).
+
+### Motion
+
+- `anim.rs` owns the math: `Spring` (`POP` underdamped, `SMOOTH`/`SETTLE` not), `Fade`, `slide`,
+  `Presence` (enter/exit state machine), `lerp_rect` for `matched`, `origin_scale`,
+  `scaled_offset`, `bounce`. All functions take explicit `t`/`dt`; tests assert values at chosen
+  times instead of sleeping.
+- `motion.rs` names transitions: `enter_pop`, `enter_smooth`, `presence_sidebar`, `switcher_card`,
+  `latest_pill`, `pop_in(from)`, `picker_growth`, `overlay_fade`, `history`.
+- A call site is one or two lines: `.transition(motion::enter_pop())` and/or
+  `.motion(tok::motion::POP)`. New animations use these tokens; no easing curves in view code.
+- `--trace` + `scripts/qa/rune-motion-lint.py` enforce the invariants: nothing animates outside
+  the window, no run exceeds 1.2 s, and the tail of the trace has zero animating elements.
+
+### Live backend (foundation, read-only)
+
+`crates/ui-model/src/live.rs` (feature `live`):
+
+1. loads the stored session from `beeper-lite-core` and builds the Matrix client;
+2. paints the inbox from the warm row cache, reconciles the local store, then runs
+   `ClassicRoomList::run` and maps `RoomDiff` → `ChatDiff` (pinned-first order preserved);
+3. opens **one** room timeline at a time with read-receipt tracking **disabled**;
+4. calls `beeper_lite_core::eventcache::seed_from_history` before building the timeline, so a chat
+   opens in one round-trip instead of matrix-sdk's 3 s `prev_batch` wait;
+5. answers `request_older` with `paginate_backwards` and re-sends the mapped page.
+
+Rich mapping (media textures, edits, redactions, reactions on redactions, per-message profiles,
+delivery reports) still lives in `crates/app/src/live/timeline.rs`; package P8 converges it into
+`ui-model` behind plain structs. The GTK app must keep building throughout.
+
+---
+
+## 2. Running it
+
+All commands run in the worktree (`/home/jon/beeper-lite-wt/ui-rune`) and use the **shared**
+target dir (`/home/jon/beeper-lite/target`; a `target` symlink points at it). Never `cargo clean`;
+keep ≥ 6 GB free (`df -h /`).
+
+```sh
+# tests (mock; no display, no session, no network)
+CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c cargo test -p beeper-lite-ui-model -p beeper-lite-rune
+
+# read-only and pin gates
+scripts/check-readonly.sh
+scripts/qa/check-rune-pin.sh
+
+# build + all golden snapshots + motion sheet + trace lint
+scripts/qa/rune-snap.sh                  # re-execs into the devshell itself
+RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh   # also fail if git sees changed PNGs
+
+# one frame at a virtual time, no window
+target/debug/beeper-lite-rune --snap out.png --size 400x900 --scale 2 --theme dark --at 0.4
+target/debug/beeper-lite-rune --snap shot.png --size 1000x800 --scene switcher --at 0.2
+target/debug/beeper-lite-rune --strip sheet.png --script scripts/qa/rune-motion.json --every 4
+target/debug/beeper-lite-rune --trace out.jsonl --script scripts/qa/rune-motion.json --duration 4.5
+python3 scripts/qa/rune-motion-lint.py out.jsonl --width 1000 --height 800
+
+# live, read-only (never run a live-send build; one live process at a time)
+pgrep -af 'beeper-lite|target/debug/bl'    # must be empty first
+nix develop -c cargo run -p beeper-lite-rune --features live     # then BEEPER_LIVE=1
+```
+
+Snapshots are **offscreen** (`--snap` uses the app's own renderer, not a compositor). The matrix is
+`docs/qa/rune/wide-{400,700,1000,1400}-{1,1.5,2}x.png`; 700 is exactly `WIDE_AT`. Scenes:
+`scene-switcher`, `scene-history`, `scene-typing`, `scene-lightbox`, `scene-emoji` (the emoji gate),
+plus `motion-sheet.png` and `motion.jsonl` (both gitignored and regenerated).
+
+`docs/qa/live/` is the only place for live screenshots and is gitignored.
+
+### Trace schema (for lint authors)
+
+First line: `{"type":"header","width","height","hz","scale","units":"pt","clock":"virtual"}`.
+Each frame: `{"t": ms, "n":1, "e":[[id,x,y,w,h,opacity,radius,flags],…], "m":[{"id","nm",…}],
+"g":[gone ids], "quality":{"animating":bool,"why":[…]}, "tk":[…], "ev":[…]}`. `flags` bit 0 is
+`ANIMATED`, bit 1 `SCROLLING`, bit 2 `CLIPPED`. `e` rows are written only when an element's state
+changes; a lint must carry the last state forward. Elements are keyed or trace-named.
+
+### Perf budgets (pass/fail for later packages)
+
+RSS ≤ 150 MB mock / ≤ 250 MB live; start to interactive < 1 s; 0 idle CPU (`--trace` ends with
+idle frames and the runtime's "at-rest frames … the window draws none" line); 60 fps inbox and
+timeline scroll. `scripts/qa-measure.sh` measures map time, RSS and idle CPU on a private sway.
+
+---
+
+## 3. Conventions
+
+1. **State only through `AppMsg`.** Do not mutate `AppState` from the view; use `.on_press_tx` /
+   `.on_submit` / `on_input_change` to call `s.update(...)`.
+2. **Keys are newtypes.** Add to `keys.rs`, use in the view and in the test. Never pass a literal to
+   `key`, `scroll_*`, `Cx::layout*` or `matched`.
+3. **Rows carry ids, never indices.** A virtual row handler must find its item by id; the row key
+   function returns the typed key for that id.
+4. **Motion through `motion::*`.** Presence for mount/unmount, springs for in-place changes,
+   `history()` for back-pagination. No new easing curves.
+5. **Selectable text needs `selection_group(true)`** on the conversation container; a new bubble
+   variant keeps the body's `MessageBodyKey`.
+6. **No live writes.** No matrix-sdk outgoing API in `ui-model`/`ui-rune`. `live-send` stays off by
+   default and is never run by an agent.
+7. **No `unwrap`/`expect`/`panic!` outside tests. No `RefCell`.** `Option` + early return.
+8. **Every visible feature gets a test** in `tests/` (in-process) *and* a snapshot scene. A
+   screenshot alone is not evidence (the bake-off shipped three identical composer PNGs).
+9. **Keep files under ~800 lines.** Split a view module by capability; update this map.
+10. **Commit small.** The provider has outages; leave the tree compiling and tests green.
+
+---
+
+## 4. Work packages (parallel-safe)
+
+Each package owns files *exclusively*; shared files are append-only and reviewed by the integrator
+named for that file. A package may add new files freely (prefix them with the package area).
+Dependencies are listed so packages can start without waiting where possible.
+
+Shared-file rule: `app.rs`, `keys.rs`, `theme.rs`, `motion.rs`, `anim.rs`, `ui-model/model.rs` are
+**add-only** with the integrator merging. If a package needs a breaking change to a shared type, it
+writes a short note in `docs/port/rune-port.md` (this file) and does it in its own PR-sized commit.
+
+### P1 — Inbox and filters
+**Owns:** `crates/ui-rune/src/view/inbox.rs`, `crates/ui-rune/src/inbox_*.rs` (new),
+`crates/ui-rune/tests/inbox.rs` (new), `docs/qa/rune/scene-inbox-*.png`.
+**GTK reference:** `crates/app/src/ui/inbox.rs`, `crates/app/src/ui/compact.rs` (rail), state
+actions in `crates/app/src/state.rs`.
+**Deliver:** rail network filters (counts, unread dots), filter chips for all Beeper states
+(All/Unread/DMs/Groups/Pinned/Archived + per-network), pinned-first sort (already in
+`ui-model::model::inbox_order`), row actions (archive, pin, mute, mark unread) applied through
+`AppMsg` (mock only; live disabled), draft/unread/mention/muted presentation parity, empty states,
+keyboard row navigation (↑↓ + Enter), list insert/remove motion, and snapshot scenes at 400/700/
+1000/1400.
+**Acceptance:** `tests/inbox.rs` drives 1,000 rows, filters, and archive/unarchive by id; snapshot
+matrix updated; motion lint still clean. **Depends:** none.
+
+### P2 — Timeline rendering parity
+**Owns:** `crates/ui-rune/src/view/timeline.rs`, `crates/ui-rune/src/timeline_*.rs` (new),
+`crates/ui-rune/tests/timeline_render.rs` (new), `docs/qa/rune/scene-timeline-*.png`.
+**GTK reference:** `crates/app/src/ui/chat.rs`, `crates/app/src/paint.rs`,
+`crates/app/src/media.rs`, `crates/app/src/live/timeline.rs` (mapping semantics only).
+**Deliver:** replies (quote + jump), reactions (toggle, counts, pop), edits (`edited` label +
+updated body), redactions, media bubbles (image/video/voice/file/sticker), HEIC/HEIF decoding (the
+GTK app needs libheif — do it behind a feature in core or `ui-model`), link previews fetched from
+`com.beeper.linkpreviews` + og:image, galleries (multi-image), day dividers, delivery ticks/failed
+state, sender grouping and per-message profiles, message selection across bubbles, and a real
+scrollbar (Rune has none; build one with `on_scroll_offset` + a draggable thumb).
+**Acceptance:** in-process tests for selection (exact text + copy), reaction toggle, edit/redact,
+and a variable-height row measurement test; `scroll_anchor` test stays green; snapshots for every
+bubble variant; motion lint. **Depends:** P8 for live data shapes; mock first.
+
+### P3 — Composer: emoji picker and `:shortcode`
+**Owns:** `crates/ui-rune/src/view/composer.rs`, `crates/ui-rune/src/emoji.rs` (new),
+`crates/ui-rune/tests/composer_emoji.rs` (new).
+**GTK reference:** `crates/app/src/ui/composer.rs`, `crates/app/src/ui/emoji.rs`,
+`beeper_lite_core::emoji` (data/ranking is already in core, 16 tests).
+**Deliver:** the picker must be attached to its origin — `El::above("composer-emoji", 8)` /
+`El::anchored(..., Side::Top, Align::Start, gap)`, opening upward from the composer edge, same
+width/aligned to the composer, growing out of the button with `motion::picker_growth()` +
+`El::origin(0.0, 1.0)`, composer stays focused, typing filters. `:shortcode` completion hugs the
+caret/composer top edge. Categories, recents, skin tones, ZWJ/flags (core data), keyboard
+navigation. Also: attachments menu (no portal dialogs in QA; in-process driver only), reply
+compose, edit mode, character counter.
+**Acceptance:** `tests/composer_emoji.rs` proves typing filters, Enter inserts, Escape closes only
+the picker (composer keeps focus and text), and `:shortcode` completion inserts the right glyph;
+the existing composer tests stay green. **Depends:** P2 for reply/edit hooks.
+
+### P4 — Accounts and login wizard
+**Owns:** `crates/ui-rune/src/view/accounts.rs` (new), `crates/ui-rune/src/view/wizard.rs` (new),
+`crates/ui-rune/src/wizard_*.rs`, `crates/ui-rune/tests/wizard.rs`,
+`docs/qa/rune/scene-accounts-*.png`.
+**GTK reference:** `crates/app/src/ui/onboarding.rs`, `crates/app/src/ui/accounts.rs`,
+`crates/app/src/ui/wizard.rs`, `beeper_lite_core::provision`.
+**Deliver:** login (email + 6-digit code), recovery unlock (recovery code), account list from
+`com.beeper.bridge_state` with disconnected/relogin banners, bridgev2 provisioning flows (QR, code,
+cookies, display_and_wait), Back in multi-flow chooser, friendly validation, close button +
+Escape closing only the topmost layer, toasts above everything. **Never print or commit codes.**
+Interactive secrets are entered by the user in their terminal; the wizard only consumes the
+result.
+**Acceptance:** mock flows for every step; wizard tests drive Back/Escape layering; snapshots at
+400 and 1200. **Depends:** none (mock); live login is integration-tested by the user only.
+
+### P5 — Settings
+**Owns:** `crates/ui-rune/src/view/settings.rs` (new), `crates/ui-rune/src/settings_*.rs`,
+`crates/ui-rune/tests/settings.rs`, `docs/qa/rune/scene-settings-*.png`.
+**GTK reference:** `crates/app/src/ui/quick.rs` (preferences), `crates/app/src/state.rs`
+(ui-state persistence), `docs/qa/probes/accounts-wizard.md` acceptance list.
+**Deliver:** appearance (theme, accent, density), notifications, privacy/read-only badge, account
+management links, about, and persistence through a small versioned store — no width/mode pin
+(derive layout from width; see the 8fcbd17 lesson). Escape closes the topmost layer; toasts on top.
+**Acceptance:** round-trip persistence test with `Config::for_test`, corrupt/old-version
+migration, Escape layering; snapshots. **Depends:** P4 for account rows.
+
+### P6 — Lightbox, galleries, voice and video
+**Owns:** `crates/ui-rune/src/view/lightbox.rs`, `crates/ui-rune/src/media_*.rs` (new),
+`crates/ui-rune/tests/media.rs`, `docs/qa/rune/scene-media-*.png`.
+**GTK reference:** `crates/app/src/ui/viewer.rs`, `crates/app/src/ui/voice.rs`,
+`crates/app/src/media_cache.rs`, `crates/app/src/media.rs`.
+**Deliver:** `matched` flight for images/galleries, zoom/pan, keyboard arrows/Escape, video player
+(`Player`; no GStreamer — decode via the core/media path or a Rust decoder), voice note waveform +
+playback, sticker rendering, HEIC stills, download/save (no portal QA), gallery thumbnails. Bounded
+texture cache in entries and bytes.
+**Acceptance:** in-process tests for open/close/next/prev and Escape layering; matched geometry
+asserted via `presented_pose`; snapshots; idle frames zero after close. **Depends:** P2 media
+bubbles; P8 for live media fetch.
+
+### P7 — Keyboard shortcuts and macOS Cmd mapping
+**Owns:** `crates/ui-rune/src/input.rs`, `crates/ui-rune/src/shortcuts.rs` (new),
+`crates/ui-rune/tests/keys_shortcuts.rs` (new).
+**GTK reference:** `crates/app/src/switch.rs`, `crates/app/src/main.rs` (actions/accelerators),
+`docs/research/macos-port.md`.
+**Deliver:** a single shortcut table (Ctrl on Linux, Cmd on macOS via Rune's `Mods::cmd`):
+Ctrl+K switcher, Ctrl+Up/Down cycle, Ctrl+Tab/Alt+Up/Down recent/unread, Page/Home/End timeline
+(already bound), Escape layering, Ctrl+F search, Ctrl+, settings, Cmd+W/Q, Cmd+1..9 chats, and a
+"keyboard shortcuts" help sheet. Ensure the composer keeps Ctrl+Z/A/C/V and Shift+Enter.
+**Acceptance:** a table-driven test that presses every chord and asserts the resulting `AppMsg` or
+scroll request, plus that composer chords are not stolen. **Depends:** P1/P3 for the actions.
+
+### P8 — Live media and rich timeline mapping
+**Owns:** `crates/ui-model/src/live.rs`, `crates/ui-model/src/live_media.rs` (new),
+`crates/ui-rune/src/media_live.rs` (new), `crates/ui-rune/tests/live_mapping.rs` (new).
+**GTK reference:** `crates/app/src/live/timeline.rs`, `crates/app/src/live/mod.rs`,
+`crates/app/src/media_cache.rs`.
+**Deliver:** converge the GTK mapper into `ui-model` (plain structs): per-message profiles,
+`com.beeper.message_send_status` ticks, reactions on redactions, edits/redactions, stickers,
+`com.beeper.linkpreviews`, media specs (encrypted files, thumbnails, aspect/blurhash), avatar
+cache, and incremental diff application (the foundation re-sends a full page on each batch).
+`seed_from_history` stays in the open path. Do not edit `crates/app/src/live/timeline.rs` while the
+sync agent owns it; add the shared mapping alongside and switch the GTK app in a separate commit.
+**Acceptance:** unit tests over recorded JSON fixtures (no live account); a live smoke run by the
+coordinator only, read-only, with `pgrep` empty first. **Depends:** none for mock fixtures; live
+verification is coordinator-gated.
+
+### P9 — Rune bump, vendoring and CI hardening
+**Owns:** `Cargo.toml`, `Cargo.lock`, `scripts/qa/check-rune-pin.sh`, `vendor/rune/` (new),
+`.github/workflows/` (new), `docs/decisions/ui-toolkit.md` (bump log).
+**Deliver:** vendor Rune's 27 MB crates + 6.8 MB patched deps into `vendor/rune` and switch the six
+entries to paths (or a mirror clone), an offline clean-cache build job, a CI job running
+`rune-snap.sh` + motion lint + `check-readonly.sh`, and the written bump checklist: bump the rev,
+build, render the reference matrix, diff PNGs and trace geometry, review the changelog, commit.
+**Acceptance:** `cargo build --locked` from a clean cache; strict snapshot job green; GTK still
+builds. **Depends:** none; do before the first upstream bump.
+
+### P10 — macOS packaging
+**Owns:** `crates/ui-rune/src/mac.rs` (new), `scripts/mac-app` (new), `flake.nix` (macos-check
+shell additions), `docs/port/macos.md`.
+**GTK reference:** `docs/research/macos-port.md`, core `secrets`/`directories` work (done).
+**Deliver:** Cmd mapping (P7), native menus (`rune-mac`), title-bar inset, `.app` bundle recipe,
+signing/notarization notes, `cargo check --target aarch64-apple-darwin` in the macos-check shell,
+and a smoke checklist for the user's Mac. **Acceptance:** cross-check compiles; the user runs the
+bundle. **Depends:** P7, P9.
+
+### P11 — Chat info, search, notifications
+**Owns:** `crates/ui-rune/src/view/info.rs` (new), `crates/ui-rune/src/view/search.rs` (new),
+`crates/ui-rune/src/notify.rs` (new), tests for each.
+**GTK reference:** `crates/app/src/ui/info.rs`, `crates/app/src/ui/quick.rs` (search),
+`crates/app/src/ui/spacebar.rs`.
+**Deliver:** chat info panel (participants, shared media grid, mute/leave affordances disabled on
+live), in-chat search with hit navigation, global search results, notification/toast policy and a
+tray/layer-shell overlay (optional), read-only badges. **Depends:** P1/P2.
+
+### P12 — Live sending (explicitly gated, never run by agents)
+**Owns:** `crates/ui-model/src/live_send.rs` (new, behind `live-send`),
+`crates/ui-rune/src/send_live.rs` (new).
+**Deliver:** the equivalent of `crates/app/src/live/send.rs` for text + replies only, behind
+`live-send`; receipts/typing/edits/redactions/account-data remain forbidden; the composer path is
+already gated. **Acceptance:** mock-server tests only; the user performs any live send personally.
+**Depends:** P8.
+
+### Cross-cutting gates (every package)
+- `cargo test -p beeper-lite-ui-model -p beeper-lite-rune` green.
+- `scripts/check-readonly.sh` and `scripts/qa/check-rune-pin.sh` green.
+- New/changed screens have a snapshot in `docs/qa/rune/`; motion scenes pass the lint.
+- No new `unwrap`/`expect`/`panic!`/`RefCell` outside tests; new keys are newtypes.
+- GTK `crates/app` still builds (`cargo check -p beeper-lite-app`).
+
+---
+
+## 5. Known issues in the foundation
+
+- **ZWJ family emoji** (👨‍👩‍👧‍👦) renders from a monochrome fallback in the lab; VS16, flags,
+  skin tones, keycaps, CJK, Arabic and Cyrillic are colour. P2 owns verifying the fallback order
+  (fontconfig rule preferring Noto Color Emoji) and adding a colour assertion.
+- **Live sending is not implemented** behind `live-send` (P12); the gate is in place and the live
+  adapter has no outgoing path, so even a `live-send` build cannot send today. This is deliberate:
+  the gate exists so the port cannot accidentally gain a send path.
+- **Live timeline mapping is minimal** (text/media kind, reactions, reply stub, membership notices);
+  P8 converges the GTK mapper. Live pagination re-sends a full page instead of applying diffs.
+- **No scrollbar widget**; wheel/fling + Page/Home/End exist. P2 builds the thumb.
+- **No macOS build yet** (P10); Rune's documented `rune-mac`/Metal path is unexercised.
+- **Fractional scaling** is only proven through Rune's own offscreen renderer (the bake-off
+  caveat); a compositor run is part of the QA loop, not the unit gates.
+
+## 6. History
+
+- `docs/decisions/ui-toolkit.md` — the decision, scores, risks, why not Iced/Slint/Freya.
+- `docs/experiments/rune/REPORT.md` — the bake-off slice and numbers.
+- `docs/OVERNIGHT.md` — standing rules (read-only account, one live process, disk, agent reuse).
+- GTK bugs that became port criteria: 8fcbd17 (stale compact pin), d55cf10 (RefCell re-entrancy),
+  1cbf00a (string property lookup), the 701 px layout overflow, and the accounts-wizard probe.

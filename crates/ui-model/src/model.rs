@@ -255,7 +255,6 @@ impl Msg {
         mine: bool,
         ts: i64,
     ) -> Msg {
-        let ts = ts;
         Msg {
             id: id.into(),
             sender: sender.into(),
