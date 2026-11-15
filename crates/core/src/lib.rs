@@ -13,6 +13,7 @@ pub mod classify;
 pub mod config;
 pub mod diagnose;
 pub mod emoji;
+pub mod eventcache;
 pub mod features;
 pub mod inbox;
 pub mod matrix;

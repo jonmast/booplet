@@ -41,3 +41,9 @@ keyring.workspace = true
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[dev-dependencies]
+# `MatrixMockServer` lives behind matrix-sdk's `testing` feature; the event-cache
+# tests use it so nothing here talks to a real homeserver.
+matrix-sdk = { workspace = true, features = ["testing"] }
+matrix-sdk-test = "0.19.1"

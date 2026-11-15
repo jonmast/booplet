@@ -524,12 +524,10 @@ pub async fn collect_report(
                 // memory. NoToken forces a true initial sync.
                 settings = settings.token(matrix_sdk::config::SyncToken::NoToken);
             }
-            // Feed the event cache so latest events can be resolved lazily.
-            let _ = client.event_cache().subscribe();
-            let response = client
-                .sync_once(settings)
-                .await
-                .context("classic /sync failed")?;
+            // Feed the event cache so latest events can be resolved lazily, and
+            // keep its events before the advanced token is left behind for the
+            // next process (`bl` must never eat an app's messages).
+            let response = crate::eventcache::sync_once_retaining(client, settings).await?;
             let join = response.rooms.joined.len();
             let invite = response.rooms.invited.len();
             let leave = response.rooms.left.len();
