@@ -17,7 +17,9 @@ use crate::theme::Skin;
 /// Beeper's timeline shows four pills and folds the rest into `+N`.
 pub const VISIBLE: usize = 4;
 
-fn pill(label: String, mine: bool, sk: &Skin) -> El {
+/// The pill's frame: a fill, a border, hover and press. The caller adds the emoji
+/// and the count as children, so the count can be keyed separately.
+fn pill(mine: bool, sk: &Skin) -> El {
     let fill = if mine {
         sk.accent.alpha(0.24)
     } else {
@@ -39,11 +41,6 @@ fn pill(label: String, mine: bool, sk: &Skin) -> El {
             sk.hover
         })
         .press_scale(0.9)
-        .child(
-            text(label)
-                .font(TextStyle::new(11.0, 550.0))
-                .color(if mine { sk.accent } else { sk.dim }),
-        )
 }
 
 /// The reaction row for one message: up to `VISIBLE` pills, the overflow chip,
@@ -61,12 +58,8 @@ pub fn row_for(s: &AppState, msg: &Msg, sk: &Skin, _mine: bool) -> El {
         let emoji = reaction.emoji.clone();
         let count = reaction.count;
         let mine = reaction.mine;
-        let pill_el = pill(
-            String::new(),
-            mine,
-            sk,
-        )
-        .key(ReactionPillKey::new(format!("{}-{}", msg.id, reaction.emoji)).as_str())
+        let pill_el = pill(mine, sk)
+            .key(ReactionPillKey::new(format!("{}-{}", msg.id, reaction.emoji)).as_str())
         .label(if mine {
             format!("{} reaction, yours — press to remove", reaction.emoji)
         } else {
@@ -110,21 +103,34 @@ pub fn row_for(s: &AppState, msg: &Msg, sk: &Skin, _mine: bool) -> El {
         let hidden: u32 = msg.reactions.iter().skip(shown).map(|r| r.count).sum();
         let id = msg.id.clone();
         out = out.child(
-            pill(format!("+{hidden}"), false, sk)
+            pill(false, sk)
                 .key(ReactionMoreKey::new(&msg.id).as_str())
                 .label(format!("{hidden} more reactions — press to show"))
                 .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
                     s.update(AppMsg::ExpandReactions(id.clone()), tx);
-                }),
+                })
+                .child(
+                    text(format!("+{hidden}"))
+                        .font(TextStyle::new(11.0, 550.0))
+                        .color(sk.dim)
+                        .a11y_hidden(),
+                ),
         );
     } else if expanded && msg.reactions.len() > VISIBLE {
         let id = msg.id.clone();
         out = out.child(
-            pill("Show less".into(), false, sk)
+            pill(false, sk)
                 .key(ReactionMoreKey::new(&msg.id).as_str())
+                .label("Show fewer reactions")
                 .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
                     s.update(AppMsg::ExpandReactions(id.clone()), tx);
-                }),
+                })
+                .child(
+                    text("–")
+                        .font(TextStyle::new(12.0, 600.0))
+                        .color(sk.dim)
+                        .a11y_hidden(),
+                ),
         );
     }
     out.transition(motion::enter_smooth())

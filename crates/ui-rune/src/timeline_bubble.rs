@@ -246,8 +246,9 @@ fn meta(msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
     let dim = if mine { Color::WHITE.alpha(0.72) } else { sk.dim };
     let mut out = row().w_full().justify_end().items_center().gap(4.0);
     // The clock belongs to the last bubble of a sender run: a run reads as one
-    // block, and a time under every line is noise (the GTK timeline's rule).
-    if plan.last {
+    // block, and a time under every line is noise (the GTK timeline's rule). A
+    // failed send keeps its clock so the reader knows when it was attempted.
+    if plan.last || msg.tick == Tick::Failed {
         out = out.child(
             text(crate::util::clock(msg.ts))
                 .font(TextStyle::new(10.0, 400.0).features("'tnum' 1"))
@@ -277,9 +278,9 @@ fn meta(msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
                 el()
                     .key(TicksKey::new(&msg.id))
                     .h(18.0)
-                    .px(5.0)
+                    .px(6.0)
                     .radius(9.0)
-                    .fill(sk.danger.alpha(0.18))
+                    .fill(sk.danger)
                     .center()
                     .press_scale(0.92)
                     .label("Not delivered — press to retry")
@@ -287,9 +288,9 @@ fn meta(msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
                         s.update(AppMsg::Retry(id.clone()), tx)
                     })
                     .child(
-                        text("Not delivered · retry")
-                            .font(TextStyle::new(9.5, 600.0))
-                            .color(sk.danger),
+                        text("! retry")
+                            .font(TextStyle::new(9.5, 700.0))
+                            .color(Color::WHITE),
                     ),
             );
         } else if !glyph.is_empty() {
@@ -315,13 +316,18 @@ fn meta(msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
     out
 }
 
-/// The bubble's own corner radii: the run's last row pulls its tail corner in.
+/// The bubble's own corner radii: a run reads as one stack, so the side facing
+/// the other messages is pulled in (top for a continuation, bottom for the
+/// run's last row) and the open ends stay round.
 fn corners(mine: bool, plan: &RowPlan) -> [f32; 4] {
-    let tail = if plan.last { TIGHT } else { RADIUS };
+    // The side facing the other messages is one continuous edge for the whole
+    // run (iMessage's stack): only the run's outer corner stays round.
+    let top_side = if plan.first { RADIUS } else { TIGHT };
     if mine {
-        [RADIUS, RADIUS, tail, RADIUS]
+        // [top-left, top-right, bottom-right, bottom-left].
+        [RADIUS, top_side, TIGHT, RADIUS]
     } else {
-        [RADIUS, RADIUS, RADIUS, tail]
+        [top_side, RADIUS, RADIUS, TIGHT]
     }
 }
 
@@ -616,7 +622,6 @@ fn short_name(name: &str, seed: u64) -> String {
 
 /// A notice (someone joined, changed the subject): centred and quiet.
 pub fn notice_row(msg: &Msg, sk: &Skin) -> El {
-    let _ = msg;
     row()
         .w_full()
         .py(5.0)
@@ -742,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn a_run_tail_pulls_the_right_corner_in_on_its_own_side() {
+    fn a_run_pulls_its_shared_corners_in_on_its_own_side() {
         let mut plan = RowPlan {
             kind: RowKind::Message,
             day: false,
@@ -750,10 +755,18 @@ mod tests {
             last: true,
             gallery: None,
         };
+        // A one-message run: the tail corner is tight, the rest are round.
         assert_eq!(corners(true, &plan), [RADIUS, RADIUS, TIGHT, RADIUS]);
         assert_eq!(corners(false, &plan), [RADIUS, RADIUS, RADIUS, TIGHT]);
+        // A middle row of a run: the whole side facing the conversation is tight.
+        plan.first = false;
         plan.last = false;
-        assert_eq!(corners(false, &plan), [RADIUS, RADIUS, RADIUS, RADIUS]);
+        assert_eq!(corners(true, &plan), [RADIUS, TIGHT, TIGHT, RADIUS]);
+        assert_eq!(corners(false, &plan), [TIGHT, RADIUS, RADIUS, TIGHT]);
+        // The run's first row: its outer top corner stays round.
+        plan.first = true;
+        assert_eq!(corners(true, &plan), [RADIUS, RADIUS, TIGHT, RADIUS]);
+        assert_eq!(corners(false, &plan), [RADIUS, RADIUS, RADIUS, TIGHT]);
     }
 
     #[test]

@@ -1,0 +1,8 @@
+{
+  "events": [
+    { "t": 0.30, "type": "move", "key": "body-react-3" },
+    { "t": 0.50, "type": "tap", "key": "body-react-3" },
+    { "t": 1.00, "type": "tap", "key": "msg-action-react-3-react" },
+    { "t": 1.70, "type": "tap", "key": "reaction-react-3-❤️" }
+  ]
+}
