@@ -141,6 +141,30 @@ pub struct Chat {
 }
 
 impl Chat {
+    /// The chat type core's preview rules need.
+    pub fn chat_type(&self) -> beeper_lite_core::classify::ChatType {
+        if self.is_dm {
+            beeper_lite_core::classify::ChatType::Dm
+        } else {
+            beeper_lite_core::classify::ChatType::Group
+        }
+    }
+
+    /// Beeper's one-line inbox preview.
+    ///
+    /// Backends format `preview` with `beeper_lite_core::roomlist::preview_line`
+    /// (the same rules as `RoomRow::preview_line`): own messages carry `You:`,
+    /// 1:1 DMs carry no sender prefix, groups carry `Sender:`, and a sender that
+    /// cannot be resolved is the neutral `Someone`. The inbox only adds the
+    /// draft prefix, because a draft is local UI state rather than a room event.
+    pub fn preview_line(&self) -> String {
+        if self.draft && !self.preview.starts_with("Draft: ") {
+            format!("Draft: {}", self.preview)
+        } else {
+            self.preview.clone()
+        }
+    }
+
     /// The default row for a chat id; tests and the live adapter fill the rest.
     pub fn empty(id: impl Into<String>, name: impl Into<String>, network: Network) -> Chat {
         Chat {
@@ -213,6 +237,109 @@ pub struct ReplyRef {
     pub event_id: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// Media and link previews
+// ---------------------------------------------------------------------------
+
+/// An encrypted media blob, kept as the verbatim `EncryptedFile` JSON so the
+/// media layer can decrypt it with matrix-sdk without this crate depending on
+/// Matrix types.
+#[derive(Clone, PartialEq, Debug)]
+pub struct EncryptedFile {
+    pub json: serde_json::Value,
+}
+
+/// A smaller copy of a media blob (an encrypted `thumbnail_file`, a link
+/// preview's `og:image`), so a bubble can paint something before the full file
+/// arrives.
+#[derive(Clone, PartialEq, Debug)]
+pub struct MediaThumb {
+    pub mxc: String,
+    pub encrypted: Option<EncryptedFile>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Everything a UI needs to request one media blob at a display size.
+///
+/// The backend owns the fetch (it holds the Matrix client and the media cache);
+/// the UI owns the texture cache and keys it by [`MediaSpec::cache_key`]. This
+/// is plain data on purpose: a fixture test can build one without a session.
+#[derive(Clone, PartialEq, Debug)]
+pub struct MediaSpec {
+    pub mxc: String,
+    /// Set when the blob is encrypted (`file` / `thumbnail_file`).
+    pub encrypted: Option<EncryptedFile>,
+    pub kind: Media,
+    /// Height / width, clamped to `0.2..=2.5`. The bubble and viewer use it to
+    /// reserve space before the bytes arrive.
+    pub aspect: f32,
+    pub width: u32,
+    pub height: u32,
+    /// Voice/video length in milliseconds, when the event carries one.
+    pub duration_ms: Option<u64>,
+    /// `info.blurhash`: a tiny placeholder while loading.
+    pub blurhash: Option<String>,
+    pub mimetype: Option<String>,
+    pub size: Option<u64>,
+    /// A square crop for an avatar rather than a timeline attachment.
+    pub avatar: bool,
+    /// `info.thumbnail_url` / `info.thumbnail_file`, when present.
+    pub thumbnail: Option<MediaThumb>,
+}
+
+impl MediaSpec {
+    /// An avatar request: square crop, no attachment metadata.
+    pub fn avatar(mxc: impl Into<String>) -> MediaSpec {
+        MediaSpec {
+            mxc: mxc.into(),
+            encrypted: None,
+            kind: Media::Image,
+            aspect: 1.0,
+            width: 0,
+            height: 0,
+            duration_ms: None,
+            blurhash: None,
+            mimetype: None,
+            size: None,
+            avatar: true,
+            thumbnail: None,
+        }
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.encrypted.is_some()
+    }
+
+    /// Stable texture-cache key. The display size is part of the key: an avatar
+    /// mounted at 32 px and the same mxc in the lightbox are different textures.
+    pub fn cache_key(&self, px: u32) -> String {
+        let role = if self.avatar { "avatar" } else { "media" };
+        format!("{role}:{}:{}", self.mxc, px.max(1))
+    }
+}
+
+/// A link preview the bridge already fetched (`com.beeper.linkpreviews`). The
+/// client renders it and never runs its own URL previewer.
+#[derive(Clone, PartialEq, Debug)]
+pub struct LinkPreview {
+    pub title: String,
+    pub domain: String,
+    pub description: String,
+    /// The canonical URL the card opens.
+    pub url: String,
+    /// `og:image`, when it is an mxc URI the media layer can fetch.
+    pub image: Option<MediaSpec>,
+    /// Stable hash for the card's placeholder gradient.
+    pub seed: u64,
+}
+
+impl LinkPreview {
+    pub fn has_image(&self) -> bool {
+        self.image.is_some()
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Reaction {
     pub emoji: String,
@@ -235,16 +362,25 @@ pub struct Msg {
     /// A membership/state notice drawn centred, not as a bubble.
     pub notice: bool,
     pub media: Media,
-    /// Index into the UI's procedural photo set (mock) — `None` for live rows
-    /// until the media package fetches a real texture.
+    /// Index into the UI's procedural photo set (mock) — `None` for live rows,
+    /// which carry a [`MediaSpec`] instead.
     pub photo: Option<usize>,
+    /// The live media blob for this row (encrypted files, thumbnails, aspect,
+    /// blurhash, duration). `None` for mock rows and plain text.
+    pub media_spec: Option<MediaSpec>,
     pub reply: Option<ReplyRef>,
     pub reactions: Vec<Reaction>,
+    /// The bridge's bundled preview (`com.beeper.linkpreviews`).
+    pub link_preview: Option<LinkPreview>,
     pub tick: Tick,
     /// Arrived while the window was open: the row enters with presence motion.
     pub fresh: bool,
     pub edited: bool,
     pub redacted: bool,
+    /// Encrypted event we cannot read yet: a quiet placeholder, not a failure.
+    pub utd: bool,
+    /// Sender avatar (`mxc://`), from the per-message profile or the room member.
+    pub sender_avatar: Option<String>,
 }
 
 impl Msg {
@@ -266,12 +402,16 @@ impl Msg {
             notice: false,
             media: Media::None,
             photo: None,
+            media_spec: None,
             reply: None,
             reactions: Vec::new(),
+            link_preview: None,
             tick: Tick::None,
             fresh: false,
             edited: false,
             redacted: false,
+            utd: false,
+            sender_avatar: None,
         }
     }
 }
@@ -280,33 +420,157 @@ impl Msg {
 // Accounts
 // ---------------------------------------------------------------------------
 
+/// One bridge login's state. `com.beeper.bridge_state` sends ten coarse states;
+/// the accounts surface must show every one of them (the GTK probe's P3-0
+/// listed them as the ux-spec vocabulary). The older five-variant model could
+/// not tell "backfilling" from "connecting" or "needs attention" from
+/// "bridge unreachable", which is exactly the difference that decides whether
+/// the row offers Reconnect, Restart or nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AccountState {
     Connected,
     Connecting,
+    Backfilling,
+    TransientDisconnect,
+    /// The network signed the login out; the row's CTA re-runs the flow.
+    BadCredentials,
     LoggedOut,
+    /// The bridge reported an unexpected error; Restart is the CTA.
+    UnknownError,
+    BridgeUnreachable,
+    Starting,
+    Unconfigured,
     Disconnected,
     Unknown,
 }
 
 impl AccountState {
+    /// Every state the accounts surface must be able to render, in the order
+    /// the probe listed them.
+    pub const ALL: [AccountState; 10] = [
+        AccountState::Connected,
+        AccountState::Connecting,
+        AccountState::Backfilling,
+        AccountState::TransientDisconnect,
+        AccountState::BadCredentials,
+        AccountState::LoggedOut,
+        AccountState::UnknownError,
+        AccountState::BridgeUnreachable,
+        AccountState::Starting,
+        AccountState::Unconfigured,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             AccountState::Connected => "Connected",
-            AccountState::Connecting => "Connecting",
+            AccountState::Connecting => "Connecting…",
+            AccountState::Backfilling => "Backfilling…",
+            AccountState::TransientDisconnect => "Temporary disconnect",
+            AccountState::BadCredentials => "Reconnect required",
             AccountState::LoggedOut => "Logged out",
+            AccountState::UnknownError => "Needs attention",
+            AccountState::BridgeUnreachable => "Bridge unreachable",
+            AccountState::Starting => "Starting…",
+            AccountState::Unconfigured => "Not set up",
             AccountState::Disconnected => "Disconnected",
             AccountState::Unknown => "Unknown",
+        }
+    }
+
+    /// One friendly sentence, never the bridge's raw wording.
+    pub fn detail(self) -> &'static str {
+        match self {
+            AccountState::Connected => "Messages are flowing normally.",
+            AccountState::Connecting => "Reaching the network.",
+            AccountState::Backfilling => "Importing older messages.",
+            AccountState::TransientDisconnect => "The network blipped; this retries on its own.",
+            AccountState::BadCredentials => "The network signed this account out.",
+            AccountState::LoggedOut => "This network is no longer linked.",
+            AccountState::UnknownError => "The bridge reported an unexpected error.",
+            AccountState::BridgeUnreachable => "Beeper's bridge for this network is down.",
+            AccountState::Starting => "The bridge is starting.",
+            AccountState::Unconfigured => "This network has not been set up yet.",
+            AccountState::Disconnected => "This account is offline.",
+            AccountState::Unknown => "Waiting for the bridge to report a state.",
+        }
+    }
+
+    /// The row needs the user before it can receive messages again.
+    pub fn needs_attention(self) -> bool {
+        matches!(
+            self,
+            AccountState::BadCredentials
+                | AccountState::LoggedOut
+                | AccountState::UnknownError
+                | AccountState::BridgeUnreachable
+                | AccountState::Unconfigured
+        )
+    }
+
+    /// On its way: the row shows progress, not an action.
+    pub fn is_pending(self) -> bool {
+        matches!(
+            self,
+            AccountState::Connecting
+                | AccountState::Backfilling
+                | AccountState::Starting
+                | AccountState::TransientDisconnect
+        )
+    }
+
+    /// What the row's button does. Kept as data so the view and the tests name
+    /// the same action; the wizard owns what each one opens.
+    pub fn action(self) -> Option<AccountAction> {
+        match self {
+            AccountState::BadCredentials | AccountState::LoggedOut => {
+                Some(AccountAction::Reconnect)
+            }
+            AccountState::UnknownError => Some(AccountAction::Restart),
+            AccountState::BridgeUnreachable => Some(AccountAction::OpenNative),
+            AccountState::Unconfigured => Some(AccountAction::SetUp),
+            _ => None,
         }
     }
 
     pub fn from_bridge(state: &str) -> AccountState {
         match state.to_ascii_lowercase().as_str() {
             "connected" | "running" | "ok" | "healthy" => AccountState::Connected,
-            "connecting" | "starting" | "syncing" => AccountState::Connecting,
+            "connecting" => AccountState::Connecting,
+            "backfilling" => AccountState::Backfilling,
+            "transient_disconnect" | "transient-disconnect" | "temporary_disconnect" => {
+                AccountState::TransientDisconnect
+            }
+            "bad_credentials" | "bad-credentials" | "reconnect_required" | "attention_required" => {
+                AccountState::BadCredentials
+            }
             "logged_out" | "logged-out" | "loggedout" => AccountState::LoggedOut,
-            "disconnected" | "offline" | "down" | "error" | "broken" => AccountState::Disconnected,
+            "unknown_error" | "error" | "broken" => AccountState::UnknownError,
+            "bridge_unreachable" | "bridge-unreachable" => AccountState::BridgeUnreachable,
+            "starting" => AccountState::Starting,
+            "unconfigured" | "not_configured" | "unconfigured_bridge" => AccountState::Unconfigured,
+            "syncing" => AccountState::Connecting,
+            "disconnected" | "offline" | "down" => AccountState::Disconnected,
             _ => AccountState::Unknown,
+        }
+    }
+}
+
+/// The row-level action the accounts surface offers, named once.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AccountAction {
+    Reconnect,
+    Restart,
+    OpenNative,
+    SetUp,
+}
+
+impl AccountAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            AccountAction::Reconnect => "Reconnect",
+            AccountAction::Restart => "Restart",
+            AccountAction::OpenNative => "Open native app",
+            AccountAction::SetUp => "Set up",
         }
     }
 }
@@ -414,5 +678,18 @@ mod tests {
         let mut rows = vec![new, old];
         rows.sort_by(inbox_order);
         assert_eq!(rows[0].id, "a");
+    }
+
+    #[test]
+    fn avatar_specs_are_square_and_media_keys_include_the_size() {
+        let avatar = MediaSpec::avatar("mxc://beeper.com/a");
+        assert!(avatar.avatar);
+        assert!((avatar.aspect - 1.0).abs() < f32::EPSILON);
+        assert_eq!(avatar.cache_key(32), "avatar:mxc://beeper.com/a:32");
+        assert_eq!(avatar.cache_key(0), "avatar:mxc://beeper.com/a:1");
+
+        let mut photo = MediaSpec::avatar("mxc://beeper.com/p");
+        photo.avatar = false;
+        assert_ne!(photo.cache_key(32), avatar.cache_key(32));
     }
 }

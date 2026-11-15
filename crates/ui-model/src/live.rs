@@ -1,17 +1,23 @@
 //! The read-only live backend.
 //!
-//! This is the foundation, not the finished adapter: it opens the stored
-//! session, paints the inbox from `beeper_lite_core::roomlist` (warm cache,
-//! store reconcile, then classic `/sync` diffs) and opens one room's
-//! matrix-sdk-ui timeline at a time for reading. It never sends: there is no
-//! outgoing call in this file, and `can_send` is false unless the caller
-//! compiled the (still unimplemented here) `live-send` feature.
+//! It opens the stored session, paints the inbox from
+//! `beeper_lite_core::roomlist` (warm cache, store reconcile, then classic
+//! `/sync` diffs) and opens one room's matrix-sdk-ui timeline at a time for
+//! reading. It never sends: there is no outgoing call in this file, and
+//! `can_send` is false.
 //!
-//! Rich mapping — reactions on redactions, edits, per-message profiles, media
-//! textures, delivery reports — lives in `crates/app/src/live/timeline.rs`
-//! today and is package P8 in `docs/port/rune-port.md`. This file keeps only
-//! what the foundation view needs and uses `eventcache::seed_from_history` so a
-//! chat opens in one round-trip instead of matrix-sdk's 3 s token wait.
+//! The rich mapping (per-message profiles, Beeper delivery reports, edits,
+//! redactions, stickers, link previews, media specs, reactions) lives in
+//! [`crate::live_map`], shared with fixture tests and the GTK app. This file is
+//! the SDK adapter:
+//!
+//! 1. `eventcache::seed_from_history` seeds an empty room in one round-trip
+//!    instead of matrix-sdk's 3 s `prev_batch` wait;
+//! 2. a read-only `/messages` tail probe compares the event cache with the
+//!    server and rebuilds the cache when a sync dropped this room's newest
+//!    events (the "stale tail" repair);
+//! 3. matrix-sdk-ui diffs are applied to a [`TimelineWindow`] and sent to the
+//!    UI as incremental [`TimelineChange`]s, not as a full page per batch.
 
 use std::collections::HashSet;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -22,16 +28,35 @@ use beeper_lite_core::bridges::{BridgeInventory, BridgeStateSource};
 use beeper_lite_core::matrix::build_client;
 use beeper_lite_core::roomlist::{ClassicRoomList, RoomDiff, RoomListEvent, RoomRow};
 use beeper_lite_core::{Config, session};
-use matrix_sdk::Client;
-use matrix_sdk::ruma::{OwnedRoomId, RoomId};
+use futures_util::StreamExt;
+use matrix_sdk::room::MessagesOptions;
+use matrix_sdk::ruma::api::Direction;
+use matrix_sdk::ruma::{OwnedRoomId, RoomId, UInt};
+use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
-    EventSendState, MsgLikeKind, Timeline, TimelineBuilder, TimelineItemContent,
-    TimelineReadReceiptTracking,
+    DateDividerMode, EventSendState, InReplyToDetails, MembershipChange, MsgLikeKind,
+    Profile, RoomMembershipChange, Timeline, TimelineBuilder, TimelineDetails, TimelineFocus,
+    TimelineItem, TimelineItemContent, TimelineReadReceiptTracking, VirtualTimelineItem,
+    default_event_filter,
 };
+use serde_json::Value;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
+
 use crate::backend::{Backend, BackendEvent, ChatDiff};
-use crate::model::{Account, AccountState, Chat, Media, Msg, Network, Reaction, ReplyRef, Tick, inbox_order};
+use crate::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
+use crate::live_map::{
+    self, EventInput, Kind, MapContext, Membership, ReactionInput, ReplyInput, SendState,
+};
+use crate::model::{
+    Account, AccountState, Chat, Msg, Network, Tick, inbox_order,
+};
+
+/// How many visible rows an opened chat should have before the initial
+/// pagination loop stops. A tall window shows roughly 20–30 bubbles.
+const INITIAL_VISIBLE_TARGET: usize = 40;
+/// Events requested from `/messages` for the read-only tail check.
+const TAIL_PROBE_EVENTS: u32 = 20;
 
 /// One live account, one session, one timeline. Dropping this stops the sync
 /// loop and the open timeline.
@@ -41,7 +66,7 @@ pub struct LiveBackend {
     chats: Arc<Mutex<Vec<Chat>>>,
     accounts: Arc<Mutex<Vec<Account>>>,
     account_name: Arc<Mutex<String>>,
-    client: Arc<Mutex<Option<Client>>>,
+    client: Arc<Mutex<Option<matrix_sdk::Client>>>,
     me: Arc<Mutex<String>>,
     /// The one open timeline and its cancellation channel.
     open: Arc<Mutex<Option<OpenTimeline>>>,
@@ -86,7 +111,9 @@ impl LiveBackend {
         };
 
         backend.rt.spawn(async move {
-            if let Err(e) = run_session(config, tx.clone(), chats, accounts, account_name, client, me).await {
+            if let Err(e) =
+                run_session(config, tx.clone(), chats, accounts, account_name, client, me).await
+            {
                 let _ = tx.send(BackendEvent::NeedsLogin(Some(format!("{e:#}"))));
             }
         });
@@ -100,14 +127,16 @@ async fn run_session(
     chats: Arc<Mutex<Vec<Chat>>>,
     accounts: Arc<Mutex<Vec<Account>>>,
     account_name: Arc<Mutex<String>>,
-    client_slot: Arc<Mutex<Option<Client>>>,
+    client_slot: Arc<Mutex<Option<matrix_sdk::Client>>>,
     me: Arc<Mutex<String>>,
 ) -> Result<()> {
     let Some(record) = session::load(&config).await.context("reading the stored session")? else {
         let _ = tx.send(BackendEvent::NeedsLogin(None));
         return Ok(());
     };
-    let client = build_client(&config, &record).await.context("opening the Matrix client")?;
+    let client = build_client(&config, &record)
+        .await
+        .context("opening the Matrix client")?;
     let _ = client.event_cache().subscribe();
     if let Some(user) = client.user_id() {
         if let Ok(mut m) = me.lock() {
@@ -133,7 +162,9 @@ async fn run_session(
     let direct: HashSet<OwnedRoomId> = beeper_lite_core::report::load_direct_rooms(&client).await;
     let known = inventory.bridge_ids();
 
-    let _ = tx.send(BackendEvent::SessionReady { account_name: name });
+    let _ = tx.send(BackendEvent::SessionReady {
+        account_name: name,
+    });
     let _ = tx.send(BackendEvent::Accounts(account_list));
 
     let mut list = ClassicRoomList::new(client, &config, known, direct);
@@ -225,7 +256,11 @@ fn accounts_from_inventory(inv: &BridgeInventory) -> Vec<Account> {
     let mut out = Vec::new();
     for bridge in &inv.bridges {
         let network = Network::from_bridge_id(&bridge.network);
-        let logins: Vec<_> = inv.accounts.iter().filter(|a| a.bridge_id == bridge.bridge_id).collect();
+        let logins: Vec<_> = inv
+            .accounts
+            .iter()
+            .filter(|a| a.bridge_id == bridge.bridge_id)
+            .collect();
         if logins.is_empty() {
             out.push(Account {
                 network,
@@ -258,7 +293,11 @@ fn accounts_from_inventory(inv: &BridgeInventory) -> Vec<Account> {
 }
 
 fn account_label(user_id: &str) -> String {
-    let local = user_id.split(':').next().unwrap_or(user_id).trim_start_matches('@');
+    let local = user_id
+        .split(':')
+        .next()
+        .unwrap_or(user_id)
+        .trim_start_matches('@');
     let base = local.rsplit_once('.').map(|(_, b)| b).unwrap_or(local);
     let mut chars = base.chars();
     match chars.next() {
@@ -329,59 +368,25 @@ impl Backend for LiveBackend {
         }
 
         self.rt.spawn(async move {
-            let Ok(id) = RoomId::parse(&room_id) else { return };
-            let Some(room) = client.get_room(&id) else { return };
-            // One round-trip: seed the newest page so the timeline does not wait
-            // 3 s for a `prev_batch` and then paginate anyway.
-            if let Err(e) = beeper_lite_core::eventcache::seed_from_history(&client, &room).await {
-                let _ = tx.send(BackendEvent::Notice(format!("history seed failed: {e}")));
-            }
-            let timeline = match TimelineBuilder::new(&room)
-                .track_read_marker_and_receipts(TimelineReadReceiptTracking::Disabled)
-                .build()
-                .await
-            {
-                Ok(timeline) => Arc::new(timeline),
-                Err(e) => {
-                    let _ = tx.send(BackendEvent::Notice(format!("timeline failed: {e}")));
-                    return;
-                }
+            let ctx = MapContext {
+                me: me.clone(),
+                network,
             };
-            let (items, mut stream) = timeline.subscribe().await;
-            let (cancel_tx, mut cancel_rx) = oneshot::channel();
-            if let Ok(mut slot) = open_slot.lock() {
-                *slot = Some(OpenTimeline {
-                    room_id: room_id.clone(),
-                    timeline: timeline.clone(),
-                    cancel: cancel_tx,
-                });
-            }
-            let rows = map_items(&items, &me, network);
-            let _ = tx.send(BackendEvent::TimelineReset {
-                chat_id: room_id.clone(),
-                rows,
-            });
-            use futures_util::StreamExt;
-            loop {
-                tokio::select! {
-                    _ = &mut cancel_rx => break,
-                    next = stream.next() => match next {
-                        Some(_batch) => {
-                            let rows = map_items(&timeline.items().await, &me, network);
-                            let _ = tx.send(BackendEvent::TimelineReset {
-                                chat_id: room_id.clone(),
-                                rows,
-                            });
-                        }
-                        None => break,
-                    }
-                }
+            if let Err(e) =
+                run_timeline(client, room_id, ctx, tx.clone(), open_slot).await
+            {
+                let _ = tx.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
             }
         });
     }
 
     fn request_older(&self, _chat_id: &str, limit: usize) {
-        let Some(timeline) = self.open.lock().ok().and_then(|o| o.as_ref().map(|o| o.timeline.clone())) else {
+        let Some(timeline) = self
+            .open
+            .lock()
+            .ok()
+            .and_then(|o| o.as_ref().map(|o| o.timeline.clone()))
+        else {
             return;
         };
         let limit = limit.clamp(1, u16::MAX as usize) as u16;
@@ -405,163 +410,631 @@ impl Drop for LiveBackend {
     }
 }
 
-/// Map the timeline's items to plain rows. Virtual items (day dividers, the read
-/// marker) are skipped: the view draws day dividers from `Msg::day` itself.
-fn map_items(
-    items: &matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
-    me: &str,
-    network: Network,
-) -> Vec<Msg> {
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        if item.as_virtual().is_some() {
-            continue;
-        }
-        let Some(event) = item.as_event() else { continue };
-        let ts = i64::try_from(u64::from(event.timestamp().0) / 1000).unwrap_or(0);
-        let sender_id = event.sender().to_string();
-        let sender = match event.sender_profile() {
-            matrix_sdk_ui::timeline::TimelineDetails::Ready(profile) => profile
-                .display_name
-                .clone()
-                .unwrap_or_else(|| localpart(&sender_id)),
-            _ => localpart(&sender_id),
-        };
-        let mine = event.is_own() || sender_id == me;
-        let id = event
-            .event_id()
-            .map(|e| e.to_string())
-            .or_else(|| event.transaction_id().map(|t| t.to_string()))
-            .unwrap_or_else(|| item.unique_id().0.clone());
+// ---------------------------------------------------------------------------
+// One open room
+// ---------------------------------------------------------------------------
 
-        match event.content() {
-            TimelineItemContent::MsgLike(msglike) => match &msglike.kind {
-                MsgLikeKind::Message(message) => {
-                    let (media, body) = match message.msgtype() {
-                        matrix_sdk::ruma::events::room::message::MessageType::Image(_) => {
-                            (Media::Image, message.body().to_string())
-                        }
-                        matrix_sdk::ruma::events::room::message::MessageType::Video(_) => {
-                            (Media::Video, message.body().to_string())
-                        }
-                        matrix_sdk::ruma::events::room::message::MessageType::Audio(_) => {
-                            (Media::Voice, String::new())
-                        }
-                        matrix_sdk::ruma::events::room::message::MessageType::File(_) => {
-                            (Media::File, message.body().to_string())
-                        }
-                        matrix_sdk::ruma::events::room::message::MessageType::Emote(_) => {
-                            (Media::None, format!("* {}", message.body()))
-                        }
-                        _ => (Media::None, message.body().to_string()),
-                    };
-                    let mut msg = Msg::new(id, sender, body, mine, ts);
-                    msg.sender_id = Some(sender_id);
-                    msg.media = media;
-                    msg.edited = message.is_edited();
-                    msg.reactions = reactions(&msglike.reactions, me);
-                    msg.reply = msglike.in_reply_to.as_ref().map(reply_ref);
-                    msg.tick = tick_for(event, mine, network);
-                    out.push(msg);
-                }
-                MsgLikeKind::Sticker(_) => {
-                    let mut msg = Msg::new(id, sender, String::new(), mine, ts);
-                    msg.sender_id = Some(sender_id);
-                    msg.media = Media::Sticker;
-                    msg.tick = tick_for(event, mine, network);
-                    out.push(msg);
-                }
-                MsgLikeKind::Redacted => {
-                    let mut msg = Msg::new(id, sender, String::new(), mine, ts);
-                    msg.sender_id = Some(sender_id);
-                    msg.redacted = true;
-                    msg.tick = tick_for(event, mine, network);
-                    out.push(msg);
-                }
-                MsgLikeKind::UnableToDecrypt(_) => {
-                    let mut msg = Msg::new(id, sender, "Waiting for message keys", mine, ts);
-                    msg.sender_id = Some(sender_id);
-                    msg.tick = tick_for(event, mine, network);
-                    out.push(msg);
-                }
-                _ => {}
-            },
-            TimelineItemContent::MembershipChange(change) => {
-                let mut msg = Msg::new(id, sender, membership_text(change), false, ts);
-                msg.sender_id = Some(sender_id);
-                msg.notice = true;
-                out.push(msg);
-            }
-            _ => {}
+async fn run_timeline(
+    client: matrix_sdk::Client,
+    room_id: String,
+    ctx: MapContext,
+    tx: Sender<BackendEvent>,
+    open_slot: Arc<Mutex<Option<OpenTimeline>>>,
+) -> Result<()> {
+    let id = RoomId::parse(&room_id).context("parsing the room id")?;
+    let Some(room) = client.get_room(&id) else {
+        return Ok(());
+    };
+    let label = room_label(&room_id);
+    let opened_at = std::time::Instant::now();
+
+    // What the event cache can hand a live timeline *before* this open. Only a
+    // non-empty cache can have a stale tail.
+    let cached_tail = cache_tail(&client, &id).await;
+    if cached_tail.is_none() {
+        // No cached timeline and therefore no pagination token: matrix-sdk would
+        // wait 3 s for a `prev_batch`. Seed the newest page from history.
+        seed_history(&client, &room, &label).await;
+    }
+
+    let timeline = open_timeline(&room).await?;
+    let (mut items, mut stream) = timeline.subscribe().await;
+    trace(format_args!(
+        "{label}: opened with {} source items in {:?}",
+        items.len(),
+        opened_at.elapsed()
+    ));
+
+    let inputs: Vec<_> = items.iter().map(|item| decode_item(item, &ctx)).collect();
+    let (mut window, rows) = TimelineWindow::from_inputs(ctx.clone(), inputs);
+    if tx
+        .send(BackendEvent::TimelineReset {
+            chat_id: room_id.clone(),
+            rows: rows.clone(),
+        })
+        .is_err()
+    {
+        return Ok(());
+    }
+
+    let mut at_start = false;
+    if window.visible_len() == 0 {
+        at_start = fill_initial(&timeline, &mut stream, &mut window, &mut items, &ctx).await;
+        if tx
+            .send(BackendEvent::TimelineReset {
+                chat_id: room_id.clone(),
+                rows: window.rows(),
+            })
+            .is_err()
+        {
+            return Ok(());
         }
     }
-    out
-}
 
-fn localpart(user_id: &str) -> String {
-    user_id
-        .split(':')
-        .next()
-        .unwrap_or(user_id)
-        .trim_start_matches('@')
-        .to_string()
-}
+    // A live matrix-sdk-ui timeline can only paginate *backwards*, so anything
+    // the event cache missed at the tail is invisible forever. Compare the
+    // cache tail with the server (one read-only `/messages` page) and rebuild
+    // from the newest page when the store is behind. Old rows stay on screen
+    // until the repaired snapshot arrives.
+    if let Some((cached_newest, cached_len)) = cached_tail {
+        let server_newest = remote_tail(&room).await;
+        trace(format_args!(
+            "{label}: tail check: cache {cached_len} events, newest {}; server newest {}",
+            clock(cached_newest),
+            server_newest.map_or_else(|| "-".to_owned(), clock)
+        ));
+        if let Some(server_newest) = server_newest.filter(|s| *s > cached_newest) {
+            trace(format_args!(
+                "{label}: STALE TAIL: server is {} s ahead; clearing the event cache",
+                (server_newest - cached_newest) / 1000
+            ));
+            // `forget_room` leaves a state entry behind in matrix-sdk 0.19 and
+            // later `event_cache().room()` calls fail; the documented
+            // "clear everything, keep the handles" path is the safe repair.
+            match client.event_cache().clear_all_rooms().await {
+                Ok(()) => {
+                    drain_until_cleared(&mut stream, &mut window, &mut items, &ctx).await;
+                    seed_history(&client, &room, &label).await;
+                    at_start =
+                        fill_initial(&timeline, &mut stream, &mut window, &mut items, &ctx)
+                            .await;
+                    let late = drain_quiet(&mut stream, &mut window, &mut items, &ctx).await;
+                    trace(format_args!(
+                        "{label}: repaired: {late} late batches, {} rows",
+                        window.visible_len()
+                    ));
+                    if tx
+                        .send(BackendEvent::TimelineReset {
+                            chat_id: room_id.clone(),
+                            rows: window.rows(),
+                        })
+                        .is_err()
+                    {
+                        return Ok(());
+                    }
+                }
+                Err(e) => trace(format_args!("{label}: could not clear the event cache: {e}")),
+            }
+        }
+    }
 
-fn reactions(
-    reactions: &matrix_sdk_ui::timeline::ReactionsByKeyBySender,
-    me: &str,
-) -> Vec<Reaction> {
-    let mut out: Vec<Reaction> = Vec::new();
-    for (key, by_sender) in reactions.iter() {
-        let mine = by_sender.keys().any(|u| u.as_str() == me);
-        out.push(Reaction {
-            emoji: key.clone(),
-            count: by_sender.len() as u32,
-            mine,
+    let (cancel_tx, mut cancel_rx) = oneshot::channel();
+    if let Ok(mut slot) = open_slot.lock() {
+        *slot = Some(OpenTimeline {
+            room_id: room_id.clone(),
+            timeline: timeline.clone(),
+            cancel: cancel_tx,
         });
     }
-    out.truncate(6);
-    out
-}
 
-fn reply_ref(reply: &matrix_sdk_ui::timeline::InReplyToDetails) -> ReplyRef {
-    let (sender, excerpt) = match &reply.event {
-        matrix_sdk_ui::timeline::TimelineDetails::Ready(event) => {
-            (localpart(event.sender.as_str()), String::from("replied message"))
+    let mut fill_tick = tokio::time::interval(std::time::Duration::from_millis(400));    fill_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            _ = &mut cancel_rx => break,
+            _ = fill_tick.tick() => {
+                // Safety net for a timeline that was still empty when built:
+                // keep asking for history until the pane can fill a viewport.
+                if !at_start && window.visible_len() < INITIAL_VISIBLE_TARGET {
+                    match timeline.paginate_backwards(30).await {
+                        Ok(hit_start) => {
+                            trace(format_args!(
+                                "{label}: fill paginated: hit_start={hit_start}, {} rows",
+                                window.visible_len()
+                            ));
+                            at_start = hit_start;
+                        }
+                        Err(e) => trace(format_args!("{label}: back-pagination failed: {e}")),
+                    }
+                }
+            }
+            batch = stream.next() => {
+                match batch {
+                    Some(diffs) => {
+                        let mut changes = Vec::new();
+                        for diff in diffs {
+                            apply_source(&mut window, &mut items, diff, &ctx, &mut changes);
+                        }
+                        if !changes.is_empty()
+                            && tx
+                                .send(BackendEvent::TimelineChanges {
+                                    chat_id: room_id.clone(),
+                                    changes,
+                                })
+                                .is_err()
+                        {
+                            return Ok(());
+                        }
+                    }
+                    None => break,
+                }
+            }
         }
-        _ => (String::new(), String::from("replied message")),
+    }
+    Ok(())
+}
+
+/// Build the room's live timeline. Receipt tracking is observation-only: this
+/// module never calls a receipt-sending method.
+async fn open_timeline(room: &matrix_sdk::Room) -> Result<Arc<Timeline>> {
+    let timeline = TimelineBuilder::new(room)
+        .with_focus(TimelineFocus::Live {
+            hide_threaded_events: false,
+        })
+        .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
+        .with_date_divider_mode(DateDividerMode::Daily)
+        .event_filter(|event, rules| {
+            if let matrix_sdk::ruma::events::AnySyncTimelineEvent::MessageLike(msg) = event
+                && msg.event_type().to_string() == "com.beeper.message_send_status"
+            {
+                return true;
+            }
+            default_event_filter(event, rules)
+        })
+        .build()
+        .await
+        .context("building the room timeline")?;
+    Ok(Arc::new(timeline))
+}
+
+/// Page backwards until roughly a screenful of visible rows exists (state
+/// events, dividers and hidden content do not count) or the start is reached.
+/// Returns `true` when the room's start was reached.
+async fn fill_initial<S>(
+    timeline: &Timeline,
+    stream: &mut S,
+    window: &mut TimelineWindow,
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<TimelineItem>>,
+    ctx: &MapContext,
+) -> bool
+where
+    S: futures_util::Stream<Item = Vec<VectorDiff<Arc<TimelineItem>>>> + Unpin,
+{
+    let mut pages = 0usize;
+    while window.visible_len() < INITIAL_VISIBLE_TARGET && pages < 8 {
+        match timeline.paginate_backwards(30).await {
+            Ok(hit_start) => {
+                pages += 1;
+                drain_one_batch(stream, window, items, ctx).await;
+                if hit_start {
+                    return true;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    false
+}
+
+/// Fill an empty room cache from the end of its history in one read-only
+/// `/messages` round-trip.
+async fn seed_history(client: &matrix_sdk::Client, room: &matrix_sdk::Room, label: &str) {
+    match beeper_lite_core::eventcache::seed_from_history(client, room).await {
+        Ok(true) => trace(format_args!("{label}: seeded the newest history page")),
+        Ok(false) => {}
+        Err(e) => trace(format_args!("{label}: could not seed history: {e}")),
+    }
+}
+
+/// `(newest cached event timestamp in ms, event count)`, or `None` when empty.
+async fn cache_tail(
+    client: &matrix_sdk::Client,
+    room_id: &RoomId,
+) -> Option<(i64, usize)> {
+    let (cache, _handle) = client.event_cache().room(room_id).await.ok()?;
+    let events = cache.events().await.ok()?;
+    let newest = events
+        .iter()
+        .filter_map(|event| event.timestamp_raw())
+        .map(|ts| u64::from(ts.0) as i64)
+        .max()?;
+    Some((newest, events.len()))
+}
+
+/// Newest event timestamp according to the server. One read-only `/messages`
+/// page; no token is consumed and nothing is written.
+async fn remote_tail(room: &matrix_sdk::Room) -> Option<i64> {
+    let mut options = MessagesOptions::new(Direction::Backward);
+    options.limit = UInt::from(TAIL_PROBE_EVENTS);
+    match room.messages(options).await {
+        Ok(messages) => messages
+            .chunk
+            .iter()
+            .filter_map(|event| event.timestamp_raw())
+            .map(|ts| u64::from(ts.0) as i64)
+            .max(),
+        Err(e) => {
+            trace(format_args!("tail probe failed: {e}"));
+            None
+        }
+    }
+}
+
+async fn drain_one_batch<S>(
+    stream: &mut S,
+    window: &mut TimelineWindow,
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<TimelineItem>>,
+    ctx: &MapContext,
+) where
+    S: futures_util::Stream<Item = Vec<VectorDiff<Arc<TimelineItem>>>> + Unpin,
+{
+    if let Ok(Some(diffs)) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await
+    {
+        for diff in diffs {
+            apply_source(window, items, diff, ctx, &mut Vec::new());
+        }
+    }
+}
+
+async fn drain_until_cleared<S>(
+    stream: &mut S,
+    window: &mut TimelineWindow,
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<TimelineItem>>,
+    ctx: &MapContext,
+) where
+    S: futures_util::Stream<Item = Vec<VectorDiff<Arc<TimelineItem>>>> + Unpin,
+{
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(750);
+    while window.source_len() > 0 {
+        match tokio::time::timeout_at(deadline, stream.next()).await {
+            Ok(Some(diffs)) => {
+                for diff in diffs {
+                    apply_source(window, items, diff, ctx, &mut Vec::new());
+                }
+            }
+            _ => break,
+        }
+    }
+}
+
+async fn drain_quiet<S>(
+    stream: &mut S,
+    window: &mut TimelineWindow,
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<TimelineItem>>,
+    ctx: &MapContext,
+) -> usize
+where
+    S: futures_util::Stream<Item = Vec<VectorDiff<Arc<TimelineItem>>>> + Unpin,
+{
+    let started = tokio::time::Instant::now();
+    let mut batches = 0usize;
+    while started.elapsed() < std::time::Duration::from_secs(3) {
+        match tokio::time::timeout(std::time::Duration::from_millis(300), stream.next()).await {
+            Ok(Some(diffs)) => {
+                batches += 1;
+                for diff in diffs {
+                    apply_source(window, items, diff, ctx, &mut Vec::new());
+                }
+            }
+            _ => break,
+        }
+    }
+    batches
+}
+
+/// Apply one source diff to the mirror and the window, appending the visible
+/// changes to `out`.
+fn apply_source(
+    window: &mut TimelineWindow,
+    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<TimelineItem>>,
+    diff: VectorDiff<Arc<TimelineItem>>,
+    ctx: &MapContext,
+    out: &mut Vec<TimelineChange>,
+) {
+    // Keep the raw vector mirror in step; it is only used for visibility and
+    // pagination bookkeeping, so an out-of-range diff is ignored rather than
+    // panicking on a source we do not own.
+    match &diff {
+        VectorDiff::Append { values } => items.extend(values.iter().cloned()),
+        VectorDiff::Clear => items.clear(),
+        VectorDiff::PushFront { value } => items.insert(0, value.clone()),
+        VectorDiff::PushBack { value } => items.push_back(value.clone()),
+        VectorDiff::PopFront => {
+            items.pop_front();
+        }
+        VectorDiff::PopBack => {
+            items.pop_back();
+        }
+        VectorDiff::Insert { index, value } => {
+            if *index <= items.len() {
+                items.insert(*index, value.clone());
+            }
+        }
+        VectorDiff::Set { index, value } => {
+            if *index < items.len() {
+                items.set(*index, value.clone());
+            }
+        }
+        VectorDiff::Remove { index } => {
+            if *index < items.len() {
+                items.remove(*index);
+            }
+        }
+        VectorDiff::Truncate { length } => items.truncate((*length).min(items.len())),
+        VectorDiff::Reset { values } => *items = values.clone(),
+    }
+    let source = decode_diff(diff, ctx);
+    out.extend(window.apply(source));
+}
+
+/// Convert matrix-sdk-ui's diff into the plain source diff the shared window
+/// understands.
+fn decode_diff(
+    diff: VectorDiff<Arc<TimelineItem>>,
+    ctx: &MapContext,
+) -> SourceDiff<EventInput> {
+    let decode = |item: &Arc<TimelineItem>| decode_item(item, ctx);
+    match diff {
+        VectorDiff::Append { values } => SourceDiff::Append {
+            values: values.iter().map(decode).collect(),
+        },
+        VectorDiff::Clear => SourceDiff::Clear,
+        VectorDiff::PushFront { value } => SourceDiff::PushFront {
+            value: decode(&value),
+        },
+        VectorDiff::PushBack { value } => SourceDiff::PushBack {
+            value: decode(&value),
+        },
+        VectorDiff::PopFront => SourceDiff::PopFront,
+        VectorDiff::PopBack => SourceDiff::PopBack,
+        VectorDiff::Insert { index, value } => SourceDiff::Insert {
+            index,
+            value: decode(&value),
+        },
+        VectorDiff::Set { index, value } => SourceDiff::Set {
+            index,
+            value: decode(&value),
+        },
+        VectorDiff::Remove { index } => SourceDiff::Remove { index },
+        VectorDiff::Truncate { length } => SourceDiff::Truncate { length },
+        VectorDiff::Reset { values } => SourceDiff::Reset {
+            values: values.iter().map(decode).collect(),
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SDK item → plain event
+// ---------------------------------------------------------------------------
+
+fn decode_item(item: &TimelineItem, ctx: &MapContext) -> EventInput {
+    if let Some(virtual_item) = item.as_virtual() {
+        let kind = match virtual_item {
+            VirtualTimelineItem::ReadMarker => Kind::ReadMarker,
+            VirtualTimelineItem::TimelineStart => Kind::Start,
+            _ => Kind::Hidden,
+        };
+        return blank(item_key(item), kind);
+    }
+    let Some(event) = item.as_event() else {
+        return blank(item_key(item), Kind::Hidden);
     };
-    ReplyRef {
-        sender,
-        excerpt,
-        event_id: Some(reply.event_id.to_string()),
+    let event_id = event
+        .event_id()
+        .map(ToString::to_string)
+        .or_else(|| event.transaction_id().map(ToString::to_string))
+        .unwrap_or_else(|| item.unique_id().0.clone());
+    let timestamp_ms = i64::try_from(u64::from(event.timestamp().0)).unwrap_or(0);
+    let sender_id = event.sender().to_string();
+    let (sender_name, avatar_url) = match event.sender_profile() {
+        TimelineDetails::Ready(profile) => (
+            profile.display_name.clone().filter(|n| !n.trim().is_empty()),
+            profile.avatar_url.as_ref().map(ToString::to_string),
+        ),
+        _ => (None, None),
+    };
+    let own = event.is_own() || sender_id == ctx.me;
+    let read_by_others = event
+        .read_receipts()
+        .keys()
+        .any(|user| user.as_str() != ctx.me.as_str());
+    let content = event.content();
+
+    let mut reactions = Vec::new();
+    let mut reply = None;
+    let mut kind = Kind::Hidden;
+    match &content {
+        TimelineItemContent::MsgLike(msglike) => {
+            reactions = reaction_inputs(&msglike.reactions);
+            reply = msglike.in_reply_to.as_ref().map(reply_input);
+            let raw = effective_raw(event);
+            let raw_content = live_map::effective_content(&raw);
+            if raw.get("type").and_then(Value::as_str) == Some("com.beeper.message_send_status") {
+                kind = match live_map::send_status(&raw_content) {
+                    Some((target, tick)) => Kind::SendStatus { target, tick },
+                    None => Kind::Hidden,
+                };
+            } else {
+                kind = match &msglike.kind {
+                    MsgLikeKind::Message(message) => Kind::Message {
+                        content: raw_content,
+                        edited: message.is_edited(),
+                    },
+                    MsgLikeKind::Sticker(_) => Kind::Sticker {
+                        content: raw_content,
+                    },
+                    MsgLikeKind::Redacted => Kind::Redacted,
+                    MsgLikeKind::UnableToDecrypt(_) => Kind::UnableToDecrypt,
+                    _ => Kind::Hidden,
+                };
+            }
+        }
+        TimelineItemContent::MembershipChange(change) => {
+            kind = Kind::Membership(membership_text(change));
+        }
+        _ => {}
+    }
+
+    EventInput {
+        event_id,
+        sender_id,
+        sender_name,
+        avatar_url,
+        own,
+        timestamp_ms,
+        kind,
+        send_state: send_state(event.send_state()),
+        read_by_others,
+        reactions,
+        reply,
     }
 }
 
-fn tick_for(
-    event: &matrix_sdk_ui::timeline::EventTimelineItem,
-    mine: bool,
-    _network: Network,
-) -> Tick {
-    if !mine {
-        return Tick::None;
-    }
-    match event.send_state() {
-        Some(EventSendState::Sent { .. }) => Tick::Sent,
-        Some(EventSendState::SendingFailed { .. }) => Tick::Failed,
-        Some(EventSendState::NotSentYet { .. }) => Tick::None,
-        None => Tick::Sent,
+fn blank(id: String, kind: Kind) -> EventInput {
+    EventInput {
+        event_id: id,
+        sender_id: String::new(),
+        sender_name: None,
+        avatar_url: None,
+        own: false,
+        timestamp_ms: 0,
+        kind,
+        send_state: SendState::None,
+        read_by_others: false,
+        reactions: Vec::new(),
+        reply: None,
     }
 }
 
-fn membership_text(change: &matrix_sdk_ui::timeline::RoomMembershipChange) -> String {
-    let who = localpart(change.user_id().as_str());
-    match change.change() {
-        Some(matrix_sdk_ui::timeline::MembershipChange::Joined) => format!("{who} joined the chat"),
-        Some(matrix_sdk_ui::timeline::MembershipChange::Left) => format!("{who} left the chat"),
-        Some(matrix_sdk_ui::timeline::MembershipChange::Invited) => format!("{who} was invited"),
-        Some(matrix_sdk_ui::timeline::MembershipChange::Kicked) => format!("{who} was removed"),
-        Some(matrix_sdk_ui::timeline::MembershipChange::Banned) => format!("{who} was banned"),
-        _ => format!("{who} changed membership"),
+fn item_key(item: &TimelineItem) -> String {
+    item.unique_id().0.clone()
+}
+
+fn effective_raw(event: &matrix_sdk_ui::timeline::EventTimelineItem) -> Value {
+    event
+        .latest_json()
+        .or_else(|| event.original_json())
+        .and_then(|raw| serde_json::to_value(raw).ok())
+        .unwrap_or(Value::Null)
+}
+
+fn send_state(state: Option<&EventSendState>) -> SendState {
+    match state {
+        Some(EventSendState::NotSentYet { .. }) => SendState::NotSentYet,
+        Some(EventSendState::SendingFailed { .. }) => SendState::Failed,
+        Some(EventSendState::Sent { .. }) | None => SendState::Sent,
     }
+}
+
+fn reaction_inputs(
+    reactions: &matrix_sdk_ui::timeline::ReactionsByKeyBySender,
+) -> Vec<ReactionInput> {
+    reactions
+        .iter()
+        .map(|(emoji, senders)| ReactionInput {
+            emoji: emoji.clone(),
+            senders: senders.keys().map(ToString::to_string).collect(),
+        })
+        .collect()
+}
+
+fn reply_input(reply: &InReplyToDetails) -> ReplyInput {
+    match &reply.event {
+        TimelineDetails::Ready(embedded) => ReplyInput {
+            sender: Some(sender_from_profile(
+                &embedded.sender_profile,
+                &embedded.sender.to_string(),
+            )),
+            excerpt: Some(excerpt_of(&embedded.content)),
+            event_id: Some(reply.event_id.to_string()),
+        },
+        _ => ReplyInput {
+            sender: None,
+            excerpt: None,
+            event_id: Some(reply.event_id.to_string()),
+        },
+    }
+}
+
+fn sender_from_profile(profile: &TimelineDetails<Profile>, fallback: &str) -> String {
+    if let TimelineDetails::Ready(profile) = profile
+        && let Some(name) = profile.display_name.as_deref()
+        && !name.trim().is_empty()
+    {
+        return name.to_owned();
+    }
+    fallback.to_owned()
+}
+
+fn excerpt_of(content: &TimelineItemContent) -> String {
+    let Some(msglike) = content.as_msglike() else {
+        return "…".to_owned();
+    };
+    match &msglike.kind {
+        MsgLikeKind::Message(message) => message.body().replace('\n', " "),
+        MsgLikeKind::Redacted => "Message deleted".to_owned(),
+        MsgLikeKind::UnableToDecrypt(_) => "Waiting for message keys".to_owned(),
+        _ => "…".to_owned(),
+    }
+}
+
+fn membership_text(change: &RoomMembershipChange) -> String {
+    let who = change
+        .display_name()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| change.user_id().localpart().to_owned());
+    let membership = match change.change() {
+        Some(MembershipChange::Joined) | Some(MembershipChange::InvitationAccepted) => {
+            Membership::Joined
+        }
+        Some(MembershipChange::Left) => Membership::Left,
+        Some(MembershipChange::Invited) => Membership::Invited,
+        Some(MembershipChange::Kicked) | Some(MembershipChange::KickedAndBanned) => {
+            Membership::Kicked
+        }
+        Some(MembershipChange::Banned) => Membership::Banned,
+        Some(MembershipChange::Knocked) => Membership::Knocked,
+        Some(MembershipChange::InvitationRejected)
+        | Some(MembershipChange::InvitationRevoked)
+        | Some(MembershipChange::KnockRetracted)
+        | Some(MembershipChange::KnockDenied) => Membership::Withdrawn,
+        _ => Membership::Other,
+    };
+    live_map::membership_text(&who, membership)
+}
+
+// ---------------------------------------------------------------------------
+// Diagnostics
+// ---------------------------------------------------------------------------
+
+/// `BEEPER_TIMELINE_TRACE=1` prints per-room timeline diagnostics (counts,
+/// timestamps, hashed room ids only — never bodies or names).
+fn trace(args: std::fmt::Arguments<'_>) {
+    if std::env::var_os("BEEPER_TIMELINE_TRACE").is_some() {
+        eprintln!("[timeline] {args}");
+    }
+}
+
+fn room_label(room_id: &str) -> String {
+    format!("{:08x}", (crate::mock::hash64(room_id) >> 32) as u32)
+}
+
+fn clock(ms: i64) -> String {
+    let secs = ms.div_euclid(1000).rem_euclid(86_400);
+    format!(
+        "{:02}:{:02}:{:02}",
+        secs / 3600,
+        (secs % 3600) / 60,
+        secs % 60
+    )
 }

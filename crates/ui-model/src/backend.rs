@@ -7,6 +7,7 @@
 
 use std::sync::mpsc::Receiver;
 
+use crate::live_diff::TimelineChange;
 use crate::model::{Account, Chat, Msg};
 
 /// An incremental inbox change, so a sync does not rebuild 1,000 rows.
@@ -28,6 +29,13 @@ pub enum BackendEvent {
     Accounts(Vec<Account>),
     SessionReady { account_name: String },
     TimelineReset { chat_id: String, rows: Vec<Msg> },
+    /// Incremental changes to the open room's visible rows (inserts, removes,
+    /// in-place updates, delivery ticks). The live adapter sends these instead
+    /// of re-sending the page for every sync batch.
+    TimelineChanges {
+        chat_id: String,
+        changes: Vec<TimelineChange>,
+    },
     TimelineAppend { chat_id: String, msg: Msg },
     /// Older history prepended *after* a backend-driven load (the view keeps
     /// its reader anchor via `scroll_anchor`).

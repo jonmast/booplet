@@ -8,12 +8,17 @@
 //! for now, and the Rune port consumes the same shapes directly.
 
 pub mod backend;
+pub mod cache;
 pub mod fuzzy;
+pub mod live_diff;
+pub mod live_map;
 pub mod mock;
 pub mod model;
 
 #[cfg(feature = "live")]
 pub mod live;
+#[cfg(feature = "live")]
+pub mod live_media;
 
 pub use backend::{Backend, BackendEvent, ChatDiff};
 pub use model::*;
