@@ -29,6 +29,9 @@ mod row_imp {
 
     pub struct Parts {
         pub divider: gtk::Label,
+        /// Relocated "New messages" divider drawn above a message row when the
+        /// user's local read position has moved past the server's read marker.
+        pub unread: gtk::Label,
         pub notice: gtk::Label,
         pub msg: gtk::Box,
         pub avatar_slot: gtk::Box,
@@ -114,6 +117,13 @@ mod row_imp {
             divider.set_hexpand(true);
             divider.set_halign(gtk::Align::Center);
             divider.set_visible(false);
+
+            let unread = gtk::Label::new(Some("New messages"));
+            unread.add_css_class("bp-daylabel");
+            unread.add_css_class("accent");
+            unread.set_hexpand(true);
+            unread.set_halign(gtk::Align::Center);
+            unread.set_visible(false);
 
             let notice = gtk::Label::new(None);
             notice.add_css_class("bp-notice");
@@ -356,6 +366,7 @@ mod row_imp {
             overlay.set_child(Some(&row));
             overlay.add_overlay(&hover);
             overlay.set_hexpand(true);
+            gtk::prelude::BoxExt::append(&*obj, &unread);
             gtk::prelude::BoxExt::append(&*obj, &overlay);
 
             // Right-click and long-press open the full context menu.
@@ -454,6 +465,7 @@ mod row_imp {
 
             let _ = self.parts.set(Parts {
                 divider,
+                unread,
                 notice,
                 msg,
                 avatar_slot,
@@ -498,6 +510,50 @@ glib::wrapper! {
     pub struct TimelineRow(ObjectSubclass<row_imp::TimelineRow>)
         @extends gtk::Box, gtk::Widget,
         @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget, gtk::Orientable;
+}
+
+/// Where the unread "New messages" divider belongs for one timeline row.
+#[derive(Clone, Copy, Default)]
+struct UnreadMarks {
+    /// Draw the server read-marker divider on this row.
+    marker: bool,
+    /// Draw the relocated divider above this row.
+    here: bool,
+}
+
+/// Placement of the unread divider over a row list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct UnreadLayout {
+    /// Show the server's read-marker divider (only when a visible row follows).
+    server_marker: bool,
+    /// Show a divider above this row instead of the server position.
+    moved_to: Option<u32>,
+}
+
+/// Decide where the unread divider goes.
+///
+/// With no local read position the server marker is authoritative, but only
+/// when a visible row follows it: matrix-sdk can place the marker in front of a
+/// trailing hidden Beeper delivery report, which used to leave "New messages"
+/// stranded at the very bottom. Once the user has read locally (`floor`), the
+/// stale server marker is dropped and the divider follows the first unread row.
+fn unread_layout(
+    len: u32,
+    marker: Option<u32>,
+    floor: Option<u32>,
+    content: impl Fn(u32) -> bool,
+) -> UnreadLayout {
+    let first_after = |start: u32| ((start + 1)..len).find(|i| content(*i));
+    match floor {
+        None => UnreadLayout {
+            server_marker: marker.is_some_and(|m| first_after(m).is_some()),
+            moved_to: None,
+        },
+        Some(f) => UnreadLayout {
+            server_marker: false,
+            moved_to: first_after(f),
+        },
+    }
 }
 
 impl TimelineRow {
@@ -574,6 +630,7 @@ impl TimelineRow {
         last_in_group: bool,
         gallery: Vec<GalleryItem>,
         collapse: bool,
+        unread: UnreadMarks,
     ) {
         let p = self.parts();
         let d = item.data();
@@ -611,6 +668,7 @@ impl TimelineRow {
 
         // reset
         p.divider.set_visible(false);
+        p.unread.set_visible(false);
         p.notice.set_visible(false);
         p.msg.set_visible(false);
         p.media.set_visible(false);
@@ -659,6 +717,15 @@ impl TimelineRow {
 
         match d.kind {
             Some(TimelineKind::Divider) => {
+                // The server's read marker is only meaningful when a visible
+                // row follows it. Beeper rooms often end with hidden
+                // `com.beeper.message_send_status` events, which the marker can
+                // sit in front of, leaving "New messages" stranded at the very
+                // bottom with nothing below it.
+                if d.accent && !unread.marker {
+                    self.set_visible(false);
+                    return;
+                }
                 p.divider.set_label(&d.label);
                 p.divider.set_visible(true);
                 if d.accent {
@@ -670,6 +737,7 @@ impl TimelineRow {
             Some(TimelineKind::Notice) => {
                 p.notice.set_label(&d.label);
                 p.notice.set_visible(true);
+                p.unread.set_visible(unread.here);
                 self.set_margin_top(6);
                 self.set_margin_bottom(6);
             }
@@ -679,6 +747,7 @@ impl TimelineRow {
                 };
                 let md = msg.data().clone();
                 p.msg.set_visible(true);
+                p.unread.set_visible(unread.here);
                 self.set_margin_top(if first_in_group { 9 } else { 2 });
                 self.set_margin_bottom(0);
 
@@ -1991,6 +2060,10 @@ pub struct ChatPane {
     mock_messages: RefCell<Vec<MessageObject>>,
     mock_start: Cell<usize>,
     mock_unread: Cell<u32>,
+    /// Last row the user has locally read (reached the bottom of). Never sent
+    /// anywhere: the app stays read-only, so this only moves the "New
+    /// messages" divider in this window.
+    read_floor: RefCell<Option<TimelineItem>>,
     /// Store index of the row currently showing its hover action bar.
     hovered: Cell<Option<u32>>,
     hover_epoch: Cell<u64>,
@@ -2077,11 +2150,17 @@ impl ChatPane {
             let pos = item.position();
             let (first, last) = grouping(&bind_store, pos, &ti);
             let (gallery, collapse) = gallery_at(&bind_store, pos);
+            let unread = bind_state
+                .chat
+                .borrow()
+                .as_ref()
+                .map(|pane| pane.unread_marks(pos, &ti))
+                .unwrap_or_default();
             row.imp().index.set(pos);
             row.imp().first.set(first);
             row.imp().last.set(last);
             row.imp().collapse.set(collapse);
-            row.bind(&ti, &bind_state, first, last, gallery, collapse);
+            row.bind(&ti, &bind_state, first, last, gallery, collapse, unread);
 
             // Re-run bind with fresh grouping after a local mutation (reaction
             // toggle / edit / delete) without touching the model.
@@ -2102,11 +2181,17 @@ impl ChatPane {
                 let pos = pos.unwrap_or(row.imp().index.get());
                 let (first, last) = grouping(&store2, pos, &ti2);
                 let (gallery, collapse) = gallery_at(&store2, pos);
+                let unread = state2
+                    .chat
+                    .borrow()
+                    .as_ref()
+                    .map(|pane| pane.unread_marks(pos, &ti2))
+                    .unwrap_or_default();
                 row.imp().index.set(pos);
                 row.imp().first.set(first);
                 row.imp().last.set(last);
                 row.imp().collapse.set(collapse);
-                row.bind(&ti2, &state2, first, last, gallery, collapse);
+                row.bind(&ti2, &state2, first, last, gallery, collapse, unread);
                 row.restore_selection();
             }));
         });
@@ -2257,6 +2342,7 @@ impl ChatPane {
             mock_messages: RefCell::new(Vec::new()),
             mock_start: Cell::new(0),
             mock_unread: Cell::new(0),
+            read_floor: RefCell::new(None),
             paginate_guard: Cell::new(false),
             hovered: Cell::new(None),
             hover_epoch: Cell::new(0),
@@ -2350,6 +2436,21 @@ impl ChatPane {
                     }
                 });
             });
+
+        // Local read tracking for the unread divider. Only real wheel/touchpad
+        // scrolls count: programmatic `scroll_bottom` and layout jumps must not
+        // dismiss it when a chat opens.
+        let weak = Rc::downgrade(self);
+        let scroll =
+            gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        scroll.connect_scroll(move |_, _dx, _dy| {
+            if let Some(pane) = weak.upgrade() {
+                pane.note_user_scroll();
+            }
+            glib::Propagation::Proceed
+        });
+        self.scroller.add_controller(scroll);
     }
 
     fn pump_live(self: &Rc<Self>) {
@@ -2375,10 +2476,11 @@ impl ChatPane {
                 TimelineDiff::PushFront(_) | TimelineDiff::Insert { index: 0, .. }
             )
         });
-        let adj = self.scroller.vadjustment();
-        let anchor = adj.upper() - adj.value();
+        let anchor = self.distance_from_bottom();
+        let at_bottom = anchor <= 2.0;
 
         let mut scroll_bottom = false;
+        let mut appended = false;
         for diff in diffs {
             match diff {
                 TimelineDiff::Reset(rows) => {
@@ -2393,10 +2495,12 @@ impl ChatPane {
                         rows.iter().map(|r| self.row_to_item(r)).collect();
                     self.store.extend_from_slice(&items);
                     scroll_bottom = true;
+                    appended = true;
                 }
                 TimelineDiff::PushBack(row) => {
                     self.store.append(&self.row_to_item(&row));
                     scroll_bottom = true;
+                    appended = true;
                 }
                 TimelineDiff::PushFront(row) => {
                     self.store.insert(0, &self.row_to_item(&row));
@@ -2445,7 +2549,6 @@ impl ChatPane {
             }
         }
 
-        let at_bottom = anchor < 120.0;
         if prepended && !scroll_bottom {
             // Keep the same content under the viewport after a page arrives.
             let adj2 = self.scroller.vadjustment();
@@ -2453,6 +2556,11 @@ impl ChatPane {
             adj2.set_value(new_value);
         } else if scroll_bottom && at_bottom {
             self.scroll_bottom();
+        }
+        // Watching the newest end while a message arrives: it is read, so the
+        // divider must not pop up (local-only; no receipt is sent).
+        if appended && at_bottom && !prepended {
+            self.mark_read_to_last();
         }
     }
 
@@ -2666,6 +2774,8 @@ impl ChatPane {
 
         self.generation.set(self.generation.get() + 1);
         *self.current.borrow_mut() = Some(chat.clone());
+        // A different room has its own read position; never carry the old one.
+        self.read_floor.borrow_mut().take();
         self.info.refresh(chat);
         if let Some(split) = &*state.info_split.borrow()
             && split.shows_sidebar()
@@ -2721,6 +2831,7 @@ impl ChatPane {
         self.selected.set(None);
         self.mock_messages.borrow_mut().clear();
         self.mock_start.set(0);
+        self.read_floor.borrow_mut().take();
         self.composer.clear();
         self.root.set_visible_child_name("empty");
     }
@@ -2825,6 +2936,7 @@ impl ChatPane {
         let item = TimelineItem::message(msg.clone(), true, true, 0, util::clock(msg.ts()), false);
         self.store.append(&item);
         self.scroll_bottom();
+        self.mark_read_to_last();
         // The backend moved the chat to the top and updated its preview; rebind
         // rows and re-sort so the inbox agrees with the timeline immediately.
         state.refresh_order();
@@ -2883,10 +2995,123 @@ impl ChatPane {
                     util::clock(util::now_secs()),
                     true,
                 );
+                // Only follow the reply when the pane is still at the newest
+                // end; otherwise the divider marks it as new.
+                let at_bottom = pane.at_bottom();
                 pane.store.append(&item);
-                pane.scroll_bottom();
+                if at_bottom {
+                    pane.scroll_bottom();
+                    pane.mark_read_to_last();
+                }
             });
         }
+    }
+
+    /// Pixel distance from the bottom of the viewport to the end of the
+    /// content (0 when pinned to the bottom). `upper - value` is not this: it
+    /// equals the viewport height when the view is at the bottom.
+    fn distance_from_bottom(&self) -> f64 {
+        let adj = self.scroller.vadjustment();
+        (adj.upper() - adj.page_size() - adj.value()).max(0.0)
+    }
+
+    fn at_bottom(&self) -> bool {
+        self.distance_from_bottom() <= 2.0
+    }
+
+    /// A row that carries visible timeline content (not a divider or one of the
+    /// hidden delivery-report slots).
+    fn content_at(&self, pos: u32) -> bool {
+        self.store
+            .item(pos)
+            .and_then(|o| o.downcast::<TimelineItem>().ok())
+            .is_some_and(|item| {
+                matches!(
+                    item.data().kind,
+                    Some(TimelineKind::Message | TimelineKind::Notice)
+                )
+            })
+    }
+
+    /// Current store position of the locally-read row, if it is still there.
+    fn read_floor_pos(&self) -> Option<u32> {
+        let floor = self.read_floor.borrow().clone()?;
+        (0..self.store.n_items()).find(|pos| {
+            self.store
+                .item(*pos)
+                .and_then(|o| o.downcast::<TimelineItem>().ok())
+                .is_some_and(|item| item == floor)
+        })
+    }
+
+    /// Where the unread divider goes for the row at `pos`.
+    fn unread_marks(&self, pos: u32, item: &TimelineItem) -> UnreadMarks {
+        let is_marker = {
+            let d = item.data();
+            d.kind == Some(TimelineKind::Divider) && d.accent
+        };
+        let layout = unread_layout(
+            self.store.n_items(),
+            is_marker.then_some(pos),
+            self.read_floor_pos(),
+            |i| self.content_at(i),
+        );
+        UnreadMarks {
+            marker: is_marker && layout.server_marker,
+            here: layout.moved_to == Some(pos) && !is_marker,
+        }
+    }
+
+    /// Move the local read position to the newest visible row. Purely local:
+    /// it hides/relocates the unread divider in this window and is never sent
+    /// as a receipt or read marker.
+    fn mark_read_to_last(self: &Rc<Self>) {
+        let Some(last) = (0..self.store.n_items()).rev().find_map(|pos| {
+            let item = self.store.item(pos)?.downcast::<TimelineItem>().ok()?;
+            let visible = matches!(
+                item.data().kind,
+                Some(TimelineKind::Message | TimelineKind::Notice)
+            );
+            visible.then_some(item)
+        }) else {
+            return;
+        };
+        if self
+            .read_floor
+            .borrow()
+            .as_ref()
+            .is_some_and(|floor| *floor == last)
+        {
+            return;
+        }
+        *self.read_floor.borrow_mut() = Some(last);
+        // Bound rows read the floor when they bind; refresh the visible ones
+        // after the current signal/model update has settled.
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(pane) = weak.upgrade() else {
+                return;
+            };
+            pane.for_each_row(|row| {
+                if row.imp().bound.borrow().is_some() {
+                    row.rebind();
+                }
+            });
+        });
+    }
+
+    /// The user wheel/touchpad-scrolled. If that brings the newest row into
+    /// view, treat it as read for the divider (locally only).
+    fn note_user_scroll(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(pane) = weak.upgrade() else {
+                return;
+            };
+            if pane.at_bottom() {
+                pane.mark_read_to_last();
+            }
+        });
     }
 
     /// Scroll so the newest row is fully visible, not merely "partially
@@ -3333,8 +3558,7 @@ impl ChatPane {
         if start == 0 {
             return;
         }
-        let adj = self.scroller.vadjustment();
-        let anchor = (adj.upper() - adj.value()).max(0.0);
+        let anchor = self.distance_from_bottom();
         let new_start = start.saturating_sub(MOCK_PAGE);
         self.mock_start.set(new_start);
         self.rebuild_mock();
@@ -3483,9 +3707,63 @@ fn build_timeline(messages: Vec<MessageObject>, unread: u32) -> Vec<TimelineItem
         prev_sender = Some(d.sender.clone());
         prev_ts = Some(d.ts);
     }
+    if mock_read_marker_at_end() {
+        // QA fixture: the server's fully-read marker sits at the newest event
+        // (with only a hidden delivery report after it in a live room). The
+        // divider must not render at the bottom with nothing below.
+        items.push(TimelineItem::divider_accent("New messages"));
+    }
     items
+}
+
+/// `BEEPER_MOCK_CASE=read-marker-at-end` reproduces the live "New messages at
+/// the bottom of the timeline" state in the mock backend.
+fn mock_read_marker_at_end() -> bool {
+    std::env::var("BEEPER_MOCK_CASE").is_ok_and(|v| v == "read-marker-at-end")
 }
 
 // Keep gdk imported for the context-menu gesture wiring that follows in a later pass.
 #[allow(dead_code)]
 fn _keep(_: gdk::ModifierType, _: gio::ListStore) {}
+
+#[cfg(test)]
+mod tests {
+    use super::unread_layout;
+
+    /// `rows(i)` is true for a row that carries visible content; false for a
+    /// divider and for the hidden delivery-report slots live rooms end with.
+    fn layout(rows: &[bool], marker: Option<u32>, floor: Option<u32>) -> (bool, Option<u32>) {
+        let out = unread_layout(rows.len() as u32, marker, floor, |i| rows[i as usize]);
+        (out.server_marker, out.moved_to)
+    }
+
+    /// The reported live bug: the marker sits in front of a trailing hidden
+    /// `com.beeper.message_send_status`, so "New messages" was the last visible
+    /// row with nothing below it.
+    #[test]
+    fn read_marker_with_only_hidden_rows_after_it_is_not_drawn() {
+        let rows = [true, true, false, false]; // msg, msg, marker, hidden
+        assert_eq!(layout(&rows, Some(2), None), (false, None));
+    }
+
+    #[test]
+    fn read_marker_before_a_visible_message_is_drawn() {
+        let rows = [true, true, false, true]; // msg, msg, marker, msg
+        assert_eq!(layout(&rows, Some(2), None), (true, None));
+        // A marker at the very end of the vector has nothing after it either.
+        assert_eq!(layout(&rows[..3], Some(2), None), (false, None));
+    }
+
+    /// Local (never-sent) read position: the stale server marker disappears
+    /// and the divider follows the first row the user has not seen.
+    #[test]
+    fn local_read_floor_relocates_the_divider() {
+        let rows = [true, true, false, true, true];
+        assert_eq!(layout(&rows, Some(2), Some(3)), (false, Some(4)));
+        // Reading to the newest row leaves no divider at all.
+        assert_eq!(layout(&rows, Some(2), Some(4)), (false, None));
+        // The old server marker is suppressed even when messages follow it.
+        assert_eq!(layout(&rows, Some(0), Some(1)), (false, Some(3)));
+    }
+}
+
