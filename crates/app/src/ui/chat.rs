@@ -530,6 +530,44 @@ struct UnreadLayout {
     moved_to: Option<u32>,
 }
 
+/// Stable identity of the row the user has locally read. Stored by value (not
+/// by widget pointer) so it survives mock pagination and live row replacements.
+#[derive(Clone, PartialEq, Eq)]
+enum ReadFloor {
+    Message { id: u64, ts: i64 },
+    Notice { label: String },
+}
+
+fn read_floor_of(item: &TimelineItem) -> Option<ReadFloor> {
+    let d = item.data();
+    match d.kind? {
+        TimelineKind::Message => {
+            let m = d.message.as_ref()?.data();
+            Some(ReadFloor::Message { id: m.id, ts: m.ts })
+        }
+        TimelineKind::Notice => Some(ReadFloor::Notice {
+            label: d.label.clone(),
+        }),
+        _ => None,
+    }
+}
+
+fn read_floor_matches(floor: &ReadFloor, item: &TimelineItem) -> bool {
+    let d = item.data();
+    match (floor, d.kind) {
+        (ReadFloor::Message { id, ts }, Some(TimelineKind::Message)) => {
+            d.message.as_ref().is_some_and(|m| {
+                let m = m.data();
+                m.id == *id && m.ts == *ts
+            })
+        }
+        (ReadFloor::Notice { label }, Some(TimelineKind::Notice)) => {
+            d.label.as_str() == label.as_str()
+        }
+        _ => false,
+    }
+}
+
 /// Decide where the unread divider goes.
 ///
 /// With no local read position the server marker is authoritative, but only
@@ -2063,7 +2101,10 @@ pub struct ChatPane {
     /// Last row the user has locally read (reached the bottom of). Never sent
     /// anywhere: the app stays read-only, so this only moves the "New
     /// messages" divider in this window.
-    read_floor: RefCell<Option<TimelineItem>>,
+    read_floor: RefCell<Option<ReadFloor>>,
+    /// When the user last wheel/touchpad-scrolled, so follow-on scrolls (a
+    /// newly revealed typing row, kinetic motion) do not yank them back down.
+    last_user_scroll: Cell<Option<std::time::Instant>>,
     /// Store index of the row currently showing its hover action bar.
     hovered: Cell<Option<u32>>,
     hover_epoch: Cell<u64>,
@@ -2343,6 +2384,7 @@ impl ChatPane {
             mock_start: Cell::new(0),
             mock_unread: Cell::new(0),
             read_floor: RefCell::new(None),
+            last_user_scroll: Cell::new(None),
             paginate_guard: Cell::new(false),
             hovered: Cell::new(None),
             hover_epoch: Cell::new(0),
@@ -2441,11 +2483,11 @@ impl ChatPane {
         // scrolls count: programmatic `scroll_bottom` and layout jumps must not
         // dismiss it when a chat opens.
         let weak = Rc::downgrade(self);
-        let scroll =
-            gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
         scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
         scroll.connect_scroll(move |_, _dx, _dy| {
             if let Some(pane) = weak.upgrade() {
+                pane.last_user_scroll.set(Some(std::time::Instant::now()));
                 pane.note_user_scroll();
             }
             glib::Propagation::Proceed
@@ -2882,8 +2924,18 @@ impl ChatPane {
     fn show_typing(&self, who: &str) {
         self.typing_name.set_label(&format!("{who} is typing"));
         if !self.typing.reveals_child() {
+            // Only follow when the newest end is already in view; revealing
+            // the indicator must not yank someone reading history back down
+            // (wheel events can lag behind kinetic scrolling).
+            let settling = self
+                .last_user_scroll
+                .get()
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(700));
+            let follow = self.at_bottom() && !settling;
             self.typing.set_reveal_child(true);
-            self.scroll_bottom();
+            if follow {
+                self.scroll_bottom();
+            }
         }
     }
 
@@ -3036,11 +3088,11 @@ impl ChatPane {
     /// Current store position of the locally-read row, if it is still there.
     fn read_floor_pos(&self) -> Option<u32> {
         let floor = self.read_floor.borrow().clone()?;
-        (0..self.store.n_items()).find(|pos| {
+        (0..self.store.n_items()).rev().find(|pos| {
             self.store
                 .item(*pos)
                 .and_then(|o| o.downcast::<TimelineItem>().ok())
-                .is_some_and(|item| item == floor)
+                .is_some_and(|item| read_floor_matches(&floor, &item))
         })
     }
 
@@ -3068,20 +3120,11 @@ impl ChatPane {
     fn mark_read_to_last(self: &Rc<Self>) {
         let Some(last) = (0..self.store.n_items()).rev().find_map(|pos| {
             let item = self.store.item(pos)?.downcast::<TimelineItem>().ok()?;
-            let visible = matches!(
-                item.data().kind,
-                Some(TimelineKind::Message | TimelineKind::Notice)
-            );
-            visible.then_some(item)
+            read_floor_of(&item)
         }) else {
             return;
         };
-        if self
-            .read_floor
-            .borrow()
-            .as_ref()
-            .is_some_and(|floor| *floor == last)
-        {
+        if self.read_floor.borrow().as_ref() == Some(&last) {
             return;
         }
         *self.read_floor.borrow_mut() = Some(last);
@@ -3104,7 +3147,9 @@ impl ChatPane {
     /// view, treat it as read for the divider (locally only).
     fn note_user_scroll(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
+        // Let kinetic scrolling settle: the adjustment can still report the
+        // old position right after the wheel event.
+        glib::timeout_add_local_once(std::time::Duration::from_millis(250), move || {
             let Some(pane) = weak.upgrade() else {
                 return;
             };
@@ -3765,5 +3810,46 @@ mod tests {
         // The old server marker is suppressed even when messages follow it.
         assert_eq!(layout(&rows, Some(0), Some(1)), (false, Some(3)));
     }
-}
 
+    /// The floor survives a store rebuild (mock back-pagination regenerates
+    /// every TimelineItem; live edits replace rows), so the divider cannot
+    /// reappear just because the widget pointer changed.
+    #[test]
+    fn read_floor_is_stable_across_row_rebuilds() {
+        use crate::model::{MessageObject, MsgData, TimelineItem};
+
+        let mut data = MsgData::text("Them", "hello", 1_700_000_000, false);
+        data.id = 42;
+        let first = TimelineItem::message(
+            MessageObject::new(data.clone()),
+            true,
+            true,
+            0,
+            String::new(),
+            true,
+        );
+        let floor = super::read_floor_of(&first).expect("message floor");
+
+        let rebuilt = TimelineItem::message(
+            MessageObject::new(data.clone()),
+            true,
+            true,
+            0,
+            String::new(),
+            true,
+        );
+        assert!(super::read_floor_matches(&floor, &rebuilt));
+
+        let mut moved = data;
+        moved.ts += 1;
+        let different = TimelineItem::message(
+            MessageObject::new(moved),
+            true,
+            true,
+            0,
+            String::new(),
+            true,
+        );
+        assert!(!super::read_floor_matches(&floor, &different));
+    }
+}
