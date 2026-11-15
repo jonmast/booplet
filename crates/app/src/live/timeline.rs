@@ -86,6 +86,14 @@ impl MediaSpec {
             source,
             format: MediaFormat::Thumbnail(settings),
         };
+        super::media_trace(format_args!(
+            "fetch start mxc={} encrypted={} avatar={} {}x{}",
+            self.mxc,
+            self.encrypted.is_some(),
+            self.avatar,
+            width,
+            height
+        ));
         let bytes = match client.media().get_media_content(&params, true).await {
             Ok(bytes) => bytes,
             Err(first_error) => {
@@ -111,6 +119,12 @@ impl MediaSpec {
         // hungryserv often returns the original image even for a thumbnail
         // request. Decode + downscale here (off the GTK thread) so the texture
         // cache holds display-sized images rather than multi-megapixel ones.
+        super::media_trace(format_args!(
+            "fetch ok mxc={} {} bytes, sniffed {}",
+            self.mxc,
+            bytes.len(),
+            super::sniff_image(&bytes)
+        ));
         Ok(downscale_image(bytes, width, height))
     }
 
@@ -156,9 +170,16 @@ fn downscale_image(bytes: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
         Ok(image) => image,
         Err(e) => {
             tracing::debug!(%e, "could not decode media for downscale");
+            super::media_trace(format_args!("decode failed: {e}"));
             return bytes;
         }
     };
+    super::media_trace(format_args!(
+        "decoded {:?} {}x{} -> fit {width}x{height}",
+        image.color(),
+        image.width(),
+        image.height()
+    ));
     let (w, h) = (width.max(1), height.max(1));
     let resized = if image.width() <= w && image.height() <= h {
         image
@@ -167,9 +188,14 @@ fn downscale_image(bytes: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
     };
     let mut out = std::io::Cursor::new(Vec::new());
     match resized.write_to(&mut out, image::ImageFormat::Png) {
-        Ok(()) => out.into_inner(),
+        Ok(()) => {
+            let out = out.into_inner();
+            super::media_trace(format_args!("re-encoded png {} bytes", out.len()));
+            out
+        }
         Err(e) => {
             tracing::debug!(%e, "could not re-encode media as PNG");
+            super::media_trace(format_args!("png encode failed: {e}"));
             bytes
         }
     }
@@ -734,6 +760,17 @@ impl Mapper {
                         _ => (MediaKind::None, None),
                     };
                     let (media_id, media) = self.media_for(&event_id, &content_json, media);
+                    if !matches!(media, MediaKind::None) {
+                        crate::live::media_trace(format_args!(
+                            "image-ish {event_id}: kind={media:?} media_id={} msgtype={:?} keys={:?}",
+                            media_id.is_some(),
+                            content_json.get("msgtype").and_then(Value::as_str),
+                            content_json
+                                .as_object()
+                                .map(|o| o.keys().cloned().collect::<Vec<_>>())
+                                .unwrap_or_default()
+                        ));
+                    }
                     let mut msg = MsgData::text(sender.clone(), body, ts, is_me);
                     msg.id = util::hash64(&event_id);
                     msg.event_id = Some(event_id.clone());
@@ -764,6 +801,15 @@ impl Mapper {
                 MsgLikeKind::Sticker(_) => {
                     let (media_id, media) =
                         self.media_for(&event_id, &content_json, MediaKind::Sticker);
+                    crate::live::media_trace(format_args!(
+                        "sticker {event_id}: media_id={} keys={:?} msgtype={:?}",
+                        media_id.is_some(),
+                        content_json
+                            .as_object()
+                            .map(|o| o.keys().cloned().collect::<Vec<_>>())
+                            .unwrap_or_default(),
+                        content_json.get("msgtype").and_then(Value::as_str)
+                    ));
                     let mut msg = MsgData::text(sender.clone(), String::new(), ts, is_me);
                     msg.id = util::hash64(&event_id);
                     msg.event_id = Some(event_id.clone());
@@ -849,8 +895,21 @@ impl Mapper {
             return (None, kind);
         }
         let Some(spec) = media_spec(content, kind) else {
+            crate::live::media_trace(format_args!(
+                "no media spec for {event_id} ({kind:?}): keys={:?} url={} file_url={} body={:?}",
+                content
+                    .as_object()
+                    .map(|o| o.keys().cloned().collect::<Vec<_>>())
+                    .unwrap_or_default(),
+                content.get("url").is_some(),
+                content.get("file").and_then(|f| f.get("url")).is_some(),
+                content.get("msgtype").and_then(Value::as_str)
+            ));
             return (None, kind);
         };
+        crate::live::media_trace(format_args!(
+            "registered media for {event_id} kind={kind:?}"
+        ));
         let id = format!("{event_id}#media");
         self.shared.media.lock().unwrap().register(id.clone(), spec);
         (Some(id), kind)
@@ -1075,6 +1134,16 @@ pub fn link_preview(content: &Value) -> Option<LinkPreview> {
     if title.is_empty() && description.is_empty() && domain.is_empty() {
         return None;
     }
+    if let Some(image) = first
+        .get("og:image")
+        .or_else(|| first.get("og:image:url"))
+        .and_then(Value::as_str)
+    {
+        crate::live::media_trace(format_args!(
+            "link preview image scheme={}",
+            image.split(':').next().unwrap_or("?")
+        ));
+    }
     let url = first
         .get("matched_url")
         .or_else(|| first.get("og:url"))
@@ -1266,6 +1335,81 @@ mod tests {
             .expect("encode jpeg");
         let out = downscale_image(jpeg.into_inner(), 400, 400);
         assert_eq!(&out[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    /// The decode path must handle every format Beeper bridges deliver:
+    /// iMessage/WhatsApp send JPEG and HEIC, Signal and Google Messages send
+    /// JPEG/PNG/WebP, and animated GIFs arrive as files. The texture handoff
+    /// only understands PNG here, so all of them must decode and re-encode;
+    /// an animated GIF keeps its first frame.
+    #[test]
+    fn downscale_decodes_jpeg_png_webp_and_gif() {
+        use image::{ExtendedColorType, ImageFormat, Rgba, RgbaImage};
+
+        let red = RgbaImage::from_pixel(96, 72, Rgba([220, 40, 40, 255]));
+
+        // JPEG (lossy: only assert that it decodes and re-encodes).
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(red.clone())
+            .to_rgb8()
+            .write_to(&mut jpeg, ImageFormat::Jpeg)
+            .expect("encode jpeg");
+
+        // PNG.
+        let mut png = std::io::Cursor::new(Vec::new());
+        red.write_to(&mut png, ImageFormat::Png)
+            .expect("encode png");
+
+        // Lossless WebP.
+        let mut webp = std::io::Cursor::new(Vec::new());
+        image::codecs::webp::WebPEncoder::new_lossless(&mut webp)
+            .encode(red.as_raw(), 96, 72, ExtendedColorType::Rgba8)
+            .expect("encode webp");
+
+        // Two-frame GIF: green first, blue second. Only the first frame is used.
+        let mut gif = std::io::Cursor::new(Vec::new());
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            encoder
+                .set_repeat(image::codecs::gif::Repeat::Infinite)
+                .unwrap();
+            for color in [Rgba([0, 200, 0, 255]), Rgba([0, 0, 220, 255])] {
+                let frame = image::Frame::from_parts(
+                    RgbaImage::from_pixel(96, 72, color),
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(100, 1),
+                );
+                encoder.encode_frame(frame).expect("encode gif frame");
+            }
+        }
+
+        for (name, bytes) in [
+            ("jpeg", jpeg.into_inner()),
+            ("png", png.into_inner()),
+            ("webp", webp.into_inner()),
+            ("gif", gif.into_inner()),
+        ] {
+            assert!(!bytes.is_empty(), "{name} encoder produced nothing");
+            let out = downscale_image(bytes, 48, 36);
+            assert_eq!(&out[..8], b"\x89PNG\r\n\x1a\n", "{name} output is not PNG");
+            let decoded = image::load_from_memory(&out)
+                .unwrap_or_else(|e| panic!("{name} output does not decode: {e}"))
+                .to_rgba8();
+            assert!(
+                decoded.width() <= 48 && decoded.height() <= 36,
+                "{name} output not downscaled: {}x{}",
+                decoded.width(),
+                decoded.height()
+            );
+            if name == "gif" {
+                let first = decoded.get_pixel(0, 0);
+                assert!(
+                    first[1] > 150 && first[0] < 80,
+                    "gif decoded the wrong frame: {first:?}"
+                );
+            }
+        }
     }
 
     /// Beeper bridges send a placeholder `m.notice` first ("Waiting for

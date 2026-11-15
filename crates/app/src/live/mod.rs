@@ -68,6 +68,45 @@ pub struct LiveState {
     pub account_name: String,
 }
 
+/// Media pipeline diagnostics.
+///
+/// The app installs no `tracing` subscriber, so `tracing::debug!` never reaches
+/// the terminal. Media rendering is hard to inspect from the UI alone (a failed
+/// fetch, a failed decode and a failed texture upload all end up as the same
+/// placeholder), so this prints one line per stage when `BEEPER_MEDIA_TRACE=1`.
+pub fn media_trace(args: std::fmt::Arguments<'_>) {
+    if std::env::var_os("BEEPER_MEDIA_TRACE").is_some() {
+        eprintln!("[media] {args}");
+    }
+}
+
+/// `JPEG`/`PNG`/`GIF`/`WEBP`/`HEIC`/`other` from the first bytes, for logs.
+pub fn sniff_image(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0xFF, 0xD8, 0xFF, ..] => "jpeg",
+        [0x89, b'P', b'N', b'G', ..] => "png",
+        [b'G', b'I', b'F', b'8', ..] => "gif",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "webp",
+        [0, 0, 0, _, b'f', b't', b'y', b'p', ..] => "heif",
+        [] => "empty",
+        _ => "unknown",
+    }
+}
+
 #[derive(Default)]
 pub struct MediaRegistry {
     specs: HashMap<String, MediaSpec>,
@@ -715,6 +754,7 @@ impl MatrixBackend {
                 }
                 Err(e) => {
                     tracing::warn!(%e, key = %key, "live media fetch failed");
+                    media_trace(format_args!("fetch failed key={key}: {e:#}"));
                     let _ = shared.tx.send(BackendEvent::MediaFailed { key });
                 }
             }
