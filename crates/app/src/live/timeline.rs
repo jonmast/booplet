@@ -339,6 +339,7 @@ async fn run_timeline(
     at_start: Arc<AtomicBool>,
     timeline_slot: Arc<Mutex<Option<Arc<Timeline>>>>,
 ) -> Result<()> {
+    let opened_at = std::time::Instant::now();
     let client = room.client();
     let room_id = room.room_id().to_owned();
     let label = room_label(room_id.as_str());
@@ -347,20 +348,36 @@ async fn run_timeline(
     // can have a stale tail.
     let cached_tail = cache_tail(&client, &room_id).await;
     trace_chunks(&client, &room_id, &label).await;
+    if cached_tail.is_none() {
+        // No cached timeline and therefore no pagination token: matrix-sdk would
+        // wait 3 s for a `prev_batch` from sync before fetching the room's
+        // newest page. Seed the newest page from history instead (one request).
+        seed_history(&client, &room, &label).await;
+    }
 
     let timeline = open_timeline(&room, &shared, &timeline_slot).await?;
     let (mut items, mut stream) = timeline.subscribe().await;
     let mut mapper = Mapper::new(shared.clone(), me, network);
-    let mut pages = fill_initial(&timeline, &mut stream, &mut items, &at_start).await;
+    // Paint as soon as there is anything to show: a seeded room already has its
+    // newest page, so no pagination runs before the first paint. The 400 ms fill
+    // tick below keeps paginating while the pane is short of a viewport; those
+    // diffs prepend older rows and the chat pane preserves its scroll position
+    // for them. Waiting for the full viewport here delayed the first paint by
+    // seconds.
+    let mut pages = 0usize;
+    if visible_rows(&items) == 0 {
+        pages = fill_initial(&timeline, &mut stream, &mut items, &at_start, 1).await;
+    }
     timeline_trace(format_args!(
-        "{label}: opened with {pages} history pages, {} items, {} visible, newest {}",
+        "{label}: opened with {pages} history pages, {} items, {} visible, newest {} in {:?}",
         items.len(),
         visible_rows(&items),
         items
             .iter()
             .rev()
             .find_map(item_newest_ts)
-            .map_or_else(|| "-".to_owned(), clock)
+            .map_or_else(|| "-".to_owned(), clock),
+        opened_at.elapsed()
     ));
 
     let rows = mapper.map_initial(&items);
@@ -406,8 +423,12 @@ async fn run_timeline(
                 Ok(()) => {
                     // The wipe reaches this timeline as a `Clear` diff.
                     drain_until_cleared(&mut stream, &mut items).await;
+                    // The repair emptied this room's cache too: seed it again so
+                    // the rebuild is one round-trip instead of the 3 s
+                    // empty-cache wait plus a pagination request.
+                    seed_history(&client, &room, &label).await;
                     at_start.store(false, Ordering::SeqCst);
-                    pages = fill_initial(&timeline, &mut stream, &mut items, &at_start).await;
+                    pages = fill_initial(&timeline, &mut stream, &mut items, &at_start, 1).await;
                     // One pagination produces several diff batches (each event is
                     // inserted, then re-indexed by the date-divider adjuster).
                     // Collect the tail of them so the `Reset` below is a complete
@@ -497,8 +518,6 @@ async fn run_timeline(
 /// How many visible rows an opened chat should have before the initial
 /// pagination loop stops. A tall window shows roughly 20–30 bubbles.
 const INITIAL_VISIBLE_TARGET: usize = 40;
-/// Upper bound on initial history pages (30 events each).
-const MAX_INITIAL_PAGES: usize = 8;
 /// Events requested from `/messages` for the read-only tail check.
 const TAIL_PROBE_EVENTS: u32 = 20;
 
@@ -571,7 +590,10 @@ async fn open_timeline(
     // Classic `/sync` feeds every joined room, and the event cache is
     // subscribed by the inbox driver, so the live timeline receives updates
     // without a sliding-sync room subscription.
-    timeline_trace(format_args!("{}: building the timeline", room_label(room.room_id().as_str())));
+    timeline_trace(format_args!(
+        "{}: building the timeline",
+        room_label(room.room_id().as_str())
+    ));
     let timeline = TimelineBuilder::new(room)
         .with_focus(matrix_sdk_ui::timeline::TimelineFocus::Live {
             hide_threaded_events: false,
@@ -592,7 +614,10 @@ async fn open_timeline(
         .build()
         .await
         .context("building the room timeline")?;
-    timeline_trace(format_args!("{}: timeline built", room_label(room.room_id().as_str())));
+    timeline_trace(format_args!(
+        "{}: timeline built",
+        room_label(room.room_id().as_str())
+    ));
     let timeline = Arc::new(timeline);
     if let Ok(mut slot) = timeline_slot.lock() {
         *slot = Some(timeline.clone());
@@ -622,13 +647,14 @@ async fn fill_initial<S>(
     stream: &mut S,
     items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
     at_start: &AtomicBool,
+    max_pages: usize,
 ) -> usize
 where
     S: futures_util::Stream<Item = Vec<VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>>>
         + Unpin,
 {
     let mut pages = 0usize;
-    while visible_rows(items) < INITIAL_VISIBLE_TARGET && pages < MAX_INITIAL_PAGES {
+    while visible_rows(items) < INITIAL_VISIBLE_TARGET && pages < max_pages {
         let started = std::time::Instant::now();
         match timeline.paginate_backwards(30).await {
             Ok(hit_start) => {
@@ -652,6 +678,22 @@ where
         }
     }
     pages
+}
+
+/// Fill an empty room cache from the end of its history in one read-only
+/// `/messages` round-trip, so the pane has its newest messages as soon as the
+/// timeline is built instead of after matrix-sdk's 3 s "wait for a `prev_batch`"
+/// timeout plus a pagination request.
+async fn seed_history(client: &Client, room: &matrix_sdk::Room, label: &str) {
+    let started = std::time::Instant::now();
+    match beeper_lite_core::eventcache::seed_from_history(client, room).await {
+        Ok(true) => timeline_trace(format_args!(
+            "{label}: seeded the room's newest history in {:?}",
+            started.elapsed()
+        )),
+        Ok(false) => {}
+        Err(e) => timeline_trace(format_args!("{label}: could not seed history: {e}")),
+    }
 }
 
 /// `(newest event timestamp in ms, event count)` the room's event cache holds in
@@ -1827,6 +1869,113 @@ mod tests {
         })
     }
 
+    /// Opening a room whose event cache is empty (223 of 245 on the live
+    /// account) must not wait matrix-sdk's 3 s `prev_batch` timeout before the
+    /// first page. The open path seeds the pagination token from one history
+    /// request, so the first `Reset` is one round-trip away.
+    #[tokio::test]
+    async fn empty_cache_room_opens_without_the_token_wait() {
+        use matrix_sdk::ruma::{room_id, user_id};
+        use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
+        use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server.mock_room_state_encryption().plain().mount().await;
+
+        let room_id = room_id!("!empty-cache:example.org");
+        let factory = EventFactory::new()
+            .room(room_id)
+            .sender(user_id!("@contact:example.org"));
+        // Known to the store, but from before the event cache was subscribed:
+        // the room has no cached events at all.
+        server
+            .mock_sync()
+            .ok(|response| {
+                response.add_joined_room(
+                    JoinedRoomBuilder::new(room_id).add_timeline_event(
+                        factory
+                            .text_msg("hello")
+                            .server_ts(1_700_000_000_000u64)
+                            .into_raw_sync(),
+                    ),
+                );
+            })
+            .mount()
+            .await;
+        client
+            .sync_once(matrix_sdk::config::SyncSettings::default())
+            .await
+            .expect("plain sync");
+        client.event_cache().subscribe().expect("subscribe");
+        let room = client.get_room(room_id).expect("room");
+        let (cache, _handle) = client.event_cache().room(room_id).await.expect("cache");
+        assert!(cache.events().await.expect("events").is_empty());
+
+        server
+            .mock_room_messages()
+            .ok(RoomMessagesResponseTemplate::default().events(vec![
+                factory.text_msg("newest").server_ts(1_700_000_010_000u64),
+            ]))
+            .mount()
+            .await;
+
+        let shared = test_shared();
+        let shared_keep = shared.clone();
+        let (tx, rx) = channel();
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let at_start = Arc::new(AtomicBool::new(false));
+        let slot: Arc<Mutex<Option<Arc<Timeline>>>> = Arc::new(Mutex::new(None));
+        let started = std::time::Instant::now();
+        let me = client.user_id().expect("user id").to_string();
+        let task = tokio::spawn(run_timeline(
+            shared,
+            room,
+            me,
+            Network::WhatsApp,
+            tx,
+            cancel_rx,
+            at_start,
+            slot,
+        ));
+
+        // Rows reach the pane through the initial `Reset` and/or the diffs that
+        // follow it; what matters is when the chat stops being empty.
+        let mut rows = 0i64;
+        let mut first_rows: Option<std::time::Duration> = None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while first_rows.is_none() && std::time::Instant::now() < deadline {
+            while let Ok(diff) = rx.try_recv() {
+                match diff {
+                    TimelineDiff::Reset(values) => rows = values.len() as i64,
+                    TimelineDiff::Append(values) => rows += values.len() as i64,
+                    TimelineDiff::PushBack(_) | TimelineDiff::PushFront(_) => rows += 1,
+                    TimelineDiff::Insert { .. } => rows += 1,
+                    TimelineDiff::Clear => rows = 0,
+                    _ => {}
+                }
+                if rows > 0 {
+                    first_rows = Some(started.elapsed());
+                    break;
+                }
+            }
+            if first_rows.is_none() {
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        }
+        let elapsed = first_rows;
+
+        drop(cancel_tx);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(10), task).await;
+        let _ = tokio::task::spawn_blocking(move || drop(shared_keep)).await;
+
+        let elapsed = elapsed.expect("the pane must get its first rows");
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "the first rows took {elapsed:?}; without the seeded token it waits 3 s"
+        );
+    }
+
     /// End-to-end reproduction of the live "newest messages are missing" bug.
     ///
     /// The event cache holds a conversation up to `$old3`; the server has two
@@ -1857,7 +2006,8 @@ mod tests {
         let factory = EventFactory::new()
             .room(room_id)
             .sender(user_id!("@contact:example.org"));
-        let id = |name: &str| OwnedEventId::try_from(format!("${name}:example.org")).expect("event id");
+        let id =
+            |name: &str| OwnedEventId::try_from(format!("${name}:example.org")).expect("event id");
         let ts = |offset: u64| 1_700_000_000_000 + offset;
 
         // 1. What the store already has: three messages the event cache holds.
@@ -1882,30 +2032,28 @@ mod tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
-        let (cached_newest, cached_len) = cached.expect("the event cache should hold the synced events");
+        let (cached_newest, cached_len) =
+            cached.expect("the event cache should hold the synced events");
         assert_eq!(cached_len, 4);
         assert_eq!(cached_newest, ts(3000) as i64);
 
         // 2. The server has moved on: these two events never reached the cache.
         server
             .mock_room_messages()
-            .ok(
-                RoomMessagesResponseTemplate::default()
-                    .events(vec![
-                        factory
-                            .text_msg("new1")
-                            .event_id(&id("new1"))
-                            .server_ts(ts(5000)),
-                        factory
-                            .text_msg("new0")
-                            .event_id(&id("new0"))
-                            .server_ts(ts(4000)),
-                        factory
-                            .text_msg("old3")
-                            .event_id(&id("old3"))
-                            .server_ts(ts(3000)),
-                    ]),
-            )
+            .ok(RoomMessagesResponseTemplate::default().events(vec![
+                factory
+                    .text_msg("new1")
+                    .event_id(&id("new1"))
+                    .server_ts(ts(5000)),
+                factory
+                    .text_msg("new0")
+                    .event_id(&id("new0"))
+                    .server_ts(ts(4000)),
+                factory
+                    .text_msg("old3")
+                    .event_id(&id("old3"))
+                    .server_ts(ts(3000)),
+            ]))
             .mount()
             .await;
 
@@ -1954,7 +2102,10 @@ mod tests {
         drop(cancel_tx);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(10), task).await;
         let _ = tokio::task::spawn_blocking(move || drop(shared_keep)).await;
-        assert!(repaired, "the repaired timeline must show the newest message");
+        assert!(
+            repaired,
+            "the repaired timeline must show the newest message"
+        );
 
         // The first paint was the stale tail (the bug), the repair follows it.
         assert!(!resets[0].iter().any(|id| id == "$new1:example.org"));
