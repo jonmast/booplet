@@ -32,7 +32,7 @@ use matrix_sdk::ruma::api::client::filter::FilterDefinition;
 use matrix_sdk::ruma::api::client::filter::LazyLoadOptions;
 use matrix_sdk::ruma::api::client::sync::sync_events::v3::Filter;
 use matrix_sdk::ruma::presence::PresenceState;
-use matrix_sdk::ruma::{OwnedRoomId, RoomId};
+use matrix_sdk::ruma::{OwnedRoomId, RoomId, UserId};
 use matrix_sdk::sync::SyncResponse;
 use matrix_sdk::{Client, Room, RoomState};
 use matrix_sdk_base::latest_event::LatestEventValue;
@@ -43,14 +43,21 @@ use crate::bridges::{BRIDGE_STATE_EVENT, BridgeInventory, BridgeStateSource, par
 use crate::classify::{ChatType, RoomFacts, classify};
 use crate::config::Config;
 use crate::report::room_facts;
-use crate::util::{looks_like_service_user, now_ms, preview_body};
+use crate::util::{
+    fallback_sender_name, is_displayable_name, looks_like_service_user, now_ms, preview_body,
+};
 
 /// Run a preview history fetch for at most this many rows (the first screen).
 pub const FIRST_SCREEN_ROWS: usize = 24;
 /// Concurrent read-only history fetches while filling previews.
 pub const PREVIEW_CONCURRENCY: usize = 3;
 const PREVIEW_CHARS: usize = 40;
-const CACHE_VERSION: u32 = 3;
+/// v4 stores a resolved preview sender *display name* (`preview_sender`) plus
+/// the raw id and per-message profile it came from. v3 stored the raw id in
+/// `preview_sender`, which UIs prettified into UUID-looking labels.
+const CACHE_VERSION: u32 = 4;
+/// Neutral label when no sender name can be resolved (never a raw id).
+const SENDER_FALLBACK: &str = "Someone";
 /// How long the server may hold a long-poll `/sync` request.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -88,8 +95,17 @@ pub struct RoomRow {
     /// Latest message body (already shortened for the inbox).
     #[serde(default)]
     pub preview: Option<String>,
+    /// Display name of the preview sender, already resolved for the UI. This is
+    /// never a raw Matrix id or UUID; `None` for own messages and 1:1 DMs.
     #[serde(default)]
     pub preview_sender: Option<String>,
+    /// Raw Matrix id of the preview sender (diagnostics, avatar lookup).
+    #[serde(default)]
+    pub preview_sender_id: Option<String>,
+    /// Beeper per-message profile displayname (`com.beeper.per_message_profile`)
+    /// carried by the preview event, kept for later resolution.
+    #[serde(default)]
+    pub preview_sender_profile: Option<String>,
     #[serde(default)]
     pub preview_own: bool,
     /// The latest message could not be decrypted (no keys yet).
@@ -186,6 +202,8 @@ impl RoomRow {
         if self.preview.is_none() && !self.preview_utd {
             self.preview = old.preview.clone();
             self.preview_sender = old.preview_sender.clone();
+            self.preview_sender_id = old.preview_sender_id.clone();
+            self.preview_sender_profile = old.preview_sender_profile.clone();
             self.preview_own = old.preview_own;
             self.preview_utd = old.preview_utd;
             self.preview_session_id = old.preview_session_id.clone();
@@ -200,6 +218,86 @@ impl RoomRow {
         }
         self
     }
+
+    /// Display-ready sender label for the preview, or `None` when a sender name
+    /// is not shown (own message or 1:1 DM). Never returns a raw id or UUID.
+    pub fn sender_label(&self) -> Option<String> {
+        if self.preview_own || self.chat_type == ChatType::Dm {
+            return None;
+        }
+        Some(
+            self.preview_sender
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| is_displayable_name(name))
+                .unwrap_or(SENDER_FALLBACK)
+                .to_owned(),
+        )
+    }
+
+    /// Beeper's one-line inbox preview.
+    ///
+    /// Own messages are prefixed with `You:`, group chats with the resolved
+    /// sender (`Sender: …`), and 1:1 DMs are just the body. The sender is
+    /// sanitised here too, so a stale raw id can never reach the UI.
+    pub fn preview_line(&self) -> String {
+        if self.preview_utd {
+            return "Waiting for message keys".to_owned();
+        }
+        let Some(body) = self.preview.as_deref() else {
+            return String::new();
+        };
+        preview_line(
+            body,
+            self.preview_sender.as_deref(),
+            self.preview_own,
+            self.chat_type,
+        )
+    }
+}
+
+/// Pick a display name from the resolution sources, in Beeper's order.
+///
+/// 1. the room member's `m.room.member` displayname (state store, then
+///    on-demand fetch by the async resolver);
+/// 2. Beeper's per-message profile on the event;
+/// 3. the user's global profile;
+/// 4. a neutral fallback (`Someone` for ghosts/UUIDs, otherwise a readable
+///    localpart).
+///
+/// Each candidate is validated: a UUID or opaque remote id stored as a display
+/// name is skipped rather than shown.
+pub fn pick_sender_name(
+    sender_id: &str,
+    member: Option<&str>,
+    per_message: Option<&str>,
+    global: Option<&str>,
+) -> String {
+    for candidate in [member, per_message, global] {
+        if let Some(name) = candidate.map(str::trim).filter(|n| is_displayable_name(n)) {
+            return name.to_owned();
+        }
+    }
+    fallback_sender_name(sender_id)
+}
+
+/// Pure preview-line formatting shared by every UI.
+///
+/// * own message → `You: body` (in DMs too);
+/// * 1:1 DM → `body` (Beeper does not prefix the sender in a DM);
+/// * group → `Sender: body`, with a neutral `Someone` when the name is missing.
+pub fn preview_line(body: &str, sender: Option<&str>, own: bool, chat_type: ChatType) -> String {
+    if own {
+        return format!("You: {body}");
+    }
+    if chat_type == ChatType::Dm {
+        return body.to_owned();
+    }
+    let name = sender
+        .map(str::trim)
+        .filter(|name| is_displayable_name(name))
+        .unwrap_or(SENDER_FALLBACK);
+    format!("{name}: {body}")
 }
 
 /// Incremental room-list change. The UI applies these; it never rebuilds the
@@ -311,6 +409,9 @@ pub struct MessagePreview {
     pub body: String,
     #[serde(default)]
     pub sender: Option<String>,
+    /// Beeper per-message profile displayname for this event, when present.
+    #[serde(default)]
+    pub sender_name: Option<String>,
     #[serde(default)]
     pub own: bool,
     #[serde(default)]
@@ -373,6 +474,7 @@ pub fn preview_from_event(event: &TimelineEvent, me: &str) -> Option<MessagePrev
         .get("sender")
         .and_then(|v| v.as_str())
         .map(ToOwned::to_owned);
+    let sender_name = per_message_displayname(&raw);
     let own = sender.as_deref() == Some(me);
     let ts_ms = event.timestamp.map(|t| u64::from(t.0) as i64);
 
@@ -380,6 +482,7 @@ pub fn preview_from_event(event: &TimelineEvent, me: &str) -> Option<MessagePrev
         return Some(MessagePreview {
             body: String::new(),
             sender,
+            sender_name,
             own,
             utd: true,
             session_id: utd_info.session_id.clone(),
@@ -398,6 +501,7 @@ pub fn preview_from_event(event: &TimelineEvent, me: &str) -> Option<MessagePrev
     Some(MessagePreview {
         body: preview_body(&body, PREVIEW_CHARS),
         sender,
+        sender_name,
         own,
         utd: false,
         session_id: None,
@@ -406,6 +510,22 @@ pub fn preview_from_event(event: &TimelineEvent, me: &str) -> Option<MessagePrev
         ts_ms,
         sort_ts_ms,
     })
+}
+
+/// `com.beeper.per_message_profile.displayname` of a message event (or of its
+/// edit replacement, which is authoritative for previews).
+pub fn per_message_displayname(raw: &serde_json::Value) -> Option<String> {
+    let content = raw.get("content")?;
+    let profile = |value: &serde_json::Value| {
+        value
+            .get("com.beeper.per_message_profile")
+            .and_then(|profile| profile.get("displayname"))
+            .and_then(|name| name.as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(ToOwned::to_owned)
+    };
+    profile(content.get("m.new_content").unwrap_or(content)).or_else(|| profile(content))
 }
 
 /// Pure JSON → inbox preview body. Returns `None` for events that are not
@@ -562,15 +682,26 @@ pub fn load_cache(path: &Path) -> Vec<RoomRow> {
         // v2 sorted by the newest event of *any* kind (state, membership,
         // receipts, reactions, edits). Re-key rows to the newest real message
         // we know (the preview timestamp) and re-check rows with no preview so
-        // the background fill can fill them.
+        // the background fill can fill them. v2/v3 preview senders are raw
+        // Matrix ids; migrate them out below.
         Ok(mut file) if file.version == 2 => {
-            info!("migrating the inbox row cache from v2 to v3");
+            info!("migrating the inbox row cache from v2 to v4");
             for row in &mut file.rows {
                 row.ts_ms = row.preview_ts_ms.unwrap_or(0).max(0);
                 if row.preview.is_none() && !row.preview_utd {
                     row.preview_checked = false;
                 }
             }
+            migrate_raw_sender_ids(&mut file.rows);
+            file.rows
+        }
+        // v3 stored the raw sender id in `preview_sender`; UIs prettified its
+        // localpart, which turned `@signal_<uuid>` into UUID-looking labels.
+        // Move it to `preview_sender_id` and clear the display name so the
+        // resolver fills a real name (or `Someone`) instead.
+        Ok(mut file) if file.version == 3 => {
+            info!("migrating the inbox row cache from v3 to v4");
+            migrate_raw_sender_ids(&mut file.rows);
             file.rows
         }
         Ok(file) => {
@@ -583,6 +714,25 @@ pub fn load_cache(path: &Path) -> Vec<RoomRow> {
         Err(e) => {
             warn!(%e, "ignoring unreadable inbox row cache");
             Vec::new()
+        }
+    }
+}
+
+/// Move legacy raw sender ids out of the display-name field. A stale UUID must
+/// never survive in the warm cache.
+fn migrate_raw_sender_ids(rows: &mut [RoomRow]) {
+    for row in rows {
+        if let Some(raw) = row.preview_sender.take() {
+            if row.preview_sender_id.is_none() {
+                row.preview_sender_id = Some(raw);
+            }
+        }
+        if row
+            .preview_sender
+            .as_deref()
+            .is_some_and(|name| !is_displayable_name(name))
+        {
+            row.preview_sender = None;
         }
     }
 }
@@ -664,6 +814,10 @@ pub struct ClassicRoomList {
     direct_rooms: HashSet<OwnedRoomId>,
     model: RoomListModel,
     options: ClassicOptions,
+    /// Global profile display names learned from `GET /profile/{user}`, keyed by
+    /// user id. The room member state store is always consulted first, so a
+    /// later `m.room.member` update still wins.
+    sender_profiles: std::sync::Mutex<HashMap<String, String>>,
 }
 
 impl ClassicRoomList {
@@ -685,6 +839,7 @@ impl ClassicRoomList {
             direct_rooms,
             model: RoomListModel::new(),
             options: ClassicOptions::default(),
+            sender_profiles: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -743,18 +898,41 @@ impl ClassicRoomList {
                 diffs.push(diff);
             }
         }
+        // A preview restored from an older cache still has its raw sender id
+        // but no display name. Resolve those from member state/profile without
+        // refetching history, so a UUID never survives a warm start.
+        let mut unresolved = Vec::new();
+        for row in self.model.snapshot() {
+            if !needs_sender_resolution(&row) {
+                continue;
+            }
+            let Ok(room_id) = RoomId::parse(&row.room_id) else {
+                continue;
+            };
+            let Some(room) = self.client.get_room(&room_id) else {
+                continue;
+            };
+            let mut row = row;
+            self.resolve_row_sender(&room, &mut row).await;
+            unresolved.push(row);
+        }
+        if !unresolved.is_empty() {
+            diffs.extend(self.model.upsert(unresolved));
+        }
         self.persist();
         diffs
     }
 
     /// One read-only `/sync` request. Warm starts use the stored token, so this
     /// is incremental.
+    ///
+    /// The events are retained in the event cache before this returns: the sync
+    /// token is shared with every other process that opens this store, so a
+    /// caller that exits right after syncing must not leave the token ahead of
+    /// what the timelines can show (see [`crate::eventcache`]).
     pub async fn sync_once(&mut self) -> Result<SyncOutcome> {
-        let response = self
-            .client
-            .sync_once(self.settings())
-            .await
-            .context("classic /sync failed")?;
+        let response =
+            crate::eventcache::sync_once_retaining(&self.client, self.settings()).await?;
         let outcome = self.handle_response(&response).await;
         if !outcome.diffs.is_empty() {
             self.persist();
@@ -923,6 +1101,13 @@ impl ClassicRoomList {
                 if let Some(preview) = preview {
                     apply_preview(&mut row, &preview);
                 }
+                // Rows restored from a v3 cache have an id but no display name;
+                // resolve it once even when history did not change the preview.
+                if let Ok(room_id) = RoomId::parse(&row.room_id)
+                    && let Some(room) = self.client.get_room(&room_id)
+                {
+                    self.resolve_row_sender(&room, &mut row).await;
+                }
                 // The retry pass has done everything it can: asked the backup
                 // for the exact session and refetched history. If the message is
                 // still UTD, do not repeat this on every start. An incoming room
@@ -978,6 +1163,11 @@ impl ClassicRoomList {
                     apply_preview(&mut row, &preview);
                 }
                 row.preview_checked = true;
+                if let Ok(room_id) = RoomId::parse(&row.room_id)
+                    && let Some(room) = self.client.get_room(&room_id)
+                {
+                    self.resolve_row_sender(&room, &mut row).await;
+                }
                 updated.push(row);
             }
         }
@@ -1025,11 +1215,11 @@ impl ClassicRoomList {
     where
         F: FnMut(RoomListEvent) + Send,
     {
-        // The event cache is deliberately NOT subscribed here: it retains every
-        // sync timeline event for every room, which cost ~60 MB on a 245-room
-        // account. The inbox previews come from the sync response itself.
-        // matrix-sdk-ui's TimelineBuilder subscribes on demand when a room is
-        // opened, which is also what feeds that room's live timeline.
+        // Subscribing the event cache is what makes this stream's events
+        // durable: it retains them per room (~60 MB on a 245-room account) and
+        // feeds every room's live timeline. The app subscribes before starting
+        // this loop; doing it here too keeps any other caller of `run` correct.
+        let _ = self.client.event_cache().subscribe();
         let mut backoff = Duration::from_secs(1);
         let mut first_batch = true;
         let mut last_warning: Option<Instant> = None;
@@ -1157,6 +1347,136 @@ impl ClassicRoomList {
         }
     }
 
+    /// Fill `preview_sender` with a display name for a row, in Beeper's order:
+    /// the room member in the state store, the `m.room.member` state event
+    /// fetched on demand, Beeper's per-message profile, the global profile,
+    /// then a neutral fallback. Never a raw id or UUID.
+    async fn resolve_row_sender(&self, room: &Room, row: &mut RoomRow) {
+        row.preview_sender = None;
+        // DMs show the body alone; own messages use the `You:` prefix.
+        if row.preview_own || row.chat_type == ChatType::Dm {
+            return;
+        }
+        let Some(sender_id) = row.preview_sender_id.clone() else {
+            return;
+        };
+        let name = self
+            .resolve_sender_name(room, &sender_id, row.preview_sender_profile.as_deref())
+            .await;
+        row.preview_sender = Some(name);
+    }
+
+    async fn resolve_sender_name(
+        &self,
+        room: &Room,
+        sender_id: &str,
+        per_message: Option<&str>,
+    ) -> String {
+        if sender_id == self.me {
+            return "You".to_owned();
+        }
+        let Ok(user_id) = UserId::parse(sender_id) else {
+            return fallback_sender_name(sender_id);
+        };
+
+        // 1. The room member already in the state store (classic sync with
+        //    lazy-loaded members usually has the timeline senders).
+        let mut member = room
+            .get_member_no_sync(&user_id)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|member| member.display_name().map(str::to_owned));
+        if member
+            .as_deref()
+            .is_none_or(|name| !is_displayable_name(name))
+        {
+            // 2. Fetch just this member's state event (read-only GET
+            //    /rooms/{id}/state/m.room.member/{user}) when lazy loading left
+            //    it out of the store. The state store cannot be populated from
+            //    this response, so remember the result in this process.
+            member = self
+                .fetch_member_displayname(room, &user_id)
+                .await
+                .or(member);
+        }
+        if let Some(name) = member
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| is_displayable_name(name))
+        {
+            return name.to_owned();
+        }
+
+        // 3. Beeper bridgev2 per-message profile on the preview event.
+        if let Some(name) = per_message
+            .map(str::trim)
+            .filter(|name| is_displayable_name(name))
+        {
+            return name.to_owned();
+        }
+
+        // 4. Global profile, cached for the process lifetime.
+        if let Some(name) = self.sender_profiles.lock().unwrap().get(sender_id).cloned() {
+            return name;
+        }
+        if let Some(name) = self.fetch_global_displayname(&user_id).await {
+            self.sender_profiles
+                .lock()
+                .unwrap()
+                .insert(sender_id.to_owned(), name.clone());
+            return name;
+        }
+
+        // 5. Neutral fallback. A ghost/uuid localpart becomes `Someone`.
+        pick_sender_name(sender_id, None, None, None)
+    }
+
+    /// Read-only `GET /rooms/{id}/state/m.room.member/{user}`.
+    async fn fetch_member_displayname(&self, room: &Room, user_id: &UserId) -> Option<String> {
+        use matrix_sdk::ruma::api::client::state::get_state_event_for_key;
+        use matrix_sdk::ruma::events::StateEventType;
+
+        let request = get_state_event_for_key::v3::Request::new(
+            room.room_id().to_owned(),
+            StateEventType::RoomMember,
+            user_id.to_string(),
+        );
+        match self.client.send(request).await {
+            Ok(response) => {
+                serde_json::from_str::<serde_json::Value>(response.event_or_content.get())
+                    .ok()
+                    .and_then(|content| {
+                        content
+                            .get("displayname")
+                            .and_then(|name| name.as_str())
+                            .map(str::to_owned)
+                    })
+            }
+            Err(e) => {
+                debug!(%e, room_id = %room.room_id(), "member state for preview sender unavailable");
+                None
+            }
+        }
+    }
+
+    /// Read-only `GET /profile/{user}`.
+    async fn fetch_global_displayname(&self, user_id: &UserId) -> Option<String> {
+        match self.client.account().fetch_user_profile_of(user_id).await {
+            Ok(profile) => profile
+                .data
+                .get("displayname")
+                .and_then(|name| name.as_str())
+                .map(str::trim)
+                .filter(|name| is_displayable_name(name))
+                .map(str::to_owned),
+            Err(e) => {
+                debug!(%e, %user_id, "global profile for preview sender unavailable");
+                None
+            }
+        }
+    }
+
     async fn history_preview(&self, room_id: &str) -> Option<MessagePreview> {
         let room_id = RoomId::parse(room_id).ok()?;
         let room = self.client.get_room(&room_id)?;
@@ -1218,6 +1538,8 @@ impl ClassicRoomList {
             ts_ms,
             preview: None,
             preview_sender: None,
+            preview_sender_id: None,
+            preview_sender_profile: None,
             preview_own: false,
             preview_utd: false,
             preview_session_id: None,
@@ -1239,6 +1561,7 @@ impl ClassicRoomList {
         if let Some(preview) = preview {
             apply_preview(&mut row, &preview);
         }
+        self.resolve_row_sender(room, &mut row).await;
         row
     }
 }
@@ -1274,7 +1597,11 @@ fn apply_preview(row: &mut RoomRow, preview: &MessagePreview) {
     }
     row.preview_deleted = preview.deleted;
     row.preview_decrypted = preview.decrypted;
-    row.preview_sender = preview.sender.clone();
+    row.preview_sender_id = preview.sender.clone();
+    row.preview_sender_profile = preview.sender_name.clone();
+    // Filled by the async resolver (`resolve_row_sender`). Never fall back to
+    // the raw id here: the UI would have to prettify it again.
+    row.preview_sender = None;
     row.preview_own = preview.own;
     row.preview_ts_ms = preview.ts_ms;
     row.preview = if preview.utd {
@@ -1294,6 +1621,15 @@ fn latest_from_room(room: &Room, me: &str) -> Option<MessagePreview> {
         LatestEventValue::Remote(event) => preview_from_event(&event, me),
         _ => None,
     }
+}
+
+/// A cached row has a preview sender id but no resolved display name.
+fn needs_sender_resolution(row: &RoomRow) -> bool {
+    !row.preview_own
+        && row.chat_type != ChatType::Dm
+        && row.preview_sender.is_none()
+        && row.preview_sender_id.is_some()
+        && row.has_preview()
 }
 
 fn bridge_avatar(facts: &RoomFacts) -> Option<String> {
@@ -1385,6 +1721,8 @@ mod preview_retry_tests {
             ts_ms: 1,
             preview: None,
             preview_sender: None,
+            preview_sender_id: None,
+            preview_sender_profile: None,
             preview_own: false,
             preview_utd: utd,
             preview_session_id: session.map(str::to_owned),
@@ -1466,6 +1804,7 @@ mod preview_retry_tests {
         let preview = MessagePreview {
             body: "hello".to_owned(),
             sender: None,
+            sender_name: None,
             own: false,
             utd: false,
             session_id: None,
@@ -1478,5 +1817,103 @@ mod preview_retry_tests {
         assert!(!r.preview_utd);
         assert!(!r.preview_key_missing);
         assert_eq!(r.preview.as_deref(), Some("hello"));
+    }
+
+    const GHOST: &str = "@signal_c7975360-26a0-4f64-a51d-737534d3bb21:beeper.local";
+
+    #[test]
+    fn sender_resolution_order_prefers_member_then_per_message_then_profile() {
+        assert_eq!(
+            pick_sender_name(GHOST, Some("Sheila"), Some("Event Name"), Some("Global")),
+            "Sheila"
+        );
+        assert_eq!(
+            pick_sender_name(GHOST, None, Some("Event Name"), Some("Global")),
+            "Event Name"
+        );
+        assert_eq!(
+            pick_sender_name(GHOST, None, None, Some("Global")),
+            "Global"
+        );
+    }
+
+    #[test]
+    fn a_ghost_sender_never_produces_a_uuid_label() {
+        // A bridge that stored the UUID as the member displayname must not win.
+        assert_eq!(
+            pick_sender_name(
+                GHOST,
+                Some("c7975360-26a0-4f64-a51d-737534d3bb21"),
+                None,
+                None
+            ),
+            "Someone"
+        );
+        assert_eq!(pick_sender_name(GHOST, None, None, None), "Someone");
+        // Even a stale raw id in the display field is sanitised at format time.
+        assert_eq!(
+            preview_line("She…", Some(GHOST), false, ChatType::Group),
+            "Someone: She…"
+        );
+        // A spaced/title-cased UUID (what the old code produced) is opaque too.
+        assert_eq!(
+            pick_sender_name(
+                GHOST,
+                Some("C7975360 26a0 4f64 A51d 737534d3bb21"),
+                None,
+                None
+            ),
+            "Someone"
+        );
+    }
+
+    #[test]
+    fn dms_have_no_sender_prefix_but_own_messages_do() {
+        assert_eq!(
+            preview_line("Dinner at 7", Some("Sheila"), false, ChatType::Dm),
+            "Dinner at 7"
+        );
+        assert_eq!(
+            preview_line("Dinner at 7", None, true, ChatType::Dm),
+            "You: Dinner at 7"
+        );
+        assert_eq!(
+            preview_line("See you", Some("Sheila"), false, ChatType::Group),
+            "Sheila: See you"
+        );
+        assert_eq!(
+            preview_line("See you", None, true, ChatType::Group),
+            "You: See you"
+        );
+    }
+
+    #[test]
+    fn a_v3_cache_sender_id_is_moved_out_of_the_display_name() {
+        let dir = std::env::temp_dir().join(format!("bl-cache-v3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let path = dir.join("inbox-rows-v1.json");
+
+        let mut ghost_row = row(false, true, None, false);
+        ghost_row.preview = Some("She…".to_owned());
+        ghost_row.preview_sender = Some(GHOST.to_owned());
+        ghost_row.chat_type = ChatType::Group;
+        let file = CacheFile {
+            version: 3,
+            saved_at_ms: 0,
+            rows: vec![ghost_row],
+        };
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).expect("write cache");
+        let rows = load_cache(&path);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            rows[0].preview_sender_id.as_deref(),
+            Some(GHOST),
+            "the raw id is kept for resolution"
+        );
+        assert_eq!(
+            rows[0].preview_sender, None,
+            "no UUID can survive as a display label"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

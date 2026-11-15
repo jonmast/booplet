@@ -6,6 +6,7 @@
 
 use beeper_lite_core::roomlist::{
     RoomDiff, RoomListModel, RoomRow, message_preview_from_json, network_counts,
+    per_message_displayname, preview_from_events,
 };
 use serde_json::json;
 
@@ -250,6 +251,56 @@ fn per_message_profile_prefix_is_stripped() {
     assert_eq!(
         message_preview_from_json(&message).as_deref(),
         Some("shipped v1.2")
+    );
+    assert_eq!(
+        per_message_displayname(&message).as_deref(),
+        Some("Deploy Bot"),
+        "the event profile is a sender-name source for the inbox"
+    );
+}
+
+#[test]
+fn a_message_preview_carries_its_beeper_sender_name() {
+    let event = timeline_event(
+        "m.room.message",
+        1_000,
+        json!({
+            "msgtype": "m.text",
+            "body": "Sheila: hello",
+            "com.beeper.per_message_profile": {"displayname": "Sheila"}
+        }),
+    );
+    let preview = preview_from_events(&[event], "@me:test").expect("preview");
+    assert_eq!(preview.sender.as_deref(), Some("@alice:test"));
+    assert_eq!(preview.sender_name.as_deref(), Some("Sheila"));
+}
+
+#[test]
+fn preview_lines_follow_beeper_prefix_rules() {
+    use beeper_lite_core::classify::ChatType;
+    use beeper_lite_core::roomlist::preview_line;
+
+    assert_eq!(
+        preview_line("Dinner at 7", Some("Alex"), false, ChatType::Dm),
+        "Dinner at 7"
+    );
+    assert_eq!(
+        preview_line("Dinner at 7", None, true, ChatType::Dm),
+        "You: Dinner at 7"
+    );
+    assert_eq!(
+        preview_line("See you", Some("Alex"), false, ChatType::Group),
+        "Alex: See you"
+    );
+    // A ghost id that leaked into the display field is neutralised.
+    assert_eq!(
+        preview_line(
+            "See you",
+            Some("@signal_c7975360-26a0-4f64-a51d-737534d3bb21:beeper.local"),
+            false,
+            ChatType::Group
+        ),
+        "Someone: See you"
     );
 }
 
