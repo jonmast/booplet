@@ -92,10 +92,7 @@ pub fn looks_like_bridge_ghost(user_id: &str) -> bool {
     let Some((prefix, rest)) = lp.split_once('_') else {
         return false;
     };
-    if crate::bridges::KNOWN_BRIDGE_IDS
-        .iter()
-        .any(|id| prefix == *id)
-    {
+    if crate::bridges::KNOWN_BRIDGE_IDS.contains(&prefix) {
         return true;
     }
     // Unknown/new bridge ids still produce `<word>_<uuid>` ghosts. Treat a

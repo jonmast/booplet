@@ -15,6 +15,11 @@ add macOS support; use subagents for all work; loop QA until polish is really go
   crate (`crates/ui-<toolkit>`) on branch `ui/<toolkit>` in a worktree under /home/jon/beeper-lite-wt/,
   merged to main only when it builds and passes QA; GTK stays selectable until parity.
 - Commit small and often (provider outages).
+- Agent reuse (user): don't resume a subagent that has already done a lot of work (full context) or
+  has been idle a while (cold cache). Start a fresh agent with a self-contained brief instead; point
+  it at commits/docs for history. Resume only short-lived agents interrupted mid-task (e.g. a 503)
+  or for a one-line instruction while still running. Ask finishing agents to leave state in the repo
+  (report/doc + commits) so a fresh agent can pick up.
 
 ## Heavily weighted criterion (user, added late)
 "If it compiles, it works." Today's GTK crashes were runtime-only: RefCell double-borrow via
@@ -141,6 +146,37 @@ and stringly-typed lookups; enforce with clippy lints where possible.
   (Linux paths asserted identical), /proc gated. `nix develop .#macos-check -c cargo check -p
   beeper-lite-core --target aarch64-apple-darwin` passes. Live session verified loading after change.
   Linking/running needs a real Mac.
-- Disk at 3.6 GB again -> cleanup agent (light) launched.
+- Disk at 3.6 GB again -> cleanup agent (light) launched. Result: 22 GB free (dedup 13.3 GB etc.).
+- Missing latest messages FIXED (2a7d674, b488168): event cache tail was 2h45m behind the server
+  because our own `bl` diagnostics advanced the shared sync token without storing events; timeline can
+  only paginate backwards. Fix: on open, compare cache tail vs /messages and clear+repaginate if
+  stale. Live verified (newest 15:02 -> 17:47). Follow-ups assigned to same agent: bl sync-token
+  hygiene; ~3.2 s first-page delay for empty-cache rooms (223/245).
+- Port acceptance (user feedback on GTK emoji picker: works, but "disconnected", pops up centred in the
+  message pane): in the new UI the picker must be visually attached to its origin — anchored to the
+  emoji button, opening upward from the composer edge, same width as/aligned to the composer
+  (Slack/Discord style), grows out of the button with a spring (scale+fade from the button's
+  position), composer stays visible and focused, typing filters the picker. The :shortcode popup
+  likewise hugs the caret/composer top edge. Not fixing in GTK.
+- Slint bake-off DONE (exp/slint-bake, docs/experiments/slint/REPORT.md): emoji passes only with a
+  bundled Twemoji COLRv0 font behind Latin in fontique (parley ignores VS16, #692; software renderer
+  draws nothing); selection via read-only TextInput per bubble (lost on row recycle); compiler caught
+  all .slint mistakes, but a runtime binding-loop panic and a silent -24 px composer collapse were hit;
+  157 ms start, 103 MB, 0 % idle; new-message animations 4-8 fps in lazy mode, no spring, no scroll
+  anchoring; soak incomplete. Reviewer B (fresh agent) started on all four.
+- Signal UUID preview senders FIXED (110fb7f, 1775f37, dd14adb, 88259f4): core resolves member ->
+  on-demand m.room.member -> per-message profile -> global profile -> "Someone"; DMs no prefix;
+  cache v4 migration. Live: 4 UUID labels -> 0. Residual localpart fallback at timeline.rs:1291
+  left for the port.
+- Reviewer B DONE (0e4fb84): Rune 8.02 > Slint 7.55 > Freya 6.90 > Iced 6.82 (adjusted after reading
+  A: Rune 7.91 / Slint 7.55 / Iced 7.02 / Freya 6.81). New: Slint PopupWindow steals composer focus;
+  its 4-8 fps is a metrics mode, unproven either way; Slint slice had zero tests.
+- DECISION: **Rune** (both reviewers first). Foundation agent started: ADR docs/decisions/ui-toolkit.md,
+  branch ui/rune (wt beeper-lite-wt/ui-rune), pinned rev, crates/ui-rune with state model, backend
+  adapter, live-send gate, animation primitives, responsive shell, snap/trace harness + motion-lint,
+  mock slice with proven multi-line composer, docs/port/rune-port.md work packages. Feature agents fan
+  out from those packages.
+- Coordinator launched live-send for the user from beeper-lite-wt/smoke @b488168 (all fixes:
+  images, divider, sidebar, order, emoji, missing messages). Log /tmp/beeper-lite-user-run.log.
 - macOS core audit/refactor started (SecretStore trait, directories crate, Linux paths/keys
   byte-identical; cross-check if cheap).

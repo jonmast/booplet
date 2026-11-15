@@ -722,17 +722,10 @@ pub fn load_cache(path: &Path) -> Vec<RoomRow> {
 /// never survive in the warm cache.
 fn migrate_raw_sender_ids(rows: &mut [RoomRow]) {
     for row in rows {
-        if let Some(raw) = row.preview_sender.take() {
-            if row.preview_sender_id.is_none() {
-                row.preview_sender_id = Some(raw);
-            }
-        }
-        if row
-            .preview_sender
-            .as_deref()
-            .is_some_and(|name| !is_displayable_name(name))
+        if let Some(raw) = row.preview_sender.take()
+            && row.preview_sender_id.is_none()
         {
-            row.preview_sender = None;
+            row.preview_sender_id = Some(raw);
         }
     }
 }
