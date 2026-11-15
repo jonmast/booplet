@@ -730,7 +730,8 @@ impl MatrixBackend {
                 Ok(bytes) => {
                     let _ = shared.tx.send(BackendEvent::MediaReady { key, bytes });
                 }
-                Err(_) => {
+                Err(e) => {
+                    tracing::warn!(%e, key = %key, "live media fetch failed");
                     let _ = shared.tx.send(BackendEvent::MediaFailed { key });
                 }
             }

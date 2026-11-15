@@ -86,11 +86,28 @@ impl MediaSpec {
             source,
             format: MediaFormat::Thumbnail(settings),
         };
-        let bytes = client
-            .media()
-            .get_media_content(&params, true)
-            .await
-            .context("fetching media")?;
+        let bytes = match client.media().get_media_content(&params, true).await {
+            Ok(bytes) => bytes,
+            Err(first_error) => {
+                // Some Beeper/hungryserv media endpoints refuse thumbnail
+                // requests (or return an error for images without a stored
+                // thumbnail). Fall back to the original file: matrix-sdk
+                // decrypts it if necessary and we downscale locally.
+                if self.avatar || matches!(params.format, MediaFormat::File) {
+                    return Err(first_error).context("fetching media");
+                }
+                tracing::debug!(%first_error, "media thumbnail failed; fetching the original");
+                let full = MediaRequestParameters {
+                    source: params.source.clone(),
+                    format: MediaFormat::File,
+                };
+                client
+                    .media()
+                    .get_media_content(&full, true)
+                    .await
+                    .context("fetching media (full file after thumbnail failure)")?
+            }
+        };
         // hungryserv often returns the original image even for a thumbnail
         // request. Decode + downscale here (off the GTK thread) so the texture
         // cache holds display-sized images rather than multi-megapixel ones.
@@ -126,22 +143,35 @@ impl MediaSpec {
 
 use matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method;
 
-/// Downscale image bytes to fit `width`×`height`. Returns the original bytes
-/// when the image is already small enough or cannot be decoded.
+/// Downscale image bytes to fit `width`×`height` and always re-encode as PNG.
+///
+/// Re-encoding is not only about size: the app binary is not wrapped by GTK, so
+/// the GDK pixbuf loader path has no JPEG module on this host. Bridged photos
+/// arrive as JPEG, and handing raw JPEG bytes to `gdk::Texture::from_bytes`
+/// yields a failed texture (a broken-image placeholder). PNG is built into GTK.
+/// Undecodable bytes are returned unchanged so the UI can still show a failure.
 fn downscale_image(bytes: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
     use image::imageops::FilterType;
-    let Ok(image) = image::load_from_memory(&bytes) else {
-        return bytes;
+    let image = match image::load_from_memory(&bytes) {
+        Ok(image) => image,
+        Err(e) => {
+            tracing::debug!(%e, "could not decode media for downscale");
+            return bytes;
+        }
     };
     let (w, h) = (width.max(1), height.max(1));
-    if image.width() <= w && image.height() <= h {
-        return bytes;
-    }
-    let resized = image.resize(w, h, FilterType::Triangle);
+    let resized = if image.width() <= w && image.height() <= h {
+        image
+    } else {
+        image.resize(w, h, FilterType::Triangle)
+    };
     let mut out = std::io::Cursor::new(Vec::new());
     match resized.write_to(&mut out, image::ImageFormat::Png) {
         Ok(()) => out.into_inner(),
-        Err(_) => bytes,
+        Err(e) => {
+            tracing::debug!(%e, "could not re-encode media as PNG");
+            bytes
+        }
     }
 }
 
@@ -1210,6 +1240,18 @@ mod tests {
         assert_eq!(spec.mxc, "mxc://beeper.com/plain");
         assert!(spec.encrypted.is_some());
         assert!((spec.aspect - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn media_is_always_reencoded_as_png() {
+        // GDK on this host has no JPEG pixbuf loader, so small JPEGs must not be
+        // passed through unchanged.
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(8, 8, image::Rgb([200, 30, 30]))
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .expect("encode jpeg");
+        let out = downscale_image(jpeg.into_inner(), 400, 400);
+        assert_eq!(&out[..8], b"\x89PNG\r\n\x1a\n");
     }
 
     #[test]
