@@ -556,7 +556,10 @@ impl QuickSwitcher {
 
     pub fn show(&self) {
         if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
-            eprintln!("KEYS switcher show compact={}", self.state.compact_mode.get());
+            eprintln!(
+                "KEYS switcher show compact={}",
+                self.state.compact_mode.get()
+            );
         }
         self.set_compact(self.state.compact_mode.get());
         *self.visible.borrow_mut() = true;

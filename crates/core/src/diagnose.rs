@@ -14,8 +14,7 @@ use matrix_sdk::{
     deserialized_responses::{TimelineEventKind, UnableToDecryptReason},
     encryption::backups::BackupState,
     ruma::{
-        OwnedEventId, OwnedRoomId,
-        api::client::backup::get_latest_backup_info,
+        OwnedEventId, OwnedRoomId, api::client::backup::get_latest_backup_info,
         events::AnySyncTimelineEvent,
     },
 };
@@ -97,8 +96,7 @@ pub async fn server_backup(client: &Client) -> Result<Option<ServerBackup>> {
             etag: response.etag,
         })),
         Err(e) => {
-            if e.client_api_error_kind()
-                == Some(&matrix_sdk::ruma::api::error::ErrorKind::NotFound)
+            if e.client_api_error_kind() == Some(&matrix_sdk::ruma::api::error::ErrorKind::NotFound)
             {
                 Ok(None)
             } else {
@@ -156,7 +154,10 @@ pub async fn utd_report(client: &Client, try_backup: bool) -> Result<UtdReport> 
     }
     report.recovery = Some(crate::matrix::recovery_status(client).await);
 
-    let me = client.user_id().map(ToString::to_string).unwrap_or_default();
+    let me = client
+        .user_id()
+        .map(ToString::to_string)
+        .unwrap_or_default();
     let _ = me;
 
     let rooms: Vec<matrix_sdk::Room> = client
@@ -214,13 +215,13 @@ pub async fn utd_report(client: &Client, try_backup: bool) -> Result<UtdReport> 
 
     if try_backup {
         let backups = client.encryption().backups();
-        let enabled = matches!(report.local_backup_state.as_str(), "Enabled" | "Downloading")
-            || backups.state() == BackupState::Enabled;
+        let enabled = matches!(
+            report.local_backup_state.as_str(),
+            "Enabled" | "Downloading"
+        ) || backups.state() == BackupState::Enabled;
         for row in &mut report.rows {
             let (Some(room_id), Some(session_id)) = (
-                row.room_id
-                    .parse::<OwnedRoomId>()
-                    .ok(),
+                row.room_id.parse::<OwnedRoomId>().ok(),
                 row.session_id.clone(),
             ) else {
                 continue;
@@ -240,10 +241,8 @@ pub async fn utd_report(client: &Client, try_backup: bool) -> Result<UtdReport> 
                         // the room key that was just imported.
                         match room.event(&event_id, None).await {
                             Ok(fresh) => {
-                                row.decrypted_after = Some(matches!(
-                                    fresh.kind,
-                                    TimelineEventKind::Decrypted(_)
-                                ));
+                                row.decrypted_after =
+                                    Some(matches!(fresh.kind, TimelineEventKind::Decrypted(_)));
                             }
                             Err(_) => row.decrypted_after = Some(false),
                         }

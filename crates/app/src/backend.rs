@@ -98,12 +98,7 @@ pub trait Backend {
     /// placeholder and deliver the echo through the timeline diff stream; the
     /// UI must check [`Backend::echoes_via_timeline`] and, when true, skip both
     /// its own append and its local delivery timers.
-    fn send_with_reply(
-        &self,
-        chat_id: &str,
-        body: &str,
-        _reply_to: Option<&str>,
-    ) -> MessageObject {
+    fn send_with_reply(&self, chat_id: &str, body: &str, _reply_to: Option<&str>) -> MessageObject {
         self.send(chat_id, body)
     }
 
@@ -1234,12 +1229,36 @@ impl Backend for MockBackend {
             let reacted_at = n - 9;
             let mut d = out[reacted_at].data().clone();
             d.reactions = vec![
-                Reaction { emoji: "❤️".into(), count: 4, mine: true },
-                Reaction { emoji: "😂".into(), count: 3, mine: false },
-                Reaction { emoji: "🎉".into(), count: 2, mine: false },
-                Reaction { emoji: "👍".into(), count: 5, mine: true },
-                Reaction { emoji: "😮".into(), count: 1, mine: false },
-                Reaction { emoji: "🔥".into(), count: 2, mine: false },
+                Reaction {
+                    emoji: "❤️".into(),
+                    count: 4,
+                    mine: true,
+                },
+                Reaction {
+                    emoji: "😂".into(),
+                    count: 3,
+                    mine: false,
+                },
+                Reaction {
+                    emoji: "🎉".into(),
+                    count: 2,
+                    mine: false,
+                },
+                Reaction {
+                    emoji: "👍".into(),
+                    count: 5,
+                    mine: true,
+                },
+                Reaction {
+                    emoji: "😮".into(),
+                    count: 1,
+                    mine: false,
+                },
+                Reaction {
+                    emoji: "🔥".into(),
+                    count: 2,
+                    mine: false,
+                },
             ];
             out[reacted_at] = MessageObject::new(d);
 
@@ -1358,11 +1377,7 @@ impl Backend for MockBackend {
         reactions.retain(|r| r.count > 0);
         msg.update(|d| d.reactions = reactions.clone());
         let id = msg.data().id;
-        self.overrides
-            .borrow_mut()
-            .entry(id)
-            .or_default()
-            .reactions = Some(reactions);
+        self.overrides.borrow_mut().entry(id).or_default().reactions = Some(reactions);
         true
     }
 

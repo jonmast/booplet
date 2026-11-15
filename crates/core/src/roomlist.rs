@@ -25,23 +25,21 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use futures_util::StreamExt;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::deserialized_responses::{TimelineEvent, TimelineEventKind};
-use matrix_sdk::ruma::api::client::filter::LazyLoadOptions;
 use matrix_sdk::ruma::api::client::filter::FilterDefinition;
+use matrix_sdk::ruma::api::client::filter::LazyLoadOptions;
 use matrix_sdk::ruma::api::client::sync::sync_events::v3::Filter;
 use matrix_sdk::ruma::presence::PresenceState;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId};
 use matrix_sdk::sync::SyncResponse;
 use matrix_sdk::{Client, Room, RoomState};
-use futures_util::StreamExt;
 use matrix_sdk_base::latest_event::LatestEventValue;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
-use crate::bridges::{
-    BRIDGE_STATE_EVENT, BridgeInventory, BridgeStateSource, parse_bridge_state,
-};
+use crate::bridges::{BRIDGE_STATE_EVENT, BridgeInventory, BridgeStateSource, parse_bridge_state};
 use crate::classify::{ChatType, RoomFacts, classify};
 use crate::config::Config;
 use crate::report::room_facts;
@@ -205,7 +203,9 @@ pub enum RoomDiff {
     Reset(Vec<RoomRow>),
     Added(RoomRow),
     Updated(RoomRow),
-    Removed { room_id: String },
+    Removed {
+        room_id: String,
+    },
 }
 
 /// Diff engine + ordering. No Matrix types.
@@ -283,7 +283,12 @@ impl RoomListModel {
     /// All rows, pinned first then by recency (Beeper inbox ordering).
     pub fn snapshot(&self) -> Vec<RoomRow> {
         let mut rows: Vec<RoomRow> = self.rows.values().cloned().collect();
-        rows.sort_by_key(|row| (std::cmp::Reverse(row.sort_key().0), std::cmp::Reverse(row.sort_key().1)));
+        rows.sort_by_key(|row| {
+            (
+                std::cmp::Reverse(row.sort_key().0),
+                std::cmp::Reverse(row.sort_key().1),
+            )
+        });
         rows
     }
 }
@@ -339,9 +344,7 @@ pub fn preview_from_events(events: &[TimelineEvent], me: &str) -> Option<Message
             continue;
         };
         if let Some(target) = redacted.as_deref()
-            && event
-                .event_id()
-                .is_some_and(|id| id.as_str() == target)
+            && event.event_id().is_some_and(|id| id.as_str() == target)
         {
             preview.body = "Message deleted".to_owned();
             preview.deleted = true;
@@ -499,7 +502,10 @@ pub fn load_cache(path: &Path) -> Vec<RoomRow> {
     match serde_json::from_str::<CacheFile>(&text) {
         Ok(file) if file.version == CACHE_VERSION => file.rows,
         Ok(file) => {
-            warn!(version = file.version, "ignoring inbox row cache from another version");
+            warn!(
+                version = file.version,
+                "ignoring inbox row cache from another version"
+            );
             Vec::new()
         }
         Err(e) => {
@@ -595,7 +601,10 @@ impl ClassicRoomList {
         known_bridges: Vec<String>,
         direct_rooms: HashSet<OwnedRoomId>,
     ) -> Self {
-        let me = client.user_id().map(ToString::to_string).unwrap_or_default();
+        let me = client
+            .user_id()
+            .map(ToString::to_string)
+            .unwrap_or_default();
         Self {
             client,
             me,
@@ -640,7 +649,10 @@ impl ClassicRoomList {
             .into_iter()
             .filter(|room| matches!(room.state(), RoomState::Joined | RoomState::Invited))
             .collect();
-        let live: HashSet<String> = rooms.iter().map(|room| room.room_id().to_string()).collect();
+        let live: HashSet<String> = rooms
+            .iter()
+            .map(|room| room.room_id().to_string())
+            .collect();
         let mut rows = Vec::with_capacity(rooms.len());
         for chunk in rooms.chunks(8) {
             let futures = chunk.iter().map(|room| self.build_row(room, None));
@@ -820,9 +832,7 @@ impl ClassicRoomList {
             let futures = chunk.iter().map(|row| async move {
                 let retry = row.preview_checked && row.preview_utd;
                 let mut backup_missing = false;
-                if retry
-                    && let Some(session_id) = row.preview_session_id.as_deref()
-                {
+                if retry && let Some(session_id) = row.preview_session_id.as_deref() {
                     match this.download_backup_key(&row.room_id, session_id).await {
                         BackupKey::Downloaded => {
                             debug!(room_id = %row.room_id, "room key pulled from the backup");
@@ -873,9 +883,7 @@ impl ClassicRoomList {
             .snapshot()
             .into_iter()
             .filter(|row| {
-                row.preview_utd
-                    && row.in_inbox()
-                    && wanted.contains(row.room_id.as_str())
+                row.preview_utd && row.in_inbox() && wanted.contains(row.room_id.as_str())
             })
             .collect();
         if candidates.is_empty() {
@@ -903,7 +911,10 @@ impl ClassicRoomList {
         }
         let diffs = self.model.upsert(updated);
         if !diffs.is_empty() {
-            info!(rows = diffs.len(), "UTD previews retried after room keys arrived");
+            info!(
+                rows = diffs.len(),
+                "UTD previews retried after room keys arrived"
+            );
             self.persist();
         }
         diffs
@@ -1089,7 +1100,11 @@ impl ClassicRoomList {
         preview_from_events(&messages.chunk, &self.me)
     }
 
-    async fn build_row(&self, room: &Room, update: Option<&matrix_sdk::sync::JoinedRoomUpdate>) -> RoomRow {
+    async fn build_row(
+        &self,
+        room: &Room,
+        update: Option<&matrix_sdk::sync::JoinedRoomUpdate>,
+    ) -> RoomRow {
         let now = now_ms();
         let facts = room_facts(&self.client, room, &self.direct_rooms).await;
         let class = classify(&facts, &self.known_bridges, now);
@@ -1098,15 +1113,19 @@ impl ClassicRoomList {
         let avatar_url = bridge_avatar(&facts).or_else(|| room.avatar_url().map(|u| u.to_string()));
 
         let preview = match update {
-            Some(update) => {
-                preview_from_events(&update.timeline.events, &self.me)
-                    .or_else(|| latest_from_room(room, &self.me))
-            }
+            Some(update) => preview_from_events(&update.timeline.events, &self.me)
+                .or_else(|| latest_from_room(room, &self.me)),
             None => latest_from_room(room, &self.me),
         };
-        let event_ts = update.map(|u| newest_event_ts(&u.timeline.events)).unwrap_or(0);
+        let event_ts = update
+            .map(|u| newest_event_ts(&u.timeline.events))
+            .unwrap_or(0);
         let ts_ms = event_ts
-            .max(room.latest_event_timestamp().map(|t| u64::from(t.0) as i64).unwrap_or(0))
+            .max(
+                room.latest_event_timestamp()
+                    .map(|t| u64::from(t.0) as i64)
+                    .unwrap_or(0),
+            )
             .max(preview.as_ref().and_then(|p| p.ts_ms).unwrap_or(0));
 
         let mut row = RoomRow {
@@ -1172,12 +1191,11 @@ fn preview_needs_fetch(row: &RoomRow) -> bool {
     if !row.preview_checked {
         return true;
     }
-    row.preview_utd
-        && !row.preview_key_missing
-        && row.preview_session_id.is_some()
+    row.preview_utd && !row.preview_key_missing && row.preview_session_id.is_some()
 }
 
-fn apply_preview(row: &mut RoomRow, preview: &MessagePreview) {    row.preview_checked = true;
+fn apply_preview(row: &mut RoomRow, preview: &MessagePreview) {
+    row.preview_checked = true;
     row.preview_utd = preview.utd;
     row.preview_session_id = preview.session_id.clone();
     if !preview.utd {
@@ -1266,7 +1284,11 @@ pub fn network_counts(rows: &[RoomRow]) -> Vec<(String, usize)> {
     let mut counts: HashMap<String, usize> = HashMap::new();
     for row in rows.iter().filter(|row| row.in_inbox()) {
         *counts
-            .entry(row.network.clone().unwrap_or_else(|| "(unknown)".to_owned()))
+            .entry(
+                row.network
+                    .clone()
+                    .unwrap_or_else(|| "(unknown)".to_owned()),
+            )
             .or_default() += 1;
     }
     let mut out: Vec<(String, usize)> = counts.into_iter().collect();
@@ -1274,9 +1296,6 @@ pub fn network_counts(rows: &[RoomRow]) -> Vec<(String, usize)> {
     out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     out
 }
-
-
-
 
 #[cfg(test)]
 mod preview_retry_tests {
@@ -1325,7 +1344,12 @@ mod preview_retry_tests {
 
     #[test]
     fn a_utd_row_with_a_session_is_retried_once() {
-        assert!(preview_needs_fetch(&row(true, true, Some("session"), false)));
+        assert!(preview_needs_fetch(&row(
+            true,
+            true,
+            Some("session"),
+            false
+        )));
         // The backup did not have the key; do not refetch on every start.
         assert!(!preview_needs_fetch(&row(
             true,

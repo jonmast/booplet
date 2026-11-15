@@ -55,11 +55,14 @@ fn inbox_filter_excludes_hidden_archive_low_and_spaces() {
             "!plain:beeper.local",
         ]
     );
-    assert_eq!(network_counts(&rows), vec![
-        ("linkedin".to_owned(), 1),
-        ("signal".to_owned(), 1),
-        ("whatsapp".to_owned(), 1),
-    ]);
+    assert_eq!(
+        network_counts(&rows),
+        vec![
+            ("linkedin".to_owned(), 1),
+            ("signal".to_owned(), 1),
+            ("whatsapp".to_owned(), 1),
+        ]
+    );
 }
 
 #[test]
@@ -83,7 +86,10 @@ fn upsert_is_incremental_and_idempotent() {
         panic!("expected Updated, got {diffs:?}");
     };
     assert_eq!(updated.preview.as_deref(), Some("Newest message"));
-    assert_eq!(model.get("!plain:beeper.local").unwrap().ts_ms, 1_699_000_060_000);
+    assert_eq!(
+        model.get("!plain:beeper.local").unwrap().ts_ms,
+        1_699_000_060_000
+    );
 }
 
 #[test]
@@ -170,7 +176,10 @@ fn previews_cover_text_media_edits_and_redactions() {
         "type": "m.room.message",
         "content": {"msgtype": "m.text", "body": "hello\nworld"}
     });
-    assert_eq!(message_preview_from_json(&text).as_deref(), Some("hello world"));
+    assert_eq!(
+        message_preview_from_json(&text).as_deref(),
+        Some("hello world")
+    );
 
     let image = json!({
         "type": "m.room.message",

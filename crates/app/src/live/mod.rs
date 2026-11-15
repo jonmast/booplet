@@ -426,12 +426,7 @@ impl Backend for MatrixBackend {
         self.send_with_reply(chat_id, body, None)
     }
 
-    fn send_with_reply(
-        &self,
-        chat_id: &str,
-        body: &str,
-        reply_to: Option<&str>,
-    ) -> MessageObject {
+    fn send_with_reply(&self, chat_id: &str, body: &str, reply_to: Option<&str>) -> MessageObject {
         // Read-only builds never hand back a message that looks sent.
         let mut msg = MsgData::text("You", body, crate::util::now_secs(), true);
         msg.status = SendStatus::Sending;
@@ -621,12 +616,7 @@ impl MatrixBackend {
     /// arrives as a timeline diff, so this returns as soon as the send future
     /// is spawned.
     #[cfg(feature = "live-send")]
-    fn spawn_send(
-        &self,
-        chat_id: &str,
-        body: &str,
-        reply_to: Option<&str>,
-    ) -> Result<(), String> {
+    fn spawn_send(&self, chat_id: &str, body: &str, reply_to: Option<&str>) -> Result<(), String> {
         let caps = self.chat_caps(chat_id);
         if !caps.text {
             return Err("this chat does not accept text messages".to_owned());
@@ -672,13 +662,7 @@ impl MatrixBackend {
     /// clear a parked send queue, and submit the original content again.
     #[cfg(feature = "live-send")]
     fn spawn_retry(&self, chat_id: &str, txn: &str) -> bool {
-        let Some((handle, body, reply_to)) = self
-            .shared
-            .outgoing
-            .lock()
-            .unwrap()
-            .take(txn)
-        else {
+        let Some((handle, body, reply_to)) = self.shared.outgoing.lock().unwrap().take(txn) else {
             return false;
         };
         let active = self.shared.active.lock().unwrap().clone();

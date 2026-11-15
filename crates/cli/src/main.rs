@@ -234,7 +234,18 @@ async fn main() -> Result<()> {
             preview_all,
             timeline,
             json,
-        } => cmd_inbox_report(process_start, sample, idle, fresh, preview_all, timeline, json).await,
+        } => {
+            cmd_inbox_report(
+                process_start,
+                sample,
+                idle,
+                fresh,
+                preview_all,
+                timeline,
+                json,
+            )
+            .await
+        }
     }
 }
 
@@ -460,9 +471,9 @@ async fn cmd_verify(timeout: u64, incoming: bool) -> Result<()> {
             VerifyUpdate::Accepted => {
                 println!("Request accepted. Waiting for the other device to start the SAS…");
             }
-            VerifyUpdate::SasStarted => println!(
-                "SAS started; waiting for Fractal to accept and send its key exchange…"
-            ),
+            VerifyUpdate::SasStarted => {
+                println!("SAS started; waiting for Fractal to accept and send its key exchange…")
+            }
             VerifyUpdate::SasWaiting { seconds, state } => {
                 println!("  still waiting ({seconds}s; {state})…");
             }
@@ -721,7 +732,9 @@ async fn cmd_key_report(try_backup: bool, json: bool) -> Result<()> {
     let _ = opened.client.event_cache().subscribe();
     let _ = opened
         .client
-        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)))
+        .sync_once(
+            matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
+        )
         .await;
     let report = beeper_lite_core::diagnose::utd_report(&opened.client, try_backup).await?;
     if json {
@@ -818,7 +831,9 @@ async fn cmd_timeline_report(rooms: usize, json: bool) -> Result<()> {
     let _ = opened.client.event_cache().subscribe();
     let _ = opened
         .client
-        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)))
+        .sync_once(
+            matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
+        )
         .await;
 
     let mut selected: Vec<beeper_lite_core::roomlist::RoomRow> = Vec::new();
@@ -888,11 +903,8 @@ async fn cmd_timeline_report(rooms: usize, json: bool) -> Result<()> {
                     pages += 1;
                     hit_start = hit;
                     // Apply the diffs the pagination produced to the local copy.
-                    if let Ok(Some(diffs)) = tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        stream.next(),
-                    )
-                    .await
+                    if let Ok(Some(diffs)) =
+                        tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await
                     {
                         for diff in diffs {
                             apply_diff(&mut items, diff);
@@ -943,15 +955,15 @@ async fn cmd_timeline_report(rooms: usize, json: bool) -> Result<()> {
 /// Rows the app's mapper turns into visible content (everything else becomes a
 /// hidden row).
 fn visible_count(
-    items: &matrix_sdk_ui::eyeball_im::Vector<std::sync::Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+    items: &matrix_sdk_ui::eyeball_im::Vector<
+        std::sync::Arc<matrix_sdk_ui::timeline::TimelineItem>,
+    >,
 ) -> usize {
     items.iter().filter(|item| !item_hidden(item)).count()
 }
 
 fn item_hidden(item: &matrix_sdk_ui::timeline::TimelineItem) -> bool {
-    use matrix_sdk_ui::timeline::{
-        MsgLikeKind, TimelineItemContent, VirtualTimelineItem,
-    };
+    use matrix_sdk_ui::timeline::{MsgLikeKind, TimelineItemContent, VirtualTimelineItem};
     if let Some(virtual_item) = item.as_virtual() {
         return !matches!(
             virtual_item,
@@ -977,7 +989,9 @@ fn item_hidden(item: &matrix_sdk_ui::timeline::TimelineItem) -> bool {
 }
 
 fn kind_counts(
-    items: &matrix_sdk_ui::eyeball_im::Vector<std::sync::Arc<matrix_sdk_ui::timeline::TimelineItem>>,
+    items: &matrix_sdk_ui::eyeball_im::Vector<
+        std::sync::Arc<matrix_sdk_ui::timeline::TimelineItem>,
+    >,
 ) -> std::collections::BTreeMap<String, usize> {
     use matrix_sdk_ui::timeline::{MsgLikeKind, TimelineItemContent, VirtualTimelineItem};
     let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
@@ -1081,7 +1095,9 @@ async fn cmd_import_keys(file: std::path::PathBuf) -> Result<()> {
     // before the runtime is dropped.
     let _ = opened
         .client
-        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(5)))
+        .sync_once(
+            matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(5)),
+        )
         .await;
     let _ = settle_e2ee(&opened.client).await;
     println!("Done. Open the app (or run `bl inbox-report`) to see decrypted history.");
@@ -1090,8 +1106,8 @@ async fn cmd_import_keys(file: std::path::PathBuf) -> Result<()> {
 
 async fn cmd_media_report(room_id: String, limit: u32) -> Result<()> {
     use matrix_sdk::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
-    use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
     use matrix_sdk::ruma::api::Metadata as _;
+    use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
     use serde_json::Value;
 
     let config = Config::from_env()?;
@@ -1099,10 +1115,15 @@ async fn cmd_media_report(room_id: String, limit: u32) -> Result<()> {
     let _ = settle_e2ee(&opened.client).await;
     let _ = opened
         .client
-        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)))
+        .sync_once(
+            matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
+        )
         .await;
     let room_id = matrix_sdk::ruma::RoomId::parse(&room_id).context("invalid room id")?;
-    let room = opened.client.get_room(&room_id).context("room not in store")?;
+    let room = opened
+        .client
+        .get_room(&room_id)
+        .context("room not in store")?;
     let mut options = matrix_sdk::room::MessagesOptions::backward();
     options.limit = limit.into();
     let messages = room.messages(options).await.context("fetching history")?;
@@ -1149,8 +1170,16 @@ async fn cmd_media_report(room_id: String, limit: u32) -> Result<()> {
             .map(ToOwned::to_owned);
         let has_thumb_file = info.get("thumbnail_file").is_some();
         let has_thumb_url = info.get("thumbnail_url").is_some();
-        let w = info.get("w").and_then(Value::as_u64).unwrap_or(512).min(512) as u32;
-        let h = info.get("h").and_then(Value::as_u64).unwrap_or(512).min(512) as u32;
+        let w = info
+            .get("w")
+            .and_then(Value::as_u64)
+            .unwrap_or(512)
+            .min(512) as u32;
+        let h = info
+            .get("h")
+            .and_then(Value::as_u64)
+            .unwrap_or(512)
+            .min(512) as u32;
         println!(
             "image: file={} url={} thumb_url={} thumb_file={} mime={:?} {}x{} size={:?}",
             file.is_some(),
@@ -1180,15 +1209,36 @@ async fn cmd_media_report(room_id: String, limit: u32) -> Result<()> {
             );
             println!(
                 "  {}",
-                check(opened.client.clone(), "full(encrypted)", encrypted, MediaFormat::File).await
+                check(
+                    opened.client.clone(),
+                    "full(encrypted)",
+                    encrypted,
+                    MediaFormat::File
+                )
+                .await
             );
         } else if let Some(url) = url {
             let plain = MediaSource::Plain(url.into());
             println!(
                 "  {}",
-                check(opened.client.clone(), "thumb(plain)", plain.clone(), MediaFormat::Thumbnail(settings)).await
+                check(
+                    opened.client.clone(),
+                    "thumb(plain)",
+                    plain.clone(),
+                    MediaFormat::Thumbnail(settings)
+                )
+                .await
             );
-            println!("  {}", check(opened.client.clone(), "full(plain)", plain, MediaFormat::File).await);
+            println!(
+                "  {}",
+                check(
+                    opened.client.clone(),
+                    "full(plain)",
+                    plain,
+                    MediaFormat::File
+                )
+                .await
+            );
         }
         if let Some(thumb) = info
             .get("thumbnail_file")
@@ -1332,12 +1382,19 @@ async fn cmd_utd_watch(
     let _ = settle_e2ee(&opened.client).await;
     let _ = opened
         .client
-        .sync_once(matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)))
+        .sync_once(
+            matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
+        )
         .await;
 
     let targets: Vec<matrix_sdk::Room> = if let Some(room_id) = room {
         let room_id = matrix_sdk::ruma::RoomId::parse(&room_id).context("invalid room id")?;
-        vec![opened.client.get_room(&room_id).context("room not in store")?]
+        vec![
+            opened
+                .client
+                .get_room(&room_id)
+                .context("room not in store")?,
+        ]
     } else {
         let mut rows: Vec<_> = rows.into_iter().filter(|row| row.in_inbox()).collect();
         rows.sort_by_key(|row| std::cmp::Reverse(row.ts_ms));
@@ -1395,10 +1452,7 @@ async fn cmd_utd_watch(
 
     for (room, scan_before) in targets.iter().zip(before) {
         let after = scan_room_utds(&opened.client, room, pages, raw).await?;
-        let resolved = scan_before
-            .utd
-            .difference(&after.utd)
-            .count();
+        let resolved = scan_before.utd.difference(&after.utd).count();
         println!(
             "after:  {} messages, {} UTD, {} resolved, {} still UTD ({})",
             after.messages,
@@ -1415,7 +1469,9 @@ async fn cmd_logout() -> Result<()> {
     let config = Config::from_env()?;
     let had_session = session::load(&config).await?.is_some();
     if had_session {
-        let record = session::load(&config).await?.expect("session checked above");
+        let record = session::load(&config)
+            .await?
+            .expect("session checked above");
         let client = build_client(&config, &record).await.context(
             "could not open the session to log this device out on the server; \
              stop any running `bl verify` / beeper-lite instance and try again",
@@ -1791,7 +1847,11 @@ async fn cmd_inbox_report(
             inventory.bridges.len(),
             inventory.accounts.len(),
             bridges,
-            if bridge_state_from_sync { "yes" } else { "no change" }
+            if bridge_state_from_sync {
+                "yes"
+            } else {
+                "no change"
+            }
         );
         println!();
         println!(

@@ -36,9 +36,7 @@ fn main() -> glib::ExitCode {
     // alongside a mock UI instance on the same session bus.
     let app_id = std::env::var("BEEPER_APP_ID")
         .unwrap_or_else(|_| "io.github.beeperlite.BeeperLite".to_owned());
-    let app = adw::Application::builder()
-        .application_id(app_id)
-        .build();
+    let app = adw::Application::builder().application_id(app_id).build();
 
     app.connect_activate(|app| {
         if let Some(display) = gtk::gdk::Display::default() {

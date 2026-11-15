@@ -259,9 +259,9 @@ fn is_bridge_bot_room(facts: &RoomFacts) -> bool {
     if others.is_empty() {
         return false;
     }
-    let all_service = others.iter().all(|m| {
-        Some(m.user_id.as_str()) == bridge_bot || looks_like_service_user(&m.user_id)
-    });
+    let all_service = others
+        .iter()
+        .all(|m| Some(m.user_id.as_str()) == bridge_bot || looks_like_service_user(&m.user_id));
     if !all_service {
         return false;
     }

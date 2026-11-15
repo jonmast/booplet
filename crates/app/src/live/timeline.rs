@@ -286,9 +286,7 @@ impl Drop for LiveTimeline {
         #[cfg(feature = "live-send")]
         {
             if let Ok(mut active) = self.shared.active.lock()
-                && active
-                    .as_ref()
-                    .is_some_and(|a| a.room_id == self.room_id)
+                && active.as_ref().is_some_and(|a| a.room_id == self.room_id)
             {
                 *active = None;
             }
@@ -431,9 +429,8 @@ async fn drain_one_batch<S>(
     stream: &mut S,
     items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<matrix_sdk_ui::timeline::TimelineItem>>,
 ) where
-    S: futures_util::Stream<
-            Item = Vec<VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>>,
-        > + Unpin,
+    S: futures_util::Stream<Item = Vec<VectorDiff<Arc<matrix_sdk_ui::timeline::TimelineItem>>>>
+        + Unpin,
 {
     use futures_util::StreamExt;
     if let Ok(Some(diffs)) =
@@ -480,9 +477,7 @@ fn apply_diff(
 /// Does the mapper turn this item into visible content? Mirrors `Mapper::map_item`
 /// (messages, stickers, redactions, UTDs, membership notices, dividers).
 fn visible_item(item: &matrix_sdk_ui::timeline::TimelineItem) -> bool {
-    use matrix_sdk_ui::timeline::{
-        MsgLikeKind, TimelineItemContent, VirtualTimelineItem,
-    };
+    use matrix_sdk_ui::timeline::{MsgLikeKind, TimelineItemContent, VirtualTimelineItem};
     if item.as_virtual().is_some() {
         return matches!(
             item.as_virtual(),
@@ -884,9 +879,7 @@ impl Mapper {
         match event.send_state() {
             Some(EventSendState::NotSentYet { .. }) => SendStatus::Sending,
             Some(EventSendState::SendingFailed { .. }) => SendStatus::Failed,
-            Some(EventSendState::Sent { .. }) | None => {
-                self.status_for(event_id, is_me, has_read)
-            }
+            Some(EventSendState::Sent { .. }) | None => self.status_for(event_id, is_me, has_read),
         }
     }
 }

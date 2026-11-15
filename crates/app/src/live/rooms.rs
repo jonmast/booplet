@@ -258,7 +258,10 @@ mod tests {
         direct.preview_own = true;
         assert_eq!(preview_text(&direct, None, true), "You: Dinner at 7");
         direct.preview_utd = true;
-        assert_eq!(preview_text(&direct, None, true), "Waiting for message keys");
+        assert_eq!(
+            preview_text(&direct, None, true),
+            "Waiting for message keys"
+        );
     }
 
     #[test]

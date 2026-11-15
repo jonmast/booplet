@@ -116,32 +116,32 @@ pub fn matches(query: &str, rank: &Rank) -> bool {
     score(query, rank).is_some()
 }
 
-    /// Final tiebreak keeps the ordering stable for equally scored rows.
-    pub fn compare(a: &Rank, b: &Rank, query: &str) -> Ordering {
-        if query.trim().is_empty() {
-            let au = u8::from(a.unread == 0);
-            let bu = u8::from(b.unread == 0);
-            return a
-                .bucket()
-                .cmp(&b.bucket())
-                .then(au.cmp(&bu))
-                .then(b.ts.cmp(&a.ts))
-                .then(a.name.cmp(b.name))
-                .then(a.id.cmp(b.id));
-        }
-        let (sa, sb) = (score(query, a), score(query, b));
-        match (sa, sb) {
-            (Some(sa), Some(sb)) => sb
-                .cmp(&sa)
-                .then(u8::from(a.unread == 0).cmp(&u8::from(b.unread == 0)))
-                .then(b.ts.cmp(&a.ts))
-                .then(a.name.cmp(b.name))
-                .then(a.id.cmp(b.id)),
-            (Some(_), None) => Ordering::Less,
-            (None, Some(_)) => Ordering::Greater,
-            (None, None) => a.name.cmp(b.name),
-        }
+/// Final tiebreak keeps the ordering stable for equally scored rows.
+pub fn compare(a: &Rank, b: &Rank, query: &str) -> Ordering {
+    if query.trim().is_empty() {
+        let au = u8::from(a.unread == 0);
+        let bu = u8::from(b.unread == 0);
+        return a
+            .bucket()
+            .cmp(&b.bucket())
+            .then(au.cmp(&bu))
+            .then(b.ts.cmp(&a.ts))
+            .then(a.name.cmp(b.name))
+            .then(a.id.cmp(b.id));
     }
+    let (sa, sb) = (score(query, a), score(query, b));
+    match (sa, sb) {
+        (Some(sa), Some(sb)) => sb
+            .cmp(&sa)
+            .then(u8::from(a.unread == 0).cmp(&u8::from(b.unread == 0)))
+            .then(b.ts.cmp(&a.ts))
+            .then(a.name.cmp(b.name))
+            .then(a.id.cmp(b.id)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => a.name.cmp(b.name),
+    }
+}
 
 // ---------------------------------------------------------------------------
 // MRU cycler (Ctrl+Tab / Ctrl+Shift+Tab)
@@ -199,7 +199,11 @@ pub fn next_unread(
     match current.and_then(|c| ids_newest_first.iter().position(|id| id == c)) {
         Some(i) => {
             let n = ids_newest_first.len();
-            let j = if forward { (i + 1) % n } else { (i + n - 1) % n };
+            let j = if forward {
+                (i + 1) % n
+            } else {
+                (i + n - 1) % n
+            };
             ids_newest_first.get(j).cloned()
         }
         None => ids_newest_first.first().cloned(),
@@ -264,12 +268,7 @@ mod tests {
         let mut low = rank("l", "Low", 400, 0);
         low.low_priority = true;
         let recent_read = rank("r", "Recent read", 100, 0);
-        let mut ids = vec![
-            old_unread.id,
-            archived.id,
-            low.id,
-            recent_read.id,
-        ];
+        let mut ids = vec![old_unread.id, archived.id, low.id, recent_read.id];
         ids.sort_by(|a, b| {
             let pick = |id: &str| match id {
                 "u" => old_unread,
@@ -316,19 +315,16 @@ mod tests {
     #[test]
     fn unread_cycling_moves_older_and_wraps() {
         let ids = vec!["new".to_string(), "mid".to_string(), "old".to_string()];
-        assert_eq!(
-            next_unread(&ids, Some("new"), true).as_deref(),
-            Some("mid")
-        );
-        assert_eq!(
-            next_unread(&ids, Some("old"), true).as_deref(),
-            Some("new")
-        );
+        assert_eq!(next_unread(&ids, Some("new"), true).as_deref(), Some("mid"));
+        assert_eq!(next_unread(&ids, Some("old"), true).as_deref(), Some("new"));
         assert_eq!(
             next_unread(&ids, Some("mid"), false).as_deref(),
             Some("new")
         );
-        assert_eq!(next_unread(&ids, Some("read-chat"), true).as_deref(), Some("new"));
+        assert_eq!(
+            next_unread(&ids, Some("read-chat"), true).as_deref(),
+            Some("new")
+        );
         assert_eq!(next_unread(&[], Some("x"), true), None);
     }
 }
