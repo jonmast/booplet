@@ -127,14 +127,17 @@ impl Spring {
             value: from,
             velocity: 0.0,
         };
-        let mut peak = from;
+        // Only motion *past* the target counts: an overdamped spring
+        // approaches from one side and must report zero.
+        let direction = (to - from).signum();
+        let mut peak = to;
         for _ in 0..steps {
             state = self.step(dt, state.value, to, state.velocity);
-            if (state.value - to).abs() > (peak - to).abs() {
+            if (state.value - to) * direction > (peak - to) * direction {
                 peak = state.value;
             }
         }
-        ((peak - to).abs() / distance).max(0.0)
+        (((peak - to) * direction) / distance).max(0.0)
     }
 }
 
@@ -366,6 +369,9 @@ mod tests {
         let mut p = Presence::Exiting { elapsed: 0.05 };
         p.update(1.0 / 60.0, true, 0.2);
         assert!(matches!(p, Presence::Entering { .. }));
+        // The reverse starts from the beginning of the enter curve.
+        assert_eq!(p.progress(0.2), 0.0);
+        p.update(1.0 / 60.0, true, 0.2);
         assert!(p.progress(0.2) > 0.0);
     }
 
@@ -382,10 +388,14 @@ mod tests {
     #[test]
     fn origin_scale_grows_from_the_corner() {
         let rect = [100.0, 100.0, 200.0, 100.0];
-        // Scaling about the bottom-left grows up and right, never moves that corner.
+        // Scaling *down* about the bottom-left keeps that corner fixed and pulls
+        // the centre toward it: left and down.
         let (dx, dy) = scaled_offset(rect, (0.0, 1.0), 0.9);
-        assert!(dx > 0.0, "x grows right: {dx}");
-        assert!(dy > 0.0, "bottom corner: y moves down by {dy}");
+        assert!(dx < 0.0, "shrinks toward the left edge: {dx}");
+        assert!(dy > 0.0, "shrinks toward the bottom edge: {dy}");
+        // A picker growing *out of* that corner moves right and up.
+        let (dx, dy) = scaled_offset(rect, (0.0, 1.0), 1.1);
+        assert!(dx > 0.0 && dy < 0.0, "grows out of the corner: {dx}, {dy}");
         assert_eq!(origin_scale(0.0, 0.2, 0.9, 1.0), 0.9);
         assert_eq!(origin_scale(0.2, 0.2, 0.9, 1.0), 1.0);
     }

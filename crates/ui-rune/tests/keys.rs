@@ -1,0 +1,67 @@
+//! Every key the view creates must resolve.
+//!
+//! Rune's key lookups are by string and a miss is silent (`id_index` returns 0
+//! in the bake-off, i.e. the wrong chat rather than a panic). The typed key
+//! newtypes make a *typo* a compile error; this test covers the other half: a
+//! key that is spelled right but never mounted.
+
+use beeper_lite_rune::keys::{ComposerKey, RootKey, SidebarKey, TimelineKey};
+use beeper_lite_rune::{AppState, view};
+use rune::{Env, Runtime};
+
+fn runtime(w: f32) -> Runtime<AppState> {
+    let mut rt = Runtime::new(AppState::fixture(), view, (w, 900.0), Env::new(true, 1.0));
+    rt.on_key = Some(beeper_lite_rune::input::on_key);
+    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+#[test]
+fn the_common_keys_resolve() {
+    let rt = runtime(1200.0);
+    let keys: Vec<String> = vec![
+        RootKey::raw().into(),
+        SidebarKey::raw().into(),
+        ComposerKey::raw().into(),
+        beeper_lite_rune::keys::ChatListKey::raw().into(),
+        beeper_lite_rune::keys::ChatRowsKey::raw().into(),
+        beeper_lite_rune::keys::RailKey::raw().into(),
+        // The curated first chat's tail is mounted (the timeline sticks to the
+        // bottom), so its message and body keys must resolve too.
+        beeper_lite_rune::keys::MessageRowKey::new("cur-7").into(),
+        beeper_lite_rune::keys::MessageBodyKey::new("cur-7").into(),
+    ];
+    for key in keys {
+        assert!(
+            rt.presented(&key).is_some(),
+            "key {key} has no element"
+        );
+    }
+    let chat = rt.state.selected.clone();
+    assert!(rt.presented(TimelineKey::new(&chat).as_str()).is_some());
+    assert!(rt.presented(beeper_lite_rune::keys::TimelineRowsKey::raw().as_str()).is_some());
+}
+
+#[test]
+fn compact_keys_resolve_without_the_sidebar() {
+    let rt = runtime(400.0);
+    assert!(rt.presented(RootKey::raw().as_str()).is_some());
+    assert!(rt.presented(ComposerKey::raw().as_str()).is_some());
+    assert!(rt.presented(SidebarKey::raw().as_str()).is_none());
+}
+
+#[test]
+fn every_inbox_row_key_is_its_chat_id() {
+    let rt = runtime(1200.0);
+    // The virtual list only mounts a window, so check the rows that are built.
+    let mut found = 0;
+    for chat in rt.state.chats.iter().take(40) {
+        let key = beeper_lite_rune::keys::ChatRowKey::new(&chat.id);
+        if rt.presented(key.as_str()).is_some() {
+            found += 1;
+        }
+    }
+    assert!(found > 0, "at least one inbox row is mounted");
+}

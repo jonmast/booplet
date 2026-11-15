@@ -198,8 +198,7 @@ fn chat_row(s: &AppState, index: usize, sk: &Skin) -> El {
                 .fill(sk.accent),
         );
     }
-    r.key(ChatRowKey::new(&chat.id))
-        .label(format!(
+    r.label(format!(
             "{}, {} — {}{}",
             chat.name,
             chat.network.label(),
@@ -337,7 +336,11 @@ pub fn sidebar(s: &AppState, sk: &Skin) -> El {
                 .virtual_rows(
                     order.len(),
                     62.0,
-                    move |_: &AppState, i| Cow::Owned(order_for_keys.get(i).cloned().unwrap_or_default()),
+                    move |_: &AppState, i| {
+                        Cow::Owned(
+                            ChatRowKey::new(order_for_keys.get(i).map(String::as_str).unwrap_or("")).into(),
+                        )
+                    },
                     move |s: &AppState, i| {
                         let id = order_for_rows.get(i).map(String::as_str).unwrap_or("");
                         match s.chats.iter().position(|c| c.id == id) {

@@ -82,6 +82,15 @@
             gtk4.dev
             libadwaita
             libadwaita.dev
+            # Rune's winit/wayland stack links these directly; fontique and wgpu
+            # also dlopen fontconfig/vulkan at runtime. Keeping them in the shell
+            # puts their lib dirs in NIX_LDFLAGS for `cargo test` and the app.
+            libxkbcommon
+            wayland
+            vulkan-loader
+            libGL
+            fontconfig
+            freetype
             # Runtime icon theme — part of the ad-hoc shell crates/app was built
             # with (docs/STATUS.md "App shell"); not needed to compile.
             adwaita-icon-theme
@@ -104,7 +113,35 @@
             # cheap without it (PLAN.md disk rule).
             export CARGO_INCREMENTAL=0
             export RUST_BACKTRACE="''${RUST_BACKTRACE:-1}"
-            # GStreamer plugins for voice notes / GtkVideo (nix store paths).
+            # Rune (and GTK's fontconfig) load libraries by soname at runtime:
+            # fontique dlopens libfontconfig.so.1 and wgpu dlopens
+            # libvulkan/libEGL, and a Nix devShell puts no library directories on
+            # the loader path. Keep them on the path for every process started
+            # from this shell, including `cargo test` (the Rune crates link
+            # xkbcommon directly). Without this, emoji render as tofu and the
+            # test binaries fail to link with `cannot find -lxkbcommon`.
+            export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [
+              pkgs.fontconfig
+              pkgs.freetype
+              pkgs.vulkan-loader
+              pkgs.libGL
+              pkgs.libxkbcommon
+              pkgs.wayland
+            ]}''${LD_LIBRARY_PATH:+:''${LD_LIBRARY_PATH}}"
+            # A predictable font stack for headless snapshots: emoji/CJK/Arabic
+            # fallback must not depend on the user's ~/.config/fontconfig.
+            export FONTCONFIG_FILE=${pkgs.makeFontsConf {
+              fontDirectories = [
+                pkgs.dejavu_fonts
+                pkgs.noto-fonts
+                pkgs.noto-fonts-cjk-sans
+                pkgs.noto-fonts-color-emoji
+              ];
+            }}
+            # Rune draws through wgpu/Vulkan; on NixOS the ICDs live outside the store.
+            if [[ -z "''${VK_ICD_FILENAMES:-}" && -d /run/opengl-driver/share/vulkan/icd.d ]]; then
+              export VK_ICD_FILENAMES=/run/opengl-driver/share/vulkan/icd.d/radeon_icd.x86_64.json:/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json
+            fi
             export GST_PLUGIN_SYSTEM_PATH_1_0="${
               pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (with pkgs.gst_all_1; [
                 gstreamer

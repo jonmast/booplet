@@ -364,7 +364,6 @@ fn bubble(s: &AppState, msg: &Msg, index: usize, sk: &Skin, max_w: f32) -> El {
 
     let row_el = if mine {
         row()
-            .key(MessageRowKey::new(&msg.id))
             .w_full()
             .justify_end()
             .px(12.0)
@@ -382,7 +381,6 @@ fn bubble(s: &AppState, msg: &Msg, index: usize, sk: &Skin, max_w: f32) -> El {
         }
         body = body.child(stack);
         row()
-            .key(MessageRowKey::new(&msg.id))
             .w_full()
             .items_end()
             .gap(8.0)
@@ -589,12 +587,8 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
                     s.timeline.len(),
                     64.0,
                     |s: &AppState, i| {
-                        Cow::Owned(
-                            s.timeline
-                                .get(i)
-                                .map(|m| m.id.clone())
-                                .unwrap_or_default(),
-                        )
+                        let id = s.timeline.get(i).map(|m| m.id.as_str()).unwrap_or("");
+                        Cow::Owned(MessageRowKey::new(id).into())
                     },
                     {
                         let sk = sk.clone();

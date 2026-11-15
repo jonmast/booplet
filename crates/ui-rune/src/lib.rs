@@ -23,6 +23,7 @@
 
 pub mod anim;
 pub mod app;
+pub mod input;
 pub mod keys;
 pub mod motion;
 pub mod photos;

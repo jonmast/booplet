@@ -80,7 +80,9 @@ mod tests {
         let now = 1_700_000_000;
         assert_eq!(short_time(now - 5, now), "now");
         assert_eq!(short_time(now - 180, now), "3m");
-        assert_eq!(short_time(now - 3 * DAY, now), format!("{}d", 3));
+        // Inside a week the inbox shows the weekday, not a day count.
+        assert_eq!(short_time(now - 3 * DAY, now).len(), 3);
+        assert_eq!(short_time(now - 9 * DAY, now), "9d");
         assert_eq!(day_label(now.div_euclid(DAY), now), "Today");
         assert_eq!(day_label(now.div_euclid(DAY) - 1, now), "Yesterday");
     }
