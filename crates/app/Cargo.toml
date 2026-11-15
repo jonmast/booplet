@@ -48,3 +48,11 @@ gstreamer = "0.25"
 gstreamer-app = "0.25"
 
 beeper-lite-core = { path = "../core" }
+
+[dev-dependencies]
+# `MatrixMockServer` lives behind matrix-sdk's `testing` feature and is used
+# only by the feature-gated live-send tests. Nothing here talks to a real
+# homeserver.
+matrix-sdk = { workspace = true, features = ["testing"] }
+matrix-sdk-test = "0.19.1"
+wiremock = "0.6"

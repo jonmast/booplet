@@ -12,6 +12,8 @@
 pub mod auth;
 pub mod proto;
 pub mod rooms;
+#[cfg(feature = "live-send")]
+pub mod send;
 pub mod timeline;
 
 use std::cell::RefCell;
@@ -44,6 +46,15 @@ pub struct Shared {
     pub state: Mutex<LiveState>,
     pub media: Mutex<MediaRegistry>,
     pub inflight: Mutex<HashSet<String>>,
+    /// Per-room compose capabilities from `com.beeper.room_features`, filled by
+    /// the inbox adapter as rows arrive.
+    pub caps: Mutex<HashMap<String, crate::backend::ChatCaps>>,
+    /// The one open room timeline and its outgoing-message registry. Both are
+    /// empty in read-only builds (the module does not exist there).
+    #[cfg(feature = "live-send")]
+    pub active: Mutex<Option<send::ActiveTimeline>>,
+    #[cfg(feature = "live-send")]
+    pub outgoing: Mutex<send::Outgoing>,
 }
 
 #[derive(Default)]
@@ -100,6 +111,16 @@ impl MatrixBackend {
     }
 
     fn start_inner(error: Option<String>) -> Result<Rc<Self>> {
+        // A live-send build can write to the real account; say so in the window
+        // title (the shell has no in-app title bar). Read-only builds keep the
+        // plain application name. The UI can also render `Backend::live_badge`.
+        #[cfg(feature = "live-send")]
+        {
+            use gtk::prelude::*;
+            if let Some(app) = gtk::gio::Application::default() {
+                app.set_property("application-name", "beeper-lite · live send");
+            }
+        }
         let config = Config::from_env().unwrap_or_else(|_| Config {
             data_dir: std::env::temp_dir().join("beeper-lite"),
             domain: beeper_lite_core::config::DEFAULT_DOMAIN.to_owned(),
@@ -118,6 +139,11 @@ impl MatrixBackend {
             state: Mutex::new(LiveState::default()),
             media: Mutex::new(MediaRegistry::default()),
             inflight: Mutex::new(HashSet::new()),
+            caps: Mutex::new(HashMap::new()),
+            #[cfg(feature = "live-send")]
+            active: Mutex::new(None),
+            #[cfg(feature = "live-send")]
+            outgoing: Mutex::new(send::Outgoing::default()),
         });
         let auth = auth::AuthFlow::new(shared.clone());
 
@@ -397,12 +423,66 @@ impl Backend for MatrixBackend {
         Vec::new()
     }
 
-    fn send(&self, _chat_id: &str, body: &str) -> MessageObject {
-        // This phase is read-only. Even with `live-send` enabled the sending
-        // path is not implemented yet, so never pretend the message left.
+    fn send(&self, chat_id: &str, body: &str) -> MessageObject {
+        self.send_with_reply(chat_id, body, None)
+    }
+
+    fn send_with_reply(
+        &self,
+        chat_id: &str,
+        body: &str,
+        reply_to: Option<&str>,
+    ) -> MessageObject {
+        // Read-only builds never hand back a message that looks sent.
         let mut msg = MsgData::text("You", body, crate::util::now_secs(), true);
-        msg.status = SendStatus::Failed;
+        msg.status = SendStatus::Sending;
+        #[cfg(feature = "live-send")]
+        {
+            if let Err(e) = self.spawn_send(chat_id, body, reply_to) {
+                tracing::warn!(%e, "could not queue the outgoing message");
+                msg.status = SendStatus::Failed;
+            }
+        }
+        #[cfg(not(feature = "live-send"))]
+        {
+            let _ = (chat_id, reply_to);
+            msg.status = SendStatus::Failed;
+        }
         MessageObject::new(msg)
+    }
+
+    fn echoes_via_timeline(&self) -> bool {
+        cfg!(feature = "live-send")
+    }
+
+    fn retry_send(&self, chat_id: &str, msg: &MessageObject) -> bool {
+        #[cfg(feature = "live-send")]
+        {
+            let Some(txn) = msg.data().event_id.clone() else {
+                return false;
+            };
+            return self.spawn_retry(chat_id, &txn);
+        }
+        #[cfg(not(feature = "live-send"))]
+        {
+            let _ = (chat_id, msg);
+            false
+        }
+    }
+
+    fn chat_caps(&self, chat_id: &str) -> crate::backend::ChatCaps {
+        if !self.can_send() {
+            return crate::backend::ChatCaps::READ_ONLY;
+        }
+        let caps = self.shared.caps.lock().unwrap();
+        caps.get(chat_id)
+            .copied()
+            // No row seen yet: a native Matrix room accepts text and replies.
+            .unwrap_or(crate::backend::ChatCaps::FULL)
+    }
+
+    fn live_badge(&self) -> Option<&'static str> {
+        cfg!(feature = "live-send").then_some("live")
     }
 
     fn auto_reply(&self, _chat_id: &str) -> (String, String) {
@@ -538,6 +618,103 @@ impl Backend for MatrixBackend {
 }
 
 impl MatrixBackend {
+    /// Queue `body` on the open room timeline (feature-gated). The local echo
+    /// arrives as a timeline diff, so this returns as soon as the send future
+    /// is spawned.
+    #[cfg(feature = "live-send")]
+    fn spawn_send(
+        &self,
+        chat_id: &str,
+        body: &str,
+        reply_to: Option<&str>,
+    ) -> Result<(), String> {
+        let caps = self.chat_caps(chat_id);
+        if !caps.text {
+            return Err("this chat does not accept text messages".to_owned());
+        }
+        if reply_to.is_some() && !caps.reply {
+            return Err("replies are not supported in this chat".to_owned());
+        }
+        let active = {
+            let slot = self.shared.active.lock().unwrap();
+            slot.clone()
+                .ok_or_else(|| "no room timeline is open".to_owned())?
+        };
+        if active.room_id != chat_id {
+            return Err(format!(
+                "timeline for {} is open, not {chat_id}",
+                active.room_id
+            ));
+        }
+        let reply = reply_to
+            .map(|event_id| {
+                matrix_sdk::ruma::OwnedEventId::try_from(event_id)
+                    .map_err(|_| format!("invalid reply event id: {event_id}"))
+            })
+            .transpose()?;
+        let body = body.to_owned();
+        let shared = self.shared.clone();
+        self.shared.rt.spawn(async move {
+            match send::submit(&active.timeline, &body, reply.clone()).await {
+                Ok(handle) => shared
+                    .outgoing
+                    .lock()
+                    .unwrap()
+                    .handle_ready(body, handle, reply),
+                Err(e) => {
+                    tracing::warn!(%e, "sending the message failed");
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Retry a failed local echo: abort it (which removes the pending bubble),
+    /// clear a parked send queue, and submit the original content again.
+    #[cfg(feature = "live-send")]
+    fn spawn_retry(&self, chat_id: &str, txn: &str) -> bool {
+        let Some((handle, body, reply_to)) = self
+            .shared
+            .outgoing
+            .lock()
+            .unwrap()
+            .take(txn)
+        else {
+            return false;
+        };
+        let active = self.shared.active.lock().unwrap().clone();
+        let Some(active) = active else {
+            return false;
+        };
+        if active.room_id != chat_id {
+            return false;
+        }
+        let shared = self.shared.clone();
+        self.shared.rt.spawn(async move {
+            // Any send error disables the room's queue; re-enable it before the
+            // retry, or the unwedged request would never be picked up again.
+            active.timeline.room().send_queue().set_enabled(true);
+            // The send queue retries the exact same event (same transaction id,
+            // content and reply relation) in place, so the local echo stays.
+            match handle.unwedge().await {
+                Ok(()) => {}
+                Err(e) => {
+                    tracing::warn!(%e, "retry could not unwedge the request; resending");
+                    let _ = handle.abort().await;
+                    match send::submit(&active.timeline, &body, reply_to.clone()).await {
+                        Ok(new_handle) => shared
+                            .outgoing
+                            .lock()
+                            .unwrap()
+                            .handle_ready(body, new_handle, reply_to),
+                        Err(e) => tracing::warn!(%e, "retrying the message failed"),
+                    }
+                }
+            }
+        });
+        true
+    }
+
     fn request_spec(&self, key: String, spec: MediaSpec, px: u32) {
         {
             let mut inflight = self.shared.inflight.lock().unwrap();

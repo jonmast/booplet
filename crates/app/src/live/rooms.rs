@@ -71,15 +71,22 @@ impl InboxMapper {
                         .enumerate()
                         .map(|(i, id)| (id.clone(), i))
                         .collect();
+                    for row in &rows {
+                        self.remember_caps(row);
+                    }
                     structural.push(ChatDiff::Reset(rows.iter().map(chat_data).collect()));
                 }
                 RoomDiff::Added(row) => {
+                    self.remember_caps(&row);
                     let at = self.order.len();
                     self.index.insert(row.room_id.clone(), at);
                     self.order.push(row.room_id.clone());
                     structural.push(ChatDiff::Append(vec![chat_data(&row)]));
                 }
-                RoomDiff::Updated(row) => updates.push(chat_data(&row)),
+                RoomDiff::Updated(row) => {
+                    self.remember_caps(&row);
+                    updates.push(chat_data(&row));
+                }
                 RoomDiff::Removed { room_id } => {
                     let Some(at) = self.index.remove(&room_id) else {
                         continue;
@@ -100,6 +107,19 @@ impl InboxMapper {
         if !updates.is_empty() {
             let _ = self.shared.tx.send(BackendEvent::ChatUpdates(updates));
         }
+    }
+
+    /// Store the room's `com.beeper.room_features` result for `Backend::chat_caps`.
+    fn remember_caps(&self, row: &RoomRow) {
+        let caps = crate::backend::ChatCaps {
+            text: row.can_send_text,
+            reply: row.can_reply,
+        };
+        self.shared
+            .caps
+            .lock()
+            .unwrap()
+            .insert(row.room_id.clone(), caps);
     }
 }
 

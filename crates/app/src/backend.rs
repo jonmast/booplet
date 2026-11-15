@@ -22,6 +22,36 @@ use crate::util::{self, hash64};
 // Trait
 // ---------------------------------------------------------------------------
 
+/// What the composer may offer in one chat, derived from
+/// `com.beeper.room_features` on the live backend.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChatCaps {
+    /// Plain text messages are supported.
+    pub text: bool,
+    /// Replying to a specific message is supported.
+    pub reply: bool,
+}
+
+impl ChatCaps {
+    /// Nothing may be composed (read-only build, or a room the bridge does not
+    /// let this client write to at all).
+    pub const READ_ONLY: Self = Self {
+        text: false,
+        reply: false,
+    };
+    /// Both text and replies are available (native Matrix rooms, the mock).
+    pub const FULL: Self = Self {
+        text: true,
+        reply: true,
+    };
+}
+
+impl Default for ChatCaps {
+    fn default() -> Self {
+        Self::READ_ONLY
+    }
+}
+
 pub trait Backend {
     fn account_name(&self) -> &str;
     fn accounts(&self) -> Vec<AccountObject>;
@@ -48,6 +78,71 @@ pub trait Backend {
     /// for live rooms; the mock can still send.
     fn can_send(&self) -> bool {
         true
+    }
+
+    /// Per-chat compose capabilities. The UI calls this when a chat opens (and
+    /// after a room-features change) to grey out text/reply. Defaults follow
+    /// `can_send`.
+    fn chat_caps(&self, _chat_id: &str) -> ChatCaps {
+        if self.can_send() {
+            ChatCaps::FULL
+        } else {
+            ChatCaps::READ_ONLY
+        }
+    }
+
+    /// Send `body`, optionally as a reply to `reply_to` (the target event id).
+    ///
+    /// Backends that render the local echo themselves (the mock) return the
+    /// pending message object and the UI appends it. Live timelines return a
+    /// placeholder and deliver the echo through the timeline diff stream; the
+    /// UI must check [`Backend::echoes_via_timeline`] and, when true, skip both
+    /// its own append and its local delivery timers.
+    fn send_with_reply(
+        &self,
+        chat_id: &str,
+        body: &str,
+        _reply_to: Option<&str>,
+    ) -> MessageObject {
+        self.send(chat_id, body)
+    }
+
+    /// True when the local echo for a just-sent message arrives as a timeline
+    /// diff (the live backend's timeline send/reply path).
+    fn echoes_via_timeline(&self) -> bool {
+        false
+    }
+
+    /// Retry a failed outgoing message. `msg` identifies the failed local echo;
+    /// live backends abort that echo and resend its original content. Returns
+    /// false when this backend does not handle live retries (the UI then runs
+    /// its mock delivery simulation).
+    fn retry_send(&self, _chat_id: &str, _msg: &MessageObject) -> bool {
+        false
+    }
+
+    /// One-word build-mode badge (`"live"`) for the window title/header. `None`
+    /// for read-only and mock builds.
+    fn live_badge(&self) -> Option<&'static str> {
+        None
+    }
+
+    // -- local message mutations (mock only; live is read-only) -------------
+
+    /// Toggle `emoji` on `msg` and remember it across timeline rebuilds.
+    /// Returns false when the room cannot be mutated (read-only build).
+    fn react(&self, _chat_id: &str, _msg: &MessageObject, _emoji: &str) -> bool {
+        false
+    }
+
+    /// Edit one of our own messages (mock only).
+    fn edit(&self, _chat_id: &str, _msg: &MessageObject, _body: &str) -> bool {
+        false
+    }
+
+    /// Redact one of our own messages (mock only).
+    fn delete(&self, _chat_id: &str, _msg: &MessageObject) -> bool {
+        false
     }
 
     /// Take the event channel once (live backend only).
@@ -497,6 +592,17 @@ pub struct MockBackend {
     /// Messages sent in this session, per chat. Kept separate from the lazily
     /// generated timelines so reopening a chat still shows them.
     sent: std::cell::RefCell<HashMap<String, Vec<MessageObject>>>,
+    /// Local edits/reactions/redactions keyed by message id, replayed when a
+    /// chat's generated timeline is rebuilt on reopen.
+    overrides: std::cell::RefCell<HashMap<u64, MessageOverride>>,
+}
+
+#[derive(Clone, Default)]
+struct MessageOverride {
+    body: Option<String>,
+    edited: bool,
+    deleted: bool,
+    reactions: Option<Vec<Reaction>>,
 }
 
 impl MockBackend {
@@ -809,6 +915,7 @@ impl MockBackend {
             provisioner: Rc::new(beeper_lite_core::provision::MockProvisioner::new()),
             next_id: std::cell::Cell::new(1_000_000),
             sent: std::cell::RefCell::new(HashMap::new()),
+            overrides: std::cell::RefCell::new(HashMap::new()),
         })
     }
 
@@ -943,6 +1050,10 @@ impl Backend for MockBackend {
                     domain: domain.into(),
                     description: desc.into(),
                     seed: rng.next(),
+                    url: format!("https://{domain}"),
+                    // Every other link in the mock has no OG image, so both
+                    // card layouts can be exercised.
+                    has_image: rng.chance(0.5),
                 });
             }
 
@@ -971,7 +1082,8 @@ impl Backend for MockBackend {
             };
 
             let mut msg = MsgData::text(sender.clone(), body.clone(), ts, mine);
-            msg.id = self.next_msg_id();
+            // Stable per-content id so local overrides survive a reopen.
+            msg.id = util::hash64(&format!("{chat_id}:{ts}:{mine}:{}", out.len()));
             msg.link_preview = preview;
             msg.media = media;
             if matches!(
@@ -1025,11 +1137,21 @@ impl Backend for MockBackend {
                         );
                         msg.id = prev_data.id;
                         msg.reactions = prev_data.reactions.clone();
-                        msg.reactions.push(Reaction {
-                            emoji: rng.pick(REACTIONS).to_string(),
-                            count: rng.range(1, 4) as u32,
-                            mine: rng.chance(0.4),
-                        });
+                        // One to three distinct reactions, so multi-reaction
+                        // messages (and the pill cluster) occur in the mock.
+                        let mut used: Vec<String> = Vec::new();
+                        for _ in 0..rng.range(1, 4) {
+                            let emoji = rng.pick(REACTIONS).to_string();
+                            if used.contains(&emoji) {
+                                continue;
+                            }
+                            used.push(emoji.clone());
+                            msg.reactions.push(Reaction {
+                                emoji,
+                                count: rng.range(1, 4) as u32,
+                                mine: rng.chance(0.4),
+                            });
+                        }
                         msg.reply_to = prev_data.reply_to.clone();
                         msg.status = prev_data.status;
                         msg.link_preview = prev_data.link_preview.clone();
@@ -1071,6 +1193,65 @@ impl Backend for MockBackend {
                 d.media_aspect = Some(0.72);
                 d.body = String::new();
                 out[i] = MessageObject::new(d);
+            }
+        }
+
+        // --- QA coverage guarantees -------------------------------------
+        // The probe reports could not exercise edits, redactions, failed
+        // sends, >4 reactions or multi-reaction messages because the mock
+        // never produced them. Force one of each into every generated
+        // timeline (never into media runs, so cards stay comparable).
+        let n = out.len();
+        if n >= 16 {
+            let edit_at = n - 11;
+            if !out[edit_at].data().is_me {
+                // make it ours so the edit affordance is reachable
+                let mut d = out[edit_at].data().clone();
+                d.is_me = true;
+                d.sender = "You".into();
+                d.sender_seed = util::hash64("You");
+                d.show_sender = false;
+                d.status = SendStatus::Read;
+                out[edit_at] = MessageObject::new(d);
+            }
+            let mut d = out[edit_at].data().clone();
+            d.edited = true;
+            d.body = format!("{} (updated)", d.body);
+            out[edit_at] = MessageObject::new(d);
+
+            let failed_at = n - 4;
+            let mut d = out[failed_at].data().clone();
+            if d.media == MediaKind::None && d.body.is_empty() {
+                d.body = "this one didn't go through".into();
+            }
+            d.is_me = true;
+            d.sender = "You".into();
+            d.sender_seed = util::hash64("You");
+            d.show_sender = false;
+            d.status = SendStatus::Failed;
+            out[failed_at] = MessageObject::new(d);
+
+            let reacted_at = n - 9;
+            let mut d = out[reacted_at].data().clone();
+            d.reactions = vec![
+                Reaction { emoji: "❤️".into(), count: 4, mine: true },
+                Reaction { emoji: "😂".into(), count: 3, mine: false },
+                Reaction { emoji: "🎉".into(), count: 2, mine: false },
+                Reaction { emoji: "👍".into(), count: 5, mine: true },
+                Reaction { emoji: "😮".into(), count: 1, mine: false },
+                Reaction { emoji: "🔥".into(), count: 2, mine: false },
+            ];
+            out[reacted_at] = MessageObject::new(d);
+
+            let deleted_at = n - 13;
+            if !out[deleted_at].data().is_me {
+                let mut d = out[deleted_at].data().clone();
+                d.deleted = true;
+                d.body = "Message deleted".into();
+                d.reactions.clear();
+                d.media = MediaKind::None;
+                d.link_preview = None;
+                out[deleted_at] = MessageObject::new(d);
             }
         }
 
@@ -1127,7 +1308,88 @@ impl Backend for MockBackend {
             out.extend(sent);
         }
 
+        // Replay local edits/reactions/redactions so they survive a reopen.
+        let overrides = self.overrides.borrow().clone();
+        if !overrides.is_empty() {
+            for obj in &out {
+                let id = obj.data().id;
+                let Some(ov) = overrides.get(&id) else {
+                    continue;
+                };
+                obj.update(|d| {
+                    if let Some(body) = &ov.body {
+                        d.body = body.clone();
+                        d.edited = true;
+                    }
+                    if let Some(reactions) = &ov.reactions {
+                        d.reactions = reactions.clone();
+                    }
+                    if ov.deleted {
+                        d.deleted = true;
+                        d.body = "Message deleted".into();
+                        d.reactions.clear();
+                        d.media = MediaKind::None;
+                        d.link_preview = None;
+                    }
+                });
+            }
+        }
+
         out
+    }
+
+    fn react(&self, _chat_id: &str, msg: &MessageObject, emoji: &str) -> bool {
+        let mut reactions = msg.data().reactions.clone();
+        if let Some(r) = reactions.iter_mut().find(|r| r.emoji == emoji) {
+            if r.mine {
+                r.mine = false;
+                r.count = r.count.saturating_sub(1);
+            } else {
+                r.mine = true;
+                r.count += 1;
+            }
+        } else {
+            reactions.push(Reaction {
+                emoji: emoji.to_owned(),
+                count: 1,
+                mine: true,
+            });
+        }
+        reactions.retain(|r| r.count > 0);
+        msg.update(|d| d.reactions = reactions.clone());
+        let id = msg.data().id;
+        self.overrides
+            .borrow_mut()
+            .entry(id)
+            .or_default()
+            .reactions = Some(reactions);
+        true
+    }
+
+    fn edit(&self, _chat_id: &str, msg: &MessageObject, body: &str) -> bool {
+        msg.update(|d| {
+            d.body = body.to_owned();
+            d.edited = true;
+        });
+        let id = msg.data().id;
+        let mut o = self.overrides.borrow_mut();
+        let entry = o.entry(id).or_default();
+        entry.body = Some(body.to_owned());
+        entry.edited = true;
+        true
+    }
+
+    fn delete(&self, _chat_id: &str, msg: &MessageObject) -> bool {
+        msg.update(|d| {
+            d.deleted = true;
+            d.body = "Message deleted".into();
+            d.reactions.clear();
+            d.media = MediaKind::None;
+            d.link_preview = None;
+        });
+        let id = msg.data().id;
+        self.overrides.borrow_mut().entry(id).or_default().deleted = true;
+        true
     }
 
     fn send(&self, chat_id: &str, body: &str) -> MessageObject {

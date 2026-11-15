@@ -20,7 +20,7 @@ use matrix_sdk::ruma::{OwnedMxcUri, UInt};
 use matrix_sdk_base::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
-    DateDividerMode, MembershipChange, MsgLikeKind, RoomMembershipChange, Timeline,
+    DateDividerMode, EventSendState, MembershipChange, MsgLikeKind, RoomMembershipChange, Timeline,
     TimelineBuilder, TimelineDetails, TimelineItemContent, TimelineReadReceiptTracking,
     VirtualTimelineItem, default_event_filter,
 };
@@ -149,6 +149,8 @@ fn downscale_image(bytes: Vec<u8>, width: u32, height: u32) -> Vec<u8> {
 pub struct LiveTimeline {
     pub rx: Receiver<TimelineDiff>,
     rt: Handle,
+    room_id: String,
+    shared: Arc<Shared>,
     timeline: Arc<Mutex<Option<Arc<Timeline>>>>,
     cancel: Option<oneshot::Sender<()>>,
     paginating: Arc<AtomicBool>,
@@ -202,6 +204,8 @@ impl LiveTimeline {
         Some(LiveTimeline {
             rx,
             rt,
+            room_id,
+            shared,
             timeline: timeline_slot,
             cancel: Some(cancel_tx),
             paginating,
@@ -247,6 +251,19 @@ impl Drop for LiveTimeline {
         if let Ok(mut slot) = self.timeline.lock() {
             slot.take();
         }
+        // Sending targets only the open room; a room switch invalidates both
+        // the timeline handle and every pending local-echo association.
+        #[cfg(feature = "live-send")]
+        {
+            if let Ok(mut active) = self.shared.active.lock()
+                && active
+                    .as_ref()
+                    .is_some_and(|a| a.room_id == self.room_id)
+            {
+                *active = None;
+            }
+            self.shared.outgoing.lock().unwrap().clear();
+        }
     }
 }
 
@@ -286,6 +303,14 @@ async fn run_timeline(
     let timeline = Arc::new(timeline);
     if let Ok(mut slot) = timeline_slot.lock() {
         *slot = Some(timeline.clone());
+    }
+    // The live-send path targets only the open room's timeline.
+    #[cfg(feature = "live-send")]
+    {
+        *shared.active.lock().unwrap() = Some(super::send::ActiveTimeline {
+            room_id: room.room_id().to_string(),
+            timeline: timeline.clone(),
+        });
     }
 
     let (mut items, mut stream) = timeline.subscribe().await;
@@ -634,6 +659,19 @@ impl Mapper {
             TimelineItemContent::MsgLike(msglike) => match &msglike.kind {
                 MsgLikeKind::Message(message) => {
                     let mut body = message.body().to_owned();
+                    // The local echo is the only signal that ties a send to its
+                    // transaction id; hand it to the retry registry before the
+                    // body is decorated (emote prefix / profile fallback).
+                    #[cfg(feature = "live-send")]
+                    if event.is_local_echo()
+                        && let Some(txn) = event.transaction_id()
+                    {
+                        self.shared
+                            .outgoing
+                            .lock()
+                            .unwrap()
+                            .echo_seen(txn.as_str(), message.body());
+                    }
                     if has_fallback {
                         body = strip_profile_fallback(&body, &sender);
                     }
@@ -676,7 +714,7 @@ impl Mapper {
                     msg.blurhash = media_blurhash(&content_json);
                     msg.media_aspect = media_aspect(&content_json);
                     msg.show_sender = !is_me;
-                    msg.status = self.status_for(&event_id, is_me, has_read);
+                    msg.status = self.status_for_event(event, &event_id, is_me, has_read);
                     msg.reactions = reactions(&msglike.reactions, &self.me);
                     msg.reply_to = reply_ref(&msglike.in_reply_to);
                     msg.link_preview = link_preview(&content_json);
@@ -705,7 +743,7 @@ impl Mapper {
                     msg.media_aspect = media_aspect(&content_json);
                     msg.show_sender = !is_me;
                     msg.avatar_url = sender_avatar.clone();
-                    msg.status = self.status_for(&event_id, is_me, has_read);
+                    msg.status = self.status_for_event(event, &event_id, is_me, has_read);
                     Mapped {
                         row: RowData {
                             kind: RowKind::Message,
@@ -735,7 +773,7 @@ impl Mapper {
                     msg.sender_seed = sender_seed;
                     msg.utd = true;
                     msg.avatar_url = sender_avatar.clone();
-                    msg.status = self.status_for(&event_id, is_me, has_read);
+                    msg.status = self.status_for_event(event, &event_id, is_me, has_read);
                     Mapped {
                         row: RowData {
                             kind: RowKind::Message,
@@ -798,6 +836,28 @@ impl Mapper {
             .get(event_id)
             .copied()
             .unwrap_or(SendStatus::Sent)
+    }
+
+    /// Tick for one event: local echoes report their send state directly
+    /// ("sending" → "sent"/"failed"), remote echoes use Beeper's send status
+    /// (`com.beeper.message_send_status`) and read receipts.
+    fn status_for_event(
+        &self,
+        event: &matrix_sdk_ui::timeline::EventTimelineItem,
+        event_id: &str,
+        is_me: bool,
+        has_read: bool,
+    ) -> SendStatus {
+        if !is_me {
+            return SendStatus::None;
+        }
+        match event.send_state() {
+            Some(EventSendState::NotSentYet { .. }) => SendStatus::Sending,
+            Some(EventSendState::SendingFailed { .. }) => SendStatus::Failed,
+            Some(EventSendState::Sent { .. }) | None => {
+                self.status_for(event_id, is_me, has_read)
+            }
+        }
     }
 }
 
@@ -986,11 +1046,22 @@ pub fn link_preview(content: &Value) -> Option<LinkPreview> {
     if title.is_empty() && description.is_empty() && domain.is_empty() {
         return None;
     }
+    let url = first
+        .get("matched_url")
+        .or_else(|| first.get("og:url"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_owned();
     Some(LinkPreview {
         seed: util::hash64(&format!("{title}{domain}")),
         title,
         domain,
         description,
+        has_image: first
+            .get("og:image")
+            .or_else(|| first.get("og:image:url"))
+            .is_some(),
+        url,
     })
 }
 
