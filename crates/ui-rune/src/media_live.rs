@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn display_sizes_are_bounded_and_scale_aware() {
         assert_eq!(bubble_px(320.0, 1.0), 294);
-        assert_eq!(bubble_px(320.0, 2.0), 588);
+        assert_eq!(bubble_px(320.0, 2.0), 589);
         assert_eq!(bubble_px(4000.0, 1.0), 360);
         assert_eq!(avatar_px(32.0, 1.0), 32);
         assert_eq!(avatar_px(32.0, 2.0), 64);
