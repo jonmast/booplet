@@ -163,13 +163,16 @@
           '';
       };
 
-      # Cross-check core for macOS without a Mac. Provides an official rust
-      # toolchain (host + aarch64-apple-darwin std, ~1.4 GB closure) and Zig as
-      # the Darwin C compiler for aws-lc-sys/blake3:
+      # Cross-check core and the Rune UI for macOS without a Mac. Provides an
+      # official rust toolchain (host + aarch64-apple-darwin std, ~1.4 GB
+      # closure) and Zig as the Darwin C compiler for aws-lc-sys/blake3:
       #   nix develop .#macos-check -c \
       #     cargo check -p beeper-lite-core --target aarch64-apple-darwin
+      #   nix develop .#macos-check -c \
+      #     cargo check -p beeper-lite-rune --features live --target aarch64-apple-darwin
       # `cargo check` does not link, so no macOS SDK is needed. Building or
-      # running the binary still requires a real Mac (or osxcross).
+      # running the binary still requires a real Mac (or osxcross), and the
+      # .app bundle is scripts/mac-app; see docs/port/macos.md (P10).
         macos-check = macPkgs.mkShell {
           packages = [
             macToolchain

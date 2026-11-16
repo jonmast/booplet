@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# Build beeper-lite-rune on a Mac and assemble beeper-lite.app (P10).
+#
+# This is the packaging half of the macOS port: the same binary the gates
+# exercise on Linux, wrapped in an AppKit bundle with a stable identifier, a
+# high-resolution placeholder icon, a minimum system version and an ad-hoc
+# signature so it launches locally. It does not link or run on Linux — the
+# `macos-check` cross-compile only type-checks (`cargo check`), a real Mac is
+# required for this script. See docs/port/macos.md for the smoke checklist and
+# for Developer ID signing + notarization.
+#
+#   scripts/mac-app                       # release build + dist/beeper-lite.app
+#   scripts/mac-app --features live       # read-only live backend
+#   scripts/mac-app --sign "Developer ID Application: …" --entitlements …
+#   scripts/mac-app --open                # build, sign, then open the bundle
+#
+# Options:
+#   --features LIST     cargo features (e.g. live; live-send is user-only)
+#   --bundle-id ID      CFBundleIdentifier (default com.beeperlite.rune)
+#   --version VERSION   marketing version (default: git describe, else 0.1.0)
+#   --icon FILE         .icns or .png app icon (default: crates/ui-rune/assets/AppIcon.png)
+#   --no-icon           omit the icon (AppKit's generic app icon)
+#   --sign IDENTITY     codesign identity; "-" is ad-hoc (default), "none" skips
+#   --entitlements FILE codesign entitlements (Developer ID + hardened runtime)
+#   --no-build          package the existing target/release/beeper-lite-rune
+#   --open              open the finished bundle
+#   -h, --help          this text
+set -euo pipefail
+
+BUNDLE_ID="com.beeperlite.rune"
+VERSION="${BEEPER_VERSION:-}"
+ICON=""
+ICON_MODE="placeholder"
+SIGN_IDENTITY="-"
+ENTITLEMENTS=""
+DO_BUILD=1
+DO_OPEN=0
+FEATURES=""
+
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+die() { printf 'mac-app: %s\n' "$*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --features)      FEATURES="${2:?--features needs a list}"; shift 2 ;;
+    --bundle-id)     BUNDLE_ID="${2:?--bundle-id needs an id}"; shift 2 ;;
+    --version)       VERSION="${2:?--version needs a value}"; shift 2 ;;
+    --icon)          ICON="${2:?--icon needs a path}"; ICON_MODE="file"; shift 2 ;;
+    --no-icon)       ICON_MODE="none"; shift ;;
+    --sign)          SIGN_IDENTITY="${2:?--sign needs an identity}"; shift 2 ;;
+    --entitlements)  ENTITLEMENTS="${2:?--entitlements needs a file}"; shift 2 ;;
+    --no-build)      DO_BUILD=0; shift ;;
+    --open)          DO_OPEN=1; shift ;;
+    -h|--help)       usage; exit 0 ;;
+    *) die "unknown option $1 (try --help)" ;;
+  esac
+done
+
+[ "$(uname -s)" = "Darwin" ] || die "this packages a macOS app; run it on a Mac"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+BIN="$TARGET_DIR/release/beeper-lite-rune"
+APP="$ROOT/dist/beeper-lite.app"
+PLACEHOLDER_ICON="$ROOT/crates/ui-rune/assets/AppIcon.png"
+MIN_MACOS="11.0"
+
+# LSMinimumSystemVersion is a marketing version; keep only numbers so a dirty
+# `git describe` cannot produce an invalid one.
+if [ -z "$VERSION" ]; then
+  VERSION="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || true)"
+fi
+VERSION="${VERSION#v}"
+SHORT_VERSION="$(printf '%s' "$VERSION" | sed -E 's/[^0-9.].*$//; s/^\.//; s/\.$//')"
+[ -n "$SHORT_VERSION" ] || SHORT_VERSION="0.1.0"
+BUILD_VERSION="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || printf '1')"
+[ -n "$BUILD_VERSION" ] || BUILD_VERSION=1
+
+if [ "$DO_BUILD" = 1 ]; then
+  echo "==> cargo build --release -p beeper-lite-rune${FEATURES:+ --features $FEATURES}"
+  FEATURE_ARGS=()
+  [ -n "$FEATURES" ] && FEATURE_ARGS=(--features "$FEATURES")
+  CARGO_TARGET_DIR="$TARGET_DIR" cargo build --release --locked -p beeper-lite-rune \
+    "${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"}" -j 3
+fi
+[ -x "$BIN" ] || die "no binary at $BIN (run without --no-build)"
+
+echo "==> assembling $APP"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/beeper-lite-rune"
+chmod 755 "$APP/Contents/MacOS/beeper-lite-rune"
+
+ICON_KEY=""
+
+# Turn any square source image into Resources/AppIcon.icns with the iconset
+# sizes AppKit asks for (and their 2x variants for Retina).
+make_icns() {
+  local source="$1" tmp iconset size big
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/beeper-icon.XXXXXX")"
+  iconset="$tmp/AppIcon.iconset"
+  mkdir -p "$iconset"
+  for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$source" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    big=$((size * 2))
+    sips -z "$big" "$big" "$source" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$iconset" -o "$APP/Contents/Resources/AppIcon.icns"
+  rm -rf "$tmp"
+}
+
+case "$ICON_MODE" in
+  none) ;;
+  file)
+    [ -f "$ICON" ] || die "no icon at $ICON"
+    case "$ICON" in
+      *.icns) cp "$ICON" "$APP/Contents/Resources/AppIcon.icns" ;;
+      *.png) make_icns "$ICON" ;;
+      *) die "--icon must be a .icns or .png" ;;
+    esac
+    ICON_KEY="    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>"
+    ;;
+  placeholder)
+    [ -f "$PLACEHOLDER_ICON" ] || die "missing placeholder $PLACEHOLDER_ICON (use --icon or --no-icon)"
+    make_icns "$PLACEHOLDER_ICON"
+    ICON_KEY="    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>"
+    ;;
+esac
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleExecutable</key>
+    <string>beeper-lite-rune</string>
+    <key>CFBundleIdentifier</key>
+    <string>$BUNDLE_ID</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>beeper-lite</string>
+    <key>CFBundleDisplayName</key>
+    <string>Beeper Lite</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>$SHORT_VERSION</string>
+    <key>CFBundleVersion</key>
+    <string>$BUILD_VERSION</string>
+$ICON_KEY
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.social-networking</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>$MIN_MACOS</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+</dict>
+</plist>
+PLIST
+plutil -lint "$APP/Contents/Info.plist" >/dev/null || die "Info.plist did not lint"
+
+if [ "$SIGN_IDENTITY" = "none" ]; then
+  echo "==> unsigned bundle (Gatekeeper refuses it unless you right-click Open)"
+else
+  echo "==> codesign ($SIGN_IDENTITY)"
+  SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+  if [ "$SIGN_IDENTITY" != "-" ]; then
+    # Hardened runtime + secure timestamp: what notarization expects.
+    SIGN_ARGS+=(--options runtime --timestamp)
+  fi
+  if [ -n "$ENTITLEMENTS" ]; then
+    [ -f "$ENTITLEMENTS" ] || die "no entitlements at $ENTITLEMENTS"
+    SIGN_ARGS+=(--entitlements "$ENTITLEMENTS")
+  fi
+  codesign "${SIGN_ARGS[@]}" "$APP"
+  codesign --verify --strict "$APP"
+fi
+
+echo
+echo "built $APP"
+echo "  beeper-lite-rune $SHORT_VERSION ($BUILD_VERSION)"
+echo "  bundle id $BUNDLE_ID · macOS $MIN_MACOS or later"
+if [ "$DO_OPEN" = 1 ]; then open "$APP"; fi
+exit 0

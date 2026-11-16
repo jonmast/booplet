@@ -652,6 +652,36 @@ signing/notarization notes, `cargo check --target aarch64-apple-darwin` in the m
 and a smoke checklist for the user's Mac. **Acceptance:** cross-check compiles; the user runs the
 bundle. **Depends:** P7, P9.
 
+**Status (P10, 2026-11-16): delivered and cross-compiled for macOS; not linked or run.**
+- **Cmd mapping is Rune's, and the port never spells it.** P7's table is the only binding source;
+  `mod+…` resolves to ⌘ on macOS and Ctrl elsewhere. `tests/macos.rs` (5) asserts every menu chord
+  parses to `super+…` on `KeyPlatform::Mac`, that ⌘K/⌘F/⌘,/⌘/ are the help sheet's labels there,
+  and that a menu click applies the same action as its chord. The physical ⌘ press is smoke step 3.
+- **Native menu bar.** Rune has no `rune-mac` crate; menus, `Titlebar::traffic_lights` and
+  `Cx::chrome_insets` live in `rune` itself (`vendor/.../native_menu/`), so no platform layer was
+  added. `mac.rs::run` replaces `rune::run` in `main.rs`: it installs Rune's standard Edit/Window
+  menus plus App › Keyboard Shortcuts (⌘/), App › Settings… (⌘,) and Chat › Quick Switch… (⌘K), all
+  `keys_first` so the view's table and a focused composer keep their chords. Gaps: no File/Open,
+  no Preferences *window*, no Dock menu, always-enabled items, untranslated titles.
+- **Titlebar.** `Titlebar::new(28.0).traffic_lights(16, 8)` (full-size content); the shell reads
+  `Cx::chrome_insets`, mounts a 28 pt `.window_drag()` band and lays the body at `h - height`.
+  Full screen gives 0 insets, so the band goes; Linux gives 0, so goldens are byte-identical and
+  the band has no Linux snapshot (pure-arithmetic tests only).
+- **Bundle.** `scripts/mac-app` builds `--release --locked` on the Mac, assembles
+  `dist/beeper-lite.app` (Info.plist: `com.beeperlite.rune`, 11.0 minimum, high-res, category; a
+  committed 512 px placeholder icon turned into `.icns` with `sips`+`iconutil`) and ad-hoc signs,
+  or signs with a Developer ID + hardened runtime for notarization. `docs/port/macos.md` has the
+  notarization recipe and a 12-step smoke checklist (launch, mock, ⌘ shortcuts, menus, emoji,
+  breakpoint, last-chat/relaunch, settings, read-only Keychain login when a session exists).
+- **Cross-check (this host).** `cargo check -p beeper-lite-rune --target aarch64-apple-darwin`
+  passes (1m54s), `--features live` passes (14 matrix-sdk crates for Darwin), `--features heic`
+  passes (check does not link). The shell needed no change; ~464 MB of cross artefacts. `heic`
+  stays off for the bundle: linking needs a Homebrew libheif dylib macOS does not ship.
+- **Gaps.** Nothing has been linked or run: Metal/wgpu, winit AppKit, menu installation, Keychain
+  calls, Info.plist launch and the signature are unexercised until the user's smoke run, and
+  `scripts/mac-app` has never run on a Mac. No provisioning/login on macOS yet (P4 is mock-only),
+  no notifications, auto-update, login item or universal binary; Intel and macOS 26 untested.
+
 ### P11 — Chat info, search, notifications
 **Owns:** `crates/ui-rune/src/view/info.rs` (new), `crates/ui-rune/src/view/search.rs` (new),
 `crates/ui-rune/src/notify.rs` (new), tests for each.

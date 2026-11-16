@@ -1,0 +1,337 @@
+# macOS — the Rune app, packaging and signing (P10)
+
+Status: **compile-checked for `aarch64-apple-darwin` from this Linux host; not
+linked and not run.** The `.app` recipe, the menu/titlebar wiring and the smoke
+checklist are written; the first link, launch, Keychain prompt and signed bundle
+need a Mac (the user's smoke run below). Date: 2026-11-16.
+
+Rune is the UI toolkit (`docs/decisions/ui-toolkit.md`). Core macOS work —
+Keychain `SecretStore`, `directories` paths, `/proc` and D-Bus gating — landed
+earlier and is documented in `docs/research/macos-port.md`; this file covers only
+the UI and packaging half.
+
+## What is in place
+
+| Piece | Where | State |
+| --- | --- | --- |
+| Cmd/⌘ mapping | `crates/ui-rune/src/shortcuts.rs` (P7's table) + `mac.rs` | done, tested on both platform mappings |
+| Native menu bar | `crates/ui-rune/src/mac.rs` (`MENU`, `run`) | done, macOS branch compile-checked |
+| Titlebar band / traffic lights | `mac.rs` (`titlebar_band`, `body_height`) + `view/mod.rs` | done, arithmetic unit-tested; visual check needs a Mac |
+| App entry point | `mac.rs::run`, called by `main.rs` | done; Linux path is exactly `rune::run` |
+| `.app` assembly | `scripts/mac-app` | written; unrun on a Mac |
+| Info.plist + placeholder icon | script + `crates/ui-rune/assets/AppIcon.png` | written |
+| Cross-compile shell | `flake.nix` `.#macos-check` | reused unchanged; both checks below pass |
+| Signing / notarization notes | this file | notes, no certificates here |
+
+**There is no `rune-mac` crate** in the pinned Rune tree
+(`vendor/rune/crates/{rune,rune-motion,rune-staging,rune-taffy}`). AppKit menus,
+the titlebar, `Titlebar::traffic_lights`, `Cx::chrome_insets` and the platform
+key mapping are all in `rune` itself (`src/native_menu/`, `src/window/titlebar.rs`,
+`src/input/chord*.rs`), so the port needs no extra platform layer. The vendor
+README's bump checklist still applies: a Rune bump re-verifies these APIs.
+
+## Cmd mapping
+
+Every command chord is written once, as Rune `Keybind`/`Chord` syntax with
+`mod+…`, in `shortcuts::ROWS`. Rune resolves `mod` to ⌘ on macOS and Ctrl
+elsewhere at both match time and label time, so the help sheet and the key
+handling read the same table.
+
+| Action | macOS | Linux | Where |
+| --- | --- | --- | --- |
+| Quick switch / find | ⌘K, ⌘F | Ctrl+K, Ctrl+F | `Action::Switch` |
+| Keyboard shortcuts | ⌘/ | Ctrl+/ | `Action::Help` |
+| Settings / accounts | ⌘, | Ctrl+, | `Action::Settings` |
+| Next / previous chat | ⌘↓, ⌘↑ | Ctrl+↓, Ctrl+↑ | `Action::Cycle` |
+| Next / previous recent | ⌃⇥, ⌃⇧⇥ | Ctrl+Tab, Ctrl+Shift+Tab | `Action::Recent` |
+| Next / previous unread | ⌥↓, ⌥↑ | Alt+↓, Alt+↑ | `Action::Unread` |
+| Jump to chat N | ⌘1…⌘9 | Ctrl+1…9 | `Action::ChatAt` |
+| Older / newer page | Page Up/Down, Home, End | same | timeline rows |
+| Close window / quit | ⌘W, ⌘Q | Ctrl+W, Ctrl+Q | `CloseWindow`, `Quit` |
+| Composer's own | ⌘Z/⇧⌘Z, ⌘A, ⌘C/⌘X/⌘V, ⇧↩, ↩ | Ctrl+… | `When::Field`, never claimed |
+
+Evidence that runs on Linux (`crates/ui-rune/tests/macos.rs`, 5 tests):
+
+* every chord in `mac::MENU` parses to `super+…` on `KeyPlatform::Mac` and
+  `ctrl+…` on Linux — the macOS menu item therefore gets ⌘K, not ⌃K;
+* every menu item names an action that also exists in `shortcuts::ROWS`, with the
+  same chord literal;
+* the help sheet labels on macOS are exactly `⌘K`, `⌘F`, `⌘,`, `⌘/`, `⌘1`, `⌘W`,
+  `⌘Q` (and `Ctrl+K` … on Linux);
+* clicking a menu item and pressing its chord apply the same state change.
+
+What it cannot prove: a physical ⌘ key press. Rune derives `Mods` from the
+build's keyboard, so on this Linux host the macOS half is proven by resolution,
+labels and menu key equivalents. Step 3 of the smoke list is the real test.
+
+## Native menu bar
+
+Rune exposes AppKit menus as `rune::MenuItem` (`App::menu_item`,
+`AppHandle::set_menu`). `mac::run` installs, once per process:
+
+* **App menu** — `Keyboard Shortcuts` (⌘/), `Settings…` (⌘,), plus winit's
+  standard About/Hide/Quit items. Quit stays AppKit's `terminate:` (⌘Q), which
+  Rune also routes to `on_close`/`on_quit`.
+* **Chat menu** — `Quick Switch…` (⌘K).
+* **Edit** and **Window** — Rune's `App::standard_menus` (Undo/Redo/Cut/Copy/
+  Paste/Select All, Minimize/Close). These are sent to the first responder, so a
+  focused composer gets them, and Rune gives the key back to the view first.
+
+Every custom item is `.keys_first()`: AppKit does not eat the chord before the
+view. The shortcut table (and a focused text field) therefore behaves exactly as
+it does on Linux, and a menu click is the same `Action` through the same
+`shortcuts::apply`. Menu actions are plain `fn(&mut AppState, &mut Tx)` because
+AppKit holds them for the app's lifetime.
+
+Gaps (documented, not hidden): no File/Open, no Preferences *window* (Settings is
+an in-window layer), no Dock menu, no custom About panel, no Services of our own,
+no menu-item enable/disable state (items are always enabled; a click on ⌘1 with
+fewer than N chats does nothing), and menu titles are not localized. The standard
+items and the app menu are Rune's; the port only adds the three above.
+
+## Titlebar and traffic lights
+
+The window is configured with `Titlebar::new(28.0).traffic_lights(16.0, 8.0)`:
+full-size content, so the traffic lights float over the view, and Rune keeps them
+at (16, 8) across resizes and full screen. The view reserves exactly that band:
+
+* `view::view` asks `Cx::chrome_insets()`, which the window fills with the real
+  leading inset and titlebar height. It mounts `mac::titlebar_band` (28 pt, theme
+  background, hairline divider, `.window_drag()`) above the shell and lays the
+  shell body at `h - insets.height`. The rail and chat start below the buttons
+  instead of sliding under them; the whole band drags the window, and double-
+  clicking it follows the System Settings titlebar action (Rune owns both).
+* In full screen the insets become 0, so the band disappears and the shell uses
+  the full height.
+* On Linux the insets are 0 (native frame), so `body_height(h, 0) == h` and no
+  band is mounted. That is why every golden is unchanged; it also means **the
+  band has no Linux snapshot**. It is proved here by pure arithmetic tests and
+  visually by smoke step 2.
+
+## Building the bundle on a Mac
+
+Prerequisites: macOS 11 or later, Xcode Command Line Tools (`xcode-select
+--install`), a Rust toolchain (`rustup`), and `git`. Nix is not required on the
+Mac. The C dependencies (`aws-lc-sys`, bundled SQLite) build with Apple's clang;
+the `macos-check` shell only used Zig because this host has no Darwin compiler.
+
+```sh
+git checkout ui/rune && git pull --ff-only
+scripts/mac-app                     # cargo build --release, then dist/beeper-lite.app
+open dist/beeper-lite.app
+```
+
+Other invocations:
+
+```sh
+scripts/mac-app --features live      # read-only live backend
+scripts/mac-app --features heic      # needs Homebrew libheif on LIBRARY_PATH (see below)
+scripts/mac-app --sign "Developer ID Application: …" --entitlements entitlements.plist
+scripts/mac-app --no-build --open    # repackage/reopen an existing release binary
+```
+
+The script builds for the host architecture (Apple silicon on an M-series Mac).
+For a universal app, build `--target x86_64-apple-darwin` and
+`aarch64-apple-darwin` separately and merge with `lipo`; that path is untested.
+
+Bundle layout:
+
+```
+dist/beeper-lite.app/Contents/
+  Info.plist
+  MacOS/beeper-lite-rune
+  Resources/AppIcon.icns        # from crates/ui-rune/assets/AppIcon.png
+  _CodeSignature/                # ad-hoc signature
+```
+
+Info.plist keys the script writes: `CFBundleIdentifier` (default
+`com.beeperlite.rune`; keep it stable — TCC/notarization/updates key on it),
+`CFBundleExecutable`, `CFBundleName`/`DisplayName`, `CFBundleShortVersionString`
+(from `git describe`, numeric-only) and `CFBundleVersion` (commit count),
+`CFBundlePackageType=APPL`, `CFBundleIconFile=AppIcon`,
+`LSApplicationCategoryType=public.app-category.social-networking`,
+`LSMinimumSystemVersion=11.0`, `NSHighResolutionCapable=true`,
+`NSSupportsAutomaticGraphicsSwitching=true`.
+
+`dist/` is gitignored. The icon is a committed 512 px placeholder (blue tile,
+white speech bubble); `--icon your-icon.png|.icns` replaces it without touching
+the script.
+
+### HEIC (why it stays off on macOS)
+
+`--features heic` declares libheif's C API by hand (`timeline_heic.rs`), so
+`cargo check` compiles it for Darwin with no headers or build script. **Linking**
+needs a libheif dylib that does not ship with macOS (ImageIO can decode HEIC, but
+this crate calls libheif, not ImageIO). The bundle recipe therefore does not
+enable it: a HEIC bubble keeps its placeholder and says "no decoder in this
+build". If you want HEIC on the Mac:
+
+```sh
+brew install libheif
+scripts/mac-app --features heic
+# and, for the linker at build time: LIBRARY_PATH="$(brew --prefix libheif)/lib"
+```
+
+Note the dylib then has to be inside the bundle (or installed on the user's
+machine) before you can distribute it; the script does not bundle Homebrew dylibs.
+
+## Cross-check (this host, Linux)
+
+```sh
+nix develop .#macos-check -c \
+  cargo check -p beeper-lite-rune --target aarch64-apple-darwin
+#    Finished `dev` profile ... in 1m 54s (exit 0)
+
+nix develop .#macos-check -c \
+  cargo check -p beeper-lite-rune --features live --target aarch64-apple-darwin
+#    Finished `dev` profile ... in 14.08s (exit 0; 14 matrix-sdk crates for Darwin)
+
+nix develop .#macos-check -c \
+  cargo check -p beeper-lite-rune --features heic --target aarch64-apple-darwin
+#    Finished `dev` profile ... in 2.13s (exit 0; check does not link libheif)
+```
+
+Cross-target artefacts: ~464 MB in `target/aarch64-apple-darwin`. The shell was
+not changed: it already carries the official Rust 1.99.1 toolchain with the
+Darwin std and the Zig C wrappers for `aws-lc-sys`/`blake3`. `cargo check` does
+not link, so it cannot catch a missing framework, a wrong `@rpath`, an Info.plist
+mistake or an AppKit runtime problem — everything below still needs the Mac.
+
+## Signing and notarization
+
+### Local development (what the script does)
+
+Ad-hoc signature (`codesign --force --sign -`). The app launches from Finder or
+`open`; a locally built bundle has no quarantine flag and Gatekeeper does not
+challenge it. It is not a distribution signature: another Mac will refuse it
+after copying, and notarization does not accept it.
+
+### Distribution
+
+1. Enrol in the Apple Developer Program and create a **Developer ID Application**
+   certificate; install it in the login keychain.
+2. `security find-identity -v -p codesigning` → copy the exact identity string.
+3. Build and sign with the hardened runtime and a secure timestamp:
+
+   ```sh
+   scripts/mac-app --sign "Developer ID Application: Name (TEAMID)"
+   ```
+
+   The script adds `--options runtime --timestamp` for any identity other than
+   `-`. No entitlements file is needed for the current app: it is **not
+   sandboxed**, so the login Keychain is reachable without
+   `keychain-access-groups`, and Metal shader compilation needs no JIT
+   entitlement. If you later sandbox it (App Store) or add microphone access for
+   voice notes, add the matching entitlements with `--entitlements`.
+
+4. Notarize and staple:
+
+   ```sh
+   ditto -c -k --keepParent dist/beeper-lite.app dist/beeper-lite.zip
+   xcrun notarytool submit dist/beeper-lite.zip \
+     --keychain-profile "beeper-notary" --wait
+   xcrun stapler staple dist/beeper-lite.app
+   spctl -a -vvv dist/beeper-lite.app     # accepted, source=Notarized Developer ID
+   ```
+
+   `notarytool` credentials live in a keychain profile
+   (`xcrun notarytool store-credentials beeper-notary --apple-id … --team-id …`);
+   never commit them.
+
+5. Archive the stapled `.app` (or a `.dmg`/`.zip` of it) — the ticket is inside
+   the bundle after `stapler`.
+
+Notes:
+
+* The bundle id and the Developer ID team must stay the same across releases;
+  changing either resets TCC permissions and notarization history.
+* Keychain items use service `beeper-lite` and account `{key}|{canonical data
+  dir}` (see `docs/research/macos-port.md`). They are **not** keyed by bundle id,
+  so the data dir matters: a different `BEEPERLITE_DATA_DIR` is a different
+  item.
+* Auto-update (Sparkle) and a login item are not implemented; both need their own
+  signing/plist decisions.
+
+## Smoke checklist (run on the Mac)
+
+Build with `scripts/mac-app` first. Tick each item; failures are the first real
+data this port gets on AppKit.
+
+1. **It builds and opens.** `scripts/mac-app` exits 0 and prints the bundle; the
+   ad-hoc `codesign --verify` passes. `open dist/beeper-lite.app` shows one window
+   (about 1340×900, minimum 360×480), the Dock icon, and no log noise in Console
+   for `beeper-lite-rune`.
+2. **Titlebar.** The traffic lights sit in the 28 pt band, clear of the rail and
+   the chat; dragging the band moves the window; double-clicking it zooms (per
+   System Settings). Resize to 360 pt wide and back. Full screen (⌃⌘F) removes
+   the band and gives the content the full height; leaving it restores the band.
+3. **Shortcuts with ⌘.** ⌘K and ⌘F open/close the switcher; ⌘, opens Settings;
+   ⌘/ opens the shortcut sheet and Escape closes it; ⌘1…⌘9 open chats; ⌘↑/⌘↓
+   step the filter; ⌃⇥/⌃⇧⇥ walk recent chats; ⌥↑/⌥↓ step unread; ⌘W closes and
+   ⌘Q quits. With the composer focused, ⌘Z / ⌘A / ⌘C / ⌘V and ⇧↩ stay in the
+   draft while ⌘↑/⌘↓ still change chat.
+4. **Menu bar.** The app menu shows Keyboard Shortcuts and Settings…; Chat shows
+   Quick Switch…; Edit and Window work while the composer has focus (Undo, Copy,
+   Paste, Select All, Minimize, Close). Clicking each custom item does what its
+   chord does. There is no duplicate ⌘K in two menus.
+5. **Mock mode is the default.** No `BEEPER_LIVE`: the inbox has 1,000 mock chats,
+   media/emoji/stickers render, the emoji picker inserts glyphs. Emoji are colour
+   (Apple Color Emoji via CoreText), including flags and skin tones. The known
+   family ZWJ glyph is monochrome because of the font artwork (see
+   `docs/port/rune-port.md` §5), not a Mac regression.
+6. **Live, read-only (only if that Mac already has a session).** The port has no
+   login flow yet, so a fresh Mac has no stored session. If you have one, run
+   from Terminal so the env var reaches the process:
+
+   ```sh
+   BEEPER_LIVE=1 dist/beeper-lite.app/Contents/MacOS/beeper-lite-rune
+   ```
+
+   Expected: one Keychain prompt ("… wants to access key … in your keychain") or
+   an item created on first save; choose **Always Allow**; the inbox fills from
+   the stored session; no send is possible (read-only badge, `live-send` off).
+   Quit and relaunch: no second prompt. With no session, expect the logged live
+   error and a fall back to mock — record which happened.
+7. **Resize across the breakpoint.** Drag the window through 748 pt in both
+   directions: the sidebar slides in/out at 748, the chat never loses the
+   composer, no stale "compact" pin survives a re-widen. Try 400 pt narrow and
+   1400 pt wide; open the chat info panel (i) at both widths (dock vs sheet).
+8. **Emoji and text at Retina.** On a 2x display check text, emoji and the
+   emoji picker are crisp (no half-pixel hairlines); optionally compare with
+   `target/release/beeper-lite-rune --snap` — the offscreen renderer is not a
+   compositor, so treat the screenshot as reference, not proof.
+9. **Quit/relaunch keeps the last chat.** Open a chat that is not the first row,
+   ⌘Q, relaunch: the same chat opens. `~/Library/Application
+   Support/beeper-lite/ui-state.json` contains `last_chat` for it.
+10. **Settings persist.** Change theme (Light/Dark), accent and density, quit,
+    relaunch: they are restored and there is no width/mode in
+    `~/Library/Application Support/beeper-lite/ui-settings.json`.
+11. **No crash on the media surfaces.** Open a photo in the lightbox, zoom, close;
+    play a voice note and a video if the mock offers the controls; the window
+    stays responsive and idle CPU drops to zero after the close (Activity
+    Monitor, or Rune's own idle line at debug level).
+12. **Record the gaps.** Note anything that differs from the Linux screenshots
+    (font metrics, spacing, emoji baseline, focus rings). These are the first
+    AppKit observations; none of them can be produced on the Linux host.
+
+If a step fails, the smallest useful artefact is a Console excerpt for
+`beeper-lite-rune` plus the exact window size — not a screenshot of the whole
+desktop.
+
+## Unverified / known gaps
+
+* **Not linked, not run.** Metal (`wgpu` custom backend), winit's AppKit loop,
+  `native_menu` installation, `keyring`'s Keychain calls, the Info.plist and the
+  ad-hoc signature are compile-checked or written, never executed.
+* **No Linux snapshot of the titlebar band**; it exists only where the platform
+  reports insets (`cfg`-free, data-driven, unit-tested arithmetic).
+* **`scripts/mac-app` has never run on a Mac.** Its `sips`/`iconutil`/`plutil`/
+  `codesign` calls follow their documented interfaces; the icon path is
+  reproducible but unexercised.
+* No login/provisioning on macOS yet (P4 is mock-only), so a fresh Mac cannot
+  reach live until the user brings a session. No notifications (P11's `Desktop`
+  seam is a no-op), no auto-update, no login item, no Dock/URL handles.
+* HEIC stays off (libheif is not a system library); video/voice playback uses the
+  port's Rust paths and is only proven on Linux so far.
+* Universal binary, Intel Macs and macOS 26 Liquid Glass are untested. Minimum is
+  11.0 per Rune's own `macos.11.0` build target.
