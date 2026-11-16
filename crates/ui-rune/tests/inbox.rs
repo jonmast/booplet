@@ -161,6 +161,27 @@ fn every_beeper_filter_works_over_a_thousand_rows() {
         all.len(),
         "per-network filters cover the inbox without double counting"
     );
+
+    // Probe 1: the header's count and the list use one predicate, so they can
+    // never disagree at any step of the walk.
+    for filter in [
+        InboxFilter::All,
+        InboxFilter::Unread,
+        InboxFilter::Dms,
+        InboxFilter::Groups,
+        InboxFilter::Pinned,
+        InboxFilter::Archived,
+        InboxFilter::Network(Network::Signal),
+        InboxFilter::All,
+    ] {
+        let mut tx = Tx::default();
+        s.update(AppMsg::Filter(filter), &mut tx);
+        assert_eq!(
+            s.visible_ids().len(),
+            beeper_lite_rune::inbox_chrome::total(&s.chats, filter),
+            "the count and the rows agree under {filter:?}"
+        );
+    }
 }
 
 #[test]
