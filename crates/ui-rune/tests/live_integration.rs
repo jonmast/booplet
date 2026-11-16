@@ -18,7 +18,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use beeper_lite_rune::app::{AppMsg, AppState, load_last_chat_in, save_last_chat_in};
-use beeper_lite_rune::media_live::{MAX_INFLIGHT, avatar_px, bubble_px, REQUEST_SCALE};
+use beeper_lite_rune::media_live::{MAX_INFLIGHT, REQUEST_SCALE, avatar_px, bubble_px};
 use beeper_lite_ui_model::backend::{Backend, BackendEvent, MediaRequest};
 use beeper_lite_ui_model::model::{Chat, Media, MediaSpec, Msg, Network};
 use rune::{Env, Runtime, Tx};
@@ -236,7 +236,10 @@ fn a_delivered_blob_becomes_a_texture_the_bubble_can_draw() {
         .expect("avatar request");
     assert_eq!(
         avatar_key,
-        format!("avatar:mxc://beeper.com/ada:{}", avatar_px(26.0, REQUEST_SCALE))
+        format!(
+            "avatar:mxc://beeper.com/ada:{}",
+            avatar_px(26.0, REQUEST_SCALE)
+        )
     );
 
     // Before the bytes: the bubble paints its reserved placeholder.
@@ -323,7 +326,10 @@ fn a_sticker_paints_the_texture_the_planner_fetched() {
     let mut tx = Tx::default();
     assert!(state.poll(0.1, &mut tx));
     let image = state
-        .bubble_image(&sticker, beeper_lite_rune::media_sticker::STICKER_BOX + 16.0)
+        .bubble_image(
+            &sticker,
+            beeper_lite_rune::media_sticker::STICKER_BOX + 16.0,
+        )
         .expect("the sticker's 148 pt box finds the 720 px texture");
     assert_eq!(image.wait(), Ok([1, 1]));
 }
@@ -461,7 +467,11 @@ fn a_resting_live_window_asks_for_no_frames() {
     let _ = tx.send(BackendEvent::Notice("sync warning".into()));
     let before = rt.state.toasts.len();
     rt.frame(0.2);
-    assert_eq!(rt.state.toasts.len(), before + 1, "the poll drained the event");
+    assert_eq!(
+        rt.state.toasts.len(),
+        before + 1,
+        "the poll drained the event"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -507,7 +517,11 @@ fn a_stale_or_missing_last_chat_falls_back_to_the_first_row() {
     let path = temp_state("stale");
     save_last_chat_in(&path, "room-that-was-archived");
     let state = AppState::with_mock_and_store(4, path.clone());
-    let expected = state.chats.first().map(|c| c.id.clone()).unwrap_or_default();
+    let expected = state
+        .chats
+        .first()
+        .map(|c| c.id.clone())
+        .unwrap_or_default();
     assert_eq!(state.selected, expected, "an unknown id is ignored");
 
     // The GTK app's other keys are preserved when Rune writes its own.
