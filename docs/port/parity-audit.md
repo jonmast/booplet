@@ -78,8 +78,8 @@ ignored. The audit below follows code, not those stale notes.
 | Text bubbles, inline URLs, open link | `ui/chat.rs` `linkify`, `open_uri` | done | `timeline_bubble.rs`; `tests/timeline_render.rs` URL request test | P1 |
 | Reply quote + jump to original (+ orphan toast) | `ui/chat.rs` `open_context_menu`/quote | done | `ReplyQuoteKey`; `tests/timeline_render.rs` `JumpTo`; `scene-timeline-replies` | P1 |
 | Reaction pills: counts, own highlight, toggle, +N overflow | `ui/chat.rs:1201` | done | `timeline_reactions.rs`; `tests/timeline_render.rs`; `scene-timeline-reactions` | P1 |
-| Reaction picker (GTK: 6 quick emoji + full emoji picker) | `ui/chat.rs` `quick_react_popover`, `ui/emoji.rs` | missing | action bar only toggles a fixed ❤ (`timeline_bubble.rs:385`); no picker, P3 owns emoji data | P2 |
-| "Who reacted" list | `ui/chat.rs` `reaction_list_popover` | missing | `ExpandReactions` only expands overflow pills; no per-user list | P3 |
+| Reaction picker (GTK: 6 quick emoji + full emoji picker) | `ui/chat.rs` `quick_react_popover`, `ui/emoji.rs` | done | `view/timeline_menu.rs` (6 quick + core `emoji::popular`, anchored above the bubble, grows from its corner); `tests/timeline_menu.rs`; `scene-reaction-picker-{1000,400,mine-1000}`; `timeline-menu-motion.jsonl` | P2 |
+| "Who reacted" list | `ui/chat.rs` `reaction_list_popover` | mock/live-partial | hover opens the chip's people (`You` + mock roster names), secondary press pins it, Escape closes; live names only `You` and a count because `Reaction` carries no senders yet. `tests/timeline_menu.rs`; `scene-reactors-1000` | P3 |
 | Edits (label + updated body) | `live/timeline.rs` `m.new_content` | done | `tests/timeline_render.rs`; `ui-model/live_map.rs`; `scene-timeline-states` | P1 |
 | Redactions / local delete | `ui/chat.rs`, `live/timeline.rs` | done | mock `DeleteLocally` + live redaction mapping; `tests/timeline_render.rs` | P1 |
 | Media bubbles: image/gallery/video/voice/file/sticker | `ui/chat.rs`, `media.rs` | unverified-live | variants and tests exist (`tests/timeline_render.rs`, `tests/media.rs`), but live media was unwired when smoke ran and has not been re-run | P0 |
@@ -92,9 +92,9 @@ ignored. The audit below follows code, not those stale notes.
 | Sender grouping + per-message profiles + Signal UUID names | `live/timeline.rs` (core fix) | partial | shared mapper uses `com.beeper.per_message_profile` and core member names; it still has GTK's `localpart` fallback (`live_map.rs:269`) | P1 |
 | Message selection across bubbles + copy | GTK partial (probe) | done | `selection_group(true)`; `tests/timeline_render.rs` exact text + copy | P1 |
 | Hover action bar | `ui/chat.rs` `build_hover_bar` | partial | Rune opens the bar on a bubble **click**, not hover (row-level hover swallows presses/selection); documented in `rune-port.md` §5 | P2 |
-| Context menu: Copy text/link, View source, edit/delete | `ui/chat.rs` `open_context_menu_for`, `show_source` | missing | Rune bar has react/reply/edit/delete only; no source viewer, no copy-text/link items | P3 |
+| Context menu: Copy text/link, View source, edit/delete | `ui/chat.rs` `open_context_menu_for`, `show_source` | done | right-click/long-press/Menu/⇧F10 → `timeline_menu.rs`; exact-body/link clipboard tests, JSON source sheet, read-only refusals; `tests/timeline_menu.rs`; `scene-context-menu-{1000,400,mine-1000}`, `scene-source-{1000,400}` | P3 |
 | Real scrollbar, scroll anchor, latest pill, back-pagination | `ui/chat.rs` scroller, `paint.rs` | done | `timeline_scroll.rs`; `tests/timeline_render.rs`; `timeline-motion.jsonl` | P1 |
-| Typing indicator (receive) | `ui/chat.rs` typing row + live pump | missing | Rune has no typing UI and no ephemeral mapping in `ui-model/live.rs`; `scene-typing` is composer text, not an indicator | P1 |
+| Typing indicator (receive) | `ui/chat.rs` typing row + live pump | done | `timeline_typing.rs` (receive only, 45 s expiry, no idle wake) + `m.typing` → `BackendEvent::Typing`; `tests/timeline_menu.rs`; `scene-typing-indicator-{1000,400}`; `typing-motion.jsonl` | P1 |
 | Chat header does not fabricate presence | GTK header | done | `view/timeline.rs:64` "header never claims online" (live-smoke P2-9 fixed) | P3 |
 
 ## Composer
@@ -141,7 +141,7 @@ ignored. The audit below follows code, not those stale notes.
 | Settings surface + versioned store, migration/corrupt handling | `ui/accounts.rs`, `ui/compact.rs` | done | `tests/settings.rs` (18); exact key-set assertion excludes geometry | P1 |
 | Account list: 10 bridge states, grouping, reconnect, attention banner | `ui/accounts.rs` | done (mock) | `wizard.rs`/`AccountState::action`; `scene-accounts-*` | P1 |
 | Add-network wizard: flows, Back, Escape one layer, friendly validation, QR/wait, cookies | `ui/wizard.rs` | done (mock) | `tests/wizard.rs` (18); `rune-motion-accounts`; `scene-accounts-*` | P1 |
-| Live onboarding/login/recovery (email + code) | `ui/onboarding.rs` (`AuthFlow`) | missing | P4 is mock-only by design: "nothing here can open a live login"; no `AuthFlow` in `ui-rune` | P1 |
+| Live onboarding/login/recovery (email + code) | `ui/onboarding.rs` (`AuthFlow`) | mock-only | the email → 6-digit code → mock sign-in flow and recovery entry are wired to the wizard (code masked, never logged); live login stays refused by design, no `AuthFlow` | P1 |
 | Live provisioning / add account | GTK uses `MockProvisioner` | missing (parity) | both are mock-only; no live provisioning anywhere | P2 |
 | Delete account / notification toggles | `ui/accounts.rs` stubs | mock-only | two-step delete + switches; live shows the refusal toast | P2 |
 

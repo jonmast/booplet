@@ -297,6 +297,29 @@ rather than an empty bubble (a grouped sticker draws too); a notice row never dr
 painted), the HEIC aperture path needs `--features heic` + libheif and is untested in the default
 gate, and the `on_visible_rows` hook only does anything on a live backend.
 
+**D2 (2026-11-16):** the timeline's daily-driver gestures are in.
+`timeline_menu.rs` holds the message-scoped popover state, the exact-body/link
+copy, the source JSON and the mock reactor names; `view/timeline_menu.rs` draws
+the context menu (quick reactions, Reply, React…, Copy text/link, Open link,
+View source, Edit/Delete), the reaction picker (six quick emoji plus core
+`emoji::popular`, anchored to the message bubble, `motion::picker_growth` from
+its corner) and the who-reacted list. `timeline_typing.rs` is receive-only:
+`m.typing` maps through `BackendEvent::Typing` with names from the room's member
+store, the row sits under the timeline, expires after 45 s, and asks for no
+frames once it hides. Rune's secondary gesture supplies right-click, long-press,
+Menu and ⇧F10; an app-level `contextmenu, shift+f10` row covers a timeline with
+no bubble focus. `tests/timeline_menu.rs` adds 15 tests (menu open/item
+presence/Escape layering, exact clipboard text and URL, JSON sheet, picker anchor
+and pose, hover/pinned reactors, typing show/hide/expiry, read-only refusals);
+`tests/timeline_render.rs` stays at 24. Scenes: `scene-context-menu-*`,
+`scene-reaction-picker-*`, `scene-reactors-1000`, `scene-source-*`,
+`scene-typing-indicator-*`; `timeline-menu-motion.jsonl` and `typing-motion.jsonl`
+lint clean. **Gaps:** a live reaction still carries only a count, so its
+who-reacted list names `You` plus a remainder rather than the real senders
+(`Reaction` would need a `senders` field); the source sheet is the client's
+`Msg` model, not the raw Matrix event; typing is receive-only by design; the
+hover action bar is still click-opened (`§5`).
+
 ### P3 — Composer: emoji picker and `:shortcode`
 **Owns:** `crates/ui-rune/src/view/composer.rs`, `crates/ui-rune/src/emoji.rs` (new),
 `crates/ui-rune/tests/composer_emoji.rs` (new).
