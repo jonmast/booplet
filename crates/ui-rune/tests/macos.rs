@@ -116,18 +116,22 @@ fn the_help_sheet_reads_command_chords_on_macos() {
     assert_eq!(labels(Action::CloseWindow, KeyPlatform::Mac), ["⌘W"]);
     assert_eq!(labels(Action::Quit, KeyPlatform::Mac), ["⌘Q"]);
 
-    // ⌘F is the find row (P11 took it over from the switcher); whichever action
-    // owns it, it must be Cmd on macOS, not Ctrl.
-    let find = shortcuts::bindings_all()
-        .iter()
-        .find(|b| b.row.keys.split(',').any(|keys| keys.trim() == "mod+f"))
-        .expect("⌘F is bound");
+    // ⌘F is bound (the switcher row today, P11's find row next): whichever
+    // action owns it, it must be Cmd on macOS and Ctrl on Linux.
+    let chord_named = |spec: &str, platform: KeyPlatform| {
+        shortcuts::bindings_all()
+            .iter()
+            .flat_map(|b| b.keys.chords_on(platform))
+            .find(|chord| chord.to_string() == spec)
+            .copied()
+            .unwrap_or_else(|| panic!("mod+f is bound on {platform:?}"))
+    };
     assert_eq!(
-        find.keys.chords_on(KeyPlatform::Mac)[0].label_on(KeyPlatform::Mac),
+        chord_named("mod+f", KeyPlatform::Mac).label_on(KeyPlatform::Mac),
         "⌘F"
     );
     assert_eq!(
-        find.keys.chords_on(KeyPlatform::Linux)[0].label_on(KeyPlatform::Linux),
+        chord_named("mod+f", KeyPlatform::Linux).label_on(KeyPlatform::Linux),
         "Ctrl+F"
     );
 
