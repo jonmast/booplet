@@ -264,9 +264,6 @@ pub struct AppState {
     /// How many chats this session has opened: the probe's row label in the
     /// trace (a counter, never a room id or a name).
     opened_chats: u32,
-    /// How many chats this session has opened: the probe's row label in the
-    /// trace (a counter, never a room id or a name).
-    opened_chats: u32,
     pub lightbox: Option<String>,
     /// The lightbox's gallery, zoom/pan, full-size textures and save state (P6).
     /// `lightbox` above stays the current item's id: P2's bubble and P7's Escape
@@ -518,7 +515,6 @@ impl AppState {
             media: crate::media_live::MediaState::new(),
             media_since: None,
             media_first_painted: false,
-            opened_chats: 0,
             opened_chats: 0,
             lightbox: None,
             viewer: crate::media_viewer::Viewer::new(),
