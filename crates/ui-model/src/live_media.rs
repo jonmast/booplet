@@ -26,7 +26,10 @@ pub enum Fetch {
     File,
 }
 
-/// `JPEG`/`PNG`/`GIF`/`WEBP`/`HEIC`/`other` from the first bytes, for logs.
+/// `JPEG`/`PNG`/`GIF`/`WEBP`/`HEIC`/`AVIF`/`other` from the first bytes, for
+/// logs. A container we do not name here is also one Rune may not decode, so
+/// the trace says *what* arrived (a gzipped Lottie, a ZIP, JSON) instead of
+/// calling every unreadable sticker "other".
 pub fn sniff_image(bytes: &[u8]) -> &'static str {
     match bytes {
         [0xFF, 0xD8, 0xFF, ..] => "jpeg",
@@ -47,7 +50,15 @@ pub fn sniff_image(bytes: &[u8]) -> &'static str {
             b'P',
             ..,
         ] => "webp",
-        [0, 0, 0, _, b'f', b't', b'y', b'p', ..] => "heif",
+        // ISO-BMFF: the major brand at 8..12 tells HEIF from AVIF from MP4.
+        [0, 0, 0, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', b'f', ..] => "avif",
+        [0, 0, 0, _, b'f', b't', b'y', b'p', b'h', b'e', b'i', ..] => "heif",
+        [0, 0, 0, _, b'f', b't', b'y', b'p', b'm', b'i', b'f', b'1', ..] => "heif",
+        [0, 0, 0, _, b'f', b't', b'y', b'p', ..] => "mp4",
+        [0x1F, 0x8B, ..] => "gzip",
+        [b'P', b'K', 0x03, 0x04, ..] => "zip",
+        [b'<', ..] | [b' ', b'<', ..] => "svg",
+        [b'{', ..] | [b'[', ..] => "json",
         [] => "empty",
         _ => "other",
     }
@@ -213,9 +224,20 @@ mod tests {
             "webp"
         );
         assert_eq!(
-            sniff_image(&[0, 0, 0, 0x18, b'f', b't', b'y', b'p']),
-            "heif"
+            sniff_image(b"\0\0\0\x18ftypheic\0\0\0\0mif1"),
+            "heif",
+            "a HEIC still"
         );
+        assert_eq!(
+            sniff_image(b"\0\0\0\x18ftypavif\0\0\0\0mif1"),
+            "avif",
+            "an AVIF still (Rune needs the avif feature for its pixels)"
+        );
+        assert_eq!(sniff_image(b"\0\0\0\x18ftypmp42"), "mp4");
+        assert_eq!(sniff_image(&[0x1F, 0x8B, 0x08]), "gzip");
+        assert_eq!(sniff_image(b"PK\x03\x04"), "zip");
+        assert_eq!(sniff_image(b"{\"v\":\"5.5.7\"}"), "json");
+        assert_eq!(sniff_image(b"<svg xmlns"), "svg");
         assert_eq!(sniff_image(&[]), "empty");
         assert_eq!(sniff_image(&[1, 2, 3]), "other");
     }

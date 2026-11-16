@@ -236,6 +236,9 @@ pub struct AppState {
     /// How many chats this session has opened: the probe's row label in the
     /// trace (a counter, never a room id or a name).
     opened_chats: u32,
+    /// How many chats this session has opened: the probe's row label in the
+    /// trace (a counter, never a room id or a name).
+    opened_chats: u32,
     pub lightbox: Option<String>,
     /// The lightbox's gallery, zoom/pan, full-size textures and save state (P6).
     /// `lightbox` above stays the current item's id: P2's bubble and P7's Escape
@@ -481,6 +484,7 @@ impl AppState {
             media_since: None,
             media_first_painted: false,
             opened_chats: 0,
+            opened_chats: 0,
             lightbox: None,
             viewer: crate::media_viewer::Viewer::new(),
             voice: crate::media_voice::VoicePlay::default(),
@@ -713,7 +717,12 @@ impl AppState {
                 if painted || viewer {
                     tx.animated();
                 }
-                if painted && !self.media_first_painted && self.media_since.is_some() {
+                if painted
+                    && !self.media_first_painted
+                    && self.media_since.is_some()
+                    && !key.starts_with("avatar:")
+                    && !key.starts_with("view:")
+                {
                     self.media_first_painted = true;
                     if std::env::var_os("BEEPER_TIMELINE_TRACE").is_some() {
                         let ms = self
@@ -944,6 +953,14 @@ impl AppState {
             // Probe 8: time from the chat switch to the first decoded picture.
             self.media_since = Some(std::time::Instant::now());
             self.media_first_painted = false;
+            self.opened_chats = self.opened_chats.wrapping_add(1);
+            if std::env::var_os("BEEPER_TIMELINE_TRACE").is_some() {
+                eprintln!(
+                    "ui: opened chat #{} (room {:08x})",
+                    self.opened_chats,
+                    (beeper_lite_ui_model::mock::hash64(id) >> 32) as u32
+                );
+            }
             self.opened_chats = self.opened_chats.wrapping_add(1);
             if std::env::var_os("BEEPER_TIMELINE_TRACE").is_some() {
                 eprintln!(
@@ -1803,6 +1820,9 @@ impl AppState {
                 .unwrap_or_default();
             self.selected = id.clone();
             self.timeline = self.open_timeline(&id);
+            // The launch's own chat is a probe open too: time its first picture.
+            self.media_since = Some(std::time::Instant::now());
+            self.media_first_painted = false;
         }
     }
 

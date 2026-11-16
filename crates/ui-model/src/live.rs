@@ -796,6 +796,11 @@ impl Backend for LiveBackend {
             if let Some(handle) = map.remove(key) {
                 handle.abort();
                 self.events.wake_now();
+                trace(format_args!(
+                    "media: cancel {} ({} still in flight)",
+                    key_label(key),
+                    map.len()
+                ));
             }
         }
     }
@@ -810,8 +815,12 @@ fn keeps_open_timeline(open: Option<&str>, room: &str) -> bool {
 /// Abort every media fetch (the chat is being left, or the app is closing).
 fn cancel_media(media: &Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>) {
     if let Ok(mut map) = media.lock() {
+        let count = map.len();
         for (_, handle) in map.drain() {
             handle.abort();
+        }
+        if count > 0 {
+            trace(format_args!("media: cancel all {count} in flight"));
         }
     }
 }
