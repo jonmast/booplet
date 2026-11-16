@@ -15,7 +15,9 @@
 #               while `cargo test` stayed green; it is now a job.
 #   snapshots   `RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh`: the golden matrix, the motion strips
 #               and `--trace` runs with `scripts/qa/rune-motion-lint.py`/`rune-emoji-lint.py`.
-#               Strict fails if a committed PNG under docs/qa/rune/ changed.
+#               Strict fails if a committed PNG under docs/qa/rune/ changed. CI renders on
+#               lavapipe, so the comparison allows 0.2% of a frame's pixels to differ
+#               (`RUNE_SNAP_TOLERANCE`): driver antialiasing, not a visual change.
 #   gtk         `cargo check -p beeper-lite-app`: the port must not break the GTK daily driver.
 #
 # Environment: everything goes through `nix develop` (flake.nix), which is the only definition of
@@ -191,7 +193,11 @@ jobs:
           fi
           export LIBGL_ALWAYS_SOFTWARE=1
           export CARGO_NET_OFFLINE=true
-          RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh
+          # The goldens were rendered on a GPU; lavapipe differs in ~0.01-0.1% of pixels per
+          # frame. 0.2% keeps the check meaningful (a layout change moves whole regions) while
+          # ignoring driver antialiasing. ImageMagick's `compare` does the pixel diff.
+          RUNE_SNAP_STRICT=1 RUNE_SNAP_TOLERANCE=0.002 nix shell nixpkgs#imagemagick -c \
+            scripts/qa/rune-snap.sh
       - name: Upload the rendered frames when they differ
         if: failure()
         uses: actions/upload-artifact@v4

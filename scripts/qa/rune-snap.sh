@@ -5,6 +5,9 @@
 #   scripts/qa/rune-snap.sh                 # all widths/scales + scenes + lint
 #   RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh
 #       also fail when docs/qa/rune/ changed (commit the goldens to accept them)
+#   RUNE_SNAP_STRICT=1 RUNE_SNAP_TOLERANCE=0.002 scripts/qa/rune-snap.sh
+#       as above, but allow up to 0.2% of a PNG's pixels to differ (GPU-driver
+#       antialiasing noise, e.g. lavapipe in CI; see rune-snap-strict.sh)
 #
 # Everything is offscreen (`--snap`, `--strip`, `--trace`): no compositor, no
 # display, no live account. Output goes to docs/qa/rune/ (committed so a layout
@@ -366,11 +369,7 @@ snap "scene-media-sticker-full-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --
 python3 scripts/qa/rune-motion-lint.py "$OUT/media-motion.jsonl" --width 1000 --height 800
 
 if [[ "${RUNE_SNAP_STRICT:-0}" == "1" ]]; then
-  if ! git diff --exit-code --stat -- "$OUT" >/dev/null; then
-    echo "rune-snap: snapshots changed; review them and commit $OUT" >&2
-    git diff --stat -- "$OUT" >&2
-    exit 1
-  fi
+  scripts/qa/rune-snap-strict.sh "$OUT"
 fi
 
 echo "rune-snap: wrote $(find "$OUT" -name '*.png' | wc -l) snapshots + motion.jsonl to $OUT"
