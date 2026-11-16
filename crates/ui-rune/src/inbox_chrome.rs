@@ -218,7 +218,7 @@ pub fn search_row(s: &AppState, sk: &Skin) -> El {
 /// space total, per ux-spec §2 — and hide in the Archive, which has no
 /// per-network space (GTK's per-network filters were Inbox ones too).
 pub fn filter_chips(s: &AppState, sk: &Skin) -> El {
-    let mut chips = row().w_full().px(12.0).gap(2.0).flex_wrap();
+    let mut chips = row().w_full().px(12.0).gap(4.0).flex_wrap();
     for filter in [
         InboxFilter::All,
         InboxFilter::Unread,
@@ -276,10 +276,10 @@ fn network_chip(s: &AppState, net: Network, sk: &Skin) -> El {
 
     let mut chip = row()
         .key(InboxChipKey::new(net.id()).as_str())
-        .h(22.0)
-        .px(6.0)
-        .gap(3.0)
-        .radius(11.0)
+        .h(26.0)
+        .px(8.0)
+        .gap(4.0)
+        .radius(13.0)
         .items_center()
         .fill(if active {
             accent.alpha(0.16)
@@ -307,11 +307,11 @@ fn network_chip(s: &AppState, net: Network, sk: &Skin) -> El {
             detail
         ))
         .motion(tok::motion::POP)
-        .child(badge_text(net, 9.0, accent))
+        .child(badge_text(net, 10.5, accent))
         .child(
             text(net.label())
-                .font(TextStyle::new(10.0, if active { 600.0 } else { 500.0 }))
-                .color(if active { sk.text } else { sk.dim }),
+                .font(TextStyle::new(12.0, if active { 600.0 } else { 500.0 }))
+                .color(sk.text),
         )
         .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
             let next = if s.filter == InboxFilter::Network(net) {
@@ -324,13 +324,13 @@ fn network_chip(s: &AppState, net: Network, sk: &Skin) -> El {
     if unread > 0 {
         // Same fixed slot as the filter chips: a digit never re-wraps the row.
         chip = chip.child(
-            el().min_w(16.0).center().child(
+            el().min_w(20.0).center().child(
                 text(if unread > 99 {
                     "99+".to_string()
                 } else {
                     unread.to_string()
                 })
-                .font(TextStyle::new(9.0, 650.0))
+                .font(TextStyle::new(11.5, 650.0))
                 .color(accent),
             ),
         );
@@ -516,8 +516,8 @@ pub fn favourites(s: &AppState, sk: &Skin) -> El {
                 .items_center()
                 .child(
                     text("Favourites")
-                        .font(TextStyle::new(9.5, 650.0))
-                        .color(sk.faint),
+                        .font(TextStyle::new(11.0, 650.0))
+                        .color(sk.dim),
                 )
                 .child(el().h(1.0).grow(1.0).min_w(0.0).fill(sk.border.alpha(0.7))),
         )

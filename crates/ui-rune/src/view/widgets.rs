@@ -303,9 +303,9 @@ pub fn icon_back(color: Color) -> El {
 /// re-wrap the cluster, shifting the whole list under the pointer. The unread
 /// total lives in the header's badge instead (see `inbox_chrome::header`).
 pub fn filter_chip(label: &str, active: bool, sk: &Skin) -> El {
-    el().h(24.0)
-        .px(6.0)
-        .radius(12.0)
+    el().h(28.0)
+        .px(9.0)
+        .radius(14.0)
         .center()
         .fill(if active {
             sk.accent.alpha(0.9)
@@ -325,7 +325,7 @@ pub fn filter_chip(label: &str, active: bool, sk: &Skin) -> El {
         .transition(crate::motion::pop_in(0.9))
         .child(
             text(label.to_string())
-                .font(TextStyle::new(10.5, if active { 600.0 } else { 500.0 }))
-                .color(if active { Color::WHITE } else { sk.dim }),
+                .font(TextStyle::new(12.5, if active { 600.0 } else { 500.0 }))
+                .color(if active { Color::WHITE } else { sk.text }),
         )
 }
