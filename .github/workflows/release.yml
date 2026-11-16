@@ -1,0 +1,181 @@
+# Release builds for the Rune app (`beeper-lite-rune`).
+#
+# Triggers:
+#   * a `v*` tag push (the normal path), and
+#   * `workflow_dispatch` with an explicit tag name (for re-running a release
+#     from a branch without moving the tag).
+#
+# Jobs:
+#   prepare   validates the tag and derives the version used in asset names.
+#   linux     builds `--release --features live,live-send` on Ubuntu 24.04 and
+#             packages a tar.gz. Dependencies come from apt, not the nix
+#             devshell: a nix-built binary would link against the runner's
+#             glibc/nix store and would not run on ordinary distributions.
+#   macos     builds and packages the .app on macos-14 (Apple silicon) through
+#             `scripts/mac-app`, which ad-hoc signs the bundle (`codesign -s -`),
+#             then zips it with `ditto`.
+#   release   publishes both artifacts to a DRAFT GitHub release; nothing is
+#             published until a human edits and publishes the draft.
+#
+# `live-send` is compiled in so the released app matches the feature set the
+# user runs, but no job here starts the app or talks to a live account.
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (must start with v, e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  # One release per tag: re-running the same tag cancels the earlier attempt.
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  prepare:
+    name: validate tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Validate and split the release tag
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-$REF_NAME}"
+          # Keep the value safe to use in artifact file names.
+          if [[ ! "$tag" =~ ^v[0-9][0-9A-Za-z._-]*$ ]]; then
+            echo "::error::release tag '$tag' must look like v0.1.0"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+  linux:
+    name: linux x86_64
+    needs: prepare
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: System build dependencies (Rune's windowing stack + ALSA)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config cmake perl \
+            libxkbcommon-dev libwayland-dev libvulkan-dev \
+            libgl1-mesa-dev libegl1-mesa-dev \
+            libfontconfig1-dev libfreetype-dev libasound2-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux
+      - name: Build beeper-lite-rune (release, live + live-send)
+        run: |
+          cargo build --release --locked -p beeper-lite-rune --features live,live-send
+      - name: Package the Linux tarball
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          stage="dist/beeper-lite-${VERSION}-linux-x86_64"
+          mkdir -p "$stage"
+          cp target/release/beeper-lite-rune "$stage/"
+          cp README.md LICENSE "$stage/"
+          tar -C dist -czf "dist/beeper-lite-${VERSION}-linux-x86_64.tar.gz" \
+            "beeper-lite-${VERSION}-linux-x86_64"
+          (cd dist && sha256sum "beeper-lite-${VERSION}-linux-x86_64.tar.gz" \
+            > "beeper-lite-${VERSION}-linux-x86_64.tar.gz.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beeper-lite-linux-x86_64
+          path: |
+            dist/beeper-lite-*-linux-x86_64.tar.gz
+            dist/beeper-lite-*-linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+  macos:
+    name: macos aarch64
+    needs: prepare
+    runs-on: macos-14
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # scripts/mac-app derives the version from `git describe` and the
+          # build number from the commit count.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos
+      - name: Build and package the .app (ad-hoc signed)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BEEPER_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          scripts/mac-app --features live,live-send
+          ditto -c -k --keepParent dist/beeper-lite.app \
+            "dist/beeper-lite-${VERSION}-macos-aarch64.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: beeper-lite-macos-aarch64
+          path: dist/beeper-lite-*-macos-aarch64.zip
+          if-no-files-found: error
+
+  release:
+    name: draft release
+    needs: [prepare, linux, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums for every asset
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum -- *.tar.gz *.zip > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create the draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          # Only used if the tag does not exist yet (workflow_dispatch): point
+          # it at the commit whose artifacts were built.
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.prepare.outputs.tag }}
+          draft: true
+          prerelease: false
+          generate_release_notes: true
+          files: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/SHA256SUMS
