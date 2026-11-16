@@ -160,6 +160,33 @@ pub enum AppMsg {
     DeleteLocally(String),
     /// Show every reaction of this message, or fold them back to four.
     ExpandReactions(String),
+    /// Open the message menu for a message, or close it (`None`). Right-click,
+    /// long-press and the Menu key/Shift+F10 all land here; the keyboard path
+    /// needs no extra shortcut row because Rune's secondary gesture owns it.
+    MessageMenu(Option<String>),
+    /// Open the reaction picker above a bubble, or close it.
+    ReactionPicker(Option<String>),
+    /// Open the "who reacted" list for one chip. `pinned` keeps it up after the
+    /// pointer leaves (a secondary press or a click).
+    OpenReactors {
+        msg_id: String,
+        emoji: String,
+        pinned: bool,
+    },
+    CloseReactors,
+    /// The source sheet for a message, or close it (`None`).
+    ShowSource(Option<String>),
+    /// Copy this message's body (`link = false`) or its first URL (`true`).
+    /// A local clipboard write: allowed on the read-only live account too.
+    CopyMessage {
+        msg_id: String,
+        link: bool,
+    },
+    /// A received typing list for a chat (empty means nobody is typing).
+    Typing {
+        chat_id: String,
+        names: Vec<String>,
+    },
     /// Retry a failed send (mock only): the row walks ✓ → ✓✓ again.
     Retry(String),
     /// Leave reply/edit mode, putting an edit's draft back.
@@ -294,6 +321,13 @@ pub struct AppState {
     pub fresh_after: i64,
     /// Messages whose reaction list is expanded past the first four pills.
     pub expanded_reactions: std::collections::HashSet<String>,
+    /// The message-scoped popovers: context menu, reaction picker, who-reacted
+    /// list and source sheet. One value, so Escape's stack and a chat switch
+    /// close them together.
+    pub menus: crate::timeline_menu::Menus,
+    /// The received typing list under the timeline. Never sent: this client is
+    /// receive-only for typing.
+    pub typing: crate::timeline_typing::Typing,
     /// The message a reply jump just landed on; it wears a ring for ~1.2 s.
     pub flash: Option<String>,
     flash_until: f64,
@@ -512,6 +546,8 @@ impl AppState {
             actions_msg: None,
             fresh_after: i64::MAX,
             expanded_reactions: std::collections::HashSet::new(),
+            menus: crate::timeline_menu::Menus::default(),
+            typing: crate::timeline_typing::Typing::default(),
             flash: None,
             flash_until: 0.0,
             live_error: None,
@@ -815,6 +851,47 @@ impl AppState {
                     self.expanded_reactions.insert(id);
                 }
             }
+            AppMsg::MessageMenu(id) => {
+                self.menus.message = id;
+                self.menus.picker = None;
+                self.menus.reactors = None;
+            }
+            AppMsg::ReactionPicker(id) => {
+                self.menus.picker = id;
+                self.menus.message = None;
+                self.menus.reactors = None;
+            }
+            AppMsg::OpenReactors {
+                msg_id,
+                emoji,
+                pinned,
+            } => {
+                let already = self
+                    .menus
+                    .reactors
+                    .as_ref()
+                    .is_some_and(|r| r.msg_id == msg_id && r.emoji == emoji);
+                // Hover must not replace a pinned list; a secondary press pins
+                // the one it names.
+                if !already || pinned {
+                    self.menus.reactors = Some(crate::timeline_menu::Reactors {
+                        msg_id,
+                        emoji,
+                        pinned,
+                    });
+                }
+            }
+            AppMsg::CloseReactors => self.menus.reactors = None,
+            AppMsg::ShowSource(id) => {
+                self.menus.source = id;
+                self.menus.message = None;
+            }
+            AppMsg::CopyMessage { msg_id, link } => self.copy_message(&msg_id, link, tx),
+            AppMsg::Typing { chat_id, names } => {
+                if chat_id == self.selected {
+                    self.typing.show(names, self.last_frame);
+                }
+            }
             AppMsg::Retry(id) => self.retry(&id),
             AppMsg::Wizard(msg) => self.apply_wizard(msg),
             AppMsg::Help(open) => self.set_help(open, tx),
@@ -939,6 +1016,9 @@ impl AppState {
             self.selected = id.to_string();
             self.pages = 0;
             self.loading_older = false;
+            // Popovers belong to the chat they were opened in.
+            self.menus.close();
+            self.typing.clear();
             // The lightbox belongs to the conversation it was opened in, and a
             // voice note from it stops when its chat goes away.
             crate::media_viewer::close(self, tx);
@@ -961,15 +1041,23 @@ impl AppState {
                     (beeper_lite_ui_model::mock::hash64(id) >> 32) as u32
                 );
             }
-            self.opened_chats = self.opened_chats.wrapping_add(1);
-            if std::env::var_os("BEEPER_TIMELINE_TRACE").is_some() {
-                eprintln!(
-                    "ui: opened chat #{} (room {:08x})",
-                    self.opened_chats,
-                    (beeper_lite_ui_model::mock::hash64(id) >> 32) as u32
-                );
-            }
             self.timeline = self.open_timeline(id);
+            // The mock's stand-in for a typing notice: one unread chat in three
+            // shows a real participant, as the GTK pane did. It expires on the
+            // frame clock; the live adapter supplies real lists instead.
+            if !self.backend.is_live()
+                && let Some(chat) = self.chats.iter().find(|c| c.id == id)
+                && chat.unread > 0
+                && beeper_lite_ui_model::mock::hash64(id) % 3 == 0
+            {
+                let who = chat
+                    .member_names
+                    .first()
+                    .cloned()
+                    .or_else(|| (!chat.is_dm).then(|| chat.name.clone()))
+                    .unwrap_or_else(|| chat.name.clone());
+                self.typing.show(vec![who], self.last_frame);
+            }
             // A page that was already there arrives still: only messages newer
             // than the moment the chat opened animate in.
             self.fresh_after = mock::now_secs();
@@ -1488,7 +1576,8 @@ impl AppState {
 
     fn react(&mut self, chat_id: &str, msg_id: &str, emoji: &str) {
         if self.backend.is_live() {
-            return; // read-only account
+            self.toast("Read-only account — reactions are disabled".into());
+            return;
         }
         if chat_id != self.selected {
             return;
@@ -1513,6 +1602,43 @@ impl AppState {
                 });
             }
         }
+        // The who-reacted list is about one immutable chip: a toggle changes or
+        // removes it, so the list closes rather than showing a stale count.
+        if self
+            .menus
+            .reactors
+            .as_ref()
+            .is_some_and(|r| r.msg_id == msg_id && r.emoji == emoji)
+        {
+            self.menus.reactors = None;
+        }
+    }
+
+    /// Copy one message's text, or its first link, to the clipboard. This is a
+    /// local read of what is already on screen, so the read-only live account
+    /// allows it (GTK's menu did too).
+    fn copy_message(&mut self, msg_id: &str, link: bool, tx: &mut Tx) {
+        let Some(msg) = self.timeline.iter().find(|m| m.id == msg_id) else {
+            return;
+        };
+        let (text, what) = if link {
+            match crate::timeline_menu::first_link(msg) {
+                Some(url) => (url, "link"),
+                None => {
+                    self.toast("This message has no link".into());
+                    return;
+                }
+            }
+        } else {
+            if msg.body.is_empty() {
+                self.toast("This message has no text".into());
+                return;
+            }
+            (msg.body.clone(), "text")
+        };
+        tx.copy(text);
+        self.menus.message = None;
+        self.toast(format!("Copied {what}"));
     }
 
     /// Scroll a reply quote's original message into view and ring it. A missing
@@ -1545,7 +1671,8 @@ impl AppState {
     /// media, reactions and quote, and shows a placeholder. Read-only on live.
     fn delete_locally(&mut self, msg_id: &str) {
         if self.backend.is_live() {
-            return; // read-only account
+            self.toast("Read-only account — deleting is disabled".into());
+            return;
         }
         if let Some(msg) = self.timeline.iter_mut().find(|m| m.id == msg_id) {
             msg.redacted = true;
@@ -1747,6 +1874,11 @@ impl AppState {
                     self.loading_older = false;
                 }
             }
+            BackendEvent::Typing { chat_id, names } => {
+                if chat_id == self.selected {
+                    self.typing.show(names, self.last_frame);
+                }
+            }
             BackendEvent::TimelineAppend { chat_id, msg } => {
                 if chat_id == self.selected {
                     self.timeline.push(msg.clone());
@@ -1910,6 +2042,19 @@ impl AppState {
         {
             self.actions_msg = None;
             changed = true;
+        }
+        // Message popovers are about one row: a redaction or a replaced page
+        // closes them instead of leaving a menu over a stranger.
+        if self.menus.prune(&self.timeline) {
+            changed = true;
+        }
+        // Typing is transient. While it is up, wake once when it is due; a
+        // cleared row asks for no frames at all, so the window rests.
+        if self.typing.poll(t) {
+            changed = true;
+        }
+        if let Some(due) = self.typing.wake_at() {
+            tx.wake_at(due);
         }
         // P11: the root's drawn width, one frame behind. The breakpoint decision
         // for chat info reads this (not the immediate viewport), so the *next*
@@ -2169,14 +2314,14 @@ impl AppState {
     }
 
     fn start_edit(&mut self, id: &str) {
-        if !self.can_compose() {
-            self.toast("This build cannot edit".into());
-            return;
-        }
         if self.backend.is_live() {
             // P12 sends text and replies only; an edit is a server write this
             // build does not compile.
             self.toast("Editing is not available on the live account".into());
+            return;
+        }
+        if !self.can_compose() {
+            self.toast("This build cannot edit".into());
             return;
         }
         let Some(msg) = self.timeline.iter().find(|m| m.id == id) else {

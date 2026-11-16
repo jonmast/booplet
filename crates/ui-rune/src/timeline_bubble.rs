@@ -619,6 +619,15 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             .child(body)
     };
 
+    // A secondary press (right-click, Ctrl-click, long-press) or the Menu key /
+    // Shift+F10 while a bubble has focus opens the message menu. Rune's
+    // secondary gesture resolves the innermost `on_secondary_press`, so a
+    // reaction chip's own hook wins and a link still opens the app menu.
+    let menu_id = msg.id.clone();
+    let row_el = row_el.on_secondary_press(move |s: &mut AppState, _p, tx: &mut rune::Tx| {
+        s.update(AppMsg::MessageMenu(Some(menu_id.clone())), tx)
+    });
+
     // A message that arrived while the window was open slides and fades in;
     // history that was already there mounts without motion. A flash (a reply
     // jump landing) is drawn by the bubble's own border, so it keeps its key.
@@ -769,7 +778,12 @@ fn sticker_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin) -> El {
                     .child(stack),
             )
     };
-    row_el.transition(crate::motion::history())
+    let menu_id = msg.id.clone();
+    row_el
+        .on_secondary_press(move |s: &mut AppState, _p, tx: &mut rune::Tx| {
+            s.update(AppMsg::MessageMenu(Some(menu_id.clone())), tx)
+        })
+        .transition(crate::motion::history())
 }
 
 #[cfg(test)]

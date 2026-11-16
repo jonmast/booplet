@@ -361,6 +361,31 @@ fn main() {
             ("timeline-group", beeper_lite_rune::timeline_scenes::group),
             ("timeline-heic", beeper_lite_rune::timeline_scenes::heic),
             ("timeline-text", beeper_lite_rune::timeline_scenes::text),
+            // D2 — the message menu, reaction picker, who-reacted, source sheet
+            // and the received typing indicator.
+            (
+                "context-menu",
+                beeper_lite_rune::timeline_menu_scenes::context_menu,
+            ),
+            (
+                "context-menu-mine",
+                beeper_lite_rune::timeline_menu_scenes::context_menu_mine,
+            ),
+            (
+                "reaction-picker",
+                beeper_lite_rune::timeline_menu_scenes::reaction_picker,
+            ),
+            (
+                "reaction-picker-mine",
+                beeper_lite_rune::timeline_menu_scenes::reaction_picker_mine,
+            ),
+            ("reactors", beeper_lite_rune::timeline_menu_scenes::reactors),
+            ("source", beeper_lite_rune::timeline_menu_scenes::source),
+            ("typing-indicator", beeper_lite_rune::timeline_menu_scenes::typing),
+            (
+                "typing-expire",
+                beeper_lite_rune::timeline_menu_scenes::typing_expire,
+            ),
             ("attach", scene_attach),
             ("attach-staged", scene_attach_staged),
             ("counter", scene_counter),

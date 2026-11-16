@@ -36,6 +36,7 @@ use futures_util::StreamExt;
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId, UInt};
+use matrix_sdk::{RoomMemberships, ruma::OwnedUserId};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
     DateDividerMode, EventSendState, InReplyToDetails, MembershipChange, MsgLikeKind, Profile,
@@ -868,6 +869,28 @@ async fn run_timeline(
     let opened_at = std::time::Instant::now();
     let current = || generation.load(Ordering::SeqCst) == build;
 
+    // Ephemeral typing (receiving only). The list is user ids; a name comes from
+    // the room's joined-member store, and an id the client cannot name is left
+    // out rather than drawn as `@user:server`. The guard keeps the handler
+    // alive for as long as this room's loop runs.
+    let (_typing_guard, mut typing_rx) = room.subscribe_to_typing_notifications();
+    let member_names: std::collections::HashMap<OwnedUserId, String> = room
+        .members_no_sync(RoomMemberships::JOIN)
+        .await
+        .map(|members| {
+            members
+                .into_iter()
+                .map(|member| {
+                    let name = member
+                        .display_name()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| member.user_id().localpart().to_owned());
+                    (member.user_id().to_owned(), name)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     // What the event cache can hand a live timeline *before* this open. Only a
     // non-empty cache can have a stale tail.
     let cached_tail = cache_tail(&client, &id).await;
@@ -1014,6 +1037,22 @@ async fn run_timeline(
                             at_start = hit_start;
                         }
                         Err(e) => trace(format_args!("{label}: back-pagination failed: {e}")),
+                    }
+                }
+            }
+            typing = typing_rx.recv() => {
+                // A sync's `m.typing` list replaces the previous one. Lagged
+                // updates are dropped: the next list is authoritative anyway.
+                if let Ok(ids) = typing {
+                    let names: Vec<String> = ids
+                        .iter()
+                        .filter_map(|id| member_names.get(id).cloned())
+                        .collect();
+                    if !events.send(BackendEvent::Typing {
+                        chat_id: room_id.clone(),
+                        names,
+                    }) {
+                        return Ok(());
                     }
                 }
             }

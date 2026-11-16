@@ -250,6 +250,13 @@ fn assert_action(
             assert!(claimed, "{what}: a layer was open");
             assert!(!after.help, "{what}: Escape closed the sheet");
         }
+        Action::MessageMenu => {
+            assert!(claimed, "{what}: the message menu is claimed");
+            assert!(
+                after.menus.message.is_some(),
+                "{what}: a message menu opened"
+            );
+        }
         Action::SwitcherMove(step) => {
             assert!(claimed, "{what}: the switcher owns the arrows");
             if step > 0 {
@@ -330,6 +337,12 @@ fn every_chord_presses_through_the_runtime() {
                 }
                 Action::CloseLayer => {
                     assert!(!rt.state.help, "{what}: the sheet closed");
+                }
+                Action::MessageMenu => {
+                    assert!(
+                        rt.state.menus.message.is_some(),
+                        "{what}: the message menu opened"
+                    );
                 }
                 Action::SwitcherMove(step) => {
                     if step > 0 {

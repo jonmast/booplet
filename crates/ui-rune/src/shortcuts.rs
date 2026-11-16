@@ -72,6 +72,8 @@ pub enum Action {
     SwitcherAccept,
     /// Escape: pop exactly one layer.
     CloseLayer,
+    /// The message menu from the keyboard (Menu key / Shift+F10).
+    MessageMenu,
     PageUp,
     PageDown,
     Top,
@@ -174,6 +176,14 @@ pub static ROWS: &[Shortcut] = &[
         When::Layer,
         "Close the top layer",
         "A sheet, chat info, the find bar, the lightbox, the switcher, a picker or a reply",
+    ),
+    row(
+        Action::MessageMenu,
+        "contextmenu, shift+f10",
+        Group::Lists,
+        When::Timeline,
+        "Message actions",
+        "The newest message, or the one whose action bar is open; right-click any bubble",
     ),
     // -- navigation ------------------------------------------------------------
     row(
@@ -480,6 +490,12 @@ pub enum Layer {
     AttachMenu,
     /// The emoji picker.
     Picker,
+    /// A message's context menu.
+    MessageMenu,
+    /// The reaction picker above a bubble.
+    ReactionPicker,
+    /// The "who reacted" list above a chip.
+    Reactors,
     /// The in-chat find bar (P11).
     Find,
     /// The chat info panel or sheet (P11).
@@ -494,6 +510,8 @@ pub enum Layer {
     Settings,
     /// The accounts surface and its add-account sheet (P4).
     Wizard,
+    /// The message source sheet, above every surface it can be opened from.
+    Source,
     /// The keyboard shortcut sheet, which mounts above everything else.
     Help,
 }
@@ -506,6 +524,9 @@ impl Layer {
             Layer::Completion => "shortcode completion",
             Layer::AttachMenu => "attachments menu",
             Layer::Picker => "emoji picker",
+            Layer::MessageMenu => "message menu",
+            Layer::ReactionPicker => "reaction picker",
+            Layer::Reactors => "who reacted",
             Layer::Find => "find bar",
             Layer::Info => "chat info",
             Layer::GlobalSearch => "global search",
@@ -513,6 +534,7 @@ impl Layer {
             Layer::Lightbox => "lightbox",
             Layer::Settings => "settings",
             Layer::Wizard => "accounts/wizard",
+            Layer::Source => "message source",
             Layer::Help => "shortcut sheet",
         }
     }
@@ -536,6 +558,15 @@ pub fn layers(s: &AppState) -> Vec<Layer> {
     if s.picker.open {
         open.push(Layer::Picker);
     }
+    if s.menus.message.is_some() {
+        open.push(Layer::MessageMenu);
+    }
+    if s.menus.picker.is_some() {
+        open.push(Layer::ReactionPicker);
+    }
+    if s.menus.reactors.is_some() {
+        open.push(Layer::Reactors);
+    }
     if s.search.find {
         open.push(Layer::Find);
     }
@@ -556,6 +587,9 @@ pub fn layers(s: &AppState) -> Vec<Layer> {
     }
     if s.wizard.any_layer() {
         open.push(Layer::Wizard);
+    }
+    if s.menus.source.is_some() {
+        open.push(Layer::Source);
     }
     if s.help {
         open.push(Layer::Help);
@@ -718,6 +752,19 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
             true
         }
         Action::CloseLayer => close_layer(s, tx),
+        Action::MessageMenu => {
+            let id = s
+                .actions_msg
+                .clone()
+                .or_else(|| s.timeline.last().map(|m| m.id.clone()));
+            match id {
+                Some(id) => {
+                    s.update(AppMsg::MessageMenu(Some(id)), tx);
+                    true
+                }
+                None => false,
+            }
+        }
         Action::PageUp => {
             tx.scroll_page(crate::keys::TimelineKey::new(&s.selected).as_str(), -1);
             true
@@ -762,6 +809,18 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
             s.update(AppMsg::PickerClose, tx);
             true
         }
+        Some(Layer::MessageMenu) => {
+            s.update(AppMsg::MessageMenu(None), tx);
+            true
+        }
+        Some(Layer::ReactionPicker) => {
+            s.update(AppMsg::ReactionPicker(None), tx);
+            true
+        }
+        Some(Layer::Reactors) => {
+            s.update(AppMsg::CloseReactors, tx);
+            true
+        }
         Some(Layer::Find) | Some(Layer::GlobalSearch) => {
             s.update(AppMsg::Search(crate::search_state::SearchMsg::Close), tx);
             true
@@ -792,6 +851,10 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
         }
         Some(Layer::Wizard) => {
             s.update(AppMsg::Wizard(crate::wizard::WizardMsg::Escape), tx);
+            true
+        }
+        Some(Layer::Source) => {
+            s.update(AppMsg::ShowSource(None), tx);
             true
         }
         Some(Layer::Help) => {

@@ -79,6 +79,20 @@ pub fn row_for(s: &AppState, msg: &Msg, sk: &Skin, _mine: bool) -> El {
                 )
             }
         })
+        .on_hover_change({
+            let msg_id = msg_id.clone();
+            let emoji = emoji.clone();
+            move |s: &mut AppState, over: bool, tx: &mut rune::Tx| {
+                crate::view::timeline_menu::hover_reactors(s, &msg_id, &emoji, over, tx)
+            }
+        })
+        .on_secondary_press({
+            let msg_id = msg_id.clone();
+            let emoji = emoji.clone();
+            move |s: &mut AppState, _p, tx: &mut rune::Tx| {
+                crate::view::timeline_menu::pin_reactors(s, &msg_id, &emoji, tx)
+            }
+        })
         .child(
             text(reaction.emoji.clone())
                 .font(TextStyle::new(12.0, 500.0))

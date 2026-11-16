@@ -13,6 +13,7 @@ pub mod search;
 pub mod settings;
 pub mod switcher;
 pub mod timeline;
+pub mod timeline_menu;
 pub mod widgets;
 pub mod wizard;
 pub mod wizard_login;
@@ -100,6 +101,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // not cover the message list. This is the documented `El::anchored` contract.
     root = root.children(composer::overlays(s, &sk, cx, w, h));
 
+    // The message popovers (context menu, reaction picker, who-reacted) are
+    // anchored to keyed timeline rows/chips but mounted here, for the same
+    // clipping reason; they sit above the composer layers and below modals.
+    root = root.children(timeline_menu::overlays(s, &sk));
+
     // P11's two layers: the find bar hangs under the chat header (above the
     // timeline, below every modal), and the chat info surface is a dock or a
     // sheet. The info surface mounts after the find bar because a sheet covers
@@ -137,6 +143,12 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     if s.wizard.layer != crate::wizard::Layer::Closed {
         root = root.child(accounts::layer(s, &sk, w, h));
+    }
+    // The message source sheet is a modal reading surface: above every layer it
+    // can be opened from (a message is visible under Settings? no — but the
+    // stack stays one rule), below the shortcut sheet.
+    if s.menus.source.is_some() {
+        root = root.child(timeline_menu::source_sheet(s, &sk, w, h));
     }
     // The shortcut sheet (P7) is the topmost layer: it mounts after the wizard so
     // Escape closes it first, and its rows come from the same table as the keys.

@@ -121,6 +121,21 @@ pub fn wait_pulse() -> rune::LoopSpec {
     LoopSpec::sequence(Sequence::new(&FRAMES))
 }
 
+/// One dot of the received typing indicator: a short, staggered shimmer that
+/// plays once when the row mounts. Three dots with delays of 0 / 0.12 / 0.24 s
+/// read as typing; the sequence holds its final pose, so the row rests instead
+/// of animating forever (the idle-CPU rule). The longest run is 0.99 s.
+pub fn typing_dot(delay: f64) -> rune::LoopSpec {
+    use rune::{Beat, LoopSpec, Sequence};
+    const FRAMES: [Beat; 4] = [
+        Beat::new(0.0).opacity(0.35),
+        Beat::new(0.22).opacity(1.0),
+        Beat::new(0.44).opacity(0.35),
+        Beat::new(0.72).opacity(0.85),
+    ];
+    LoopSpec::sequence(Sequence::new(&FRAMES).delay(delay))
+}
+
 /// History mounts without motion: scrolling up must not animate every row.
 pub fn history() -> Transition {
     Transition::none()

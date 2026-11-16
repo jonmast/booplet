@@ -744,6 +744,66 @@ keyed!(
     VoiceTimeKey,
     "voice-time-"
 );
+keyed!(
+    /// A message's context menu (right-click, long-press, the Menu key).
+    MessageMenuKey,
+    "message-menu"
+);
+keyed!(
+    /// One context-menu item; the id is `<message id>-<action>`.
+    MessageMenuItemKey,
+    "message-menu-item-"
+);
+keyed!(
+    /// The click-away scrim behind a message's context menu.
+    MessageMenuScrimKey,
+    "message-menu-scrim"
+);
+keyed!(
+    /// The click-away scrim behind the reaction picker.
+    ReactionPickerScrimKey,
+    "reaction-picker-scrim"
+);
+keyed!(
+    /// The reaction picker anchored to a bubble.
+    ReactionPickerKey,
+    "reaction-picker"
+);
+keyed!(
+    /// One reaction-picker emoji; the id is `<message id>-<emoji>`.
+    ReactionPickerCellKey,
+    "reaction-picker-cell-"
+);
+keyed!(
+    /// The "who reacted" popover above a reaction chip.
+    ReactorsKey,
+    "reactors"
+);
+keyed!(
+    /// One person in the "who reacted" list.
+    ReactorRowKey,
+    "reactor-row-"
+);
+keyed!(
+    /// The message source sheet.
+    SourceSheetKey,
+    "source-sheet"
+);
+keyed!(
+    /// The source sheet's JSON body.
+    SourceTextKey,
+    "source-text"
+);
+keyed!(
+    /// The source sheet's close button.
+    SourceCloseKey,
+    "source-close"
+);
+keyed!(
+    /// The received typing indicator under the timeline.
+    TypingKey,
+    "typing-indicator"
+);
 
 #[cfg(test)]
 mod tests {

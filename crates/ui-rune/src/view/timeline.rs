@@ -110,6 +110,49 @@ fn message_row(s: &AppState, index: usize, sk: &Skin, max_w: f32) -> El {
     timeline_bubble::row_for(s, index, sk, max_w)
 }
 
+/// The received typing indicator: a small pill under the timeline (above the
+/// composer), left-aligned like an incoming message. The three dots shimmer once
+/// on mount, then hold still; the row itself enters with the conversation's
+/// settle transition and leaves the same way when the list empties.
+fn typing_row(s: &AppState, sk: &Skin) -> El {
+    let mut dots = row().gap(3.0).items_center();
+    for (i, delay) in [0.0, 0.12, 0.24].into_iter().enumerate() {
+        dots = dots.child(
+            el()
+                .key(format!("typing-dot-{i}"))
+                .size(4.0, 4.0)
+                .radius(2.0)
+                .fill(if i == 1 { sk.dim } else { sk.faint })
+                .looping(motion::typing_dot(delay)),
+        );
+    }
+    row()
+        .key(crate::keys::TypingKey::raw())
+        .w_full()
+        .h(26.0)
+        .px(14.0)
+        .items_center()
+        .transition(motion::enter_smooth())
+        .child(
+            row()
+                .h(22.0)
+                .px(9.0)
+                .gap(7.0)
+                .items_center()
+                .radius(11.0)
+                .fill(sk.card)
+                .border(1.0, sk.border)
+                .label(s.typing.label())
+                .child(
+                    text(s.typing.label())
+                        .font(TextStyle::new(10.5, 450.0))
+                        .color(sk.faint)
+                        .max_lines(1),
+                )
+                .child(dots),
+        )
+}
+
 pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
     let viewport_key = TimelineKey::new(&s.selected);
 
@@ -181,6 +224,10 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
         .child(header(s, sk, wide))
         .child(el().h(1.0).w_full().fill(sk.border))
         .child(rows);
+
+    if !s.typing.is_empty() {
+        body = body.child(typing_row(s, sk));
+    }
 
     // "Older messages" chip: it is a state readout, not a button; the page
     // loads automatically when the reader reaches the top.

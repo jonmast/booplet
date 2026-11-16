@@ -65,6 +65,13 @@ pub enum BackendEvent {
         chat_id: String,
         msg: Msg,
     },
+    /// Who is typing in a room, from Matrix's ephemeral `m.typing` list, mapped
+    /// to display names. An empty list clears the row. Receiving only: this
+    /// client never sends a typing notice.
+    Typing {
+        chat_id: String,
+        names: Vec<String>,
+    },
     /// Older history prepended *after* a backend-driven load (the view keeps
     /// its reader anchor via `scroll_anchor`).
     TimelinePrepend {
