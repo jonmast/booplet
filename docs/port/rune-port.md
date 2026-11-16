@@ -83,10 +83,14 @@ mounted, so the inbox column's minimum includes it; at 700 the composer's send b
 in the first snapshot matrix (the same class as the GTK 701 px overflow). The layout is computed
 from the current
 width on every frame — there is **no persisted mode and no compact pin**. At or above `WIDE_AT`
-the sidebar mounts with a presence transition (`motion::presence_sidebar`); below it the chat is
-full width, the header's leading control opens Ctrl+K, and the header shows an unread-elsewhere
-count. `tests/layout.rs` covers crossing the breakpoint in both directions and re-entering wide
-from a compact start (the GTK 8fcbd17 trap).
+the sidebar mounts with a presence transition (`motion::presence_sidebar`); below it the shell is a
+two-page stack: the inbox list is the root page (the rail stays mounted), and the open chat covers
+it with `motion::compact_page_forward`. The chat header's back button, Escape and Alt+Left return
+(`Layer::CompactChat`, bottom of the Escape stack), Ctrl+0 returns and focuses the list, and a
+resize across the breakpoint keeps the page the reader was on. The header shows an
+unread-elsewhere count. `tests/layout.rs` covers opening a chat and going back at 400, resizing in
+both directions, re-entering wide from a compact start (the GTK 8fcbd17 trap), and asserts the
+compact motion trace (`compact-motion.jsonl`) stays in-window and at rest.
 
 ### Motion
 
@@ -252,8 +256,19 @@ all — GTK's compact mode hides it too); `scripts/qa/rune-favourites-motion.jso
 per-network filtering is Inbox-only because `InboxFilter` is one enum, so the network chips hide in
 Archive; row actions are refused on a live backend (toast) rather than attempting a write; the
 strip's intra-line reorder springs, but a cell that moves to a different line is re-parented and
-re-enters rather than travelling between lines; Ctrl+E (archive current) and Ctrl+; (toggle Archive),
-and the Ctrl+1…6 network chords, are still outside `shortcuts::ROWS` (D1 owned no shortcuts file).
+re-enters rather than travelling between lines; Ctrl+E (archive current) and Ctrl+; (toggle
+Archive) arrived with Batch E below; the Ctrl+1…6 network chords are **not** coming — ⌘/Ctrl+1…9
+stay "the Nth chat", per the brief, and the help sheet says so.
+
+**Status (P1, E addendum 2026-11-16): badges and the archive chords.** Every network now has its
+own badge glyph (`i`, `SMS`, `WA`, `SIG`, `TG`, `DC`, `·`) and its own accent slot; the UI shrinks
+two/three-letter forms to fit (`view::widgets::badge_pt`), `tests/inbox.rs` checks all six rail
+dots, and the `ui-model` model test checks uniqueness including the live mapper's `Other`
+fallback. The mention badge is its own amber squircle (`theme::mention_fill`), not the unread
+pill's accent circle: white text clears WCAG AA in both palettes (6.27:1 light, 5.12:1 dark,
+asserted), and the shape differs too. Ctrl/⌘+E archives the open chat and leaves it open so a
+second press moves it back; a live account gets the same "Read-only account" toast as a row
+action. Goldens `scene-inbox-*`, `scene-switcher`, `scene-accounts-networks-1200` regenerated.
 
 ### P2 — Timeline rendering parity
 **Owns:** `crates/ui-rune/src/view/timeline.rs`, `crates/ui-rune/src/timeline_*.rs` (new),
@@ -314,11 +329,14 @@ and pose, hover/pinned reactors, typing show/hide/expiry, read-only refusals);
 `tests/timeline_render.rs` stays at 24. Scenes: `scene-context-menu-*`,
 `scene-reaction-picker-*`, `scene-reactors-1000`, `scene-source-*`,
 `scene-typing-indicator-*`; `timeline-menu-motion.jsonl` and `typing-motion.jsonl`
-lint clean. **Gaps:** a live reaction still carries only a count, so its
-who-reacted list names `You` plus a remainder rather than the real senders
-(`Reaction` would need a `senders` field); the source sheet is the client's
-`Msg` model, not the raw Matrix event; typing is receive-only by design; the
-hover action bar is still click-opened (`§5`).
+lint clean. **Gaps:** the source sheet is the client's
+`Msg` model, not the raw Matrix event; typing is receive-only by design; the hover action bar is
+still click-opened (`§5`). **E addendum:** `Reaction` now carries `senders`, so the who-reacted
+list shows the real display names on a live chip (the mapper resolves the room's joined members
+and writes "You" for this account; an unknown id falls back to its localpart). The mock cast is
+deterministic, and a reaction with no senders (older fixture) still falls back to the roster.
+`tests/timeline_menu.rs` proves the sender list and the live-shaped popover,
+`ui-model/tests/live_mapping.rs` proves the mapper, `scene-reactors-1000` shows You/Maya/Tom.
 
 ### P3 — Composer: emoji picker and `:shortcode`
 **Owns:** `crates/ui-rune/src/view/composer.rs`, `crates/ui-rune/src/emoji.rs` (new),
@@ -661,6 +679,18 @@ scroll request, plus that composer chords are not stolen. **Depends:** P1/P3 for
   `Tx`/`shell_request` level, not against a real window. The persisted MRU is a flat id list keyed
   to one account's inbox; a stored id that survives a switch between accounts is dropped by
   `restore_recent` on the next launch, not during the session.
+
+**Status (P7, E addendum 2026-11-16): the archive/focus/back chords.** ⌘/Ctrl+E
+(`Action::ArchiveCurrent`) archives or unarchives the open chat; the chat stays open, so the
+second press is its inverse, and a live backend gets the read-only toast. ⌘/Ctrl+; toggles the
+Archive space and ⌘/Ctrl+0 focuses the inbox list from anywhere (in the compact layout it also
+brings the inbox page back). Alt+Left returns from the compact chat page; the page is
+`Layer::CompactChat`, the bottom of the Escape stack, so a sheet or the reply bar still closes
+first, while the compact page no longer blocks the app's global chords (`blocking_layer`).
+⌘/Ctrl+1…9 remain "the Nth chat of the filter"; there are deliberately no network-filter chords.
+All rows are in `help_rows`, asserted in each platform's spelling; `mac::MENU` mirrors Archive,
+Archive space and Focus Inbox under the Chat menu. `tests/inbox.rs`, `tests/keys_shortcuts.rs`,
+`tests/macos.rs`, `tests/layout.rs`.
 
 ### P8 — Live media and rich timeline mapping
 **Owns:** `crates/ui-model/src/live.rs`, `crates/ui-model/src/live_media.rs` (new),

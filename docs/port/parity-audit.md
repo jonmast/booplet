@@ -33,9 +33,9 @@ ignored. The audit below follows code, not those stale notes.
 
 | Status | Count |
 |---|---|
-| done | 49 |
-| partial | 9 |
-| missing | 17 |
+| done | 52 |
+| partial | 8 |
+| missing | 15 |
 | mock-only | 3 |
 | unverified-live | 3 |
 | **total** | **81** |
@@ -44,7 +44,7 @@ ignored. The audit below follows code, not those stale notes.
 
 | Feature | GTK location | Rune status | Evidence | Priority |
 |---|---|---|---|---|
-| Responsive shell; breakpoint > sidebar min + chat min (the 701 px lesson) | `ui/compact.rs`, `ui/mod.rs` (GtkStack) | done | `WIDE_AT = 368 + 380 = 748`; `tests/layout.rs` crosses both ways and re-enters wide; `docs/qa/rune/wide-{400,700,1000,1400}-*` | P0 |
+| Responsive shell; breakpoint > sidebar min + chat min (the 701 px lesson) | `ui/compact.rs`, `ui/mod.rs` (GtkStack) | done | `WIDE_AT = 368 + 380 = 748`; `tests/layout.rs` crosses both ways and re-enters wide; below it the shell is a two-page stack (inbox root, chat covers it with a 24 pt push); back button + Escape/Alt+Left return, Ctrl+0 returns and focuses the list, and the page survives resizing; `scene-compact-{inbox,chat}-400.png`; `compact-motion.jsonl` lints clean | P0 |
 | Rail spaces (Inbox/Archive) with unread counts | `ui/spacebar.rs` | done | `inbox_chrome.rs` `rail_*`; `scene-inbox-archive-1000.png` | P1 |
 | Compact pin / separate side-window mode (Ctrl+Shift+M) | `ui/compact.rs` (whole module) | missing (deliberate) | Rune derives layout from width only; `view/mod.rs:4` documents "no compact pin"; no persisted mode | P2 |
 | Window size/position restore | `ui/compact.rs` `SavedUi`, `saved_window_size` | missing | `settings.rs` asserts the store has **no** geometry keys | P2 |
@@ -60,14 +60,14 @@ ignored. The audit below follows code, not those stale notes.
 | Filter chips All/Unread/DMs/Groups (GTK) — Rune adds Pinned/Archived | `ui/inbox.rs:622` | done | `inbox_chrome::filter_chips`; `scene-inbox-{unread,pinned,archive}` | P1 |
 | Pinned-first, newest-real-message ordering | `state.rs` (`refresh_order`) | done | shared `ui_model::model::inbox_order`; `tests/inbox.rs`; live smoke 32/32 rows matched `bl` | P0 |
 | Favourites avatar strip (favourite or pinned, max 9) | `ui/inbox.rs` `rebuild_favorites` | done | `inbox_chrome::favourites`: nine unarchived pins, wrap grid (5 cells at the 320 pt pane, columns follow the pane), open chat's ring, unread dot, muted quiet name, click/Enter opens, ←/→ walk, enter_pop on add; `tests/inbox.rs` (3); `scene-inbox-favourites-{400,1000,1400}` | P2 |
-| Previews: `You:`, DM/group/`Someone:`, drafts, mention/muted/unread badges, pin/mute glyphs, no timestamp for empty chats | `ui/inbox.rs` `bind`, `util.rs` | done | `inbox_row.rs`; `preview_line` from core; mention pill uses a distinct accent; `scene-inbox-hover` | P1 |
-| Row actions archive/unarchive, pin, mute, mark unread, middle-click archive | `ui/inbox.rs`, `state.rs` | mock-only | `tests/inbox.rs`; live guard refuses with a toast (`rune-port.md` P1) | P1 |
+| Previews: `You:`, DM/group/`Someone:`, drafts, mention/muted/unread badges, pin/mute glyphs, no timestamp for empty chats | `ui/inbox.rs` `bind`, `util.rs` | done | `inbox_row.rs`; `preview_line` from core; the mention badge is its own amber squircle (`theme::mention_fill`, 6.27:1 light / 5.12:1 dark, asserted) rather than the unread pill's accent circle; `scene-inbox-hover` | P1 |
+| Row actions archive/unarchive, pin, mute, mark unread, middle-click archive | `ui/inbox.rs`, `state.rs` | mock-only | `tests/inbox.rs`; Ctrl/⌘+E archives the open chat (a second press unarchives it); live guard refuses with a toast (`rune-port.md` P1) | P1 |
 | Empty states (space/filter/network, "caught up") | GTK was broken (probe P1) | done | three empty states in `inbox_chrome.rs`; `scene-inbox-zero-1000.png` | P1 |
 | Keyboard list navigation ↑/↓/Home/End/Enter; printable keys go to composer | GTK probe P1 (broken) | done | `tests/inbox.rs`; typed cursor keys; `inbox_row.rs` focus note | P1 |
 | Insert/remove motion in a virtual list | `ui/inbox.rs` (ListView) | done | a `ChatDiff::Added` chat enters at the edge (`AppState::fresh_rows` + an animated commit): its row slides/fades on `enter_pop` while the virtual list anchors the reader's rows; `tests/inbox.rs::an_arriving_chat_slides_in_at_the_list_edge` reads every frame, no row jumps >16 pt; reorder/removal were already asserted | P2 |
 | Account attention banner + Reconnect | `ui/inbox.rs` alert box, `ui/accounts.rs` | done (mock) | banner + `scene-accounts-attention-*`; reconnect opens the wizard | P1 |
 | New chat / compose picker | GTK is a toast stub | missing (parity) | Rune has no new-chat affordance; GTK's is also a stub | P2 |
-| Distinguishable rail badges (SMS vs Signal both "S") | GTK `paint::draw_network_badge` | partial | `Network::badge()` still returns "S" for both; accent colour differs only | P3 |
+| Distinguishable rail badges (SMS vs Signal both "S") | GTK `paint::draw_network_badge` | done | `Network::badge()` is distinct for every network (`i`, `SMS`, `WA`, `SIG`, `TG`, `DC`, `·`) and each has its own accent slot; the UI shrinks two/three-letter forms to fit (`view::widgets::badge_pt`); `model` and `tests/inbox.rs` assert all seven; `scene-inbox-*`, `scene-switcher` | P3 |
 
 ## Timeline
 
@@ -79,7 +79,7 @@ ignored. The audit below follows code, not those stale notes.
 | Reply quote + jump to original (+ orphan toast) | `ui/chat.rs` `open_context_menu`/quote | done | `ReplyQuoteKey`; `tests/timeline_render.rs` `JumpTo`; `scene-timeline-replies` | P1 |
 | Reaction pills: counts, own highlight, toggle, +N overflow | `ui/chat.rs:1201` | done | `timeline_reactions.rs`; `tests/timeline_render.rs`; `scene-timeline-reactions` | P1 |
 | Reaction picker (GTK: 6 quick emoji + full emoji picker) | `ui/chat.rs` `quick_react_popover`, `ui/emoji.rs` | done | `view/timeline_menu.rs` (6 quick + core `emoji::popular`, anchored above the bubble, grows from its corner); `tests/timeline_menu.rs`; `scene-reaction-picker-{1000,400,mine-1000}`; `timeline-menu-motion.jsonl` | P2 |
-| "Who reacted" list | `ui/chat.rs` `reaction_list_popover` | mock/live-partial | hover opens the chip's people (`You` + mock roster names), secondary press pins it, Escape closes; live names only `You` and a count because `Reaction` carries no senders yet. `tests/timeline_menu.rs`; `scene-reactors-1000` | P3 |
+| "Who reacted" list | `ui/chat.rs` `reaction_list_popover` | done | hover opens the chip's people, secondary press pins it, Escape closes; `Reaction.senders` carries display names (the live mapper resolves room members, "You" for this account; the mock cast is deterministic), so a live chip lists the real people instead of "You + N"; `tests/timeline_menu.rs` (sender list + live fixture in `tests/live_mapping.rs`); `scene-reactors-1000` | P3 |
 | Edits (label + updated body) | `live/timeline.rs` `m.new_content` | done | `tests/timeline_render.rs`; `ui-model/live_map.rs`; `scene-timeline-states` | P1 |
 | Redactions / local delete | `ui/chat.rs`, `live/timeline.rs` | done | mock `DeleteLocally` + live redaction mapping; `tests/timeline_render.rs` | P1 |
 | Media bubbles: image/gallery/video/voice/file/sticker | `ui/chat.rs`, `media.rs` | partial | image bubbles, video posters, link cards and `og:image` verified live (`docs/qa/rune-live-media.md`); a live sticker fetched but its bytes were Discord Lottie, so it kept the labelled card; voice/video playback is the two rows below | P0 |
@@ -151,10 +151,10 @@ ignored. The audit below follows code, not those stale notes.
 |---|---|---|---|---|
 | Single shortcut table, help sheet, Escape one layer per press | GTK `ui/mod.rs` key controller | done | `shortcuts.rs` `ROWS`; `tests/keys_shortcuts.rs` (21); `scene-shortcuts-{1000,400}` | P1 |
 | Ctrl+Tab MRU cycle, Alt+↑/↓ unread cycle | `switch.rs`, `ui/compact.rs` | done | `AppMsg::CycleRecent/CycleUnread`; tests | P2 |
-| Archive current (Ctrl+E) and toggle Archive space (Ctrl+;) | `ui/mod.rs:787,808` | missing | no `Archive` action in `ROWS`; archive only via row hover or info panel | P2 |
-| Network filter chords Ctrl+1…6 | `ui/mod.rs:882` | missing (divergence) | `ROWS` uses ⌘1…9 for the Nth chat per the port brief; network chips are pointer-only | P2 |
+| Archive current (Ctrl+E) and toggle Archive space (Ctrl+;) | `ui/mod.rs:787,808` | done | `Action::ArchiveCurrent` / `ToggleArchiveSpace` in `ROWS`; the open chat stays open so the second press unarchives, a live backend refuses with the row-action toast; `tests/inbox.rs`, `tests/keys_shortcuts.rs`; `scene-shortcuts-*` | P2 |
+| Network filter chords Ctrl+1…6 | `ui/mod.rs:882` | diverged (decided) | ⌘/Ctrl+1…9 stay "the Nth chat of the current filter"; networks are chips/no chords, per the port brief. The help sheet says so | P3 |
 | Message selection Ctrl+Shift+↑/↓, reply-to-last Ctrl+Shift+R | `ui/chat.rs:3601`, `ui/mod.rs` | missing | no actions in the table; selection is pointer/selection-only | P3 |
-| Compact toggle, rail collapse (Ctrl+S), theme toggle, inbox focus (Ctrl+0) | `ui/mod.rs` | missing/diverged | compact dropped; theme and rail are settings/pointer only | P3 |
+| Compact toggle, rail collapse (Ctrl+S), theme toggle, inbox focus (Ctrl+0) | `ui/mod.rs` | partial | Ctrl+0 (`Action::FocusInbox`) focuses the inbox list from anywhere and brings the compact inbox page back; compact pin, rail collapse and theme toggle are still settings/pointer only | P3 |
 
 ## Live backend and performance
 
@@ -269,3 +269,11 @@ worktree/ownership and leaves the shared gates green (`cargo test`, read-only, p
      in (`rune-port.md` P1 addendum; audit rows closed). The shortcuts half (Ctrl+E, Ctrl+;,
      Ctrl+1…6) did **not** land: this pass owned no part of `shortcuts.rs`/`keys.rs`, which P7/P11
      were editing. D2 still owns the timeline menu, typing indicator and live login.
+5. **Batch E — small parity polish (2026-11-16, `ui/rune`).** Archive/focus/back chords,
+   distinguishable network badges, an accessible mention badge, reaction `senders` (real
+   who-reacted names), and the compact shell's two-page navigation. Files:
+   `shortcuts.rs`, `app.rs`, `keys.rs`, `motion.rs`, `view/{mod,inbox,timeline}.rs`,
+   `view/{widgets,timeline_menu,wizard}.rs`, `inbox_row.rs`, `theme.rs`,
+   `ui-model/src/{model,mock,live_map,live,live_diff}.rs`, tests. Exit: `cargo test -p
+   beeper-lite-ui-model -p beeper-lite-rune` green, read-only/pin gates green, `cargo check -p
+   beeper-lite-app` green, compact motion lint clean, `scene-compact-{inbox,chat}-400.png`.

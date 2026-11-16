@@ -48,10 +48,8 @@ pub const MAX_INFLIGHT: usize = 6;
 /// Decoded textures kept (LRU). A 720 px bubble is ~2 MB decoded plus its mip
 /// chain, so this bounds the media memory at roughly 35 MB: a screenful of
 /// pictures and its neighbours stay resident, and a fast scroll through a media
-/// chat evicts the ones it left. (24 used to hold ~70 MB.) A release run after
-/// ten media-heavy chats peaked at 249 MB; the peak is dominated by the live
-/// session and the opened rooms' timeline data, not by this bound (8 measured
-/// the same within noise), so 12 keeps the warmer cache.
+/// chat evicts the ones it left. (24 used to hold ~70 MB, which pushed the live
+/// RSS budget on its own.)
 pub const MAX_TEXTURES: usize = 12;
 /// Media blobs planned per visible-window change (a gallery also counts).
 pub const MAX_WINDOW_SPECS: usize = 16;
