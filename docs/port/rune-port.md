@@ -525,7 +525,10 @@ bubbles; P8 for live media fetch.
   sticker is never blank and opens; a clip shows the fallback; and on a scripted live backend the
   viewer asks once at 1280 px, caches at the attachment's real size and releases on close. Unit tests
   in `media_cache` (5), `media_save` (6), `media_voice` (4), `media_viewer` (3), `media_scenes` (3),
-  `media_sticker` (2), `media_heic` (2), `media_video` (1), `photos` (1) and the lightbox's fit box.
+  `media_sticker` (2), `media_heic` (2), `media_video` (1), `photos` (1) and the lightbox's fit box
+  — 28 unit tests in all. **No P6 test is ignored**: the only ignored test in the crate belongs to
+  P11, and the media package's features are all in the default gate except the libheif decode itself
+  (`--features heic`, no decoder on this host).
 - **Evidence.** `docs/qa/rune/scene-media-{photo-1200,photo-400,gallery-1000,zoom-1200,
   video-1000,voice-1000,stickers-1000,heic-1000,sticker-full-1000}.png` and the regenerated
   foundation `scene-lightbox.png`;
