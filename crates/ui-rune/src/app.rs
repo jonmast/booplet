@@ -891,8 +891,12 @@ impl AppState {
             AppMsg::MediaLoaded { key, bytes } => {
                 // A voice note is not a texture: hand the blob to the audio
                 // engine before the image path can call it an invalid picture.
-                if let Some(id) = self.audio.loaded(&key, &bytes) {
-                    crate::media_viewer::voice_loaded(self, &id, tx);
+                // An `audio:` key with no pending fetch is a note whose chat
+                // left; it is dropped, never decoded as a picture.
+                if key.starts_with("audio:") {
+                    if let Some(id) = self.audio.loaded(&key, &bytes) {
+                        crate::media_viewer::voice_loaded(self, &id, tx);
+                    }
                     return;
                 }
                 let viewer = self.viewer.loaded(&key, &bytes);
@@ -1190,6 +1194,12 @@ impl AppState {
             // The lightbox belongs to the conversation it was opened in, and a
             // voice note from it stops when its chat goes away.
             crate::media_viewer::close(self, tx);
+            // A live note still downloading belongs to the chat that is going
+            // away: cancel the fetch, then stop the sound.
+            if let Some(key) = self.audio.pending_key().map(str::to_owned) {
+                let backend = std::rc::Rc::clone(&self.backend);
+                backend.cancel_media(&key);
+            }
             self.voice.stop();
             self.audio.stop();
             self.at_top = false;
@@ -2240,7 +2250,7 @@ impl AppState {
                     self.audio
                         .tick(self.voice.position_ms(t).max(0.0) as u64);
                 } else if self.voice.ended {
-                    self.audio.stop();
+                    self.audio.end();
                 }
             }
         }

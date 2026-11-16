@@ -125,7 +125,9 @@ pub fn decode(bytes: &[u8]) -> Result<Clip, String> {
     };
     let (id, params) = (track.id, track.codec_params.clone());
     let mut decoder = if params.codec == CODEC_TYPE_OPUS {
-        Decoder::Opus(OpusDecoder::new(params.extra_data.as_deref().unwrap_or_default())?)
+        Decoder::Opus(Box::new(OpusDecoder::new(
+            params.extra_data.as_deref().unwrap_or_default(),
+        )?))
     } else {
         Decoder::Symphonia {
             decoder: symphonia::default::get_codecs()
@@ -207,7 +209,7 @@ enum Decoder {
         decoder: Box<dyn symphonia::core::codecs::Decoder>,
         buffer: Option<SampleBuffer<i16>>,
     },
-    Opus(OpusDecoder),
+    Opus(Box<OpusDecoder>),
 }
 
 /// Opus, from the `OpusHead` identification header (RFC 7845 §5.1), decoded by
@@ -857,8 +859,17 @@ impl AudioEngine {
         self.sink.as_ref().is_some_and(|sink| sink.is_open())
     }
 
-    /// Stop and release the clip. Called on pause-to-end, a chat switch and
-    /// close; `poll` never keeps a silent stream around.
+    /// Stop the sound but keep the decoded clip, so pressing play on an ended
+    /// note replays it without another download or decode.
+    pub fn end(&mut self) {
+        if let Some(sink) = self.sink.as_mut() {
+            sink.close();
+        }
+        self.current = None;
+    }
+
+    /// Stop and release the clip. Called on a chat switch and close; `poll`
+    /// never keeps a silent stream around.
     pub fn stop(&mut self) {
         if let Some(sink) = self.sink.as_mut() {
             sink.close();
@@ -946,6 +957,21 @@ mod tests {
         assert_eq!(seen.opened.len(), 2, "one open per note");
         assert_eq!(seen.opened[1].2, 3_000, "seeked open");
         assert_eq!(seen.closes, 0, "the sink is reused, not closed");
+    }
+
+    #[test]
+    fn ending_keeps_the_clip_for_replay_and_stop_releases_it() {
+        let mut engine = AudioEngine::fake();
+        let log = engine.fake_log().expect("fake log");
+        engine.load_mock("note").expect("decode");
+        engine.start("note", 0).expect("open");
+        engine.end();
+        assert!(!engine.is_open(), "the stream is gone");
+        assert!(engine.has_clip("note"), "the decoded note is kept");
+        engine.start("note", 0).expect("replay");
+        assert_eq!(log.lock().expect("log").opened.len(), 2);
+        engine.stop();
+        assert!(!engine.has_clip("note"), "a chat switch releases it");
     }
 
     #[test]

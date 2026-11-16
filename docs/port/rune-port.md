@@ -39,6 +39,7 @@ crates/ui-rune                  one owner, one view function, Rune
    search_state.rs / search_hits.rs  the find bar and global search state + ranges (P11)
    notify.rs     the notification policy and the desktop seam (P11)
    media_viewer.rs  the lightbox's state (gallery, zoom/pan, save, video player)
+   media_audio.rs   pure-Rust voice-note decode + the output-sink seam (Batch C)
    media_cache.rs   the viewer's texture LRU (bounded by entries *and* bytes)
    media_voice.rs   the voice-note transport + waveform (frame-clock clock)
    media_sticker.rs sticker rendering (texture / emoji / labelled card)
@@ -617,11 +618,12 @@ video handoff.**
   Save does not overwrite it; saving is refused without a folder; a HEIC blob produces the note; a
   sticker is never blank and opens; a clip shows the fallback; and on a scripted live backend the
   viewer asks once at 1280 px, caches at the attachment's real size and releases on close. Unit tests
-  in `media_audio` (6: Ogg/Opus + MP3 + AAC decode durations and RMS, the fake sink's call log,
-  one-stream replacement, the embedded fixture, nonsense bytes, the real-sink guard), `media_cache`
+  in `media_audio` (7: Ogg/Opus + MP3 + AAC decode durations and RMS, the fake sink's call log,
+  one-stream replacement, end/replay + stop release, the embedded fixture, nonsense bytes, the
+  real-sink guard), `media_cache`
   (5), `media_save` (6), `media_voice` (4), `media_viewer` (3), `media_scenes` (3), `media_video`
   (3: subtitle, fake handoff, real-handoff guard), `media_sticker` (2), `media_heic` (2), `photos`
-  (1) and the lightbox's fit box — 33 unit tests in all. **No P6 test is ignored**: the only
+  (1) and the lightbox's fit box — 34 unit tests in all. **No P6 test is ignored**: the only
   ignored test in the crate belongs to P11, and the media package's features are all in the default
   gate except the libheif decode itself (`--features heic`, no decoder on this host).
 - **Evidence.** `docs/qa/rune/scene-media-{photo-1200,photo-400,gallery-1000,zoom-1200,

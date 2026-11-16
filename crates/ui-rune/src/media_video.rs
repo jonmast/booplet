@@ -285,19 +285,28 @@ fn refuse_in_tests() {
 
 impl ExternalPlayer for SystemExternal {
     fn label(&self) -> &'static str {
-        "xdg-open"
+        "system player"
     }
 
     fn open(&self, path: &Path) -> Result<(), String> {
         refuse_in_tests();
-        let status = std::process::Command::new("xdg-open")
-            .arg(path)
-            .status()
-            .map_err(|e| format!("Could not start xdg-open: {e}"))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err("xdg-open could not open the clip".into())
+        #[cfg(target_os = "linux")]
+        let mut command = std::process::Command::new("xdg-open");
+        #[cfg(target_os = "macos")]
+        let mut command = std::process::Command::new("open");
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        return Err("Opening a clip in the system player is not wired on this platform".into());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let status = command
+                .arg(path)
+                .status()
+                .map_err(|e| format!("Could not start the system player: {e}"))?;
+            if status.success() {
+                Ok(())
+            } else {
+                Err("The system player could not open the clip".into())
+            }
         }
     }
 }
