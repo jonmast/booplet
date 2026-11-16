@@ -159,7 +159,7 @@ jobs:
           # A headless runner has no GPU driver stack: give wgpu a Vulkan ICD (Mesa lavapipe) and
           # keep every draw on the CPU. The devshell's FONTCONFIG_FILE keeps emoji/CJK/Arabic
           # deterministic, and BEEPER_NOW is frozen inside rune-snap.sh.
-          ICD=$(nix build --no-link --print-out-paths nixpkgs#mesa)/share/vulkan/icd.d
+          ICD="$(nix build --no-link --print-out-paths nixpkgs#mesa | head -n1)/share/vulkan/icd.d"
           export VK_ICD_FILENAMES="$ICD/lvp_icd.x86_64.json"
           if [[ ! -f "$VK_ICD_FILENAMES" ]]; then
             echo "::error::no lavapipe ICD at $VK_ICD_FILENAMES; the offscreen renderer needs a Vulkan device"
