@@ -203,46 +203,56 @@ pub fn chat_row(s: &AppState, chat: &Chat, sk: &Skin) -> El {
     }
 
     let mention = if chat.mention { ", mentions you" } else { "" };
-    r.label(format!(
-        "{}, {} — {}{}{}",
-        chat.name,
-        chat.network.label(),
-        if unread {
-            format!("{} unread, ", chat.unread)
-        } else {
-            String::new()
-        },
-        preview_line(s, chat),
-        mention
-    ))
-    // A row owns its keyboard: a press focuses it and ↑/↓ walk the list even
-    // though the rows themselves are virtual and only a window of them exists.
-    .focusable(true)
-    .no_focus_ring()
-    .on_key(list_key)
-    .on_middle_press({
-        let id = id.clone();
-        move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Archive(id.clone()), tx)
-    })
-    .on_hover_change(move |s: &mut AppState, over: bool, tx: &mut Tx| {
-        if over {
-            s.update(AppMsg::HoverRow(Some(hover_id.clone())), tx);
-        } else if s.hovered_row.as_deref() == Some(hover_id.as_str()) {
-            s.update(AppMsg::HoverRow(None), tx);
-        }
-    })
-    .on_press_tx({
-        let id = id.clone();
-        move |s: &mut AppState, tx: &mut Tx| {
-            s.update(AppMsg::Select(id.clone()), tx);
-            // A press puts keyboard focus on the row, so ↑/↓ walk the list from
-            // where the user clicked. Clearing the composer's model focus is
-            // what lets the row win: a field focused through its model in the
-            // same change takes focus over a `Tx::focus` request.
-            s.composer.focused = false;
-            tx.focus(ChatRowKey::new(&id).as_str(), false);
-        }
-    })
+    r = r
+        .label(format!(
+            "{}, {} — {}{}{}",
+            chat.name,
+            chat.network.label(),
+            if unread {
+                format!("{} unread, ", chat.unread)
+            } else {
+                String::new()
+            },
+            preview_line(s, chat),
+            mention
+        ))
+        // A row owns its keyboard: a press focuses it and ↑/↓ walk the list even
+        // though the rows themselves are virtual and only a window of them exists.
+        .focusable(true)
+        .no_focus_ring()
+        .on_key(list_key)
+        .on_middle_press({
+            let id = id.clone();
+            move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Archive(id.clone()), tx)
+        })
+        .on_hover_change(move |s: &mut AppState, over: bool, tx: &mut Tx| {
+            if over {
+                s.update(AppMsg::HoverRow(Some(hover_id.clone())), tx);
+            } else if s.hovered_row.as_deref() == Some(hover_id.as_str()) {
+                s.update(AppMsg::HoverRow(None), tx);
+            }
+        })
+        .on_press_tx({
+            let id = id.clone();
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.update(AppMsg::Select(id.clone()), tx);
+                // A press puts keyboard focus on the row, so ↑/↓ walk the list from
+                // where the user clicked. Clearing the composer's model focus is
+                // what lets the row win: a field focused through its model in the
+                // same change takes focus over a `Tx::focus` request.
+                s.composer.focused = false;
+                tx.focus(ChatRowKey::new(&id).as_str(), false);
+            }
+        });
+    // P1's last gap: a chat that arrived while the window was open enters at the
+    // list's edge. The virtual list mounts an inserted row at full height (its
+    // growth is settled, not zero), so the row's own slide-and-fade is what the
+    // user sees. Rune cuts a virtual row's remount on scroll, and only an id in
+    // `fresh_rows` gets this, so history and flips between filters stay still.
+    if s.fresh_rows.contains(&chat.id) {
+        r = r.transition(motion::enter_pop());
+    }
+    r
 }
 
 /// Beeper's unread badge: a count pill, a dot for one, `@` for a mention, and

@@ -218,6 +218,11 @@ pub struct AppState {
     pub cursor: Option<String>,
     /// The row under the pointer; its hover actions are mounted while it is set.
     pub hovered_row: Option<String>,
+    /// Chats that arrived while the window was open (`ChatDiff::Added`). Their
+    /// row enters with presence instead of mounting at full size in one frame;
+    /// the set is never pruned, because a chat at the edge stays in the mounted
+    /// window and a virtual row's remount on scroll does not replay a transition.
+    pub fresh_rows: std::collections::HashSet<String>,
     pub photos: Vec<Pixels>,
     /// Live timeline media: the visible-row planner, the decoded-texture LRU and
     /// the requests in flight (P8). Private: the view reads it through
@@ -228,6 +233,9 @@ pub struct AppState {
     /// `BEEPER_TIMELINE_TRACE` (a duration, never a body).
     media_since: Option<std::time::Instant>,
     media_first_painted: bool,
+    /// How many chats this session has opened: the probe's row label in the
+    /// trace (a counter, never a room id or a name).
+    opened_chats: u32,
     pub lightbox: Option<String>,
     /// The lightbox's gallery, zoom/pan, full-size textures and save state (P6).
     /// `lightbox` above stays the current item's id: P2's bubble and P7's Escape
@@ -467,10 +475,12 @@ impl AppState {
             filter: InboxFilter::All,
             cursor: None,
             hovered_row: None,
+            fresh_rows: std::collections::HashSet::new(),
             photos: photos::photos(),
             media: crate::media_live::MediaState::new(),
             media_since: None,
             media_first_painted: false,
+            opened_chats: 0,
             lightbox: None,
             viewer: crate::media_viewer::Viewer::new(),
             voice: crate::media_voice::VoicePlay::default(),
@@ -934,6 +944,14 @@ impl AppState {
             // Probe 8: time from the chat switch to the first decoded picture.
             self.media_since = Some(std::time::Instant::now());
             self.media_first_painted = false;
+            self.opened_chats = self.opened_chats.wrapping_add(1);
+            if std::env::var_os("BEEPER_TIMELINE_TRACE").is_some() {
+                eprintln!(
+                    "ui: opened chat #{} (room {:08x})",
+                    self.opened_chats,
+                    (beeper_lite_ui_model::mock::hash64(id) >> 32) as u32
+                );
+            }
             self.timeline = self.open_timeline(id);
             // A page that was already there arrives still: only messages newer
             // than the moment the chat opened animate in.
@@ -1610,10 +1628,24 @@ impl AppState {
         match event {
             BackendEvent::ChatsReset(rows) => self.set_chats(rows),
             BackendEvent::ChatDiffs(diffs) => {
+                let mut arrived = false;
                 for diff in diffs {
                     match diff {
                         ChatDiff::Reset(rows) => self.set_chats(rows),
-                        ChatDiff::Added(chat) | ChatDiff::Set(chat) => {
+                        // A chat arriving while the window is open enters at the list's
+                        // edge with presence (its row reads `fresh_rows`); a chat that was
+                        // already here only changed, so its row must not replay the entrance.
+                        ChatDiff::Added(chat) => {
+                            if let Some(slot) = self.chats.iter_mut().find(|c| c.id == chat.id) {
+                                *slot = chat;
+                            } else {
+                                self.fresh_rows.insert(chat.id.clone());
+                                self.chats.push(chat);
+                                arrived = true;
+                            }
+                            self.chats.sort_by(inbox_order);
+                        }
+                        ChatDiff::Set(chat) => {
                             if let Some(slot) = self.chats.iter_mut().find(|c| c.id == chat.id) {
                                 *slot = chat;
                             } else {
@@ -1623,6 +1655,11 @@ impl AppState {
                         }
                         ChatDiff::Remove(id) => self.chats.retain(|c| c.id != id),
                     }
+                }
+                // A backend event is not input-caused, so it would land at once
+                // (rune's "motion has a cause" rule). An arrival is worth its entrance.
+                if arrived {
+                    tx.animated();
                 }
                 self.ensure_visible(tx);
             }

@@ -146,6 +146,37 @@ fn scene_inbox_disconnected(s: &mut AppState) {
     }
 }
 
+/// The favourites grid (D1): nine unarchived pins across both lines, with an
+/// unread, a mention, a muted chat and the open chat's ring, so the still shows
+/// every cell state at once.
+fn scene_inbox_favourites(s: &mut AppState) {
+    let ids: Vec<String> = s.visible_ids();
+    for (i, id) in ids.iter().take(9).enumerate() {
+        if let Some(chat) = s.chats.iter_mut().find(|c| &c.id == id) {
+            chat.pinned = true;
+            chat.archived = false;
+            match i {
+                1 => chat.unread = 2,
+                2 => {
+                    chat.unread = 1;
+                    chat.mention = true;
+                }
+                3 => {
+                    chat.unread = 4;
+                    chat.muted = true;
+                }
+                4 => chat.unread = 1,
+                _ => {}
+            }
+        }
+    }
+    // Open a middle favourite, so the accent ring is not on the first cell.
+    if let Some(open) = ids.get(2) {
+        s.quiet(AppMsg::Select(open.clone()));
+    }
+    s.hovered_row = None;
+}
+
 // P3 — the composer's emoji surfaces. The picker is open in the stills so the panel, its
 // attachment to the composer and the filtered grid are reviewable; the strip/trace scripts
 // exercise the same states over time.
@@ -282,6 +313,7 @@ fn main() {
             ("inbox-zero", scene_inbox_zero),
             ("inbox-hover", scene_inbox_hover),
             ("inbox-disconnected", scene_inbox_disconnected),
+            ("inbox-favourites", scene_inbox_favourites),
             ("accounts", beeper_lite_rune::wizard_scenes::accounts),
             (
                 "accounts-attention",

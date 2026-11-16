@@ -70,6 +70,13 @@ snap "scene-inbox-archive-1000.png" --size 1000x800 --scale 1.5 --at 0.3 --scene
 snap "scene-inbox-zero-1000.png" --size 1000x800 --scale 1.5 --at 0.3 --scene inbox-zero
 snap "scene-inbox-hover-1000.png" --size 1000x800 --scale 2 --at 0.4 --scene inbox-hover
 snap "scene-inbox-disconnected-1000.png" --size 1000x800 --scale 1.5 --at 0.2 --scene inbox-disconnected
+# D1 — the favourites grid: nine unarchived pins across two lines, with an
+# unread, a mention, a muted chat and the open chat's ring. At 400 the shell is
+# compact and has no inbox at all (GTK's compact mode has none either), so that
+# frame is the compact-layout evidence, not a second grid.
+snap "scene-inbox-favourites-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene inbox-favourites
+snap "scene-inbox-favourites-1400.png" --size 1400x800 --scale 1.5 --at 0.4 --scene inbox-favourites
+snap "scene-inbox-favourites-400.png" --size 400x800 --scale 1.5 --at 0.4 --scene inbox-favourites
 
 # P3 — the composer's emoji picker and `:shortcode`. The stills show the panel attached to
 # the composer (same width, 8 pt above its top edge), a filtered grid with the draft intact,
@@ -100,6 +107,17 @@ python3 scripts/qa/rune-motion-lint.py "$OUT/motion.jsonl" --width 1000 --height
 "$BIN" --script scripts/qa/rune-inbox-motion.json --size 1000x800 --scale 1 \
   --theme "$THEME" --trace "$OUT/inbox-motion.jsonl" --duration 2.4
 python3 scripts/qa/rune-motion-lint.py "$OUT/inbox-motion.jsonl" --width 1000 --height 800
+
+# D1 — the favourites strip: pin a row (a new favourite joins the strip) and
+# open it (its ring). The strip is the cropped sidebar; the lint is the budget
+# half (in-window, ≤1.2 s per run, at rest at the tail). `tests/inbox.rs` proves
+# the cell glide when a newer pin lands in front of the others.
+"$BIN" --script scripts/qa/rune-favourites-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --strip "$OUT/favourites-motion-strip.png" --every 6 --cols 6 \
+  --crop 48,60,320,700 --duration 2.8
+"$BIN" --script scripts/qa/rune-favourites-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --trace "$OUT/favourites-motion.jsonl" --duration 2.8
+python3 scripts/qa/rune-motion-lint.py "$OUT/favourites-motion.jsonl" --width 1000 --height 800
 
 # The emoji picker's attachment: the script taps the emoji button at 0.3 s (a scene-mounted
 # picker lands in the first commit, which Rune cuts rather than springs) and closes it with

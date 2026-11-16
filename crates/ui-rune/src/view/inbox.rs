@@ -133,5 +133,9 @@ pub fn sidebar(s: &AppState, sk: &Skin) -> El {
             },
         )
         .child(el().h(6.0))
+        // Favourites sit above the list, under the chips (GTK's order). The
+        // strip hides itself in the Archive and under a per-network filter,
+        // exactly as GTK's `rebuild_favorites` does.
+        .child(crate::inbox_chrome::favourites(s, sk))
         .child(body)
 }

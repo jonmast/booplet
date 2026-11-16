@@ -1,0 +1,7 @@
+{
+  "events": [
+    { "t": 0.40, "type": "move", "key": "chat-row-chat-0006" },
+    { "t": 0.70, "type": "tap", "key": "row-action-chat-0006-pin" },
+    { "t": 1.70, "type": "tap", "key": "fav-chat-0006" }
+  ]
+}

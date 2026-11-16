@@ -5,14 +5,14 @@
 //! breakdown of the space count rather than an additional badge (ux-spec §2),
 //! so the numbers can never add up to more than the inbox total.
 
-use beeper_lite_ui_model::model::{Chat, InboxFilter, Network};
-use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, text, tok};
+use beeper_lite_ui_model::model::{Chat, InboxFilter, Network, inbox_order};
+use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text, tok};
 
 use crate::app::{AppMsg, AppState};
 use crate::keys::{InboxChipKey, InboxEmptyKey, RailNetKey, RailSpaceKey, UnreadCountKey};
 use crate::motion;
 use crate::theme::Skin;
-use crate::view::widgets::{avatar, filter_chip, icon_plus, icon_search, network_dot};
+use crate::view::widgets::{avatar, chat_avatar, filter_chip, icon_plus, icon_search, network_dot};
 
 // ---------------------------------------------------------------------------
 // Counts
@@ -534,6 +534,327 @@ pub fn network_chips(s: &AppState, sk: &Skin) -> El {
         chips = chips.child(chip);
     }
     chips
+}
+
+// ---------------------------------------------------------------------------
+// Favourites
+// ---------------------------------------------------------------------------
+//
+// Beeper's favourites strip is "favourite or pinned, unarchived, newest first, at
+// most nine" (`crates/app/src/ui/inbox.rs::rebuild_favorites`). This model has
+// pins and no separate favourite flag, so a pin *is* a favourite. The strip is a
+// wrap grid (five columns at the 320 pt sidebar) rather than GTK's one scrolling
+// row: every favourite is visible without a horizontal scroll gesture Rune has
+// no affordance for.
+
+/// At most nine favourite avatars, like GTK.
+pub const FAV_MAX: usize = 9;
+/// The strip's own side padding, on both edges.
+const FAV_PAD: f32 = 12.0;
+const FAV_GAP: f32 = 6.0;
+
+/// How many favourite cells fit a pane `pane_w` points wide. Five at the 320 pt
+/// sidebar; the count grows with the pane (seven at 400), so a future narrow or
+/// wide inbox reflows instead of clipping.
+pub fn favourite_columns(pane_w: f32) -> usize {
+    let inner = (pane_w - 2.0 * FAV_PAD).max(FAV_GAP);
+    (((inner + FAV_GAP) / (54.0 + FAV_GAP)).floor() as usize).clamp(1, FAV_MAX)
+}
+
+/// A cell's width in a pane `pane_w` wide with `cols` columns: the columns share
+/// the inner width exactly, so the grid never overflows its pane.
+pub fn favourite_cell_w(pane_w: f32, cols: usize) -> f32 {
+    let cols = cols.max(1) as f32;
+    let inner = (pane_w - 2.0 * FAV_PAD).max(FAV_GAP);
+    ((inner - (cols - 1.0) * FAV_GAP) / cols).max(28.0)
+}
+
+const FAV_H: f32 = 56.0;
+
+/// Typed keys for the strip. `keys.rs` is another package's file this week, so
+/// the newtypes live beside their only call sites; the prefix keeps them apart
+/// from every key there.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FavKey(String);
+
+impl FavKey {
+    pub fn new(id: impl AsRef<str>) -> Self {
+        Self(format!("fav-{}", id.as_ref()))
+    }
+    pub fn raw() -> Self {
+        Self("fav".into())
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FavGridKey(String);
+
+impl FavGridKey {
+    pub fn raw() -> Self {
+        Self("fav-grid".into())
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FavSectionKey(String);
+
+impl FavSectionKey {
+    pub fn raw() -> Self {
+        Self("favourites".into())
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FavRowKey(String);
+
+impl FavRowKey {
+    pub fn new(n: impl AsRef<str>) -> Self {
+        Self(format!("fav-row-{}", n.as_ref()))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The favourites in the order the strip shows them: unarchived pins, inbox
+/// order (newest real message first, the same rule the list uses), max nine.
+pub fn favourite_chats(s: &AppState) -> Vec<&Chat> {
+    let mut favs: Vec<&Chat> = s
+        .chats
+        .iter()
+        .filter(|c| c.pinned && !c.archived)
+        .collect();
+    favs.sort_by(|a, b| inbox_order(a, b));
+    favs.truncate(FAV_MAX);
+    favs
+}
+
+/// GTK shows favourites in the Inbox's own space only: not in the Archive, and
+/// not under a per-network breakdown.
+pub fn favourites_visible(s: &AppState) -> bool {
+    !matches!(
+        s.filter,
+        InboxFilter::Archived | InboxFilter::Network(_)
+    ) && s.chats.iter().any(|c| c.pinned && !c.archived)
+}
+
+/// A favourite's caption: GTK shows the name's first word, truncated, so two
+/// long names cannot make neighbouring cells uneven.
+fn first_word(name: &str) -> String {
+    let word = name.split_whitespace().next().unwrap_or(name);
+    word.chars().take(9).collect()
+}
+
+pub fn favourites(s: &AppState, sk: &Skin) -> El {
+    if !favourites_visible(s) {
+        return el();
+    }
+    let favs = favourite_chats(s);
+    if favs.is_empty() {
+        return el();
+    }
+    let ids: Vec<String> = favs.iter().map(|c| c.id.clone()).collect();
+    let ids = std::rc::Rc::new(ids);
+    let cols = favourite_columns(crate::app::SIDEBAR_W);
+    let cell_w = favourite_cell_w(crate::app::SIDEBAR_W, cols);
+
+    // The grid is a vertical growth stack and every line is an `animate_layout`
+    // row: a new favourite grows its line open (or adds one), and the favourites
+    // it passes spring to their new x instead of jumping — the horizontal half of
+    // P1's keyed-row reorder animation. Pins arrive and leave from the row's own
+    // presence transition (`enter_pop`), exactly like a pinned chat's row.
+    let mut grid = col()
+        .key(FavGridKey::raw().as_str())
+        .w_full()
+        .px(12.0)
+        .gap(FAV_GAP)
+        .growth(GrowthSpec::default())
+        .transition(motion::enter_smooth());
+    for (line, chunk) in ids.chunks(cols).enumerate() {
+        let mut cells = row()
+            .key(FavRowKey::new(line.to_string()).as_str())
+            .w_full()
+            .gap(FAV_GAP)
+            .items_center()
+            .animate_layout();
+        for (i, id) in chunk.iter().enumerate() {
+            if let Some(chat) = s.chat(id) {
+                cells = cells.child(fav_chip(s, chat, line * cols + i, &ids, cell_w, sk));
+            }
+        }
+        grid = grid.child(cells);
+    }
+
+    col()
+        .key(FavSectionKey::raw().as_str())
+        .w_full()
+        .pb(6.0)
+        .gap(5.0)
+        .transition(motion::enter_smooth())
+        .child(
+            row()
+                .w_full()
+                .px(12.0)
+                .gap(7.0)
+                .items_center()
+                .child(
+                    text("Favourites")
+                        .font(TextStyle::new(9.5, 650.0))
+                        .color(sk.faint),
+                )
+                .child(el().h(1.0).grow(1.0).min_w(0.0).fill(sk.border.alpha(0.7))),
+        )
+        .child(grid)
+}
+
+/// One favourite: a 38 pt avatar with the open chat's accent ring and an unread
+/// dot, and the name's first word underneath.
+fn fav_chip(
+    s: &AppState,
+    chat: &Chat,
+    index: usize,
+    ids: &std::rc::Rc<Vec<String>>,
+    cell_w: f32,
+    sk: &Skin,
+) -> El {
+    let selected = s.selected == chat.id;
+    let unread = chat.unread > 0 && !(chat.muted && !chat.mention);
+
+    let mut ring = el()
+        .size(38.0, 38.0)
+        .radius(19.0)
+        .center()
+        .child(chat_avatar(chat, 34.0, sk));
+    if unread {
+        ring = ring.child(
+            el().absolute(27.0, -1.0)
+                .size(9.0, 9.0)
+                .radius(4.5)
+                .fill(if chat.muted { sk.faint } else { sk.accent })
+                .border(1.5, sk.sidebar)
+                .transition(motion::pop_in(0.4))
+                .motion(tok::motion::POP)
+                .a11y_hidden(),
+        );
+    }
+
+    let name_color = if chat.muted {
+        sk.faint
+    } else if unread || selected {
+        sk.text
+    } else {
+        sk.dim
+    };
+    let label = format!(
+        "{}, favourite{}{}",
+        chat.name,
+        if unread {
+            format!(", {} unread", chat.unread)
+        } else {
+            String::new()
+        },
+        if selected { ", open" } else { "" }
+    );
+
+    let mut chip = col()
+        .key(FavKey::new(&chat.id).as_str())
+        .w(cell_w)
+        .h(FAV_H)
+        .radius(10.0)
+        .py(2.0)
+        .gap(2.0)
+        .items_center()
+        .justify_center()
+        .fill(if selected {
+            sk.text.alpha(0.07)
+        } else {
+            Color::TRANSPARENT
+        })
+        // The open chat wears the chip's own ring: a circle around a group's
+        // square composite avatar would be cut at its corners, and the cell is
+        // the target the user presses.
+        .border(1.5, if selected { sk.accent } else { Color::TRANSPARENT })
+        .hover(sk.text.alpha(0.05))
+        .press_scale(0.94)
+        .motion(tok::motion::SETTLE)
+        .focusable(true)
+        .label(label)
+        .child(ring)
+        .child(
+            text(first_word(&chat.name))
+                .font(TextStyle::new(9.5, if unread { 600.0 } else { 500.0 }))
+                .color(name_color)
+                .truncate()
+                .max_w(cell_w - 4.0)
+                .center(),
+        )
+        .on_press_tx({
+            let id = chat.id.clone();
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.update(AppMsg::Select(id.clone()), tx);
+                s.composer.focused = false;
+                tx.focus(FavKey::new(&id).as_str(), false);
+            }
+        });
+    // An arriving favourite gets the same entrance a pinned row does; this is
+    // the only place the strip's cells are created, so a remount never replays it.
+    chip = chip.transition(motion::enter_pop()).on_key({
+        let ids = ids.clone();
+        move |s: &mut AppState, e: &KeyEvent, tx: &mut Tx| fav_key(s, e, tx, &ids, index)
+    });
+    chip
+}
+
+/// Keyboard model for the strip: ←/→ walk the favourites (focus moves, nothing
+/// opens), Enter opens the focused one, and every other key behaves like a row
+/// (↑/↓ move the list cursor, a printable run reaches the composer).
+fn fav_key(
+    s: &mut AppState,
+    e: &KeyEvent,
+    tx: &mut Tx,
+    ids: &std::rc::Rc<Vec<String>>,
+    index: usize,
+) -> bool {
+    match e.key {
+        Key::Enter => {
+            if let Some(id) = ids.get(index) {
+                s.update(AppMsg::Select(id.clone()), tx);
+                true
+            } else {
+                false
+            }
+        }
+        Key::Left => {
+            if let Some(id) = index.checked_sub(1).and_then(|n| ids.get(n)) {
+                tx.focus(FavKey::new(id).as_str(), false);
+            }
+            true
+        }
+        Key::Right => {
+            if let Some(id) = ids.get(index + 1) {
+                tx.focus(FavKey::new(id).as_str(), false);
+            }
+            true
+        }
+        Key::Text(ref t) if t.as_str() == " " => {
+            if let Some(id) = ids.get(index) {
+                s.update(AppMsg::Select(id.clone()), tx);
+                true
+            } else {
+                false
+            }
+        }
+        _ => crate::inbox_row::list_key(s, e, tx),
+    }
 }
 
 // ---------------------------------------------------------------------------

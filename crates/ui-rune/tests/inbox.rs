@@ -6,9 +6,11 @@
 //! reads every row's y on every frame and asserts there is no step and that the
 //! rows land where Beeper's order says they should.
 
+use beeper_lite_rune::inbox_chrome::{FAV_MAX, FavKey, favourite_chats};
 use beeper_lite_rune::keys::{ChatRowKey, RowActionKey};
 use beeper_lite_rune::view::inbox::rows;
 use beeper_lite_rune::{AppMsg, AppState, view};
+use beeper_lite_ui_model::backend::{BackendEvent, ChatDiff};
 use beeper_lite_ui_model::model::{Chat, InboxFilter, Network, Tick, inbox_order};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
@@ -616,6 +618,378 @@ fn an_archive_removal_does_not_snap_the_rows_below() {
             before[k]
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Favourites (D1)
+// ---------------------------------------------------------------------------
+
+fn fav_x(rt: &Runtime<AppState>, id: &str) -> Option<f32> {
+    rt.presented(FavKey::new(id).as_str()).map(|p| p.0[0])
+}
+
+#[test]
+fn favourites_are_the_unarchived_pins_in_inbox_order() {
+    let mut s = AppState::with_mock(40);
+    let mut tx = Tx::default();
+    // Pins are favourites, and the newest pins come first.
+    let pinned: Vec<&str> = favourite_chats(&s).iter().map(|c| c.id.as_str()).collect();
+    let mut expected: Vec<&Chat> = s.chats.iter().filter(|c| c.pinned && !c.archived).collect();
+    expected.sort_by(|a, b| inbox_order(a, b));
+    let want: Vec<&str> = expected.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(pinned, want);
+    assert_eq!(pinned.len(), 3, "the fixture pins three chats");
+
+    // Archiving a favourite removes it from the strip, not just the list.
+    let gone = pinned[1].to_string();
+    s.update(AppMsg::Archive(gone.clone()), &mut tx);
+    assert!(s.chat(&gone).map(|c| c.archived).unwrap_or(false));
+    assert!(
+        !favourite_chats(&s).iter().any(|c| c.id == gone),
+        "an archived chat is not a favourite"
+    );
+
+    // Pinning adds one, and the cap is nine (GTK's `truncate(9)`).
+    let ids: Vec<String> = s
+        .chats
+        .iter()
+        .filter(|c| !c.pinned && !c.archived)
+        .map(|c| c.id.clone())
+        .collect();
+    for id in ids.iter().take(20) {
+        s.update(AppMsg::Pin(id.clone()), &mut tx);
+    }
+    assert_eq!(favourite_chats(&s).len(), FAV_MAX);
+}
+
+#[test]
+fn favourites_hide_in_the_archive_and_under_a_network() {
+    let mut s = AppState::with_mock(40);
+    let first = favourite_chats(&s)
+        .first()
+        .map(|c| c.id.clone())
+        .expect("a pin");
+    let mut rt = runtime(s);
+    settle(&mut rt, 6);
+    assert!(
+        has_key(&rt, FavKey::new(&first).as_str()),
+        "the strip is mounted in All"
+    );
+    // Pinned is a view of the same set, so the strip stays.
+    rt.update(|s, tx| s.update(AppMsg::Filter(InboxFilter::Pinned), tx));
+    rt.frame(1.0 / 60.0);
+    assert!(has_key(&rt, FavKey::new(&first).as_str()));
+
+    // Archive and per-network breakdowns have no favourites (GTK's rule). The
+    // cells are exiting for 150 ms, so ask what is presented, not what exists.
+    rt.update(|s, tx| s.update(AppMsg::Filter(InboxFilter::Archived), tx));
+    settle(&mut rt, 60);
+    assert!(rt.presented(FavKey::new(&first).as_str()).is_none());
+    rt.update(|s, tx| s.update(AppMsg::Filter(InboxFilter::Network(Network::WhatsApp)), tx));
+    settle(&mut rt, 60);
+    assert!(rt.presented(FavKey::new(&first).as_str()).is_none());
+
+    // No pins at all (everything archived): no strip and no label.
+    let mut s = AppState::with_mock(12);
+    for chat in s.chats.iter_mut() {
+        chat.archived = true;
+    }
+    let mut rt = runtime(s);
+    settle(&mut rt, 6);
+    assert!(rt.presented("favourites").is_none());
+}
+
+#[test]
+fn a_favourite_opens_its_chat_without_pressing_the_row() {
+    let mut rt = runtime(AppState::with_mock(40));
+    settle(&mut rt, 6);
+    let favs: Vec<String> = favourite_chats(&rt.state)
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert!(favs.len() >= 3);
+    let target = favs[1].clone();
+    assert_ne!(rt.state.selected, target);
+
+    click_key(&mut rt, FavKey::new(&target).as_str());
+    assert_eq!(rt.state.selected, target, "the chip opens its chat");
+    assert!(
+        !rt.state.composer.focused,
+        "focus is on the chip, not the composer, so keys keep walking the UI"
+    );
+
+    // The open chat wears the chip's ring: the cell is keyed and keeps its slot.
+    assert!(has_key(&rt, FavKey::new(&target).as_str()));
+    let (x, w) = rt
+        .presented(FavKey::new(&target).as_str())
+        .map(|p| (p.0[0], p.0[2]))
+        .expect("the chip is mounted");
+    assert!(w > 40.0 && x > 0.0, "the chip has a real box: {x} {w}");
+}
+
+#[test]
+fn favourites_keyboard_walks_the_strip_and_enter_opens() {
+    let mut rt = runtime(AppState::with_mock(40));
+    settle(&mut rt, 6);
+    let favs: Vec<String> = favourite_chats(&rt.state)
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert!(favs.len() >= 3);
+
+    rt.update(|_, tx| tx.focus(FavKey::new(&favs[0]).as_str(), false));
+    rt.frame(1.0 / 60.0);
+    let focused = |rt: &Runtime<AppState>, id: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(FavKey::new(id).as_str()))
+            .map(|e| e.focused)
+            .unwrap_or(false)
+    };
+    assert!(focused(&rt, &favs[0]), "the first chip takes focus");
+
+    // ←/→ move focus, they do not open.
+    rt.key(KeyEvent {
+        key: Key::Right,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(focused(&rt, &favs[1]), "→ moves to the next favourite");
+    assert_ne!(rt.state.selected, favs[1], "→ does not open it");
+
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.selected, favs[1], "Enter opens the focused chip");
+    assert!(
+        rt.state.composer.focused,
+        "opening a chat hands the keyboard to the composer"
+    );
+
+    // Back on the strip: ← walks the same line.
+    rt.update(|_, tx| tx.focus(FavKey::new(&favs[1]).as_str(), false));
+    rt.frame(1.0 / 60.0);
+    rt.key(KeyEvent {
+        key: Key::Left,
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(focused(&rt, &favs[0]), "← walks back");
+}
+
+#[test]
+fn a_new_favourite_enters_with_presence_and_shifts_the_rest_smoothly() {
+    let mut rt = runtime(AppState::with_mock(40));
+    settle(&mut rt, 40);
+    let favs: Vec<String> = favourite_chats(&rt.state)
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    let watched: Vec<String> = favs.iter().take(3).cloned().collect();
+    let before: Vec<f32> = watched
+        .iter()
+        .map(|id| fav_x(&rt, id).expect("a favourite chip"))
+        .collect();
+
+    // Pin a chat whose newest message beats every favourite: it joins the front
+    // of the strip, so every favourite after it moves exactly one cell.
+    let target = rt
+        .state
+        .chats
+        .iter()
+        .filter(|c| !c.pinned && !c.archived)
+        .max_by_key(|c| c.ts)
+        .map(|c| c.id.clone())
+        .expect("an unpinned chat");
+    let top = rt
+        .state
+        .chats
+        .iter()
+        .map(|c| c.ts)
+        .max()
+        .unwrap_or(0);
+    rt.update(|s, tx| {
+        if let Some(chat) = s.chats.iter_mut().find(|c| c.id == target) {
+            chat.ts = top + 60;
+            chat.preview = "newest in the inbox".into();
+        }
+        s.update(AppMsg::Pin(target.clone()), tx);
+    });
+
+    let mut last = before.clone();
+    let mut saw_motion = false;
+    for frame in 0..120 {
+        rt.frame(1.0 / 120.0);
+        for (k, id) in watched.iter().enumerate() {
+            if let Some(now) = fav_x(&rt, id) {
+                assert!(
+                    (now - last[k]).abs() <= 16.0,
+                    "{id} jumped {} pt on frame {frame}",
+                    now - last[k]
+                );
+                if (now - last[k]).abs() > 0.5 {
+                    saw_motion = true;
+                }
+                last[k] = now;
+            }
+        }
+    }
+    assert!(saw_motion, "the favourites it passes glide, they do not jump");
+    for (k, id) in watched.iter().enumerate() {
+        let landed = fav_x(&rt, id).expect("still mounted");
+        assert!(
+            (landed - (before[k] + 60.0)).abs() < 1.0,
+            "{id} lands one cell right: {landed} from {}",
+            before[k]
+        );
+    }
+    assert!(
+        has_key(&rt, FavKey::new(&target).as_str()),
+        "the new favourite is mounted"
+    );
+    assert!(!rt.animating, "the strip settles");
+}
+
+#[test]
+fn an_arriving_chat_slides_in_at_the_list_edge() {
+    let mut rt = runtime(AppState::with_mock(20));
+    settle(&mut rt, 40);
+    let mut fresh = chat("arrived", "New arrival", Network::WhatsApp, 0);
+    fresh.preview = "just landed".into();
+    fresh.unread = 1;
+    fresh.ts = rt.state.now + 60;
+    let id = fresh.id.clone();
+    assert!(!has_key(&rt, ChatRowKey::new(&id).as_str()));
+
+    // A backend chat arrival is not input-caused; the update asks for the
+    // animated commit, because an arrival is worth its entrance.
+    rt.update(|s, tx| {
+        s.update(
+            AppMsg::Backend(BackendEvent::ChatDiffs(vec![ChatDiff::Added(fresh)])),
+            tx,
+        )
+    });
+    assert!(
+        rt.state.visible_ids().contains(&id),
+        "the arrived chat is in the inbox"
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(
+        has_key(&rt, ChatRowKey::new(&id).as_str()),
+        "it mounts at the edge"
+    );
+
+    let pose = |rt: &Runtime<AppState>| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(ChatRowKey::new(&id).as_str()))
+            .map(|e| (e.rect[1], e.opacity))
+    };
+    let (first_y, first_opacity) = pose(&rt).expect("mounted");
+    let mut last_y = first_y;
+    let mut rising = false;
+    let mut faded = first_opacity < 0.9;
+    for frame in 0..120 {
+        rt.frame(1.0 / 120.0);
+        if let Some((y, opacity)) = pose(&rt) {
+            assert!(
+                (y - last_y).abs() <= 16.0,
+                "the row jumped {} pt on frame {frame}",
+                y - last_y
+            );
+            if y < last_y - 0.2 {
+                rising = true;
+            }
+            if opacity < 0.9 {
+                faded = true;
+            }
+            last_y = y;
+        }
+    }
+    assert!(faded, "it fades in from the list's background");
+    assert!(rising, "it slides up into its slot");
+    assert!(!rt.animating, "the arrival settles");
+    let (landed, opacity) = pose(&rt).expect("still mounted");
+    assert!((opacity - 1.0).abs() < 0.01, "it lands at full opacity");
+    assert!(
+        landed < first_y,
+        "it travelled to its slot: {landed} from {first_y}"
+    );
+}
+
+#[test]
+fn favourites_are_a_sidebar_surface_not_a_compact_one() {
+    // At 400 the shell has no inbox at all (GTK's compact mode hides it too), so
+    // the strip must not appear anywhere else in the window.
+    let mut rt = runtime(AppState::with_mock(40));
+    rt.set_viewport((400.0, 800.0), 1.0);
+    settle(&mut rt, 90);
+    assert!(rt.presented("sidebar").is_none(), "compact has no sidebar");
+    assert!(rt.presented("favourites").is_none());
+    assert!(rt
+        .presented(
+            FavKey::new(
+                favourite_chats(&rt.state)
+                    .first()
+                    .map(|c| c.id.as_str())
+                    .unwrap_or("")
+            )
+            .as_str()
+        )
+        .is_none());
+}
+
+#[test]
+fn the_favourites_grid_reflows_with_the_pane_and_caps_at_nine() {
+    use beeper_lite_rune::inbox_chrome::{favourite_cell_w, favourite_columns};
+    assert_eq!(favourite_columns(320.0), 5, "the sidebar's five columns");
+    assert_eq!(favourite_columns(400.0), 6, "a wider pane gains a column");
+    assert_eq!(favourite_columns(240.0), 3, "a narrow pane loses one");
+    assert!(favourite_columns(120.0) >= 1);
+    for w in [240.0, 320.0, 400.0, 560.0] {
+        let cols = favourite_columns(w);
+        let cell = favourite_cell_w(w, cols);
+        let used = cell * cols as f32 + (cols as f32 - 1.0) * 6.0;
+        assert!(
+            used <= w - 24.0 + 0.01,
+            "{w} pt: {cols} columns of {cell} use {used}"
+        );
+    }
+
+    // Nine favourites fill two lines of five at the sidebar width, and every
+    // one of them is mounted (the strip is a grid, not a scroller).
+    let mut s = AppState::with_mock(40);
+    let mut tx = Tx::default();
+    let ids: Vec<String> = s
+        .chats
+        .iter()
+        .filter(|c| !c.pinned && !c.archived)
+        .map(|c| c.id.clone())
+        .take(12)
+        .collect();
+    for id in ids {
+        s.update(AppMsg::Pin(id), &mut tx);
+    }
+    let favs: Vec<String> = favourite_chats(&s)
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert_eq!(favs.len(), FAV_MAX);
+    let rt = runtime(s);
+    assert!(rt.presented("fav-row-0").is_some());
+    assert!(rt.presented("fav-row-1").is_some());
+    for id in &favs {
+        assert!(
+            rt.presented(FavKey::new(id).as_str()).is_some(),
+            "every favourite is on screen: {id}"
+        );
+    }
+    assert!(
+        rt.presented("fav-row-2").is_none(),
+        "nine fit in two lines"
+    );
 }
 
 // ---------------------------------------------------------------------------
