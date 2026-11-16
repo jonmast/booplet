@@ -184,6 +184,20 @@ fn assert_action(
         Action::Switch => {
             assert!(claimed && after.switcher_open, "{what}: switcher opens")
         }
+        Action::FindInChat => {
+            assert!(
+                claimed && after.search.find,
+                "{what}: the find bar opens"
+            );
+            assert!(!after.switcher_open, "{what}: and not the switcher");
+        }
+        Action::GlobalSearch => {
+            assert!(
+                claimed && after.search.open,
+                "{what}: the global search layer opens"
+            );
+            assert!(!after.search.find, "{what}: and not the find bar");
+        }
         Action::Help => assert!(claimed && after.help, "{what}: the sheet opens"),
         Action::Settings => assert!(
             claimed && after.settings.open,
@@ -295,6 +309,13 @@ fn every_chord_presses_through_the_runtime() {
             let what = format!("{} ({chord})", binding.row.title);
             match binding.row.action {
                 Action::Switch => assert!(rt.state.switcher_open, "{what}: switcher"),
+                Action::FindInChat => {
+                    assert!(rt.state.search.find, "{what}: find bar");
+                    assert!(!rt.state.switcher_open, "{what}: not the switcher");
+                }
+                Action::GlobalSearch => {
+                    assert!(rt.state.search.open, "{what}: global search");
+                }
                 Action::Help => assert!(rt.state.help, "{what}: sheet"),
                 Action::Settings => {
                     assert!(rt.state.settings.open, "{what}: settings surface")
@@ -431,13 +452,20 @@ fn the_help_sheet_reads_the_table_in_each_platforms_spelling() {
             .unwrap_or_default()
     };
     assert_eq!(
-        keys(&linux, "Quick switch or search"),
-        vec!["Ctrl+K".to_string(), "Ctrl+F".to_string()]
+        keys(&linux, "Quick switch"),
+        vec!["Ctrl+K".to_string()]
     );
+    assert_eq!(keys(&mac, "Quick switch"), vec!["⌘K".to_string()]);
     assert_eq!(
-        keys(&mac, "Quick switch or search"),
-        vec!["⌘K".to_string(), "⌘F".to_string()]
+        keys(&linux, "Find in conversation"),
+        vec!["Ctrl+F".to_string()]
     );
+    assert_eq!(keys(&mac, "Find in conversation"), vec!["⌘F".to_string()]);
+    assert_eq!(
+        keys(&linux, "Search all chats"),
+        vec!["Ctrl+Shift+F".to_string()]
+    );
+    assert_eq!(keys(&mac, "Search all chats"), vec!["⇧⌘F".to_string()]);
     assert_eq!(keys(&linux, "Next recent chat"), vec!["Ctrl+Tab"]);
     assert_eq!(keys(&mac, "Next recent chat"), vec!["⌃⇥"]);
     assert_eq!(keys(&linux, "Previous recent chat"), vec!["Ctrl+Shift+Tab"]);
@@ -753,6 +781,153 @@ fn escape_with_nothing_open_is_left_to_the_editor() {
     assert!(!rt.state.settings.open);
     assert!(!rt.state.wizard.any_layer());
     assert!(rt.state.lightbox.is_none());
+    assert!(!rt.state.search.any());
+    assert!(!rt.state.info_open);
+}
+
+/// P11's two conversation panels are layers in the one table now, so Escape
+/// dismisses each from wherever the focus is — including the unfocused composer
+/// the P3 probe found. One press, one panel.
+#[test]
+fn escape_closes_the_find_bar_and_chat_info_even_when_the_composer_is_unfocused() {
+    // The find bar, with focus moved to the inbox list.
+    let mut rt = runtime(1000.0, 800.0);
+    press(&mut rt, Key::Command('f'), cmd());
+    assert!(rt.state.search.find, "Ctrl+F opened the find bar");
+    assert!(!rt.state.switcher_open, "Ctrl+F is not the switcher any more");
+    rt.state.composer.focused = false;
+    rt.state.quiet(AppMsg::Cursor(1));
+    rt.state.quiet(AppMsg::OpenCursor);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.composer.focused, "the list holds the keyboard");
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.search.find, "Escape closed the find bar");
+    assert!(rt.state.composer.text.is_empty(), "the draft was untouched");
+
+    // The chat info surface, same focus. A docked panel is a layer too.
+    let mut rt = runtime(1400.0, 800.0);
+    rt.state.quiet(AppMsg::Info(beeper_lite_rune::info_panel::InfoMsg::Toggle));
+    rt.state.quiet(AppMsg::Cursor(1));
+    rt.state.quiet(AppMsg::OpenCursor);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.info_open);
+    assert!(!rt.state.composer.focused);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.info_open, "Escape closed chat info from the list");
+}
+
+/// The layer stack is a value, and Escape pops exactly its last entry: sheet over
+/// info over the shell goes sheet, info, shell.
+#[test]
+fn the_layer_stack_is_topmost_first_and_pops_one_per_press() {
+    use beeper_lite_rune::shortcuts::Layer;
+
+    let mut rt = runtime(1400.0, 800.0);
+    rt.state
+        .quiet(AppMsg::Info(beeper_lite_rune::info_panel::InfoMsg::Toggle));
+    rt.state.quiet(AppMsg::Help(true));
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert_eq!(
+        shortcuts::top_layer(&rt.state),
+        Some(Layer::Help),
+        "the sheet mounts last"
+    );
+    let stack = shortcuts::layers(&rt.state);
+    assert_eq!(
+        stack,
+        vec![Layer::Info, Layer::Help],
+        "bottom to top"
+    );
+
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.help && rt.state.info_open, "the sheet went first");
+    assert_eq!(shortcuts::top_layer(&rt.state), Some(Layer::Info));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.info_open, "then the panel");
+    assert_eq!(shortcuts::top_layer(&rt.state), None, "nothing is left");
+    press(&mut rt, Key::Escape, Mods::default());
+    assert_eq!(shortcuts::top_layer(&rt.state), None, "and it stays empty");
+}
+
+/// Global search is its own chord, not a second meaning for Ctrl+F.
+#[test]
+fn the_search_chords_open_the_two_different_surfaces() {
+    let mut rt = runtime(1000.0, 800.0);
+    press(&mut rt, Key::Command('f'), cmd());
+    assert!(rt.state.search.find && !rt.state.search.open, "Ctrl+F is in-chat");
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.search.any(), "Escape closed it");
+
+    press(
+        &mut rt,
+        Key::Command('f'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rt.state.search.open, "Ctrl+Shift+F is the global layer");
+    assert!(!rt.state.search.find, "and not the in-chat bar");
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.search.open, "Escape closed the global layer");
+}
+
+// ---------------------------------------------------------------------------
+// The persisted MRU order (P7)
+// ---------------------------------------------------------------------------
+
+/// ⌃⇥'s history is a preference in the Rune settings store, not GTK's
+/// `ui-state.json`: a restart resumes the same walk, and a chat that left the
+/// inbox is dropped rather than reopened.
+#[test]
+fn the_recent_walk_survives_a_restart_from_the_settings_store() {
+    let dir = std::env::temp_dir().join(format!(
+        "beeper-lite-rune-mru-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let store = dir.join("ui-settings.json");
+    let mut state = AppState::with_mock_and_settings(6, store.clone());
+    let ids = visible(&state);
+    assert!(ids.len() >= 4, "the fixture has somewhere to walk");
+    // Visit three chats, so the MRU order is distinct from inbox order.
+    for id in ids.iter().skip(1).take(3) {
+        state.quiet(AppMsg::Select(id.clone()));
+    }
+    let expected: Vec<String> = state.recent.clone();
+    assert_eq!(expected.first(), ids.get(3), "newest first");
+    drop(state);
+
+    let restarted = AppState::with_mock_and_settings(6, store.clone());
+    // A restart opens its launch chat first; the stored walk follows, minus that
+    // chat (the list has no duplicates).
+    let launch = restarted.selected.clone();
+    let mut want = vec![launch.clone()];
+    want.extend(expected.iter().filter(|id| **id != launch).cloned());
+    assert_eq!(
+        restarted.recent, want,
+        "the walk resumes across a restart"
+    );
+    let pos = |id: &String| restarted.recent.iter().position(|x| x == id);
+    assert!(
+        pos(ids.get(3).unwrap()) < pos(ids.get(1).unwrap()),
+        "the newest visit stays newest: {:?}",
+        restarted.recent
+    );
+    // The store is the port's own versioned file, not the GTK ui-state.
+    let text = std::fs::read_to_string(&store).unwrap_or_default();
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    assert_eq!(value["version"], 3, "the schema is versioned");
+    assert_eq!(value["recent"][0], expected[0].as_str());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------

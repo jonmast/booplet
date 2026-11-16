@@ -15,9 +15,12 @@
 //!   asserts that, and drives the real `Runtime` to prove the field still gets them.
 //! * Escape, the arrows and Page/Home/End are context, not globals: [`When::Layer`]
 //!   means "only while something is open", so Escape with nothing open stays the
-//!   editor's blur. Rune's own modal dismiss runs before this table for sheets that
-//!   are `.modal(true, …)`; the [`Action::CloseLayer`] row is the fallback path (and
-//!   the one the wizard's Escape layering has always used).
+//!   editor's blur. [`layers`] is the layer stack in paint order, so Escape pops
+//!   exactly the topmost one; P6's lightbox and P11's info and find surfaces are
+//!   entries there rather than special cases elsewhere. Rune's own modal dismiss
+//!   runs before this table for sheets that are `.modal(true, …)`; the
+//!   [`Action::CloseLayer`] row is the fallback path (and the one the wizard's
+//!   Escape layering has always used).
 
 use std::sync::OnceLock;
 
@@ -45,8 +48,12 @@ pub enum When {
 /// (or a `Tx` scroll/quit request), so the table has no side effects of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Quick switch / search: open or close the Ctrl+K palette.
+    /// Quick switch: open or close the Ctrl+K palette.
     Switch,
+    /// Find in the open conversation (⌘F / Ctrl+F).
+    FindInChat,
+    /// The global search layer over every chat and message (⌘⇧F / Ctrl+Shift+F).
+    GlobalSearch,
     /// The keyboard shortcut sheet.
     Help,
     /// Cycle the current filter by ±1 (⌘↑/↓, Ctrl+↑/↓).
@@ -166,16 +173,32 @@ pub static ROWS: &[Shortcut] = &[
         Group::Lists,
         When::Layer,
         "Close the top layer",
-        "A sheet, the lightbox, the switcher, a picker or a reply",
+        "A sheet, chat info, the find bar, the lightbox, the switcher, a picker or a reply",
     ),
     // -- navigation ------------------------------------------------------------
     row(
         Action::Switch,
-        "mod+k, mod+f",
+        "mod+k",
         Group::Navigate,
         When::Anywhere,
-        "Quick switch or search",
+        "Quick switch",
         "Jump to any chat; type to filter",
+    ),
+    row(
+        Action::FindInChat,
+        "mod+f",
+        Group::Navigate,
+        When::Anywhere,
+        "Find in conversation",
+        "Search the open chat; Enter and ⇧Enter walk the hits",
+    ),
+    row(
+        Action::GlobalSearch,
+        "mod+shift+f",
+        Group::Navigate,
+        When::Anywhere,
+        "Search all chats",
+        "Every chat and message, everywhere",
     ),
     row(
         Action::Help,
@@ -439,17 +462,115 @@ pub fn bindings_all() -> &'static [Binding] {
     bindings()
 }
 
+/// One dismissible layer, in paint order: the last entry of [`layers`] is the
+/// topmost, so Escape pops exactly that one. The order mirrors the order the
+/// root view mounts its overlays ([`crate::view::view`]); a new overlay belongs in
+/// both places, or the key would close something the eye cannot see.
+///
+/// P6's lightbox is a layer of its own ([`Layer::Lightbox`]): the overlay's own
+/// key handler closes it while it has focus, and this table is the fallback that
+/// makes Escape work from anywhere else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    /// Reply/edit mode (the composer's bar).
+    ComposerMode,
+    /// The `:shortcode:` completion popup.
+    Completion,
+    /// The attachments menu.
+    AttachMenu,
+    /// The emoji picker.
+    Picker,
+    /// The in-chat find bar (P11).
+    Find,
+    /// The chat info panel or sheet (P11).
+    Info,
+    /// The global search layer (P11).
+    GlobalSearch,
+    /// The quick switcher.
+    Switcher,
+    /// The lightbox (P6).
+    Lightbox,
+    /// The settings surface (P5).
+    Settings,
+    /// The accounts surface and its add-account sheet (P4).
+    Wizard,
+    /// The keyboard shortcut sheet, which mounts above everything else.
+    Help,
+}
+
+impl Layer {
+    /// The layer's name, for tests and trace readers.
+    pub fn name(self) -> &'static str {
+        match self {
+            Layer::ComposerMode => "reply/edit",
+            Layer::Completion => "shortcode completion",
+            Layer::AttachMenu => "attachments menu",
+            Layer::Picker => "emoji picker",
+            Layer::Find => "find bar",
+            Layer::Info => "chat info",
+            Layer::GlobalSearch => "global search",
+            Layer::Switcher => "switcher",
+            Layer::Lightbox => "lightbox",
+            Layer::Settings => "settings",
+            Layer::Wizard => "accounts/wizard",
+            Layer::Help => "shortcut sheet",
+        }
+    }
+}
+
+/// Every open layer, bottom to top: the stack the root view paints and Escape
+/// pops. Exposed so a package that adds an overlay can assert its place in the
+/// order (P6's lightbox is `Layer::Lightbox`) instead of growing a second list.
+pub fn layers(s: &AppState) -> Vec<Layer> {
+    let mut open = Vec::new();
+    // Bottom to top, matching `view::view`'s mount order.
+    if s.mode.is_some() {
+        open.push(Layer::ComposerMode);
+    }
+    if s.completion.open {
+        open.push(Layer::Completion);
+    }
+    if s.attach_menu {
+        open.push(Layer::AttachMenu);
+    }
+    if s.picker.open {
+        open.push(Layer::Picker);
+    }
+    if s.search.find {
+        open.push(Layer::Find);
+    }
+    if s.info_open {
+        open.push(Layer::Info);
+    }
+    if s.search.open {
+        open.push(Layer::GlobalSearch);
+    }
+    if s.switcher_open {
+        open.push(Layer::Switcher);
+    }
+    if s.lightbox.is_some() {
+        open.push(Layer::Lightbox);
+    }
+    if s.settings.open {
+        open.push(Layer::Settings);
+    }
+    if s.wizard.any_layer() {
+        open.push(Layer::Wizard);
+    }
+    if s.help {
+        open.push(Layer::Help);
+    }
+    open
+}
+
+/// The topmost open layer, if any.
+pub fn top_layer(s: &AppState) -> Option<Layer> {
+    layers(s).last().copied()
+}
+
 /// Whether a layer is open: anything that owns Escape and the arrows.
 pub fn layer_open(s: &AppState) -> bool {
-    s.switcher_open
-        || s.lightbox.is_some()
-        || s.help
-        || s.settings.open
-        || s.wizard.any_layer()
-        || s.picker.open
-        || s.attach_menu
-        || s.completion.open
-        || s.mode.is_some()
+    top_layer(s).is_some()
 }
 
 fn applies(when: When, s: &AppState) -> bool {
@@ -524,6 +645,22 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
             } else {
                 s.update(AppMsg::OpenSwitcher, tx);
             }
+            true
+        }
+        Action::FindInChat => {
+            // ⌘F always means "the bar in this conversation", even when the
+            // global layer is up: that layer's own "This chat" is the inverse.
+            s.update(
+                AppMsg::Search(crate::search_state::SearchMsg::FindInChat),
+                tx,
+            );
+            true
+        }
+        Action::GlobalSearch => {
+            s.update(
+                AppMsg::Search(crate::search_state::SearchMsg::Open),
+                tx,
+            );
             true
         }
         Action::Help => {
@@ -601,50 +738,67 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
     }
 }
 
-/// Escape, one layer per press, topmost first: the wizard's sheet, then its surface,
-/// then this sheet, the lightbox, the switcher, and last the composer's own layers
-/// (picker, `:shortcode:` list, reply/edit). Each of those is state the view mounts,
-/// so a press can never close two things — the GTK probe's P1-1/P2-2 bug was Escape
-/// reaching the window behind the wizard.
+/// Escape, one layer per press, topmost first. [`layers`] is the order; this
+/// function is the only place that knows what closing each one means. Each arm
+/// mutates state the view mounts, so a press can never close two things — the
+/// GTK probe's P1-1/P2-2 bug was Escape reaching the window behind the wizard.
 fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
-    if s.wizard.any_layer() {
-        s.update(AppMsg::Wizard(crate::wizard::WizardMsg::Escape), tx);
-        return true;
+    match top_layer(s) {
+        None => false,
+        Some(Layer::ComposerMode) => {
+            s.update(AppMsg::CancelMode, tx);
+            true
+        }
+        Some(Layer::Completion) => {
+            s.update(AppMsg::CompletionClose, tx);
+            true
+        }
+        Some(Layer::AttachMenu) => {
+            // The message the field itself uses, so the menu dismisses one way.
+            s.update(AppMsg::ToggleAttach, tx);
+            true
+        }
+        Some(Layer::Picker) => {
+            s.update(AppMsg::PickerClose, tx);
+            true
+        }
+        Some(Layer::Find) | Some(Layer::GlobalSearch) => {
+            s.update(AppMsg::Search(crate::search_state::SearchMsg::Close), tx);
+            true
+        }
+        Some(Layer::Info) => {
+            s.update(
+                AppMsg::Info(crate::info_panel::InfoMsg::Close),
+                tx,
+            );
+            true
+        }
+        Some(Layer::Switcher) => {
+            s.update(AppMsg::CloseSwitcher, tx);
+            true
+        }
+        Some(Layer::Lightbox) => {
+            s.update(AppMsg::CloseLightbox, tx);
+            true
+        }
+        Some(Layer::Settings) => {
+            // `SettingsMsg::Close` also clears an armed delete, which a bare
+            // `open = false` would leave behind for the next visit.
+            s.update(
+                AppMsg::Settings(crate::settings::SettingsMsg::Close),
+                tx,
+            );
+            true
+        }
+        Some(Layer::Wizard) => {
+            s.update(AppMsg::Wizard(crate::wizard::WizardMsg::Escape), tx);
+            true
+        }
+        Some(Layer::Help) => {
+            s.update(AppMsg::Help(false), tx);
+            true
+        }
     }
-    if s.help {
-        s.update(AppMsg::Help(false), tx);
-        return true;
-    }
-    if s.lightbox.is_some() {
-        s.update(AppMsg::CloseLightbox, tx);
-        return true;
-    }
-    if s.switcher_open {
-        s.update(AppMsg::CloseSwitcher, tx);
-        return true;
-    }
-    // The composer's own surfaces (P3) come last but are still layers: Escape closes
-    // them wherever focus is. The field's handler takes them first while the composer
-    // has focus; this is the path when the list, a sheet or the switcher's field holds
-    // it (the GTK app left the picker floating open in that case).
-    if s.attach_menu {
-        // The message the field itself uses, so the menu dismisses one way.
-        s.update(AppMsg::ToggleAttach, tx);
-        return true;
-    }
-    if s.picker.open {
-        s.update(AppMsg::PickerClose, tx);
-        return true;
-    }
-    if s.completion.open {
-        s.update(AppMsg::CompletionClose, tx);
-        return true;
-    }
-    if s.mode.is_some() {
-        s.update(AppMsg::CancelMode, tx);
-        return true;
-    }
-    false
 }
 
 // ---------------------------------------------------------------------------

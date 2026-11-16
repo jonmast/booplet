@@ -434,6 +434,7 @@ fn the_store_never_writes_the_window_size_or_a_layout_mode() {
             "appearance",
             "density",
             "notifications",
+            "recent",
             "version"
         ],
         "the schema must not grow a width/height/layout/mode field (8fcbd17)"

@@ -326,6 +326,10 @@ impl AppState {
             && let Ok(config) = beeper_lite_core::config::Config::from_env()
         {
             state.settings = crate::settings::Settings::load(&config);
+            // P7's switcher history is a preference: the stored walk resumes on
+            // the chats this inbox still has, newest first, with the chat the
+            // last session ended on at the top.
+            state.restore_recent();
         }
         state
     }
@@ -376,6 +380,15 @@ impl AppState {
         );
         state.stream = false;
         state.wizard.auto_scan = false;
+        state
+    }
+
+    /// A mock state whose versioned settings store lives at `path`: the restart
+    /// test for P7's persisted MRU order loads a second state from the same file.
+    pub fn with_mock_and_settings(count: usize, path: std::path::PathBuf) -> AppState {
+        let mut state = AppState::with_mock(count);
+        state.settings = crate::settings::Settings::load_from(&path);
+        state.restore_recent();
         state
     }
 
@@ -874,8 +887,30 @@ impl AppState {
         true
     }
 
+    /// Resume the switcher's MRU walk from the settings store (P7). A stored id
+    /// that is no longer in the account (removed, another login) is dropped
+    /// rather than reopened, and the chat this session opened on becomes the
+    /// newest entry — the two stores cannot disagree about "where I was".
+    fn restore_recent(&mut self) {
+        let mut recent: Vec<String> = self
+            .settings
+            .recent
+            .iter()
+            .filter(|id| self.chats.iter().any(|c| &c.id == *id))
+            .cloned()
+            .collect();
+        recent.retain(|id| id != &self.selected);
+        if !self.selected.is_empty() {
+            recent.insert(0, self.selected.clone());
+        }
+        recent.truncate(RECENT_MAX);
+        self.recent = recent;
+        self.recent_at = 0;
+    }
+
     /// Remember `id` as the newest entry of the MRU list (⌃⇥ walks it) and reset the
-    /// walk to the top, because a plain switch is a new starting point.
+    /// walk to the top, because a plain switch is a new starting point. The list is
+    /// persisted in the versioned settings store (P7), not GTK's `ui-state.json`.
     fn note_recent(&mut self, id: &str) {
         if id.is_empty() {
             return;
@@ -886,6 +921,7 @@ impl AppState {
             self.recent.truncate(RECENT_MAX);
         }
         self.recent_at = 0;
+        self.settings.remember_recent(&self.recent);
     }
 
     /// ⌃⇥ / ⌃⇧⇥: step through the chats actually visited, newest first. A chat that

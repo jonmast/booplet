@@ -25,7 +25,7 @@ use beeper_lite_core::config::Config;
 use serde::{Deserialize, Serialize};
 
 /// The schema written by this build. Bump it with a migration arm in [`Settings::adopt`].
-pub const STORE_VERSION: u32 = 2;
+pub const STORE_VERSION: u32 = 3;
 /// The file's name inside the core data dir (`~/.local/share/beeper-lite` on Linux).
 pub const STORE_FILE: &str = "ui-settings.json";
 /// How a theme or accent change crossfades: `tok::motion::CALM` (a 0.4 s reflow)
@@ -35,6 +35,10 @@ pub const STORE_FILE: &str = "ui-settings.json";
 pub const THEME_SPRING: rune::Spring = rune::tok::motion::CALM;
 /// The accent slots the palette offers ([`rune::tok::ACCENT_NAMES`]).
 pub const ACCENTS: usize = 6;
+/// How many MRU chat ids the store keeps (P7). The walk itself is capped in
+/// `app::RECENT_MAX`; this is a second, independent bound so a hand-edited file
+/// cannot grow the store without limit.
+pub const RECENT_STORED: usize = 24;
 
 /// The theme preference. `System` follows the window (Rune's `Cx::system_dark`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -367,6 +371,11 @@ pub struct Settings {
     /// Per-account overrides, keyed by the account row's stable id
     /// (`view::accounts::row_id`: bridge/login id, else the network).
     pub accounts: BTreeMap<String, AccountNotify>,
+    /// The quick switcher's most-recently-used chat ids, newest first (P7).
+    /// Persisted here rather than in the GTK `ui-state.json`: this file is the
+    /// port's own versioned store, and a stale list is filtered against the
+    /// inbox at launch, so a chat that left the account can never reopen.
+    pub recent: Vec<String>,
     /// The id whose remove button is armed, if any. One at a time.
     pub confirm_delete: Option<String>,
     /// A recovered/migrated/newer store, shown as a banner until dismissed.
@@ -392,6 +401,7 @@ impl Settings {
             notifications: Notifications::default(),
             privacy: Privacy::default(),
             accounts: BTreeMap::new(),
+            recent: Vec::new(),
             confirm_delete: None,
             notice: None,
             forward: true,
@@ -449,6 +459,28 @@ impl Settings {
     /// This account's overrides (defaults when it has none).
     pub fn account(&self, id: &str) -> AccountNotify {
         self.accounts.get(id).copied().unwrap_or_default()
+    }
+
+    /// Remember the switcher's MRU order (P7). The caller owns the list's cap;
+    /// this keeps the stored copy bounded and writes it through the same atomic
+    /// path as every other preference. A memory-only store (fixtures, tests,
+    /// snapshots) records it in memory and writes nothing.
+    pub fn remember_recent(&mut self, ids: &[String]) {
+        let mut recent: Vec<String> = Vec::with_capacity(ids.len().min(RECENT_STORED));
+        for id in ids {
+            if id.is_empty() || recent.iter().any(|seen| seen == id) {
+                continue;
+            }
+            recent.push(id.clone());
+            if recent.len() == RECENT_STORED {
+                break;
+            }
+        }
+        if self.recent == recent {
+            return;
+        }
+        self.recent = recent;
+        self.save();
     }
 
     pub fn pref(&self, pref: Pref) -> bool {
@@ -622,6 +654,7 @@ impl Settings {
                     )
                 })
                 .collect(),
+            recent: self.recent.clone(),
         }
     }
 
@@ -648,6 +681,19 @@ impl Settings {
                 Ok(stored) => self.from_v2(stored),
                 Err(_) => self.reset_corrupt(path),
             },
+            2 => {
+                // v3 added P7's persisted switcher history. Every v2 field is
+                // read unchanged; `recent` defaults to empty, so the first launch
+                // after the upgrade starts a fresh MRU walk.
+                match serde_json::from_value::<Stored>(value) {
+                    Ok(stored) => {
+                        self.from_v2(stored);
+                        self.notice = Some(Notice::Migrated { from: 2 });
+                        self.save();
+                    }
+                    Err(_) => self.reset_corrupt(path),
+                }
+            }
             0 => self.reset_corrupt(path),
             newer => {
                 // A future build owns this file. Keep our defaults for the
@@ -682,6 +728,18 @@ impl Settings {
                 )
             })
             .collect();
+        // Dedupe and bound a file a person may have edited by hand.
+        let mut recent: Vec<String> = Vec::new();
+        for id in stored.recent {
+            if id.is_empty() || recent.iter().any(|seen| *seen == id) {
+                continue;
+            }
+            recent.push(id);
+            if recent.len() == RECENT_STORED {
+                break;
+            }
+        }
+        self.recent = recent;
     }
 
     /// v1 was the GTK store's shape: a `theme` name, a numeric accent, and the
@@ -786,6 +844,9 @@ struct Stored {
     notifications: StoredNotifications,
     #[serde(default)]
     accounts: BTreeMap<String, StoredAccount>,
+    /// P7's switcher history. `default` reads a v2 file made before it existed.
+    #[serde(default)]
+    recent: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -873,6 +934,7 @@ mod tests {
                 "appearance",
                 "density",
                 "notifications",
+                "recent",
                 "version"
             ],
             "the schema has no width, height, layout or mode field"
@@ -881,7 +943,56 @@ mod tests {
     }
 
     #[test]
-    fn v1_migrates_and_drops_the_old_geometry() {
+    fn the_switcher_history_round_trips_and_is_versioned() {
+        let dir = temp_dir("recent");
+        let path = dir.join(STORE_FILE);
+        let mut settings = Settings::memory();
+        settings.attach_store(&path);
+        settings.remember_recent(&["a".into(), "b".into(), "a".into(), String::new()]);
+        assert_eq!(settings.recent, ["a", "b"], "deduped, order kept");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        assert_eq!(value["version"], STORE_VERSION);
+        assert_eq!(value["recent"][0], "a");
+        assert_eq!(value["recent"][1], "b");
+
+        let restarted = Settings::load_from(&path);
+        assert_eq!(restarted.recent, ["a", "b"], "survives a restart");
+        assert_eq!(restarted.notice, None, "a current file is not a migration");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v2_migrates_to_v3_and_keeps_its_preferences() {
+        let dir = temp_dir("v2");
+        let path = dir.join(STORE_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"version":2,"appearance":"dark","accent":"purple","density":"compact",
+                "notifications":{"enabled":false,"preview":false,"sound":true,"mentions_only":true},
+                "accounts":{}}"#,
+        )
+        .unwrap();
+
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings.appearance, Appearance::Dark);
+        assert_eq!(settings.accent_name(), "purple");
+        assert_eq!(settings.density, Density::Compact);
+        assert!(!settings.notifications.enabled);
+        assert!(settings.notifications.sound);
+        assert!(settings.recent.is_empty(), "a v2 file had no history");
+        assert_eq!(settings.notice, Some(Notice::Migrated { from: 2 }));
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default())
+                .unwrap_or_default();
+        assert_eq!(value["version"], STORE_VERSION, "rewritten at the new schema");
+        assert_eq!(value["recent"], serde_json::json!([]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_v1_file_still_migrates_straight_to_the_current_schema() {
         let dir = temp_dir("migrate");
         let path = dir.join(STORE_FILE);
         std::fs::create_dir_all(&dir).unwrap();
