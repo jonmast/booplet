@@ -537,12 +537,6 @@ fn reactors_list(s: &AppState, msg: &Msg, emoji: &str, sk: &Skin) -> El {
                         .truncate()
                         .grow(1.0)
                         .min_w(0.0),
-                )
-                .child(
-                    text(format!("×{}", reaction.count))
-                        .font(TextStyle::new(9.5, 500.0).features("'tnum' 1"))
-                        .color(sk.faint)
-                        .a11y_hidden(),
                 ),
         );
     }
