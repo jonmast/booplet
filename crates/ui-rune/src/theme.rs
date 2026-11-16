@@ -66,9 +66,30 @@ impl Skin {
         }
     }
 
+    /// [`Skin::new`] with the user's accent slot (`rune::tok::ACCENT_NAMES`).
+    ///
+    /// Slot 0 is the shipped blue and keeps its hand-tuned gradient ends. Any
+    /// other slot tints the accent and derives the gradient from it, so a purple
+    /// or green accent does not keep blue edges on a pressed button. Every
+    /// colour here is read on every frame, so a change crossfades through
+    /// `Tx::color_motion` (see `settings::THEME_SPRING`).
+    pub fn themed(dark: bool, accent_slot: usize) -> Skin {
+        let mut skin = Skin::new(dark);
+        let slot = accent_slot % tok::ACCENT_NAMES.len().max(1);
+        if slot == ACCENT_SLOT {
+            return skin;
+        }
+        let accent = tok::accent(slot, dark);
+        skin.accent = accent;
+        skin.accent_top = accent.mix(Color::WHITE, if dark { 0.16 } else { 0.12 });
+        skin.accent_bottom = accent.mix(Color::BLACK, if dark { 0.10 } else { 0.14 });
+        skin
+    }
+
     pub fn body(&self) -> TextStyle {
         TextStyle::new(13.5, 400.0)
     }
+
     pub fn small(&self) -> TextStyle {
         TextStyle::new(11.0, 400.0)
     }

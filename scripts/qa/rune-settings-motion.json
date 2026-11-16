@@ -1,0 +1,11 @@
+{
+  "events": [
+    { "t": 0.20, "type": "key", "name": ",", "cmd": true },
+    { "t": 1.40, "type": "tap", "key": "settings-choice-appearance-light" },
+    { "t": 2.80, "type": "tap", "key": "settings-choice-appearance-dark" },
+    { "t": 3.40, "type": "tap", "key": "settings-nav-notifications" },
+    { "t": 4.00, "type": "tap", "key": "settings-toggle-notifications-sound" },
+    { "t": 4.70, "type": "tap", "key": "settings-nav-privacy" },
+    { "t": 5.50, "type": "key", "name": "Escape" }
+  ]
+}

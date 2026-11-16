@@ -1,12 +1,14 @@
 {
   "events": [
     { "t": 0.20, "type": "key", "name": ",", "cmd": true },
-    { "t": 0.55, "type": "tap", "key": "account-add" },
-    { "t": 0.90, "type": "tap", "key": "wizard-network-whatsapp" },
-    { "t": 1.30, "type": "tap", "key": "wizard-flow-pairing" },
-    { "t": 2.00, "type": "tap", "key": "wizard-back" },
-    { "t": 2.60, "type": "tap", "key": "wizard-back" },
-    { "t": 3.20, "type": "key", "name": "Escape" },
-    { "t": 3.80, "type": "key", "name": "Escape" }
+    { "t": 0.70, "type": "tap", "key": "settings-nav-accounts" },
+    { "t": 1.20, "type": "tap", "key": "settings-manage" },
+    { "t": 1.70, "type": "tap", "key": "account-add" },
+    { "t": 2.10, "type": "tap", "key": "wizard-network-whatsapp" },
+    { "t": 2.50, "type": "tap", "key": "wizard-flow-pairing" },
+    { "t": 3.20, "type": "tap", "key": "wizard-back" },
+    { "t": 3.80, "type": "tap", "key": "wizard-back" },
+    { "t": 4.40, "type": "key", "name": "Escape" },
+    { "t": 5.00, "type": "key", "name": "Escape" }
   ]
 }

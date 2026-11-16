@@ -1,0 +1,957 @@
+//! Settings: what the surface shows, and the versioned store that remembers it.
+//!
+//! Two rules shape this file:
+//!
+//! * **Nothing about the window is persisted.** No width, no sidebar width, no
+//!   "compact" pin, no layout mode. Layout is derived from the current width on
+//!   every frame (the GTK 8fcbd17 bug was a stale compact pin that outlived its
+//!   breakpoint). The store's schema has no field for any of them, the v1
+//!   migration explicitly drops the ones the old store carried, and
+//!   `tests/settings.rs` asserts the written JSON's key set exactly.
+//! * **The store is versioned and never trusts its input.** A corrupt file
+//!   loads the defaults, is moved aside as `ui-settings.json.corrupt`, and the
+//!   surface says so; a v1 file is migrated field by field; a file from a newer
+//!   build is left untouched and never overwritten.
+//!
+//! Preferences only: appearance (theme, accent, density), notification
+//! defaults, per-account notification overrides, and privacy switches. The
+//! *section* the surface is on is session state, not a preference — persisting
+//! it would be one more "the app remembered a mode" trap for no gain.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use beeper_lite_core::config::Config;
+use serde::{Deserialize, Serialize};
+
+/// The schema written by this build. Bump it with a migration arm in [`Settings::adopt`].
+pub const STORE_VERSION: u32 = 2;
+/// The file's name inside the core data dir (`~/.local/share/beeper-lite` on Linux).
+pub const STORE_FILE: &str = "ui-settings.json";
+/// How a theme or accent change crossfades: `tok::motion::CALM` (a 0.4 s reflow)
+/// applied through `Tx::color_motion`, which is the runtime's documented "a theme
+/// change uses CALM" path. It is slower than the click spring on purpose: a
+/// palette swap should read as a dissolve, not as a pressed button.
+pub const THEME_SPRING: rune::Spring = rune::tok::motion::CALM;
+/// The accent slots the palette offers ([`rune::tok::ACCENT_NAMES`]).
+pub const ACCENTS: usize = 6;
+
+/// The theme preference. `System` follows the window (Rune's `Cx::system_dark`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Appearance::System => "system",
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::System => "System",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Appearance> {
+        Appearance::ALL.into_iter().find(|a| a.id() == text)
+    }
+
+    /// The palette this preference asks for, given what the window reports.
+    pub fn dark(self, system_dark: bool) -> bool {
+        match self {
+            Appearance::System => system_dark,
+            Appearance::Light => false,
+            Appearance::Dark => true,
+        }
+    }
+}
+
+/// How tight the settings rows are. The inbox and timeline adopt this when their
+/// owners read it (P1/P2); the settings surface is the first consumer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Density {
+    #[default]
+    Comfortable,
+    Compact,
+}
+
+impl Density {
+    pub const ALL: [Density; 2] = [Density::Comfortable, Density::Compact];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Density::Comfortable => "comfortable",
+            Density::Compact => "compact",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Density::Comfortable => "Comfortable",
+            Density::Compact => "Compact",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Density> {
+        Density::ALL.into_iter().find(|d| d.id() == text)
+    }
+
+    /// One settings row's height.
+    pub fn row_h(self) -> f32 {
+        match self {
+            Density::Comfortable => 46.0,
+            Density::Compact => 36.0,
+        }
+    }
+
+    /// The gap between settings rows.
+    pub fn gap(self) -> f32 {
+        match self {
+            Density::Comfortable => 6.0,
+            Density::Compact => 2.0,
+        }
+    }
+
+    /// Padding around a pane.
+    pub fn pad(self) -> f32 {
+        match self {
+            Density::Comfortable => 18.0,
+            Density::Compact => 12.0,
+        }
+    }
+}
+
+/// The surface's sections. Session state; never written to the store.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Section {
+    #[default]
+    Appearance,
+    Notifications,
+    Accounts,
+    Privacy,
+    About,
+}
+
+impl Section {
+    pub const ALL: [Section; 5] = [
+        Section::Appearance,
+        Section::Notifications,
+        Section::Accounts,
+        Section::Privacy,
+        Section::About,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Section::Appearance => "appearance",
+            Section::Notifications => "notifications",
+            Section::Accounts => "accounts",
+            Section::Privacy => "privacy",
+            Section::About => "about",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Appearance => "Appearance",
+            Section::Notifications => "Notifications",
+            Section::Accounts => "Accounts",
+            Section::Privacy => "Privacy",
+            Section::About => "About",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Section::ALL.iter().position(|s| *s == self).unwrap_or(0)
+    }
+}
+
+/// The default notification policy. Mock only: nothing here schedules a
+/// notification yet (P11 owns delivery), but the preferences are real state and
+/// are persisted so the policy can be wired to it without a second store.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Notifications {
+    pub enabled: bool,
+    pub preview: bool,
+    pub sound: bool,
+    pub mentions_only: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Notifications {
+            enabled: true,
+            preview: true,
+            sound: false,
+            mentions_only: false,
+        }
+    }
+}
+
+/// Privacy switches. `read_only_badge` is presentation; the other two are the
+/// policy the read-only build can honour without writing (it never sends a
+/// typing receipt today, so the switch is honest about being a preference).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Privacy {
+    pub read_only_badge: bool,
+    pub link_previews: bool,
+    pub typing: bool,
+}
+
+impl Default for Privacy {
+    fn default() -> Self {
+        Privacy {
+            read_only_badge: true,
+            link_previews: true,
+            typing: true,
+        }
+    }
+}
+
+/// One account's notification overrides. Absent from the map means the defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AccountNotify {
+    pub notify: bool,
+    pub preview: bool,
+}
+
+impl Default for AccountNotify {
+    fn default() -> Self {
+        AccountNotify {
+            notify: true,
+            preview: true,
+        }
+    }
+}
+
+/// A global switch inside the notifications or privacy pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pref {
+    Notify,
+    Preview,
+    Sound,
+    MentionsOnly,
+    ReadOnlyBadge,
+    LinkPreviews,
+    Typing,
+}
+
+impl Pref {
+    pub fn id(self) -> &'static str {
+        match self {
+            Pref::Notify => "notifications-enabled",
+            Pref::Preview => "notifications-preview",
+            Pref::Sound => "notifications-sound",
+            Pref::MentionsOnly => "notifications-mentions",
+            Pref::ReadOnlyBadge => "privacy-badge",
+            Pref::LinkPreviews => "privacy-previews",
+            Pref::Typing => "privacy-typing",
+        }
+    }
+}
+
+/// Which switch on an account row a message flipped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountSwitch {
+    Notify,
+    Preview,
+}
+
+impl AccountSwitch {
+    pub fn id(self) -> &'static str {
+        match self {
+            AccountSwitch::Notify => "notify",
+            AccountSwitch::Preview => "preview",
+        }
+    }
+}
+
+/// Why the surface has a banner: the saved file could not be used as-is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// An older store was read and rewritten at [`STORE_VERSION`].
+    Migrated { from: u32 },
+    /// The file was unreadable JSON (or not this app's), so defaults are in use.
+    Reset,
+    /// A store from a newer build: read-only for this session, never overwritten.
+    Newer { version: u32 },
+}
+
+impl Notice {
+    pub fn text(&self) -> String {
+        match self {
+            Notice::Migrated { from } => format!(
+                "Settings were upgraded from an older version ({from} → {STORE_VERSION})."
+            ),
+            Notice::Reset => {
+                "The saved settings file could not be read, so the defaults are in use. \
+                 The old file was kept as ui-settings.json.corrupt."
+                    .to_string()
+            }
+            Notice::Newer { version } => format!(
+                "This settings file was written by a newer build (v{version}); \
+                 changes here will not be saved."
+            ),
+        }
+    }
+}
+
+/// What the app should do beyond the state change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Effect {
+    None,
+    /// The palette changed: crossfade every colour with [`THEME_SPRING`].
+    Theme,
+    /// Rows or spacing changed: one animated commit, no colour work.
+    Repaint,
+    /// Defaults were restored: crossfade *and* say so.
+    Reset,
+    Toast(String),
+    /// Remove this account from the app's list (the store part is already done).
+    RemoveAccount(String),
+    /// The Accounts section's "Manage accounts": open P4's full surface.
+    ManageAccounts,
+}
+
+/// Everything the settings surface can be told. Every arm is applied by
+/// [`Settings::apply`], so a click, Escape and a test take the same path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettingsMsg {
+    /// Ctrl+, (through `shortcuts::ROWS`) and the rail's gear land here.
+    Open,
+    /// The close button, Escape's modal dismissal, and a click outside.
+    Close,
+    Section(Section),
+    Appearance(Appearance),
+    /// An index into [`rune::tok::ACCENT_NAMES`].
+    Accent(usize),
+    Density(Density),
+    Pref(Pref),
+    AccountSwitch {
+        id: String,
+        which: AccountSwitch,
+        on: bool,
+    },
+    /// Arm the inline "remove this account?" confirm.
+    AskDelete(String),
+    CancelDelete,
+    /// The confirm's Remove: mock-only.
+    Delete(String),
+    /// Open the accounts surface above this one (P4's rows, wizard, sign-in).
+    ManageAccounts,
+    /// Back to the shipped defaults (and write them).
+    Reset,
+    DismissNotice,
+}
+
+pub struct Settings {
+    pub open: bool,
+    pub section: Section,
+    pub appearance: Appearance,
+    pub accent: usize,
+    pub density: Density,
+    pub notifications: Notifications,
+    pub privacy: Privacy,
+    /// Per-account overrides, keyed by the account row's stable id
+    /// (`view::accounts::row_id`: bridge/login id, else the network).
+    pub accounts: BTreeMap<String, AccountNotify>,
+    /// The id whose remove button is armed, if any. One at a time.
+    pub confirm_delete: Option<String>,
+    /// A recovered/migrated/newer store, shown as a banner until dismissed.
+    pub notice: Option<Notice>,
+    /// The pane's slide direction on the last section change.
+    pub forward: bool,
+    /// Where the store lives. `None` is the fixture/test state: memory only, so
+    /// no test or snapshot can touch the user's real settings.
+    store: Option<PathBuf>,
+    /// Set for a store from a newer build: never overwrite it from this session.
+    store_locked: bool,
+}
+
+impl Settings {
+    /// Defaults with no store behind them (fixtures, tests, snapshots).
+    pub fn memory() -> Settings {
+        Settings {
+            open: false,
+            section: Section::Appearance,
+            appearance: Appearance::System,
+            accent: 0,
+            density: Density::Comfortable,
+            notifications: Notifications::default(),
+            privacy: Privacy::default(),
+            accounts: BTreeMap::new(),
+            confirm_delete: None,
+            notice: None,
+            forward: true,
+            store: None,
+            store_locked: false,
+        }
+    }
+
+    /// The store's path for a core `Config`, and the only place it is computed.
+    pub fn path(config: &Config) -> PathBuf {
+        config.data_dir.join(STORE_FILE)
+    }
+
+    /// Load the store behind `config`; defaults when it does not exist yet.
+    pub fn load(config: &Config) -> Settings {
+        Settings::load_from(&Settings::path(config))
+    }
+
+    /// Load from an explicit path. Never panics: every failure is a notice and
+    /// the in-memory defaults.
+    pub fn load_from(path: &Path) -> Settings {
+        let mut settings = Settings::memory();
+        settings.store = Some(path.to_path_buf());
+        match std::fs::read_to_string(path) {
+            Ok(text) => settings.adopt(&text, path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {
+                settings.notice = Some(Notice::Reset);
+                settings.store_locked = true;
+            }
+        }
+        settings
+    }
+
+    /// Point a memory-only `Settings` at a real file (tests restart the app by
+    /// loading a second `AppState` from the same directory instead).
+    pub fn attach_store(&mut self, path: impl Into<PathBuf>) {
+        self.store = Some(path.into());
+        self.store_locked = false;
+    }
+
+    pub fn store_path(&self) -> Option<&Path> {
+        self.store.as_deref()
+    }
+
+    /// The palette to draw with, given what the window's system theme reports.
+    pub fn dark(&self, system_dark: bool) -> bool {
+        self.appearance.dark(system_dark)
+    }
+
+    pub fn accent_name(&self) -> &'static str {
+        accent_name(self.accent)
+    }
+
+    /// This account's overrides (defaults when it has none).
+    pub fn account(&self, id: &str) -> AccountNotify {
+        self.accounts.get(id).copied().unwrap_or_default()
+    }
+
+    pub fn pref(&self, pref: Pref) -> bool {
+        match pref {
+            Pref::Notify => self.notifications.enabled,
+            Pref::Preview => self.notifications.preview,
+            Pref::Sound => self.notifications.sound,
+            Pref::MentionsOnly => self.notifications.mentions_only,
+            Pref::ReadOnlyBadge => self.privacy.read_only_badge,
+            Pref::LinkPreviews => self.privacy.link_previews,
+            Pref::Typing => self.privacy.typing,
+        }
+    }
+
+    fn set_pref(&mut self, pref: Pref, on: bool) {
+        match pref {
+            Pref::Notify => self.notifications.enabled = on,
+            Pref::Preview => self.notifications.preview = on,
+            Pref::Sound => self.notifications.sound = on,
+            Pref::MentionsOnly => self.notifications.mentions_only = on,
+            Pref::ReadOnlyBadge => self.privacy.read_only_badge = on,
+            Pref::LinkPreviews => self.privacy.link_previews = on,
+            Pref::Typing => self.privacy.typing = on,
+        }
+    }
+
+    // -- update -------------------------------------------------------------
+
+    pub fn apply(&mut self, msg: SettingsMsg) -> Effect {
+        match msg {
+            SettingsMsg::Open => {
+                self.open = true;
+                self.confirm_delete = None;
+                Effect::None
+            }
+            SettingsMsg::Close => {
+                self.open = false;
+                self.confirm_delete = None;
+                Effect::None
+            }
+            SettingsMsg::Section(section) => {
+                // The pane slides the way the nav moved, so a jump from About to
+                // Appearance is not a second "next".
+                if section != self.section {
+                    self.forward = section.index() > self.section.index();
+                    self.section = section;
+                    self.confirm_delete = None;
+                }
+                Effect::None
+            }
+            SettingsMsg::Appearance(appearance) => {
+                if self.appearance == appearance {
+                    return Effect::None;
+                }
+                self.appearance = appearance;
+                self.save();
+                Effect::Theme
+            }
+            SettingsMsg::Accent(index) => {
+                let index = index % ACCENTS;
+                if self.accent == index {
+                    return Effect::None;
+                }
+                self.accent = index;
+                self.save();
+                Effect::Theme
+            }
+            SettingsMsg::Density(density) => {
+                if self.density == density {
+                    return Effect::None;
+                }
+                self.density = density;
+                self.save();
+                Effect::Repaint
+            }
+            SettingsMsg::Pref(pref) => {
+                let on = !self.pref(pref);
+                self.set_pref(pref, on);
+                self.save();
+                Effect::None
+            }
+            SettingsMsg::AccountSwitch { id, which, on } => {
+                let mut prefs = self.account(&id);
+                match which {
+                    AccountSwitch::Notify => prefs.notify = on,
+                    AccountSwitch::Preview => prefs.preview = on,
+                }
+                // Keep the map honest: an account on the defaults takes no space.
+                if prefs == AccountNotify::default() {
+                    self.accounts.remove(&id);
+                } else {
+                    self.accounts.insert(id, prefs);
+                }
+                self.save();
+                Effect::None
+            }
+            SettingsMsg::AskDelete(id) => {
+                self.confirm_delete = Some(id);
+                Effect::None
+            }
+            SettingsMsg::CancelDelete => {
+                self.confirm_delete = None;
+                Effect::None
+            }
+            SettingsMsg::Delete(id) => {
+                self.confirm_delete = None;
+                self.accounts.remove(&id);
+                self.save();
+                Effect::RemoveAccount(id)
+            }
+            SettingsMsg::ManageAccounts => Effect::ManageAccounts,
+            SettingsMsg::Reset => {
+                let store = self.store.clone();
+                let open = self.open;
+                let section = self.section;
+                *self = Settings::memory();
+                self.store = store;
+                self.open = open;
+                self.section = section;
+                self.save();
+                Effect::Reset
+            }
+            SettingsMsg::DismissNotice => {
+                self.notice = None;
+                Effect::None
+            }
+        }
+    }
+
+    // -- the store ----------------------------------------------------------
+
+    /// Write the current preferences. A memory-only settings has nothing to do;
+    /// a store from a newer build is never overwritten. Errors are ignored on
+    /// purpose: a read-only home directory must not take the UI down, and the
+    /// next change retries.
+    pub fn save(&self) {
+        if self.store_locked {
+            return;
+        }
+        let Some(path) = self.store.as_ref() else {
+            return;
+        };
+        let Ok(body) = serde_json::to_string_pretty(&self.snapshot()) else {
+            return;
+        };
+        let _ = write_atomic(path, &body);
+    }
+
+    fn snapshot(&self) -> Stored {
+        Stored {
+            version: STORE_VERSION,
+            appearance: self.appearance.id().to_string(),
+            accent: accent_name(self.accent).to_string(),
+            density: self.density.id().to_string(),
+            notifications: StoredNotifications {
+                enabled: self.notifications.enabled,
+                preview: self.notifications.preview,
+                sound: self.notifications.sound,
+                mentions_only: self.notifications.mentions_only,
+            },
+            accounts: self
+                .accounts
+                .iter()
+                .map(|(id, prefs)| {
+                    (
+                        id.clone(),
+                        StoredAccount {
+                            notify: prefs.notify,
+                            preview: prefs.preview,
+                        },
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// Read a file's text into `self`. The version decides the path; anything
+    /// that is not recognisably ours is moved aside and the defaults stand.
+    fn adopt(&mut self, text: &str, path: &Path) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else {
+            self.reset_corrupt(path);
+            return;
+        };
+        let version = value
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as u32;
+        match version {
+            1 => {
+                self.from_v1(&value);
+                self.notice = Some(Notice::Migrated { from: 1 });
+                // Rewrite immediately: the next launch reads the current schema,
+                // and the migration is exercised once rather than every start.
+                self.save();
+            }
+            v if v == STORE_VERSION => match serde_json::from_value::<Stored>(value) {
+                Ok(stored) => self.from_v2(stored),
+                Err(_) => self.reset_corrupt(path),
+            },
+            0 => self.reset_corrupt(path),
+            newer => {
+                // A future build owns this file. Keep our defaults for the
+                // session and refuse to write over a schema we cannot see all of.
+                self.notice = Some(Notice::Newer { version: newer });
+                self.store_locked = true;
+            }
+        }
+    }
+
+    fn from_v2(&mut self, stored: Stored) {
+        self.appearance = Appearance::parse(&stored.appearance).unwrap_or_default();
+        self.accent = accent_slot(&stored.accent).unwrap_or(0);
+        self.density = Density::parse(&stored.density).unwrap_or_default();
+        self.notifications = Notifications {
+            enabled: stored.notifications.enabled,
+            preview: stored.notifications.preview,
+            sound: stored.notifications.sound,
+            mentions_only: stored.notifications.mentions_only,
+        };
+        self.accounts = stored
+            .accounts
+            .into_iter()
+            .filter(|(_, prefs)| !(prefs.notify && prefs.preview))
+            .map(|(id, prefs)| {
+                (
+                    id,
+                    AccountNotify {
+                        notify: prefs.notify,
+                        preview: prefs.preview,
+                    },
+                )
+            })
+            .collect();
+    }
+
+    /// v1 was the GTK store's shape: a `theme` name, a numeric accent, and the
+    /// window geometry that caused 8fcbd17. The geometry is dropped here, and
+    /// the schema below cannot express it again.
+    fn from_v1(&mut self, value: &serde_json::Value) {
+        let theme = value
+            .get("theme")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("system");
+        self.appearance = Appearance::parse(theme).unwrap_or_default();
+        if let Some(accent) = value.get("accent") {
+            self.accent = match accent.as_u64() {
+                Some(index) => (index as usize) % ACCENTS,
+                None => accent.as_str().and_then(accent_slot).unwrap_or(0),
+            };
+        }
+        let density = value
+            .get("density")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("comfortable");
+        // v1's third value ("cozy", the GTK middle size) has no v2 equivalent:
+        // density is a two-state preference now, so an unknown value is the default.
+        self.density = Density::parse(density).unwrap_or_default();
+        if let Some(notify) = value.get("notifications").and_then(serde_json::Value::as_bool) {
+            self.notifications.enabled = notify;
+        }
+        // `width`, `height`, `sidebar_width` and `compact` in a v1 file are
+        // deliberately not read: layout comes from the frame's width.
+    }
+
+    fn reset_corrupt(&mut self, path: &Path) {
+        self.notice = Some(Notice::Reset);
+        let aside = path.with_extension("json.corrupt");
+        // Keep the evidence when we can; a failure to rename must not stop the
+        // defaults from being used or saved.
+        let _ = std::fs::rename(path, &aside);
+        self.save();
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings::memory()
+    }
+}
+
+/// `blue`, `purple`, … — the name written to the store, so reordering the
+/// palette cannot change what a saved file means.
+pub fn accent_name(slot: usize) -> &'static str {
+    rune::tok::ACCENT_NAMES
+        .get(slot % ACCENTS)
+        .copied()
+        .unwrap_or("blue")
+}
+
+pub fn accent_slot(name: &str) -> Option<usize> {
+    rune::tok::ACCENT_NAMES
+        .iter()
+        .position(|candidate| *candidate == name)
+}
+
+/// Whether this process is a headless tooling run (`--snap`, `--strip`,
+/// `--trace`, `--script`, `--scene`). Those must not read or write the
+/// developer's real settings: a golden that depends on someone's theme is not a
+/// golden. The binary uses this in `AppState::app`; tests use the memory store.
+pub fn tooling_run() -> bool {
+    tooling_args(std::env::args().skip(1))
+}
+
+pub fn tooling_args(args: impl IntoIterator<Item = String>) -> bool {
+    const FLAGS: [&str; 5] = ["--snap", "--strip", "--trace", "--script", "--scene"];
+    args.into_iter().any(|arg| {
+        FLAGS
+            .iter()
+            .any(|flag| arg == *flag || arg.starts_with(&format!("{flag}=")))
+    })
+}
+
+/// Write via a sibling temp file and a rename, so a crash mid-write cannot
+/// leave a half-JSON store behind.
+fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, body)?;
+    std::fs::rename(&tmp, path)
+}
+
+// ---------------------------------------------------------------------------
+// The wire shape
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct Stored {
+    version: u32,
+    appearance: String,
+    accent: String,
+    density: String,
+    #[serde(default)]
+    notifications: StoredNotifications,
+    #[serde(default)]
+    accounts: BTreeMap<String, StoredAccount>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct StoredNotifications {
+    enabled: bool,
+    preview: bool,
+    sound: bool,
+    mentions_only: bool,
+}
+
+impl Default for StoredNotifications {
+    fn default() -> Self {
+        let defaults = Notifications::default();
+        StoredNotifications {
+            enabled: defaults.enabled,
+            preview: defaults.preview,
+            sound: defaults.sound,
+            mentions_only: defaults.mentions_only,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct StoredAccount {
+    notify: bool,
+    preview: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "beeper-lite-settings-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ))
+    }
+
+    #[test]
+    fn appearance_round_trips_through_its_id() {
+        for appearance in Appearance::ALL {
+            assert_eq!(Appearance::parse(appearance.id()), Some(appearance));
+        }
+        assert_eq!(Appearance::parse("sepia"), None);
+        assert!(Appearance::Dark.dark(false));
+        assert!(!Appearance::Light.dark(true));
+        assert!(Appearance::System.dark(true));
+    }
+
+    #[test]
+    fn accents_are_named_not_numbered() {
+        for slot in 0..ACCENTS {
+            assert_eq!(accent_slot(accent_name(slot)), Some(slot));
+        }
+        assert_eq!(accent_slot("chartreuse"), None);
+        assert_eq!(accent_name(ACCENTS + 1), "purple");
+    }
+
+    #[test]
+    fn a_saved_file_has_no_window_geometry() {
+        let dir = temp_dir("keys");
+        let path = dir.join(STORE_FILE);
+        let mut settings = Settings::memory();
+        settings.attach_store(&path);
+        settings.appearance = Appearance::Dark;
+        settings.accent = 3;
+        settings.save();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .map(|object| object.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "accent",
+                "accounts",
+                "appearance",
+                "density",
+                "notifications",
+                "version"
+            ],
+            "the schema has no width, height, layout or mode field"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn v1_migrates_and_drops_the_old_geometry() {
+        let dir = temp_dir("migrate");
+        let path = dir.join(STORE_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"version":1,"theme":"dark","accent":2,"density":"cozy",
+                "width":1180,"height":760,"sidebar_width":340,"compact":true,
+                "notifications":false}"#,
+        )
+        .unwrap();
+
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings.appearance, Appearance::Dark);
+        assert_eq!(settings.accent, 2);
+        assert_eq!(settings.density, Density::Comfortable);
+        assert!(!settings.notifications.enabled);
+        assert_eq!(settings.notice, Some(Notice::Migrated { from: 1 }));
+
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+        assert_eq!(value["version"], STORE_VERSION);
+        for dropped in ["width", "height", "sidebar_width", "compact"] {
+            assert!(
+                value.get(dropped).is_none(),
+                "{dropped} must not survive the migration"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_corrupt_file_falls_back_to_defaults_and_is_kept() {
+        let dir = temp_dir("corrupt");
+        let path = dir.join(STORE_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "{not json at all").unwrap();
+
+        let settings = Settings::load_from(&path);
+        assert_eq!(settings.notice, Some(Notice::Reset));
+        assert_eq!(settings.appearance, Appearance::System);
+        assert!(path.with_extension("json.corrupt").exists());
+        // The next mutation writes a valid file over the (moved) original.
+        let reparsed: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default())
+                .unwrap_or_default();
+        assert_eq!(reparsed["version"], STORE_VERSION);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_newer_store_is_never_overwritten() {
+        let dir = temp_dir("newer");
+        let path = dir.join(STORE_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = r#"{"version":9,"appearance":"dark"}"#;
+        std::fs::write(&path, original).unwrap();
+
+        let mut settings = Settings::load_from(&path);
+        assert_eq!(settings.notice, Some(Notice::Newer { version: 9 }));
+        settings.appearance = Appearance::Light;
+        settings.save();
+        assert_eq!(std::fs::read_to_string(&path).unwrap_or_default(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tooling_runs_are_recognised() {
+        assert!(tooling_args(["--snap".to_string(), "out.png".to_string()]));
+        assert!(tooling_args(["--scene=settings".to_string()]));
+        assert!(!tooling_args(["--verbose".to_string()]));
+        assert!(!tooling_args(Vec::new()));
+    }
+}

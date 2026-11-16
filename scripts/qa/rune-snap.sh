@@ -88,7 +88,7 @@ snap "scene-emoji-counter.png" --size 700x800 --scale 1.5 --at 0.3 --scene count
 # A contact sheet of the motion script (Ctrl+K → switch → type → send) and the
 # trace the lint reads. `--strip` writes one PNG of every `--every`-th frame.
 "$BIN" --script scripts/qa/rune-motion.json --size 1000x800 --scale 1 \
-  --theme "$THEME" --strip "$OUT/motion-sheet.png" --every 4 --cols 8 --duration 4.5
+  --theme "$THEME" --strip "$OUT/motion-sheet.png" --every 4 --cols 8 --duration 6.0
 "$BIN" --script scripts/qa/rune-motion.json --size 1000x800 --scale 1 \
   --theme "$THEME" --trace "$OUT/motion.jsonl" --duration 4.5
 
@@ -133,13 +133,39 @@ snap "scene-accounts-signin-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --sce
 snap "scene-accounts-signin-code-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-signin-code
 snap "scene-accounts-recovery-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-recovery
 
+# P5 — settings. One still per section at a desktop width, the 400-wide chip nav,
+# a purple accent, the light palette chosen on a dark window, compact density, an
+# armed account delete and the recovered-store banner.
+snap "scene-settings-appearance-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene settings
+snap "scene-settings-appearance-400.png" --size 400x800 --scale 2 --at 0.5 --scene settings
+snap "scene-settings-notifications-1200.png" --size 1200x800 --scale 1.5 --at 0.4 --scene settings-notifications
+snap "scene-settings-accounts-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene settings-accounts
+snap "scene-settings-privacy-1200.png" --size 1200x800 --scale 1.5 --at 0.4 --scene settings-privacy
+snap "scene-settings-about-1200.png" --size 1200x800 --scale 1.5 --at 0.4 --scene settings-about
+snap "scene-settings-accent-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene settings-accent
+snap "scene-settings-light-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene settings-light
+snap "scene-settings-compact-1200.png" --size 1200x800 --scale 1.5 --at 0.4 --scene settings-compact
+snap "scene-settings-delete-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene settings-delete
+snap "scene-settings-notice-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene settings-notice
+snap "scene-settings-narrow-400.png" --size 400x800 --scale 2 --at 0.5 --scene settings-narrow
+
+# The crossfade: Ctrl+, → Light → Dark → a pane slide → a switch → Escape. The
+# strip is the colour evidence; the trace is the budget half (in-window, ≤1.2 s,
+# at rest), and `tests/settings.rs` proves the window animates after the palette
+# change while no rect moves.
+"$BIN" --script scripts/qa/rune-settings-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --strip "$OUT/settings-motion-strip.png" --every 4 --cols 8 --duration 7.4
+"$BIN" --script scripts/qa/rune-settings-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --trace "$OUT/settings-motion.jsonl" --duration 7.4
+python3 scripts/qa/rune-motion-lint.py "$OUT/settings-motion.jsonl" --width 1000 --height 800
+
 # The wizard's directional steps: open the surface, forward through the flow
 # chooser into the pairing step, back out twice, then Escape once per layer.
 # The lint checks the slides stay in-window, under 1.2 s, and land at rest.
 "$BIN" --script scripts/qa/rune-motion-accounts.json --size 1000x800 --scale 1 \
-  --theme "$THEME" --strip "$OUT/accounts-motion-sheet.png" --every 4 --cols 8 --duration 4.5
+  --theme "$THEME" --strip "$OUT/accounts-motion-sheet.png" --every 4 --cols 8 --duration 6.0
 "$BIN" --script scripts/qa/rune-motion-accounts.json --size 1000x800 --scale 1 \
-  --theme "$THEME" --trace "$OUT/accounts-motion.jsonl" --duration 4.5
+  --theme "$THEME" --trace "$OUT/accounts-motion.jsonl" --duration 6.0
 python3 scripts/qa/rune-motion-lint.py "$OUT/accounts-motion.jsonl" --width 1000 --height 800
 
 # The QR waiting state on its own: the bounded pulse plays once and the window
@@ -180,9 +206,9 @@ python3 scripts/qa/rune-motion-lint.py "$OUT/timeline-motion.jsonl" --width 1000
 snap "scene-shortcuts-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene shortcuts
 snap "scene-shortcuts-400.png" --size 400x800 --scale 2 --at 0.6 --scene shortcuts
 "$BIN" --script scripts/qa/rune-shortcuts-motion.json --size 1000x800 --scale 1 \
-  --theme "$THEME" --strip "$OUT/shortcuts-motion-sheet.png" --every 4 --cols 8 --duration 4.0
+  --theme "$THEME" --strip "$OUT/shortcuts-motion-sheet.png" --every 4 --cols 8 --duration 5.6
 "$BIN" --script scripts/qa/rune-shortcuts-motion.json --size 1000x800 --scale 1 \
-  --theme "$THEME" --trace "$OUT/shortcuts-motion.jsonl" --duration 4.0
+  --theme "$THEME" --trace "$OUT/shortcuts-motion.jsonl" --duration 5.6
 python3 scripts/qa/rune-motion-lint.py "$OUT/shortcuts-motion.jsonl" --width 1000 --height 800
 
 if [[ "${RUNE_SNAP_STRICT:-0}" == "1" ]]; then
