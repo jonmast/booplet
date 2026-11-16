@@ -1838,10 +1838,16 @@ impl AppState {
             .filter(|image| image.error().is_none())
     }
 
-    /// Decoded textures resident in the shared media LRU (bounded by
-    /// `media_live::MAX_TEXTURES`). The inbox avatars share this bound.
+    /// Decoded textures resident in the shared media cache (bounded by
+    /// `media_live::MEDIA_BYTES`). The inbox avatars share this bound.
     pub fn media_textures_len(&self) -> usize {
         self.media.textures_len()
+    }
+
+    /// Decoded bytes resident in the shared media cache, for the memory probe:
+    /// the bound is `media_live::MEDIA_BYTES`.
+    pub fn media_textures_bytes(&self) -> usize {
+        self.media.textures_bytes()
     }
 
     /// The inbox row's room avatar, when the live backend knows the URI and its
@@ -1882,19 +1888,19 @@ impl AppState {
             return;
         };
         let ids = self.visible_ids();
-        let start = range.start.min(ids.len());
-        let end = range.end.min(ids.len());
-        let mut rows = Vec::new();
-        for id in &ids[start..end] {
-            if let Some(mxc) = self.backend.avatar_mxc(id) {
-                rows.push((id.clone(), mxc));
-            }
+        // The planner looks ahead by one viewport each way, so it needs the
+        // avatar rows around the window, not only the visible ones. A chat
+        // without a photo keeps its place with an empty URI so the margin's
+        // row indices stay aligned with the list.
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in &ids {
+            rows.push((id.clone(), self.backend.avatar_mxc(id).unwrap_or_default()));
         }
         let px = crate::media_live::avatar_px(
             crate::inbox_row::ROW_AVATAR_PT,
             crate::media_live::REQUEST_SCALE,
         );
-        let plan = self.media.plan_inbox_avatars(&rows, px);
+        let plan = self.media.plan_inbox_avatars(&rows, range, px);
         for key in plan.cancel {
             self.backend.cancel_media(&key);
         }

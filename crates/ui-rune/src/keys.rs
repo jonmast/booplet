@@ -150,6 +150,13 @@ keyed!(
     "photo-"
 );
 keyed!(
+    /// The live texture inside a bubble. It mounts when the bytes arrive (the
+    /// placeholder it replaces has no key), so the picture fades in rather than
+    /// popping over an already-laid-out row.
+    BubbleImageKey,
+    "bubble-photo-"
+);
+keyed!(
     /// The lightbox overlay.
     LightboxKey,
     "lightbox"
