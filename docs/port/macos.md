@@ -39,7 +39,9 @@ handling read the same table.
 
 | Action | macOS | Linux | Where |
 | --- | --- | --- | --- |
-| Quick switch / find | ⌘K, ⌘F | Ctrl+K, Ctrl+F | `Action::Switch` |
+| Quick switch | ⌘K | Ctrl+K | `Action::Switch` |
+| Find in conversation | ⌘F | Ctrl+F | `Action::FindInChat` (P11) |
+| Search all chats | ⌘⇧F | Ctrl+Shift+F | `Action::GlobalSearch` (P11) |
 | Keyboard shortcuts | ⌘/ | Ctrl+/ | `Action::Help` |
 | Settings / accounts | ⌘, | Ctrl+, | `Action::Settings` |
 | Next / previous chat | ⌘↓, ⌘↑ | Ctrl+↓, Ctrl+↑ | `Action::Cycle` |
@@ -50,14 +52,15 @@ handling read the same table.
 | Close window / quit | ⌘W, ⌘Q | Ctrl+W, Ctrl+Q | `CloseWindow`, `Quit` |
 | Composer's own | ⌘Z/⇧⌘Z, ⌘A, ⌘C/⌘X/⌘V, ⇧↩, ↩ | Ctrl+… | `When::Field`, never claimed |
 
-Evidence that runs on Linux (`crates/ui-rune/tests/macos.rs`, 5 tests):
+Evidence that runs on Linux (`crates/ui-rune/tests/macos.rs`, 6 tests):
 
 * every chord in `mac::MENU` parses to `super+…` on `KeyPlatform::Mac` and
   `ctrl+…` on Linux — the macOS menu item therefore gets ⌘K, not ⌃K;
 * every menu item names an action that also exists in `shortcuts::ROWS`, with the
   same chord literal;
-* the help sheet labels on macOS are exactly `⌘K`, `⌘F`, `⌘,`, `⌘/`, `⌘1`, `⌘W`,
-  `⌘Q` (and `Ctrl+K` … on Linux);
+* the help sheet labels on macOS include `⌘K` (quick switch), `⌘F` (find), `⌘,`,
+  `⌘/`, `⌘1`, `⌘W`, `⌘Q` (and `Ctrl+K` … on Linux); the assertion follows the
+  table's rows rather than hard-coding which action owns ⌘F;
 * clicking a menu item and pressing its chord apply the same state change.
 
 What it cannot prove: a physical ⌘ key press. Rune derives `Mods` from the
@@ -265,11 +268,12 @@ data this port gets on AppKit.
    the chat; dragging the band moves the window; double-clicking it zooms (per
    System Settings). Resize to 360 pt wide and back. Full screen (⌃⌘F) removes
    the band and gives the content the full height; leaving it restores the band.
-3. **Shortcuts with ⌘.** ⌘K and ⌘F open/close the switcher; ⌘, opens Settings;
-   ⌘/ opens the shortcut sheet and Escape closes it; ⌘1…⌘9 open chats; ⌘↑/⌘↓
-   step the filter; ⌃⇥/⌃⇧⇥ walk recent chats; ⌥↑/⌥↓ step unread; ⌘W closes and
-   ⌘Q quits. With the composer focused, ⌘Z / ⌘A / ⌘C / ⌘V and ⇧↩ stay in the
-   draft while ⌘↑/⌘↓ still change chat.
+3. **Shortcuts with ⌘.** ⌘K opens/closes the switcher; ⌘F finds in the open chat
+   and ⌘⇧F searches all chats (Enter/⇧Enter walk hits); ⌘, opens Settings; ⌘/
+   opens the shortcut sheet and Escape closes it; ⌘1…⌘9 open chats; ⌘↑/⌘↓ step
+   the filter; ⌃⇥/⌃⇧⇥ walk recent chats; ⌥↑/⌥↓ step unread; ⌘W closes and ⌘Q
+   quits. With the composer focused, ⌘Z / ⌘A / ⌘C / ⌘V and ⇧↩ stay in the draft
+   while ⌘↑/⌘↓ still change chat.
 4. **Menu bar.** The app menu shows Keyboard Shortcuts and Settings…; Chat shows
    Quick Switch…; Edit and Window work while the composer has focus (Undo, Copy,
    Paste, Select All, Minimize, Close). Clicking each custom item does what its
@@ -324,7 +328,8 @@ desktop.
   `native_menu` installation, `keyring`'s Keychain calls, the Info.plist and the
   ad-hoc signature are compile-checked or written, never executed.
 * **No Linux snapshot of the titlebar band**; it exists only where the platform
-  reports insets (`cfg`-free, data-driven, unit-tested arithmetic).
+  reports insets (`cfg`-free and data-driven: unit-tested arithmetic plus a
+  runtime test that sets a 28 pt inset and checks the shell moved down).
 * **`scripts/mac-app` has never run on a Mac.** Its `sips`/`iconutil`/`plutil`/
   `codesign` calls follow their documented interfaces; the icon path is
   reproducible but unexercised.

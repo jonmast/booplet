@@ -654,9 +654,10 @@ bundle. **Depends:** P7, P9.
 
 **Status (P10, 2026-11-16): delivered and cross-compiled for macOS; not linked or run.**
 - **Cmd mapping is Rune's, and the port never spells it.** P7's table is the only binding source;
-  `mod+…` resolves to ⌘ on macOS and Ctrl elsewhere. `tests/macos.rs` (5) asserts every menu chord
-  parses to `super+…` on `KeyPlatform::Mac`, that ⌘K/⌘F/⌘,/⌘/ are the help sheet's labels there,
-  and that a menu click applies the same action as its chord. The physical ⌘ press is smoke step 3.
+  `mod+…` resolves to ⌘ on macOS and Ctrl elsewhere. `tests/macos.rs` (6) asserts every menu chord
+  parses to `super+…` on `KeyPlatform::Mac`, that ⌘K/⌘F/⌘,/⌘/ read as the help sheet's labels (⌘F
+  follows P11's find row), and that a menu click applies the same action as its chord. The physical
+  ⌘ press is smoke step 3.
 - **Native menu bar.** Rune has no `rune-mac` crate; menus, `Titlebar::traffic_lights` and
   `Cx::chrome_insets` live in `rune` itself (`vendor/.../native_menu/`), so no platform layer was
   added. `mac.rs::run` replaces `rune::run` in `main.rs`: it installs Rune's standard Edit/Window
@@ -666,7 +667,8 @@ bundle. **Depends:** P7, P9.
 - **Titlebar.** `Titlebar::new(28.0).traffic_lights(16, 8)` (full-size content); the shell reads
   `Cx::chrome_insets`, mounts a 28 pt `.window_drag()` band and lays the body at `h - height`.
   Full screen gives 0 insets, so the band goes; Linux gives 0, so goldens are byte-identical and
-  the band has no Linux snapshot (pure-arithmetic tests only).
+  the band has no Linux snapshot (`tests/macos.rs` sets a 28 pt inset on a real runtime and
+  asserts the rail starts below it; the arithmetic is unit-tested).
 - **Bundle.** `scripts/mac-app` builds `--release --locked` on the Mac, assembles
   `dist/beeper-lite.app` (Info.plist: `com.beeperlite.rune`, 11.0 minimum, high-res, category; a
   committed 512 px placeholder icon turned into `.icns` with `sips`+`iconutil`) and ad-hoc signs,
