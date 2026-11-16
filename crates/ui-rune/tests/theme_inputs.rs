@@ -8,7 +8,9 @@
 //! only reviewed by eye.
 
 use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::keys::{ComposerKey, FindInputKey, SearchInputKey, SwitcherInputKey, WizardFieldKey};
+use beeper_lite_rune::keys::{
+    ComposerKey, FindInputKey, SearchInputKey, SwitcherInputKey, WizardFieldKey,
+};
 use beeper_lite_rune::search_state::SearchMsg;
 use beeper_lite_rune::theme::{Skin, contrast};
 use beeper_lite_rune::view;
@@ -103,14 +105,20 @@ fn every_text_field_draws_the_light_palettes_ink() {
     // form's visible and secure wells.
     let mut rt = runtime(1200.0, 800.0, false);
     update(&mut rt, AppMsg::Wizard(WizardMsg::Open));
-    update(&mut rt, AppMsg::Wizard(WizardMsg::OpenSignIn { recovery: false }));
+    update(
+        &mut rt,
+        AppMsg::Wizard(WizardMsg::OpenSignIn { recovery: false }),
+    );
     settle(&mut rt);
     assert_field_ink(&rt, WizardFieldKey::new("email").as_str(), &sk, "sign-in");
 
     let mut rt = runtime(1200.0, 800.0, false);
     update(&mut rt, AppMsg::Wizard(WizardMsg::Open));
     update(&mut rt, AppMsg::Wizard(WizardMsg::AddAccount));
-    update(&mut rt, AppMsg::Wizard(WizardMsg::ChooseNetwork("imessage")));
+    update(
+        &mut rt,
+        AppMsg::Wizard(WizardMsg::ChooseNetwork("imessage")),
+    );
     settle(&mut rt);
     for id in ["apple_id", "password"] {
         assert_field_ink(&rt, WizardFieldKey::new(id).as_str(), &sk, "wizard");

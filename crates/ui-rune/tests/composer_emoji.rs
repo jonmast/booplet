@@ -172,8 +172,7 @@ fn the_shortcode_popup_hugs_the_caret_at_400() {
         "popup {popup:?} does not touch the caret at x={caret_x:.2}"
     );
     assert!(
-        popup[0] >= composer[0] - 0.5
-            && popup[0] + popup[2] <= composer[0] + composer[2] + 0.5,
+        popup[0] >= composer[0] - 0.5 && popup[0] + popup[2] <= composer[0] + composer[2] + 0.5,
         "popup {popup:?} leaves the composer {composer:?}"
     );
 }
