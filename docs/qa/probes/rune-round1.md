@@ -13,6 +13,23 @@
 
 This is a defect report only: nothing was edited on `ui/rune` by this pass.
 
+## Fix status
+
+All open findings from this round are fixed on `ui/rune`. P1-1 and P1-3 were already
+landed by other work packages; the rest are the QA1 batch (`c789d79`, `081e0c8`,
+`315dd65`), with goldens re-rendered afterwards.
+
+| Finding | Severity | Fixed in |
+|---|---|---|
+| P1-1 `live` feature does not compile | P1 | `a407aa8` *ui-model: live build compiles again* |
+| P1-2 light text inputs are white on white | P1 | `c789d79`: every field goes through `view::widgets::text_input(.., sk)`, `tests/theme_inputs.rs` asserts the ink, `scripts/qa/check-text-input.sh` lints bare calls, and five light goldens carry typed text |
+| P1-3 92 of 108 goldens stale | P1 | `fd94531` (re-rendered at `c826123`); the full set is re-rendered again in `qa: goldens re-rendered at 315dd65` |
+| P2-1 read ticks invisible on own bubbles | P2 | `081e0c8`: white `Read` tick on own bubbles (>=3:1 across the accent gradient in both palettes), with a contrast test |
+| P2-2 `faint` text below WCAG AA | P2 | `081e0c8`: `faint` is a solid, measured tier; `theme::tests` asserts primary/secondary/faint >=4.5:1 on bg, rail, sidebar and card in both palettes |
+| P2-3 rail "99+" overflows the 48 pt rail | P2 | `315dd65`: the pill is right-pinned to its icon (unique keys per space/network); `tests/inbox.rs` asserts both three-digit pills stay inside the rail |
+| P3-1 three stringly element keys | P3 | `315dd65`: `PickerScrimKey`, `PickerRingKey`, `AttachScrimKey` |
+| P3-2 `:shortcode` popup stops hugging the caret | P3 | `315dd65`: the popup is sized to the composer and keeps one edge on the caret, flipping sides when needed; `tests/composer_emoji.rs` at 400 |
+
 ---
 
 ## Method
