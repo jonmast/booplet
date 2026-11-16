@@ -232,11 +232,28 @@ for a message-less chat; three empty states; ↑/↓/Home/End/Enter list navigat
 keys routed to the composer; reorder and removal slides (Rune's keyed-row measurement, asserted
 frame-by-frame in `tests/inbox.rs`); snapshots `scene-inbox-{unread,network,pinned,archive,zero,
 hover,disconnected}-*.png`; `scripts/qa/rune-inbox-motion.json` + trace lint for the reorder.
-**Gaps:** a new chat entering a virtual list mounts at once (Rune animates keyed reorders and
-removals, not an insertion at a virtual window's edge); no favourites avatar grid (the model has
-pins, not favourites, so pins are inline markers); per-network filtering is Inbox-only because
-`InboxFilter` is one enum, so the network chips hide in Archive; row actions are refused on a live
-backend (toast) rather than attempting a write.
+
+**Status (P1, D1 addendum 2026-11-16): the favourites grid and the edge arrival.** A pin is a
+favourite (GTK's own rule: `favorite || pinned`; this model has no separate flag), and
+`inbox_chrome::favourites` draws up to nine of them in a wrap grid under the chips — five cells at
+the sidebar's 320 pt, with the column count following the pane (`favourite_columns`, six at 400), so
+a wider or narrower inbox reflows instead of clipping. A cell carries the avatar, the name's first
+word, the open chat's accent ring (on the cell, not a circle around a group's square composite), an
+unread dot and a muted chat's quiet name; click/Enter opens, ←/→ walk the strip, ↑/↓ walk the list,
+printable keys reach the composer. The grid is a growth stack whose lines are `animate_layout` rows,
+so a newer pin's cell enters through `motion::enter_pop` and the cells after it spring to their new
+x — `tests/inbox.rs` reads that frame by frame. `ChatDiff::Added` now enters at the list's edge with
+presence and a real animated commit (`AppState::fresh_rows`, since a backend event is not
+input-caused): the arriving row slides and fades while the list anchors the reader's rows.
+Goldens `scene-inbox-favourites-{400,1000,1400}` (400 is the compact shell, which has no inbox at
+all — GTK's compact mode hides it too); `scripts/qa/rune-favourites-motion.json` + trace lint
+(longest run 967 ms, at rest).
+**Gaps:** favourites are pins (a separate favourite flag would need `Chat` and the live mapper);
+per-network filtering is Inbox-only because `InboxFilter` is one enum, so the network chips hide in
+Archive; row actions are refused on a live backend (toast) rather than attempting a write; the
+strip's intra-line reorder springs, but a cell that moves to a different line is re-parented and
+re-enters rather than travelling between lines; Ctrl+E (archive current) and Ctrl+; (toggle Archive),
+and the Ctrl+1…6 network chords, are still outside `shortcuts::ROWS` (D1 owned no shortcuts file).
 
 ### P2 — Timeline rendering parity
 **Owns:** `crates/ui-rune/src/view/timeline.rs`, `crates/ui-rune/src/timeline_*.rs` (new),

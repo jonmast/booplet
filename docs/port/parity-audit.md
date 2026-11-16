@@ -33,9 +33,9 @@ ignored. The audit below follows code, not those stale notes.
 
 | Status | Count |
 |---|---|
-| done | 46 |
-| partial | 7 |
-| missing | 18 |
+| done | 48 |
+| partial | 6 |
+| missing | 17 |
 | mock-only | 3 |
 | unverified-live | 7 |
 | **total** | **81** |
@@ -59,12 +59,12 @@ ignored. The audit below follows code, not those stale notes.
 | Per-network filters, unread counts, disconnected marking | `ui/spacebar.rs`, `ui/inbox.rs` | done | `inbox_chrome.rs`; network chips + rail dots; `scene-inbox-{network,disconnected}` | P1 |
 | Filter chips All/Unread/DMs/Groups (GTK) — Rune adds Pinned/Archived | `ui/inbox.rs:622` | done | `inbox_chrome::filter_chips`; `scene-inbox-{unread,pinned,archive}` | P1 |
 | Pinned-first, newest-real-message ordering | `state.rs` (`refresh_order`) | done | shared `ui_model::model::inbox_order`; `tests/inbox.rs`; live smoke 32/32 rows matched `bl` | P0 |
-| Favourites avatar strip (favourite or pinned, max 9) | `ui/inbox.rs` `rebuild_favorites` | missing | no favourites concept in `ui-model`/view; P1 notes pins are inline markers only | P2 |
+| Favourites avatar strip (favourite or pinned, max 9) | `ui/inbox.rs` `rebuild_favorites` | done | `inbox_chrome::favourites`: nine unarchived pins, wrap grid (5 cells at the 320 pt pane, columns follow the pane), open chat's ring, unread dot, muted quiet name, click/Enter opens, ←/→ walk, enter_pop on add; `tests/inbox.rs` (3); `scene-inbox-favourites-{400,1000,1400}` | P2 |
 | Previews: `You:`, DM/group/`Someone:`, drafts, mention/muted/unread badges, pin/mute glyphs, no timestamp for empty chats | `ui/inbox.rs` `bind`, `util.rs` | done | `inbox_row.rs`; `preview_line` from core; mention pill uses a distinct accent; `scene-inbox-hover` | P1 |
 | Row actions archive/unarchive, pin, mute, mark unread, middle-click archive | `ui/inbox.rs`, `state.rs` | mock-only | `tests/inbox.rs`; live guard refuses with a toast (`rune-port.md` P1) | P1 |
 | Empty states (space/filter/network, "caught up") | GTK was broken (probe P1) | done | three empty states in `inbox_chrome.rs`; `scene-inbox-zero-1000.png` | P1 |
 | Keyboard list navigation ↑/↓/Home/End/Enter; printable keys go to composer | GTK probe P1 (broken) | done | `tests/inbox.rs`; typed cursor keys; `inbox_row.rs` focus note | P1 |
-| Insert/remove motion in a virtual list | `ui/inbox.rs` (ListView) | partial | keyed reorder/removal animated per frame; a new chat mounting at a virtual edge appears instantly | P2 |
+| Insert/remove motion in a virtual list | `ui/inbox.rs` (ListView) | done | a `ChatDiff::Added` chat enters at the edge (`AppState::fresh_rows` + an animated commit): its row slides/fades on `enter_pop` while the virtual list anchors the reader's rows; `tests/inbox.rs::an_arriving_chat_slides_in_at_the_list_edge` reads every frame, no row jumps >16 pt; reorder/removal were already asserted | P2 |
 | Account attention banner + Reconnect | `ui/inbox.rs` alert box, `ui/accounts.rs` | done (mock) | banner + `scene-accounts-attention-*`; reconnect opens the wizard | P1 |
 | New chat / compose picker | GTK is a toast stub | missing (parity) | Rune has no new-chat affordance; GTK's is also a stub | P2 |
 | Distinguishable rail badges (SMS vs Signal both "S") | GTK `paint::draw_network_badge` | partial | `Network::badge()` still returns "S" for both; accent colour differs only | P3 |
@@ -256,3 +256,7 @@ worktree/ownership and leaves the shared gates green (`cargo test`, read-only, p
    green; new goldens for the context menu and favourites; no new `unwrap`/`RefCell`. If this
    exceeds one agent-week, split into D1 (inbox + shortcuts) and D2 (timeline menu + typing +
    login) with no shared files.
+   - **D1 (inbox half, 2026-11-16):** the favourites grid and the virtual-list arrival motion are
+     in (`rune-port.md` P1 addendum; audit rows closed). The shortcuts half (Ctrl+E, Ctrl+;,
+     Ctrl+1…6) did **not** land: this pass owned no part of `shortcuts.rs`/`keys.rs`, which P7/P11
+     were editing. D2 still owns the timeline menu, typing indicator and live login.
