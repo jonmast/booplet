@@ -542,7 +542,8 @@ texture cache in entries and bytes.
 asserted via `presented_pose`; snapshots; idle frames zero after close. **Depends:** P2 media
 bubbles; P8 for live media fetch.
 
-**Status (P6, 2026-11-16): delivered against the mock; video is a poster + saved-file fallback.**
+**Status (P6, 2026-11-16): delivered against the mock; Batch C added Linux voice playback and the
+video handoff.**
 - **State.** `media_viewer::Viewer` owns the gallery (`Item`s: id, kind, aspect, mock photo, spec),
   the index, zoom/pan, the full-size textures, the current blob and the saved path;
   `AppState.lightbox` stays *the current item's id*, so P2's bubble slot and P7's Escape table read
@@ -566,7 +567,17 @@ bubbles; P8 for live media fetch.
   lightbox, the first press closes the sheet and the second the lightbox (asserted).
 - **Voice.** `media_voice::VoicePlay` is a frame-clock transport (play/pause/seek, position) with a
   seekable 25-bar waveform; `poll` asks for a 16 ms frame only while a note plays and stops asking
-  at the end, on pause or on a chat switch. **Sound is a documented gap** (see below).
+  at the end, on pause or on a chat switch. **Batch C made it audible on Linux.** `media_audio`
+  decodes in pure Rust (`symphonia` for Ogg/Vorbis, MP3, AAC-in-MP4, WAV, FLAC and Matroska;
+  `opuscule` for Opus, which symphonia lacks) and writes through a sink seam: `cpal`'s ALSA host
+  (PipeWire's ALSA plugin on this desktop) in the binary, `FakeSink` in tests and every headless
+  run. The real sink is built lazily on the first play and its constructor panics under the test
+  harness, so no test or golden opens an output device. Mock rows play the embedded
+  `tests/fixtures/voice-opus.ogg`; a live note requests its **original file** on demand (the same
+  key the viewer uses for `view:` blobs is prefixed `audio:`) and starts when it arrives. Pause
+  pauses the stream, a seek moves both the waveform and the PCM cursor, and a chat switch closes
+  the one stream. Decode is synchronous: a first note costs one update (about 20 ms release, ~130
+  ms in a debug build) before it starts.
 - **Stickers.** One rendering path for four states: a decoded texture, the mock photo, a Unicode
   emoji at poster size, and a labelled card (`STICKER` + caption) for anything undrawable; all four
   are pressable and open the lightbox. A sticker still waiting for its bytes keeps its box and chip
@@ -584,44 +595,60 @@ bubbles; P8 for live media fetch.
   `AppState::app()`.
 - **Video.** A clip has no decoder in this tree and the brief rules out GStreamer, so the lightbox
   shows the poster frame (the bridge's texture, the mock photo, or the clip's blurhash), its length
-  and a card that says so with a `Save…` action. After saving, the file is handed to Rune's
-  `rune::Player`; on macOS/Windows, where Rune has a media backend, the lightbox draws the clip with
-  a transport bound to the player's own clock; on Linux the player reports `Failed` and the poster
-  and the saved path stay. There is no `file:`-scheme open (Rune's `open_url` refuses it), so
-  "open externally" means the saved file plus the user's own player.
-- **Tests.** `tests/media.rs` (13): press a gallery tile → the picture flies (matched pose moving,
+  and a card with **Save…** and, once the bytes are here, **Open in player**. That handoff is
+  `media_video::ExternalPlayer`: `SystemExternal` stages the clip in the app's private temp folder
+  and runs `xdg-open`; `FakeExternal` records the path and is what tests and headless scenes
+  install. `SystemExternal::new`/`open` panic under the test harness, like the picker. After a save
+  the file is also handed to Rune's `rune::Player`; on macOS/Windows, where Rune has a media
+  backend, the lightbox draws the clip with a transport bound to the player's own clock; on Linux
+  the player reports `Failed` and the poster and the handoff stay. There is **no frame extraction**
+  from the clip: that needs a video decoder, and the bridge's thumbnail is the cheap poster already
+  on screen.
+- **Tests.** `tests/media.rs` (18): press a gallery tile → the picture flies (matched pose moving,
   lands bigger and centred) and Escape flies it back to its cell; arrows/buttons/Home/End/filmstrip
   walk and wrap; Escape layering with the sheet above; zoom/pan move the picture but not the stage
   and `0` restores fit; close empties the cache (bytes 0) and leaves no frame pending; a voice note
-  plays, pauses, seeks to its end and rests; Save writes a real PNG into a temp folder and a second
+  plays, pauses, seeks to its end and rests; **the fake audio sink opens once, reports the decoded
+  fixture's duration (~12.4 s), follows the frame clock, freezes on pause and receives the seek**;
+  **a second note replaces the first and a chat switch closes the stream**; **a scripted live
+  backend asks once for the original file (`audio:` key, `px: 0`) and starts only when it arrives**;
+  **Open in player writes the injected MP4 to the handoff folder, calls `FakeExternal` and toasts**;
+  opening with no handoff folder is refused; Save writes a real PNG into a temp folder and a second
   Save does not overwrite it; saving is refused without a folder; a HEIC blob produces the note; a
   sticker is never blank and opens; a clip shows the fallback; and on a scripted live backend the
   viewer asks once at 1280 px, caches at the attachment's real size and releases on close. Unit tests
-  in `media_cache` (5), `media_save` (6), `media_voice` (4), `media_viewer` (3), `media_scenes` (3),
-  `media_sticker` (2), `media_heic` (2), `media_video` (1), `photos` (1) and the lightbox's fit box
-  — 28 unit tests in all. **No P6 test is ignored**: the only ignored test in the crate belongs to
-  P11, and the media package's features are all in the default gate except the libheif decode itself
-  (`--features heic`, no decoder on this host).
+  in `media_audio` (6: Ogg/Opus + MP3 + AAC decode durations and RMS, the fake sink's call log,
+  one-stream replacement, the embedded fixture, nonsense bytes, the real-sink guard), `media_cache`
+  (5), `media_save` (6), `media_voice` (4), `media_viewer` (3), `media_scenes` (3), `media_video`
+  (3: subtitle, fake handoff, real-handoff guard), `media_sticker` (2), `media_heic` (2), `photos`
+  (1) and the lightbox's fit box — 33 unit tests in all. **No P6 test is ignored**: the only
+  ignored test in the crate belongs to P11, and the media package's features are all in the default
+  gate except the libheif decode itself (`--features heic`, no decoder on this host).
 - **Evidence.** `docs/qa/rune/scene-media-{photo-1200,photo-400,gallery-1000,zoom-1200,
-  video-1000,voice-1000,stickers-1000,heic-1000,sticker-full-1000}.png` and the regenerated
-  foundation `scene-lightbox.png`;
+  video-1000,video-open-1000,voice-1000,stickers-1000,heic-1000,sticker-full-1000}.png` and the
+  regenerated foundation `scene-lightbox.png`;
   `scripts/qa/rune-media-motion.json` (tap a tile, →, zoom, drag, Escape) drives
   `media-motion-strip.png` (gitignored) and `media-motion.jsonl`: lint 432 frames, 31 animations,
   longest 917 ms, 17 idle frames, 0 off-window, 0 left animating.
-- **Gaps.** (1) **No video or voice *sound* on Linux**: Rune's `Player` has no Linux backend and the
-  port adds no decoder, so a voice note's transport and waveform are real but silent, and a clip
-  plays only after a save on macOS/Windows. (2) A live blob is only painted when Rune can decode it
+- **Gaps.** (1) **macOS voice notes are still silent**: cpal is target-gated to Linux and Rune's
+  `Player` keeps video on macOS, so the decode+transport work but no sink is linked there. On Linux
+  playback is unverified on real hardware (agents never open an output device): the sink is
+  exercised only through `FakeSink`, and a missing/blocked device surfaces as a toast. (2) Decode is
+  synchronous on the UI thread: a 12 s note costs one update (~20 ms release, ~130 ms debug) before
+  it starts; there is no loading spinner while a live blob downloads, and a note longer than 30
+  minutes is refused rather than streamed. (3) A live blob is only painted when Rune can decode it
   (JPEG/PNG/WebP/GIF) or it is HEIC with `--features heic`; there is no animated-sticker playback
-  and no video poster extraction from the clip itself. (3) The `matched` flight runs for a single
-  image and for gallery cells; a sticker and an emoji sticker fly too, but a *video*'s poster has no
-  bubble-side counterpart when the bubble drew a play badge over it (the flight starts from the
-  bubble's rect, not from the badge). (4) `presented_pose` cannot sample a return flight (the
-  destination has no inherited scratch while it is drawn by the flight), so `tests/media.rs` reads
-  the drawn element list for the way back. (5) Zoom is buttons/keys only: a plain element has no
-  wheel handler in Rune, so trackpad pinch and wheel zoom are not wired. (6) The filmstrip shows a
-  window of thumbnails with a `+N` chip on a narrow window instead of scrolling. (7) The gallery is
-  the loaded page, not the whole room (older pages arrive via P2's pagination). (8) Save has no
-  progress UI for a large blob (it is one synchronous write) and no "reveal in folder".
+  and no video poster extraction from the clip itself (the bridge's thumbnail is the poster). (4)
+  The `matched` flight runs for a single image and for gallery cells; a sticker and an emoji sticker
+  fly too, but a *video*'s poster has no bubble-side counterpart when the bubble drew a play badge
+  over it (the flight starts from the bubble's rect, not from the badge). (5) `presented_pose`
+  cannot sample a return flight (the destination has no inherited scratch while it is drawn by the
+  flight), so `tests/media.rs` reads the drawn element list for the way back. (6) Zoom is
+  buttons/keys only: a plain element has no wheel handler in Rune, so trackpad pinch and wheel zoom
+  are not wired. (7) The filmstrip shows a window of thumbnails with a `+N` chip on a narrow window
+  instead of scrolling. (8) The gallery is the loaded page, not the whole room (older pages arrive
+  via P2's pagination). (9) Save has no progress UI for a large blob (it is one synchronous write)
+  and no "reveal in folder"; the handoff file stays in the temp folder.
 
 ### P7 — Keyboard shortcuts and macOS Cmd mapping
 **Owns:** `crates/ui-rune/src/input.rs`, `crates/ui-rune/src/shortcuts.rs` (new),

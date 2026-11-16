@@ -340,6 +340,7 @@ snap "scene-media-photo-400.png" --size 400x800 --scale 2 --at 0.6 --scene media
 snap "scene-media-gallery-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene media-gallery
 snap "scene-media-zoom-1200.png" --size 1200x800 --scale 1.5 --at 0.6 --scene media-zoom
 snap "scene-media-video-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene media-video
+snap "scene-media-video-open-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene media-video-open
 snap "scene-media-voice-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene media-voice
 snap "scene-media-stickers-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene media-stickers
 snap "scene-media-heic-1000.png" --size 1000x800 --scale 1.5 --at 0.5 --scene media-heic

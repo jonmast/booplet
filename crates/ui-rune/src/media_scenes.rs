@@ -58,6 +58,23 @@ pub fn video(s: &mut AppState) {
     open(s, "media-5");
 }
 
+/// The same clip after its bytes arrived: Save and **Open in player**. The
+/// handoff itself is seam-tested; this scene is the visual half. The bytes are
+/// the tiny MP4 fixture, not a user's clip.
+pub fn video_open(s: &mut AppState) {
+    show(s, fx::media(s.now));
+    open(s, "media-5");
+    if let Some(key) = s.viewer.want.clone() {
+        s.quiet(AppMsg::MediaLoaded {
+            key,
+            bytes: std::sync::Arc::from(CLIP),
+        });
+    }
+}
+
+/// The 1 s, 160×120 MP4 the video-handoff test and scene stage.
+const CLIP: &[u8] = include_bytes!("../tests/fixtures/clip.mp4");
+
 /// A voice note playing at 42%: the played bars are the accent colour and the
 /// label reads `0:05 / 0:12`. A three-row close-up: the conversation's own
 /// fixture puts the note above the fold at a desktop size.

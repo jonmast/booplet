@@ -455,6 +455,10 @@ fn main() {
             ("media-gallery", beeper_lite_rune::media_scenes::gallery),
             ("media-zoom", beeper_lite_rune::media_scenes::zoom),
             ("media-video", beeper_lite_rune::media_scenes::video),
+            (
+                "media-video-open",
+                beeper_lite_rune::media_scenes::video_open,
+            ),
             ("media-voice", beeper_lite_rune::media_scenes::voice),
             ("media-stickers", beeper_lite_rune::media_scenes::stickers),
             ("media-heic", beeper_lite_rune::media_scenes::heic),
