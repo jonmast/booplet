@@ -1060,8 +1060,8 @@ async fn run_timeline(
     }
     // A live reply carries only its target's event id until somebody asks the
     // timeline for the details; without this request every quote drew "…".
-    let mut reply_attempts: HashSet<String> = HashSet::new();
-    ask_for_reply_details(&timeline, window.msgs(), &mut reply_attempts);
+    let mut reply_retries = ReplyRetries::new();
+    ask_for_reply_details(&timeline, window.msgs(), &mut reply_retries);
 
     // A live matrix-sdk-ui timeline can only paginate *backwards*, so anything
     // the event cache missed at the tail is invisible forever. Compare the
@@ -1092,7 +1092,7 @@ async fn run_timeline(
                 // event in the wrong order, so the timestamp probe alone can
                 // never see it. Clear it the same way.
                 None => trace(format_args!(
-                    "{label}: INVERTED CACHE: newest event is above the oldest; clearing the event cache"
+                    "{label}: INVERTED CACHE: the chunk's adjacent pairs mostly descend; clearing the event cache"
                 )),
             }
             // `forget_room` leaves a state entry behind in matrix-sdk 0.19 and
@@ -1136,7 +1136,7 @@ async fn run_timeline(
                     }) {
                         return Ok(());
                     }
-                    ask_for_reply_details(&timeline, window.msgs(), &mut reply_attempts);
+                    ask_for_reply_details(&timeline, window.msgs(), &mut reply_retries);
                 }
                 Err(e) => trace(format_args!(
                     "{label}: could not clear the event cache: {e}"
@@ -1165,6 +1165,10 @@ async fn run_timeline(
                         Err(e) => trace(format_args!("{label}: back-pagination failed: {e}")),
                     }
                 }
+                // A failed (or unresolved) quote-detail request is retried on
+                // this tick, which respects the retry's 30 s backoff; without
+                // it a transient failure pinned "…" until the room reopened.
+                ask_for_reply_details(&timeline, window.msgs(), &mut reply_retries);
             }
             typing = typing_rx.recv() => {
                 // A sync's `m.typing` list replaces the previous one. Lagged
@@ -1200,7 +1204,7 @@ async fn run_timeline(
                             ask_for_reply_details(
                                 &timeline,
                                 window.msgs(),
-                                &mut reply_attempts,
+                                &mut reply_retries,
                             );
                         }
                     }
@@ -1683,19 +1687,98 @@ fn decode_item(item: &TimelineItem, ctx: &MapContext) -> EventInput {
     }
 }
 
+/// How long a row's quote-details request waits before it is retried; the
+/// second retry doubles it.
+const REPLY_RETRY_BASE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Attempts per row per open: the first request plus two retries.
+const REPLY_MAX_ATTEMPTS: u32 = 3;
+
+struct ReplyAttempt {
+    attempts: u32,
+    due: std::time::Instant,
+}
+
+/// The bounded retry budget for lazy quote details, one entry per reply row.
+///
+/// matrix-sdk resolves a reply's sender and body with one read-only request.
+/// A transient failure (offline burst, 500, rate limit) must not pin "…" for
+/// the session, but the retry must neither hammer the server nor busy-loop the
+/// UI: a row is asked once, again after 30 s, again after 60 s, and then never
+/// (until the room is reopened).
+struct ReplyRetries {
+    rows: HashMap<String, ReplyAttempt>,
+}
+
+impl ReplyRetries {
+    fn new() -> ReplyRetries {
+        ReplyRetries {
+            rows: HashMap::new(),
+        }
+    }
+
+    /// The ids to ask for now, deduped and sorted. Entries whose quote resolved
+    /// (or whose row left the page) are dropped, so a settled row is not asked
+    /// again and the table cannot grow.
+    fn due<'a>(
+        &mut self,
+        now: std::time::Instant,
+        rows: impl IntoIterator<Item = &'a str>,
+    ) -> Vec<String> {
+        let mut unresolved: Vec<&str> = rows.into_iter().collect();
+        unresolved.sort_unstable();
+        unresolved.dedup();
+        self.rows
+            .retain(|id, _| unresolved.binary_search(&id.as_str()).is_ok());
+        let mut out = Vec::new();
+        for id in unresolved {
+            match self.rows.get_mut(id) {
+                None => {
+                    self.rows.insert(
+                        id.to_owned(),
+                        ReplyAttempt {
+                            attempts: 1,
+                            due: now + reply_retry_delay(1),
+                        },
+                    );
+                    out.push(id.to_owned());
+                }
+                Some(attempt) if attempt.attempts < REPLY_MAX_ATTEMPTS && now >= attempt.due => {
+                    attempt.attempts += 1;
+                    attempt.due = now + reply_retry_delay(attempt.attempts);
+                    out.push(id.to_owned());
+                }
+                Some(_) => {}
+            }
+        }
+        out
+    }
+}
+
+fn reply_retry_delay(attempts: u32) -> std::time::Duration {
+    REPLY_RETRY_BASE * 2u32.saturating_pow(attempts.saturating_sub(1))
+}
+
 /// Ask the timeline to fill in quote details for replies that only carry a
 /// target id.
 ///
 /// matrix-sdk-ui fills `in_reply_to` lazily: the item names the replied-to
 /// event id and a client request (`Timeline::fetch_details_for_event`, one
 /// read-only GET) is what turns it into a sender and an excerpt. Without that
-/// request every quote drew the "…" placeholder forever.
+/// request every quote drew the "…" placeholder forever. The request is
+/// spawned so it never blocks the diff loop, and retried on the fill tick with
+/// [`ReplyRetries`]' bounded backoff when it fails (or succeeds without the SDK
+/// producing a `Ready` detail).
 fn ask_for_reply_details<'a>(
     timeline: &Arc<Timeline>,
     rows: impl IntoIterator<Item = &'a Msg>,
-    attempted: &mut HashSet<String>,
+    retries: &mut ReplyRetries,
 ) {
-    for id in reply_ids_needing_details(rows, attempted) {
+    let candidates = reply_ids_needing_details(rows);
+    for id in retries.due(
+        std::time::Instant::now(),
+        candidates.iter().map(String::as_str),
+    ) {
         let Ok(event_id) = EventId::parse(&id) else {
             continue;
         };
@@ -1703,7 +1786,7 @@ fn ask_for_reply_details<'a>(
         tokio::spawn(async move {
             if let Err(e) = timeline.fetch_details_for_event(&event_id).await {
                 trace(format_args!(
-                    "reply details for {} failed: {e}",
+                    "reply details for {} failed (retried on the next window): {e}",
                     id_label(event_id.as_str())
                 ));
             }
@@ -1711,15 +1794,11 @@ fn ask_for_reply_details<'a>(
     }
 }
 
-/// The row ids whose quote is still an id and that have not been asked for yet.
-///
-/// The id is the *reply* event's own id: `fetch_details_for_event` looks that
-/// row up and then reads its `in_reply_to`. A local echo's transaction id is
-/// not an event id, so it is skipped.
-fn reply_ids_needing_details<'a>(
-    rows: impl IntoIterator<Item = &'a Msg>,
-    attempted: &mut HashSet<String>,
-) -> Vec<String> {
+/// The row ids whose quote is still an id. The id is the *reply* event's own
+/// id: `fetch_details_for_event` looks that row up and then reads its
+/// `in_reply_to`. A local echo's transaction id is not an event id, so it is
+/// skipped.
+fn reply_ids_needing_details<'a>(rows: impl IntoIterator<Item = &'a Msg>) -> Vec<String> {
     let mut out = Vec::new();
     for row in rows {
         let Some(reply) = &row.reply else { continue };
@@ -1731,9 +1810,7 @@ fn reply_ids_needing_details<'a>(
         if !row.id.starts_with('$') {
             continue;
         }
-        if attempted.insert(row.id.clone()) {
-            out.push(row.id.clone());
-        }
+        out.push(row.id.clone());
     }
     out
 }
@@ -1933,6 +2010,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     #[test]
     fn a_same_event_tail_difference_is_not_stale() {
@@ -2090,14 +2168,90 @@ mod tests {
                 reply_input_event("~!txn", "$target", None),
             ],
         );
-        let mut attempted = HashSet::new();
-        let due = reply_ids_needing_details(window.msgs(), &mut attempted);
-        assert_eq!(due, ["$reply"]);
-        let again = reply_ids_needing_details(window.msgs(), &mut attempted);
-        assert!(
-            again.is_empty(),
-            "a failed/again row is not re-asked each batch"
+        let candidates = reply_ids_needing_details(window.msgs());
+        assert_eq!(candidates, ["$reply"]);
+        let mut retries = ReplyRetries::new();
+        let now = Instant::now();
+        assert_eq!(
+            retries.due(now, candidates.iter().map(String::as_str)),
+            ["$reply"]
         );
+        assert!(
+            retries
+                .due(now, candidates.iter().map(String::as_str))
+                .is_empty(),
+            "one request per row while the first is in flight"
+        );
+    }
+
+    /// QA3 P3-5: a transient `/event` failure used to leave the row in
+    /// `attempted` forever, so the quote showed "…" for the session. The retry
+    /// is bounded: a row is asked again after a 30 s backoff, then 60 s, and
+    /// never after three attempts.
+    #[test]
+    fn a_failed_reply_detail_is_retried_with_backoff_and_a_cap() {
+        let t0 = Instant::now();
+        let mut retries = ReplyRetries::new();
+        assert_eq!(retries.due(t0, ["$reply"]), ["$reply"], "first ask");
+        assert!(
+            retries.due(t0, ["$reply"]).is_empty(),
+            "the request is in flight, not re-asked on every row render"
+        );
+        assert!(
+            retries
+                .due(t0 + Duration::from_secs(29), ["$reply"])
+                .is_empty()
+        );
+        assert_eq!(
+            retries.due(t0 + Duration::from_secs(30), ["$reply"]),
+            ["$reply"],
+            "the first retry waits 30 s"
+        );
+        assert!(
+            retries
+                .due(t0 + Duration::from_secs(31), ["$reply"])
+                .is_empty(),
+            "the next window is wider"
+        );
+        assert_eq!(
+            retries.due(t0 + Duration::from_secs(90), ["$reply"]),
+            ["$reply"],
+            "the second retry waits 60 s"
+        );
+        assert!(
+            retries
+                .due(t0 + Duration::from_secs(3_600), ["$reply"])
+                .is_empty(),
+            "three attempts is the cap"
+        );
+    }
+
+    /// A quote that resolved (or a row that left the window) is forgotten, so
+    /// the retry table cannot grow or re-ask a settled row.
+    #[test]
+    fn a_resolved_reply_is_forgotten() {
+        let t0 = Instant::now();
+        let mut retries = ReplyRetries::new();
+        assert_eq!(retries.due(t0, ["$reply"]), ["$reply"]);
+        // The next render has no unresolved row: the quote resolved.
+        assert!(
+            retries
+                .due(t0 + Duration::from_secs(31), std::iter::empty())
+                .is_empty()
+        );
+        assert!(retries.rows.is_empty(), "the attempt is dropped");
+        // If the same row were ever unresolved again, it starts a new budget.
+        assert_eq!(
+            retries.due(t0 + Duration::from_secs(31), ["$reply"]),
+            ["$reply"]
+        );
+    }
+
+    #[test]
+    fn due_rows_are_deduped_and_ordered() {
+        let t0 = Instant::now();
+        let mut retries = ReplyRetries::new();
+        assert_eq!(retries.due(t0, ["$b", "$a", "$b"]), ["$a", "$b"]);
     }
 
     /// The live defect: a reply whose quoted event is older than the loaded
@@ -2180,10 +2334,12 @@ mod tests {
         );
 
         assert_eq!(
-            reply_ids_needing_details(window.msgs(), &mut HashSet::new()),
-            ["$reply"]
+            reply_ids_needing_details(window.msgs()),
+            ["$reply"],
+            "only the unresolved live reply is a candidate"
         );
-        ask_for_reply_details(&timeline, window.msgs(), &mut HashSet::new());
+        let mut retries = ReplyRetries::new();
+        ask_for_reply_details(&timeline, window.msgs(), &mut retries);
 
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
         while tokio::time::Instant::now() < deadline {
