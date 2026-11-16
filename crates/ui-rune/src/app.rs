@@ -223,6 +223,11 @@ pub struct AppState {
     /// the requests in flight (P8). Private: the view reads it through
     /// `bubble_image`/`preview_image`/`avatar_image`, never the raw store.
     media: crate::media_live::MediaState,
+    /// When the current chat was selected and whether its first picture has been
+    /// painted yet: the probe's time-to-first-image, printed under
+    /// `BEEPER_TIMELINE_TRACE` (a duration, never a body).
+    media_since: Option<std::time::Instant>,
+    media_first_painted: bool,
     pub lightbox: Option<String>,
     /// The lightbox's gallery, zoom/pan, full-size textures and save state (P6).
     /// `lightbox` above stays the current item's id: P2's bubble and P7's Escape
@@ -464,6 +469,8 @@ impl AppState {
             hovered_row: None,
             photos: photos::photos(),
             media: crate::media_live::MediaState::new(),
+            media_since: None,
+            media_first_painted: false,
             lightbox: None,
             viewer: crate::media_viewer::Viewer::new(),
             voice: crate::media_voice::VoicePlay::default(),
@@ -692,11 +699,32 @@ impl AppState {
             AppMsg::Backend(event) => self.backend_event(event, tx),
             AppMsg::MediaLoaded { key, bytes } => {
                 let viewer = self.viewer.loaded(&key, &bytes);
-                if self.media.loaded(&key, &bytes) || viewer {
+                let painted = self.media.loaded(&key, &bytes);
+                if painted || viewer {
                     tx.animated();
                 }
+                if painted && !self.media_first_painted && self.media_since.is_some() {
+                    self.media_first_painted = true;
+                    if std::env::var_os("BEEPER_TIMELINE_TRACE").is_some() {
+                        let ms = self
+                            .media_since
+                            .map(|t| t.elapsed().as_millis())
+                            .unwrap_or(0);
+                        eprintln!("media: first picture painted {ms} ms after the chat open");
+                    }
+                }
+                // A full screen holds more pictures than the in-flight cap: the
+                // first delivery makes room for the next one.
+                if painted {
+                    self.repump_media();
+                }
             }
-            AppMsg::MediaFailed { key } => self.media.failed(&key),
+            AppMsg::MediaFailed { key } => {
+                self.media.failed(&key);
+                // A failure is also a slot: ask for the next picture in the
+                // window instead of leaving it queued behind a dead request.
+                self.repump_media();
+            }
             AppMsg::Toast(text) => self.toast(text),
             AppMsg::ExpireToasts => {
                 let now = self.last_frame;
@@ -903,6 +931,9 @@ impl AppState {
             for key in self.media.leave() {
                 self.backend.cancel_media(&key);
             }
+            // Probe 8: time from the chat switch to the first decoded picture.
+            self.media_since = Some(std::time::Instant::now());
+            self.media_first_painted = false;
             self.timeline = self.open_timeline(id);
             // A page that was already there arrives still: only messages newer
             // than the moment the chat opened animate in.
@@ -1354,6 +1385,15 @@ impl AppState {
         false
     }
 
+    /// Ask for the next pictures in the current window after a delivery made
+    /// room under the in-flight cap. A no-op outside live and before a window.
+    fn repump_media(&mut self) {
+        let (Some(window), Some(max_w)) = (self.media.window(), self.media.max_w()) else {
+            return;
+        };
+        self.media_window(window, max_w);
+    }
+
     /// The decoded texture for a message's live media, if it has arrived. `max_w`
     /// is the timeline column's width budget: the planner asked for the same
     /// size, so the key matches.
@@ -1362,13 +1402,16 @@ impl AppState {
             max_w,
             crate::media_live::REQUEST_SCALE,
         ));
-        self.media.image(&key)
+        self.media.image(&key).filter(|image| image.error().is_none())
     }
 
     /// The decoded `Pixels` handle for a cache key, for a view that draws through
     /// `El::pixels` rather than Rune's `Image` (lightbox, video frames).
     pub fn media_pixels(&self, key: &str) -> Option<&rune::Pixels> {
-        self.media.image(key).map(rune::Image::pixels)
+        self.media
+            .image(key)
+            .filter(|image| image.error().is_none())
+            .map(rune::Image::pixels)
     }
 
     /// The decoded texture for a link card's `og:image`, if it has arrived.
@@ -1377,7 +1420,7 @@ impl AppState {
             .image
             .as_ref()?
             .cache_key(crate::media_live::link_px());
-        self.media.image(&key)
+        self.media.image(&key).filter(|image| image.error().is_none())
     }
 
     /// The decoded texture for an avatar (`mxc://…`) at `pt` points.
@@ -1387,7 +1430,7 @@ impl AppState {
             pt,
             crate::media_live::REQUEST_SCALE,
         ));
-        self.media.image(&key)
+        self.media.image(&key).filter(|image| image.error().is_none())
     }
 
     fn load_older(&mut self) {        if self.pages >= MAX_PAGES || self.loading_older || self.selected.is_empty() {

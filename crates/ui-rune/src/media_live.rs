@@ -26,6 +26,17 @@ use rune::{Image, ImageCache};
 
 /// Bubbles never ask for more than this many layout points wide.
 pub const BUBBLE_MAX_PX: f32 = 360.0;
+/// The pixel size every bubble picture is fetched at: the widest bubble
+/// ([`BUBBLE_MAX_PX`]) at [`REQUEST_SCALE`], 360 pt × 2 = 720 px.
+///
+/// One size for every bubble is deliberate. The planner sees the timeline
+/// column's width, while the painters see their own box: a sticker asks for
+/// 148 pt, a gallery cell for half a screen, the info panel for its own grid.
+/// Keying the texture on each caller's `max_w` meant a sticker's request and its
+/// paint looked up different keys, so the bytes arrived and nothing ever drew
+/// them (the live sticker bug). The largest bubble needs 720 px; everything
+/// smaller uses a mip of the same texture.
+pub const BUBBLE_PX: u32 = 720;
 /// A default avatar edge in layout points.
 pub const AVATAR_PT: f32 = 36.0;
 /// The timeline draws a sender's avatar at this size.
@@ -49,10 +60,11 @@ pub const MAX_WINDOW_SPECS: usize = 16;
 /// cost bounded.
 pub const REQUEST_SCALE: f32 = 2.0;
 
-/// Pixels to request for a bubble whose row is `max_w` layout points wide.
-pub fn bubble_px(max_w: f32, scale: f32) -> u32 {
-    let points = (max_w * 0.92).min(BUBBLE_MAX_PX).max(64.0);
-    ((points * scale.max(1.0)).round() as u32).clamp(64, 1600)
+/// Pixels to request for a bubble picture. The arguments are kept because
+/// call sites already have them, but the answer is one shared size: see
+/// [`BUBBLE_PX`] for why every painter and the planner must agree.
+pub fn bubble_px(_max_w: f32, _scale: f32) -> u32 {
+    BUBBLE_PX
 }
 
 /// Pixels to request for an avatar at `pt` layout points.
@@ -138,13 +150,32 @@ pub struct Plan {
     pub left_chat: bool,
 }
 
+/// Whether a spec is a picture a bubble can paint. A voice note and a file card
+/// have no image: fetching them on sight downloaded whole OGG/PDF blobs for rows
+/// that draw no picture. Playback and save ask for their own bytes on demand.
+fn pictorial(spec: &MediaSpec) -> bool {
+    !spec.mxc.is_empty()
+        && (spec.avatar
+            || matches!(
+                spec.kind,
+                beeper_lite_ui_model::model::Media::Image
+                    | beeper_lite_ui_model::model::Media::Video
+                    | beeper_lite_ui_model::model::Media::Sticker
+            ))
+}
+
 /// The keys one message wants, newest-first order preserved by the caller.
 fn specs_of(msg: &Msg, max_w: f32) -> Vec<(MediaSpec, u32)> {
     let mut out = Vec::new();
-    if let Some(spec) = &msg.media_spec {
+    if let Some(spec) = msg.media_spec.as_ref().filter(|spec| pictorial(spec)) {
         out.push((spec.clone(), bubble_px(max_w, REQUEST_SCALE)));
     }
-    if let Some(image) = msg.link_preview.as_ref().and_then(|p| p.image.as_ref()) {
+    if let Some(image) = msg
+        .link_preview
+        .as_ref()
+        .and_then(|p| p.image.as_ref())
+        .filter(|spec| pictorial(spec))
+    {
         // A link card draws its image much smaller than a bubble.
         out.push((image.clone(), link_px()));
     }
@@ -168,6 +199,10 @@ pub struct MediaState {
     wanted: HashSet<String>,
     chat: String,
     window: Option<Range<usize>>,
+    /// The bubble width budget of the last plan, so a delivery can re-plan the
+    /// same window (the in-flight cap means a full screen's requests finish in
+    /// batches; without a re-plan the second batch was never asked for).
+    max_w: f32,
 }
 
 impl Default for MediaState {
@@ -185,6 +220,7 @@ impl MediaState {
             wanted: HashSet::new(),
             chat: String::new(),
             window: None,
+            max_w: 0.0,
         }
     }
 
@@ -208,6 +244,12 @@ impl MediaState {
 
     pub fn window(&self) -> Option<Range<usize>> {
         self.window.clone()
+    }
+
+    /// The width budget the current window was planned with, for re-planning
+    /// after a delivery (see [`MediaState::loaded`]).
+    pub fn max_w(&self) -> Option<f32> {
+        self.window.as_ref().map(|_| self.max_w)
     }
 
     /// The decoded handle for `key`, without touching the LRU order (the view
@@ -283,6 +325,7 @@ impl MediaState {
         }
         self.wanted = wanted;
         self.window = Some(visible);
+        self.max_w = max_w;
         Plan {
             start,
             cancel,
@@ -293,14 +336,38 @@ impl MediaState {
     /// A blob arrived. Returns true when it produced (or replaced) a texture.
     /// Decoding happens on Rune's image worker; the handle paints the rest of
     /// the mip chain once it is ready.
+    ///
+    /// A HEIF still is decoded by [`crate::media_heic`] first: Rune's decoder has
+    /// no HEVC path, so a HEIC handed to it directly is a corrupt picture. With
+    /// the `heic` feature the RGBA reaches the same worker; without it the key is
+    /// failed (the reserved box keeps its `HEIC` chip and the row stops asking).
     pub fn loaded(&mut self, key: &str, bytes: &[u8]) -> bool {
         self.requests.done(key);
+        let still = crate::media_heic::still(bytes);
+        if matches!(
+            still,
+            Some(crate::media_heic::Still::Unsupported | crate::media_heic::Still::Failed(_))
+        ) {
+            // The bytes are here but this build cannot draw them. Failing the
+            // key keeps the placeholder (with its HEIC label) instead of an
+            // empty texture, and stops the retry loop.
+            self.requests.failed(key);
+            self.textures.mark_failed(key.to_owned());
+            return false;
+        }
         let Some(decoder) = self.decoder.as_ref() else {
             // No decoder (a fixture or a headless test without setup): the
             // bookkeeping still resolves, so the next frame does not ask again.
             return false;
         };
-        let image = decoder.load(bytes);
+        let image = match still {
+            Some(crate::media_heic::Still::Pixels {
+                width,
+                height,
+                rgba,
+            }) => decoder.rgba(width, height, rgba),
+            _ => decoder.load(bytes),
+        };
         self.textures.insert(key.to_owned(), image);
         true
     }
@@ -374,12 +441,41 @@ mod tests {
 
     #[test]
     fn display_sizes_are_bounded_and_scale_aware() {
-        assert_eq!(bubble_px(320.0, 1.0), 294);
-        assert_eq!(bubble_px(320.0, 2.0), 589);
-        assert_eq!(bubble_px(4000.0, 1.0), 360);
+        // Every bubble picture shares one request size, whatever box asks for
+        // it: this is what makes a sticker's 148 pt paint and the planner's
+        // 420 pt request the same texture.
+        assert_eq!(bubble_px(148.0, 2.0), BUBBLE_PX);
+        assert_eq!(bubble_px(320.0, 1.0), BUBBLE_PX);
+        assert_eq!(bubble_px(4000.0, 1.0), BUBBLE_PX);
+        assert_eq!(BUBBLE_PX, 720, "360 pt at 2x, the widest bubble");
         assert_eq!(avatar_px(32.0, 1.0), 32);
         assert_eq!(avatar_px(32.0, 2.0), 64);
         assert_eq!(avatar_px(0.0, 1.0), 16);
+    }
+
+    #[test]
+    fn only_pictures_are_planned() {
+        let mut rows = vec![image_msg("m0", "mxc://beeper.com/0")];
+        let mut voice = Msg::new("v", "Ada", "", false, 1_700_000_000);
+        voice.media = Media::Voice;
+        let mut voice_spec = MediaSpec::avatar("mxc://beeper.com/voice");
+        voice_spec.avatar = false;
+        voice_spec.kind = Media::Voice;
+        voice.media_spec = Some(voice_spec);
+        rows.push(voice);
+        let mut file = Msg::new("f", "Ada", "", false, 1_700_000_000);
+        file.media = Media::File;
+        let mut file_spec = MediaSpec::avatar("mxc://beeper.com/file");
+        file_spec.avatar = false;
+        file_spec.kind = Media::File;
+        file.media_spec = Some(file_spec);
+        rows.push(file);
+        let mut media = MediaState::new();
+        let plan = media.plan("room", &rows, 0..3, 420.0);
+        assert_eq!(plan.start.len(), 1, "one picture, not the voice or file");
+        assert!(plan.start[0].key.contains("beeper.com/0"));
+        // The voice note's row still exists; its bytes arrive on play, not now.
+        assert!(rows[1].media_spec.is_some());
     }
 
     #[test]

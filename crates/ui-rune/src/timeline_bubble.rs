@@ -148,7 +148,7 @@ fn reply_quote(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
     )
 }
 
-fn link_card(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
+fn link_card(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
     let preview = msg.link_preview.as_ref()?;
     let fg = if mine { Color::WHITE } else { sk.text };
     let dim = if mine { Color::WHITE.alpha(0.78) } else { sk.dim };
@@ -162,12 +162,17 @@ fn link_card(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
     let dark = sk.dark;
     let mut card = row().w_full().max_w(max_w).gap(9.0).items_stretch();
     if preview.has_image() {
-        card = card.child(
-            el()
-                .w(54.0)
-                .h(54.0)
-                .radius(10.0)
-                .clip_rounded(10.0)
+        // The bridge's `og:image` is fetched through the homeserver like any
+        // other attachment (read-only GET); the gradient and star are only the
+        // placeholder while it is on its way.
+        let mut tile = el()
+            .w(54.0)
+            .h(54.0)
+            .radius(10.0)
+            .clip_rounded(10.0);
+        tile = match s.preview_image(preview) {
+            Some(image) => tile.pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
+            None => tile
                 .gradient(avatar_color(seed, dark), avatar_color(seed, dark).alpha(0.55))
                 .center()
                 .child(
@@ -176,7 +181,8 @@ fn link_card(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
                         .color(Color::WHITE.alpha(0.95))
                         .a11y_hidden(),
                 ),
-        );
+        };
+        card = card.child(tile);
     }
     let details = col()
         .gap(2.0)
@@ -475,7 +481,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
         if msg.media != Media::Sticker && !msg.body.is_empty() {
             inner = inner.child(body_text(msg, sk, text_w, mine));
         }
-        if let Some(card) = link_card(msg, sk, mine, text_w) {
+        if let Some(card) = link_card(s, msg, sk, mine, text_w) {
             inner = inner.child(card);
         }
     }
@@ -556,6 +562,10 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             );
         }
         body = body.child(stack);
+        let net = s
+            .selected_chat()
+            .map(|c| c.network)
+            .unwrap_or(beeper_lite_ui_model::model::Network::Other);
         row()
             .w_full()
             .items_end()
@@ -563,15 +573,46 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             .px(12.0)
             .py(if plan.first { 3.0 } else { 1.0 })
             .child(el().w(26.0).child(if plan.first {
-                crate::view::widgets::avatar(
-                    seed,
-                    &msg.sender,
-                    26.0,
-                    s.selected_chat()
-                        .map(|c| c.network)
-                        .unwrap_or(beeper_lite_ui_model::model::Network::Other),
-                    sk,
-                )
+                // The live profile's avatar, when its bytes have arrived; the
+                // gradient initials are the placeholder until then (and for
+                // every mock row).
+                match msg
+                    .sender_avatar
+                    .as_deref()
+                    .and_then(|mxc| s.avatar_image(mxc, 26.0))
+                {
+                    Some(image) => el()
+                        .size(26.0, 26.0)
+                        .child(
+                            el()
+                                .size(26.0, 26.0)
+                                .radius(13.0)
+                                .clip_rounded(13.0)
+                                .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
+                        )
+                        .child(
+                            el()
+                                .absolute(11.0, 11.0)
+                                .size(15.0, 15.0)
+                                .radius(7.5)
+                                .fill(rune::tok::accent(net.accent_slot(), sk.dark))
+                                .border(2.0, sk.bg)
+                                .center()
+                                .child(
+                                    text(net.badge())
+                                        .font(TextStyle::new(8.5, 700.0))
+                                        .color(Color::WHITE)
+                                        .a11y_hidden(),
+                                ),
+                        ),
+                    None => crate::view::widgets::avatar(
+                        seed,
+                        &msg.sender,
+                        26.0,
+                        net,
+                        sk,
+                    ),
+                }
             } else {
                 el()
             }))

@@ -52,7 +52,7 @@ use crate::live_map::{
     self, EventInput, Kind, MapContext, Membership, ReactionInput, ReplyInput, SendState,
 };
 use crate::live_media::{self, Fetch};
-use crate::model::{Account, AccountState, Chat, MediaSpec, Msg, Network, Tick, inbox_order};
+use crate::model::{Account, AccountState, Chat, Media, MediaSpec, Msg, Network, Tick, inbox_order};
 
 /// How many visible rows an opened chat should have before the initial
 /// pagination loop stops. A tall window shows roughly 20–30 bubbles.
@@ -747,14 +747,27 @@ impl Backend for LiveBackend {
         let spec = request.spec;
         let px = request.px;
         let started = std::time::Instant::now();
+        let in_flight = self.media.clone();
+        let fetched = key.clone();
+        let kind = spec.kind;
+        let avatar = spec.avatar;
         let handle = self.rt.spawn(async move {
-            match live_media::fetch(&client, &spec, px, Fetch::Thumbnail).await {
+            let result = live_media::fetch(&client, &spec, px, Fetch::Thumbnail).await;
+            // The fetch is no longer in flight: drop our own entry before the UI
+            // hears about it. Without this a key that was delivered, evicted from
+            // the texture LRU and asked for again was silently ignored for the
+            // rest of the session.
+            if let Ok(mut map) = in_flight.lock() {
+                map.remove(&fetched);
+            }
+            match result {
                 Ok(bytes) => {
                     trace(format_args!(
-                        "media: {} {} bytes ({}), {} px, {:?}",
+                        "media: {} {} bytes ({}), {kind:?}{}, {} px, {:?}",
                         key_label(&key),
                         bytes.len(),
                         live_media::sniff_image(&bytes),
+                        if avatar { " avatar" } else { "" },
                         px,
                         started.elapsed()
                     ));
@@ -912,6 +925,9 @@ async fn run_timeline(
         trace(format_args!("{label}: superseded before the first page"));
         return Ok(());
     }
+    // Counts only: what the room holds decides whether probe 8 can use it, and a
+    // count is not private content.
+    trace_media_summary(&label, &window.rows());
     if !events.send(BackendEvent::TimelineReset {
         chat_id: room_id.clone(),
         rows: window.rows(),
@@ -957,11 +973,11 @@ async fn run_timeline(
                         "{label}: repaired: {late} late batches, {} rows",
                         window.visible_len()
                     ));
+                    trace_media_summary(&label, &window.rows());
                     if !events.send(BackendEvent::TimelineReset {
                         chat_id: room_id.clone(),
                         rows: window.rows(),
-                    }) {
-                        return Ok(());
+                    }) {                        return Ok(());
                     }
                 }
                 Err(e) => trace(format_args!(
@@ -1460,6 +1476,41 @@ fn blank(id: String, kind: Kind) -> EventInput {
 
 fn item_key(item: &TimelineItem) -> String {
     item.unique_id().0.clone()
+}
+
+/// Per-room media counts for `BEEPER_TIMELINE_TRACE`: enough to pick a probe
+/// room (a sticker, an image, a link preview) without quoting a body or a name.
+fn trace_media_summary(label: &str, rows: &[Msg]) {
+    if std::env::var_os("BEEPER_TIMELINE_TRACE").is_none() {
+        return;
+    }
+    let (mut images, mut stickers, mut videos, mut files, mut previews, mut preview_images) =
+        (0, 0, 0, 0, 0, 0);
+    let mut avatars = 0;
+    for row in rows {
+        if row.sender_avatar.is_some() {
+            avatars += 1;
+        }
+        if let Some(spec) = &row.media_spec {
+            match spec.kind {
+                Media::Image => images += 1,
+                Media::Sticker => stickers += 1,
+                Media::Video => videos += 1,
+                Media::Voice | Media::File | Media::None => files += 1,
+            }
+        }
+        if let Some(preview) = &row.link_preview {
+            previews += 1;
+            if preview.image.is_some() {
+                preview_images += 1;
+            }
+        }
+    }
+    trace(format_args!(
+        "{label}: media rows: {images} images, {stickers} stickers, {videos} videos, \
+         {files} voice/files, {previews} link previews ({preview_images} with an image), \
+         {avatars} avatars"
+    ));
 }
 
 fn effective_raw(event: &matrix_sdk_ui::timeline::EventTimelineItem) -> Value {

@@ -294,6 +294,140 @@ fn a_failed_fetch_is_not_retried_on_every_frame() {
     );
 }
 
+#[test]
+fn a_sticker_paints_the_texture_the_planner_fetched() {
+    // The planner sees the timeline column; the sticker painter sees a 148 pt
+    // box. Before the fixed request size those were different keys, so live
+    // sticker bytes arrived and nothing ever drew them.
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = channel();
+    let mut state = state_with(requests.clone(), cancels, Some(rx));
+    state.attach_waker(Arc::new(|| {}));
+
+    let mut sticker = Msg::new("$st", "Ada", "", false, 1_750_000_000);
+    sticker.media = Media::Sticker;
+    let mut spec = MediaSpec::avatar("mxc://beeper.com/sticker");
+    spec.avatar = false;
+    spec.kind = Media::Sticker;
+    sticker.media_spec = Some(spec);
+    state.timeline = vec![sticker.clone()];
+    state.media_window(0..1, 820.0);
+
+    let asked = requests.lock().map(|r| r.clone()).unwrap_or_default();
+    assert_eq!(asked.len(), 1);
+    let _ = tx.send(BackendEvent::Media {
+        key: asked[0].key.clone(),
+        bytes: Arc::from(PNG_1X1),
+    });
+    let mut tx = Tx::default();
+    assert!(state.poll(0.1, &mut tx));
+    let image = state
+        .bubble_image(&sticker, beeper_lite_rune::media_sticker::STICKER_BOX + 16.0)
+        .expect("the sticker's 148 pt box finds the 720 px texture");
+    assert_eq!(image.wait(), Ok([1, 1]));
+}
+
+#[test]
+fn the_next_pictures_are_asked_for_when_a_delivery_frees_a_slot() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = channel();
+    let mut state = state_with(requests.clone(), cancels, Some(rx));
+    state.attach_waker(Arc::new(|| {}));
+    state.timeline = (0..12)
+        .map(|i| image(&format!("$i{i}"), &format!("mxc://beeper.com/{i}")))
+        .collect();
+    state.media_window(0..12, 420.0);
+    let first = requests.lock().map(|r| r.clone()).unwrap_or_default();
+    assert_eq!(first.len(), MAX_INFLIGHT, "the cap holds the first batch");
+
+    let _ = tx.send(BackendEvent::Media {
+        key: first[0].key.clone(),
+        bytes: Arc::from(PNG_1X1),
+    });
+    let mut tx = Tx::default();
+    state.poll(0.1, &mut tx);
+    let after = requests.lock().map(|r| r.clone()).unwrap_or_default();
+    assert_eq!(
+        after.len(),
+        MAX_INFLIGHT + 1,
+        "a delivery makes room for the next picture without a scroll"
+    );
+    assert!(
+        !first.iter().any(|r| r.key == after[after.len() - 1].key),
+        "and it is one that had not been asked for"
+    );
+}
+
+#[test]
+fn voice_notes_and_files_are_not_downloaded_to_draw_a_card() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(Mutex::new(Vec::new()));
+    let mut state = state_with(requests.clone(), cancels, None);
+    let mut voice = Msg::new("$v", "Ada", "", false, 1_750_000_000);
+    voice.media = Media::Voice;
+    let mut voice_spec = MediaSpec::avatar("mxc://beeper.com/voice");
+    voice_spec.avatar = false;
+    voice_spec.kind = Media::Voice;
+    voice.media_spec = Some(voice_spec);
+    let mut file = Msg::new("$f", "Ada", "lease.pdf", false, 1_750_000_000);
+    file.media = Media::File;
+    let mut file_spec = MediaSpec::avatar("mxc://beeper.com/file");
+    file_spec.avatar = false;
+    file_spec.kind = Media::File;
+    file.media_spec = Some(file_spec);
+    state.timeline = vec![voice, file];
+    state.media_window(0..2, 420.0);
+    assert!(
+        requests.lock().map(|r| r.is_empty()).unwrap_or(false),
+        "the transport and the file card need no bytes to draw"
+    );
+}
+
+#[test]
+fn a_heic_without_a_decoder_keeps_its_labelled_box_and_stops_asking() {
+    const TINY_HEIC: &[u8] = include_bytes!("fixtures/tiny.heic");
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = channel();
+    let mut state = state_with(requests.clone(), cancels, Some(rx));
+    state.attach_waker(Arc::new(|| {}));
+    let mut row = image("$heic", "mxc://beeper.com/heic");
+    if let Some(spec) = &mut row.media_spec {
+        spec.mimetype = Some("image/heic".into());
+    }
+    state.timeline = vec![row.clone()];
+    state.media_window(0..1, 420.0);
+    let asked = requests.lock().map(|r| r.clone()).unwrap_or_default();
+    assert_eq!(asked.len(), 1);
+
+    let _ = tx.send(BackendEvent::Media {
+        key: asked[0].key.clone(),
+        bytes: Arc::from(TINY_HEIC),
+    });
+    let mut tx = Tx::default();
+    state.poll(0.1, &mut tx);
+    if cfg!(feature = "heic") {
+        assert!(
+            state.bubble_image(&row, 420.0).is_some(),
+            "with libheif the bubble gets RGBA pixels"
+        );
+    } else {
+        assert!(
+            state.bubble_image(&row, 420.0).is_none(),
+            "no decoder: the reserved box (with its HEIC chip) stays"
+        );
+        // Re-planning the same window must not ask again.
+        state.media_window(0..1, 420.0);
+        assert_eq!(
+            requests.lock().map(|r| r.len()).unwrap_or(0),
+            1,
+            "an undrawable HEIC is not retried"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The idle contract: events wake the poll, nothing else does
 // ---------------------------------------------------------------------------

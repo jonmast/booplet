@@ -65,6 +65,20 @@ pub fn thumbnail_size(px: u32, aspect: f32, avatar: bool) -> (u32, u32) {
     (width, height)
 }
 
+/// Above this many bytes, a failed thumbnail request does not fall back to the
+/// original file. A bridged iPhone HEIC once cost 87 MB per bubble because the
+/// thumbnail endpoint refused it: the labelled placeholder is the better answer
+/// for a file that large.
+pub const MAX_FULL_FALLBACK_BYTES: u64 = 12 * 1024 * 1024;
+
+/// Whether a failed thumbnail may fall back to the original file: a timeline
+/// attachment whose known size is within [`MAX_FULL_FALLBACK_BYTES`]. An avatar
+/// has no fallback (the initials are the right placeholder) and an oversized
+/// file keeps its placeholder instead of downloading tens of megabytes.
+pub fn may_fall_back(spec: &MediaSpec) -> bool {
+    !spec.avatar && spec.size.is_none_or(|bytes| bytes <= MAX_FULL_FALLBACK_BYTES)
+}
+
 fn source(mxc: &str, encrypted: Option<&EncryptedFileJson>) -> Result<MediaSource> {
     match encrypted {
         Some(file) => {
@@ -108,7 +122,7 @@ pub async fn fetch(client: &Client, spec: &MediaSpec, px: u32, mode: Fetch) -> R
             };
             match client.media().get_media_content(&params, true).await {
                 Ok(bytes) => Ok(bytes),
-                Err(first) if !spec.avatar => {
+                Err(first) if may_fall_back(spec) => {
                     tracing::debug!(%first, "media thumbnail failed; fetching the original");
                     let full = MediaRequestParameters {
                         source: source(&spec.mxc, spec.encrypted.as_ref())?,
@@ -172,6 +186,21 @@ mod tests {
         // A hostile event cannot ask for an outsized height: the aspect is
         // clamped before the multiply.
         assert_eq!(thumbnail_size(10_000, 0.01, false), (4096, 819));
+    }
+
+    #[test]
+    fn an_oversized_original_is_not_downloaded_after_a_thumbnail_failure() {
+        let mut spec = MediaSpec::avatar("mxc://beeper.com/a");
+        spec.avatar = false;
+        spec.size = Some(87 * 1024 * 1024);
+        assert!(!may_fall_back(&spec), "an 87 MB HEIC keeps its placeholder");
+        spec.size = Some(400 * 1024);
+        assert!(may_fall_back(&spec), "a normal photo falls back");
+        spec.size = None;
+        assert!(may_fall_back(&spec), "an unknown size still tries once");
+        spec.avatar = true;
+        spec.size = Some(1024);
+        assert!(!may_fall_back(&spec), "avatars never fetch the full file");
     }
 
     #[test]
