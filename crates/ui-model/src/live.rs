@@ -36,7 +36,7 @@ use futures_util::StreamExt;
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId, UInt};
-use matrix_sdk::{RoomMemberships, ruma::OwnedUserId};
+use matrix_sdk::RoomMemberships;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
     DateDividerMode, EventSendState, InReplyToDetails, MembershipChange, MsgLikeKind, Profile,
@@ -871,7 +871,7 @@ async fn run_timeline(
     // out rather than drawn as `@user:server`. The guard keeps the handler
     // alive for as long as this room's loop runs.
     let (_typing_guard, mut typing_rx) = room.subscribe_to_typing_notifications();
-    let member_names: std::collections::HashMap<OwnedUserId, String> = room
+    let member_names: std::collections::HashMap<String, String> = room
         .members_no_sync(RoomMemberships::JOIN)
         .await
         .map(|members| {
@@ -882,7 +882,7 @@ async fn run_timeline(
                         .display_name()
                         .map(str::to_owned)
                         .unwrap_or_else(|| member.user_id().localpart().to_owned());
-                    (member.user_id().to_owned(), name)
+                    (member.user_id().to_string(), name)
                 })
                 .collect()
         })
@@ -1046,7 +1046,7 @@ async fn run_timeline(
                 if let Ok(ids) = typing {
                     let names: Vec<String> = ids
                         .iter()
-                        .filter_map(|id| member_names.get(id).cloned())
+                        .filter_map(|id| member_names.get(id.as_str()).cloned())
                         .collect();
                     if !events.send(BackendEvent::Typing {
                         chat_id: room_id.clone(),
