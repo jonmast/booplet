@@ -64,6 +64,24 @@ pub fn hash64(s: &str) -> u64 {
 
 pub const DAY: i64 = 86_400;
 
+/// The mock's reactor cast. Deterministic, so a "who reacted" still and a test
+/// name the same people; a count above the cast repeats the neutral "Someone".
+const REACTORS: [&str; 4] = ["Maya", "Tom", "Priya", "Sam"];
+
+fn mock_senders(rng: &mut Rng, count: u32) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for _ in 0..count {
+        let name = *rng.pick(&REACTORS);
+        if !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+    }
+    while (out.len() as u32) < count {
+        out.push("Someone".to_string());
+    }
+    out
+}
+
 /// Aspect ratios (w / h) of the procedural photos the mock references by index.
 pub const PHOTO_RATIO: [f32; 3] = [3.0 / 2.0, 3.0 / 4.0, 16.0 / 9.0];
 
@@ -579,10 +597,12 @@ pub fn messages(chat: &Chat) -> Vec<Msg> {
             let mut r = Vec::new();
             for emoji in ["❤️", "😂", "👍", "🎉"] {
                 if rng.chance(0.35) {
+                    let count = rng.range(1, 4) as u32;
                     r.push(Reaction {
                         emoji: emoji.to_string(),
-                        count: rng.range(1, 4) as u32,
+                        count,
                         mine: false,
+                        senders: mock_senders(&mut rng, count),
                     });
                 }
             }
@@ -689,16 +709,19 @@ fn curated_tail(chat: &Chat, out: &mut Vec<Msg>, now: i64) {
             emoji: "❤️".into(),
             count: 3,
             mine: true,
+            senders: vec!["You".into(), "Maya".into(), "Tom".into()],
         },
         Reaction {
             emoji: "😂".into(),
             count: 1,
             mine: false,
+            senders: vec!["Priya".into()],
         },
         Reaction {
             emoji: "🎉".into(),
             count: 2,
             mine: false,
+            senders: vec!["Sam".into(), "Maya".into()],
         },
     ];
     push(reacted);
@@ -781,6 +804,7 @@ pub fn incoming(chat: &Chat, seq: u64, now: i64) -> Msg {
             emoji: "❤️".into(),
             count: 1,
             mine: false,
+            senders: vec![rng.pick(&REACTORS).to_string()],
         }];
     }
     m

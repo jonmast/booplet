@@ -357,6 +357,23 @@ pub struct Reaction {
     pub emoji: String,
     pub count: u32,
     pub mine: bool,
+    /// Who reacted, by display name in the order the source listed them ("You"
+    /// for this account). The live mapper resolves member ids; mock fixtures
+    /// carry a deterministic cast. Empty means "unknown" (an older fixture), and
+    /// the view falls back to its roster rather than inventing nobody.
+    pub senders: Vec<String>,
+}
+
+impl Reaction {
+    /// A reaction with no sender names: the count is all that is known.
+    pub fn new(emoji: impl Into<String>, count: u32, mine: bool) -> Reaction {
+        Reaction {
+            emoji: emoji.into(),
+            count,
+            mine,
+            senders: Vec::new(),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]

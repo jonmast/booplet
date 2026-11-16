@@ -1,6 +1,11 @@
 {
   "me": "@me:beeper.com",
   "network": "whatsapp",
+  "names": {
+    "@me:beeper.com": "Jon",
+    "@maya:beeper.com": "Maya Chen",
+    "@sam:beeper.com": "Sam Ortiz"
+  },
   "events": [
     {
       "raw": {

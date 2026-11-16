@@ -334,10 +334,7 @@ mod tests {
     use serde_json::json;
 
     fn ctx() -> MapContext {
-        MapContext {
-            me: "@me:beeper.com".into(),
-            network: Network::WhatsApp,
-        }
+        MapContext::new("@me:beeper.com", Network::WhatsApp)
     }
 
     fn text(id: &str, body: &str, own: bool) -> EventInput {

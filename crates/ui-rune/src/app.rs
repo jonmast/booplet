@@ -1584,19 +1584,22 @@ impl AppState {
                 if slot.mine {
                     slot.mine = false;
                     slot.count = slot.count.saturating_sub(1);
+                    slot.senders.retain(|name| name != "You");
                     if slot.count == 0 {
                         msg.reactions.retain(|r| r.emoji != emoji);
                     }
                 } else {
                     slot.mine = true;
                     slot.count += 1;
+                    if !slot.senders.iter().any(|name| name == "You") {
+                        slot.senders.insert(0, "You".to_string());
+                    }
                 }
             } else {
-                msg.reactions.push(beeper_lite_ui_model::model::Reaction {
-                    emoji: emoji.to_string(),
-                    count: 1,
-                    mine: true,
-                });
+                let mut reaction =
+                    beeper_lite_ui_model::model::Reaction::new(emoji.to_string(), 1, true);
+                reaction.senders.push("You".to_string());
+                msg.reactions.push(reaction);
             }
         }
         // The who-reacted list is about one immutable chip: a toggle changes or

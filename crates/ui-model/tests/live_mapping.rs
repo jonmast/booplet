@@ -22,10 +22,18 @@ fn fixture() -> Value {
 }
 
 fn ctx(doc: &Value) -> MapContext {
-    MapContext {
-        me: doc["me"].as_str().expect("me").to_owned(),
-        network: Network::from_bridge_id(doc["network"].as_str().expect("network")),
+    let mut ctx = MapContext::new(
+        doc["me"].as_str().expect("me"),
+        Network::from_bridge_id(doc["network"].as_str().expect("network")),
+    );
+    if let Some(names) = doc["names"].as_object() {
+        for (id, name) in names {
+            if let Some(name) = name.as_str() {
+                ctx.names.insert(id.clone(), name.to_owned());
+            }
+        }
     }
+    ctx
 }
 
 fn events(doc: &Value) -> Vec<EventInput> {
@@ -140,6 +148,14 @@ fn recorded_beeper_events_map_to_rich_rows() {
     assert_eq!(text.reactions.len(), 2);
     assert_eq!(text.reactions[0].emoji, "👍");
     assert_eq!(text.reactions[0].count, 2);
+    // Reaction senders resolve to display names through the context's member
+    // store; this account reads as "You", exactly as the who-reacted list shows.
+    assert_eq!(
+        text.reactions[0].senders,
+        ["You", "Maya Chen"],
+        "the live mapper names who reacted"
+    );
+    assert_eq!(text.reactions[1].senders, ["Maya Chen"]);
     assert!(text.reactions[0].mine);
     assert!(!text.reactions[1].mine);
     let reply = text.reply.as_ref().expect("reply");
@@ -183,6 +199,7 @@ fn recorded_beeper_events_map_to_rich_rows() {
     assert!(rows[4].redacted);
     assert_eq!(rows[4].reactions.len(), 1);
     assert!(rows[4].reactions[0].mine);
+    assert_eq!(rows[4].reactions[0].senders, ["You"]);
 
     // Membership is a centred notice, not a bubble.
     assert!(rows[5].notice);

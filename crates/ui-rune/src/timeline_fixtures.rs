@@ -164,6 +164,7 @@ pub fn reactions(now: i64) -> Vec<Msg> {
         emoji: "❤️".into(),
         count: 3,
         mine: true,
+        senders: vec!["You".into(), "Maya".into(), "Tom".into()],
     }];
     rows.push(one);
     let mut four = at("react-2", TOM, "booked the table for eight", false, now - 800);
@@ -172,21 +173,25 @@ pub fn reactions(now: i64) -> Vec<Msg> {
             emoji: "👍".into(),
             count: 4,
             mine: false,
+            senders: vec!["Maya".into(), "Tom".into(), "Priya".into(), "Sam".into()],
         },
         Reaction {
             emoji: "😂".into(),
             count: 1,
             mine: false,
+            senders: vec!["Maya".into()],
         },
         Reaction {
             emoji: "🎉".into(),
             count: 2,
             mine: true,
+            senders: vec!["You".into(), "Tom".into()],
         },
         Reaction {
             emoji: "🔥".into(),
             count: 1,
             mine: false,
+            senders: vec!["Priya".into()],
         },
     ];
     rows.push(four);
@@ -201,10 +206,25 @@ pub fn reactions(now: i64) -> Vec<Msg> {
         ("🚀", 4, false),
     ]
     .into_iter()
-    .map(|(emoji, count, mine)| Reaction {
-        emoji: emoji.into(),
-        count,
-        mine,
+    .map(|(emoji, count, mine)| {
+        let mut senders: Vec<String> = Vec::new();
+        if mine {
+            senders.push("You".into());
+        }
+        for name in ["Maya", "Tom", "Priya", "Sam", "Ade"] {
+            if senders.len() < count as usize {
+                senders.push(name.into());
+            }
+        }
+        while senders.len() < count as usize {
+            senders.push("Someone".into());
+        }
+        Reaction {
+            emoji: emoji.into(),
+            count,
+            mine,
+            senders,
+        }
     })
     .collect();
     rows.push(seven);
@@ -214,6 +234,7 @@ pub fn reactions(now: i64) -> Vec<Msg> {
         emoji: "❤️".into(),
         count: 1,
         mine: false,
+        senders: vec!["Maya".into()],
     }];
     rows.push(mine);
     rows.push(at("react-5", MAYA, "see you tomorrow", false, now - 300));

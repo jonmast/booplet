@@ -125,6 +125,21 @@ pub struct MapContext {
     /// Our own Matrix user id (`@me:beeper.com`); marks `mine` reactions.
     pub me: String,
     pub network: Network,
+    /// The room's joined members by user id, for names the SDK event does not
+    /// carry: reaction senders are ids, and "who reacted" needs the profile name.
+    pub names: HashMap<String, String>,
+}
+
+impl MapContext {
+    /// A context with no member names yet (the adapter fills them once the room
+    /// is open). Tests use it too; a reaction then falls back to the localpart.
+    pub fn new(me: impl Into<String>, network: Network) -> MapContext {
+        MapContext {
+            me: me.into(),
+            network,
+            names: HashMap::new(),
+        }
+    }
 }
 
 /// One mapped item. `row` is `None` for source items the view does not draw;
@@ -283,6 +298,20 @@ fn reactions(input: &EventInput, ctx: &MapContext) -> Vec<Reaction> {
             emoji: group.emoji.clone(),
             count: group.senders.len() as u32,
             mine: group.senders.iter().any(|u| u == &ctx.me),
+            senders: group
+                .senders
+                .iter()
+                .map(|id| {
+                    if id == &ctx.me {
+                        "You".to_owned()
+                    } else {
+                        ctx.names
+                            .get(id)
+                            .cloned()
+                            .unwrap_or_else(|| localpart(id).to_owned())
+                    }
+                })
+                .collect(),
         })
         .collect()
 }
@@ -699,10 +728,7 @@ mod tests {
     use serde_json::json;
 
     fn ctx() -> MapContext {
-        MapContext {
-            me: "@me:beeper.com".into(),
-            network: Network::WhatsApp,
-        }
+        MapContext::new("@me:beeper.com", Network::WhatsApp)
     }
 
     #[test]

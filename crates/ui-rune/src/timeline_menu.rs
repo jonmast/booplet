@@ -137,6 +137,7 @@ pub fn source_json(msg: &Msg) -> String {
                 "emoji": r.emoji,
                 "count": r.count,
                 "mine": r.mine,
+                "senders": r.senders,
             })
         })
         .collect();
@@ -185,11 +186,11 @@ pub fn short_name(name: &str) -> String {
 
 /// The people a reaction chip stands for, in display order.
 ///
-/// The mock roster is deterministic (chat members, then a small fixed set), so a
-/// scene and a test get the same names. The live adapter's `Reaction` carries a
-/// count rather than the reacting senders, so a live chip names only the user
-/// when theirs is in the count and otherwise offers the remainder as a count:
-/// never an invented person.
+/// A [`Reaction`] carries its senders' display names now, so a live chip names
+/// the people who reacted instead of "You" plus a count. The names are already
+/// display-ready: the live mapper resolves member ids through the room's joined
+/// member store and writes "You" for this account. A reaction without senders
+/// (an older fixture) falls back to the deterministic mock roster below.
 pub fn reactor_names(
     s: &AppState,
     chat: Option<&Chat>,
@@ -197,6 +198,23 @@ pub fn reactor_names(
     reaction: &Reaction,
 ) -> Vec<(String, bool)> {
     let total = reaction.count as usize;
+    if !reaction.senders.is_empty() {
+        let mut out: Vec<(String, bool)> = reaction
+            .senders
+            .iter()
+            .map(|name| (name.clone(), name == "You"))
+            .collect();
+        // A source whose count outran its list (or a fixture that only kept a
+        // few) still reports the whole chip: the remainder is a count, never an
+        // invented person.
+        if out.len() < total {
+            let rest = total - out.len();
+            out.push((format!("{rest} {}", if rest == 1 { "person" } else { "people" }), false));
+        }
+        out.truncate(total.max(1));
+        return out;
+    }
+
     let mut out: Vec<(String, bool)> = Vec::new();
     if reaction.mine {
         out.push(("You".to_string(), true));
@@ -262,6 +280,7 @@ mod tests {
             emoji: "❤️".into(),
             count: 3,
             mine: true,
+            senders: vec!["You".into(), "Maya".into(), "Tom".into()],
         }];
         msg
     }
@@ -296,6 +315,7 @@ mod tests {
         assert_eq!(value["body"], "see https://example.com/a, thanks");
         assert_eq!(value["reactions"][0]["emoji"], "❤️");
         assert_eq!(value["reactions"][0]["count"], 3);
+        assert_eq!(value["reactions"][0]["senders"][0], "You");
         assert_eq!(value["media"], "text");
         assert_eq!(value["delivery"], "none");
     }
@@ -308,6 +328,27 @@ mod tests {
         assert_eq!(names.first().map(|n| n.0.as_str()), Some("You"));
         assert!(names.iter().any(|(name, mine)| name == "Maya" && !mine));
         assert_eq!(names.len(), 3);
+    }
+
+    #[test]
+    fn the_senders_list_is_the_who_reacted_list() {
+        // A live reaction carries display names; the popover must read them, not
+        // fall back to "You + N people". The mapper writes "You" for this
+        // account, which is the row the list accents.
+        let state = AppState::fixture();
+        let mut msg = message();
+        msg.reactions[0].mine = true;
+        msg.reactions[0].count = 3;
+        msg.reactions[0].senders = vec!["You".into(), "Maya Chen".into(), "Priya Raman".into()];
+        let names = reactor_names(&state, None, &msg, &msg.reactions[0]);
+        assert_eq!(
+            names,
+            vec![
+                ("You".to_string(), true),
+                ("Maya Chen".to_string(), false),
+                ("Priya Raman".to_string(), false),
+            ]
+        );
     }
 
     #[test]

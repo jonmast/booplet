@@ -131,6 +131,7 @@ pub fn stickers(s: &mut AppState) {
         emoji: "😂".into(),
         count: 2,
         mine: false,
+        senders: vec!["Maya".into(), "Tom".into()],
     }];
     rows.push(unknown);
     show(s, rows);

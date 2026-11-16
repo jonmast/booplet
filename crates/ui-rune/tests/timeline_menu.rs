@@ -406,6 +406,34 @@ fn a_secondary_press_pins_the_reactor_list_until_escape() {
     assert!(rt.state.menus.reactors.is_none());
 }
 
+#[test]
+fn the_reactor_list_shows_live_display_names() {
+    let mut rt = runtime(fx::reactions(1_763_251_200), (1000.0, 800.0));
+    if let Some(msg) = rt.state.timeline.iter_mut().find(|m| m.id == "react-1") {
+        msg.reactions[0].count = 3;
+        msg.reactions[0].mine = true;
+        msg.reactions[0].senders =
+            vec!["You".into(), "Maya Chen".into(), "Priya Raman".into()];
+    }
+    let mut tx = rune::Tx::default();
+    rt.state.update(
+        AppMsg::OpenReactors {
+            msg_id: "react-1".into(),
+            emoji: "❤️".into(),
+            pinned: true,
+        },
+        &mut tx,
+    );
+    rt.invalidate();
+    settle(&mut rt, 10);
+    assert!(rt.presented(ReactorsKey::raw().as_str()).is_some());
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        texts.iter().any(|t| t == "Maya Chen") && texts.iter().any(|t| t == "Priya Raman"),
+        "the live mapper's display names are shown: {texts:?}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 6. Typing (receive only)
 // ---------------------------------------------------------------------------
@@ -544,6 +572,7 @@ fn a_live_account_refuses_reaction_edit_and_delete_with_a_toast() {
         emoji: "❤️".into(),
         count: 1,
         mine: false,
+        senders: vec!["Maya".into()],
     }];
     state.timeline = vec![msg];
     state.selected = "room".into();

@@ -666,10 +666,7 @@ impl Backend for LiveBackend {
         let build = generation.fetch_add(1, Ordering::SeqCst) + 1;
 
         let handle = self.rt.spawn(async move {
-            let ctx = MapContext {
-                me: me.clone(),
-                network,
-            };
+            let ctx = MapContext::new(me.clone(), network);
             if let Err(e) = run_timeline(
                 client,
                 room_id,
@@ -855,7 +852,7 @@ impl Drop for LiveBackend {
 async fn run_timeline(
     client: matrix_sdk::Client,
     room_id: String,
-    ctx: MapContext,
+    mut ctx: MapContext,
     events: Events,
     open_slot: Arc<Mutex<Option<OpenTimeline>>>,
     generation: Arc<AtomicU64>,
@@ -890,6 +887,9 @@ async fn run_timeline(
                 .collect()
         })
         .unwrap_or_default();
+    // Reaction senders are user ids; the same member store names them for the
+    // "who reacted" list. Unknown ids fall back to their localpart in the mapper.
+    ctx.names = member_names.clone();
 
     // What the event cache can hand a live timeline *before* this open. Only a
     // non-empty cache can have a stale tail.
