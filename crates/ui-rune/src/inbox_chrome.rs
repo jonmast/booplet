@@ -552,13 +552,15 @@ pub const FAV_MAX: usize = 9;
 /// The strip's own side padding, on both edges.
 const FAV_PAD: f32 = 12.0;
 const FAV_GAP: f32 = 6.0;
+/// The narrowest cell the strip prefers before it drops a column.
+const FAV_MIN_CELL: f32 = 54.0;
 
 /// How many favourite cells fit a pane `pane_w` points wide. Five at the 320 pt
 /// sidebar; the count grows with the pane (seven at 400), so a future narrow or
 /// wide inbox reflows instead of clipping.
 pub fn favourite_columns(pane_w: f32) -> usize {
     let inner = (pane_w - 2.0 * FAV_PAD).max(FAV_GAP);
-    (((inner + FAV_GAP) / (54.0 + FAV_GAP)).floor() as usize).clamp(1, FAV_MAX)
+    (((inner + FAV_GAP) / (FAV_MIN_CELL + FAV_GAP)).floor() as usize).clamp(1, FAV_MAX)
 }
 
 /// A cell's width in a pane `pane_w` wide with `cols` columns: the columns share
@@ -677,8 +679,7 @@ pub fn favourites(s: &AppState, sk: &Skin) -> El {
         .w_full()
         .px(12.0)
         .gap(FAV_GAP)
-        .growth(GrowthSpec::default())
-        .transition(motion::enter_smooth());
+        .growth(GrowthSpec::default());
     for (line, chunk) in ids.chunks(cols).enumerate() {
         let mut cells = row()
             .key(FavRowKey::new(line.to_string()).as_str())
