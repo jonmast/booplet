@@ -113,7 +113,7 @@ pub fn unread_pill(n: u32, muted: bool, mention: bool, sk: &Skin) -> El {
     let fill = if muted {
         sk.faint
     } else if mention {
-        tok::accent(3, sk.dark)
+        crate::theme::mention_fill(sk.dark)
     } else {
         sk.accent
     };
@@ -122,7 +122,8 @@ pub fn unread_pill(n: u32, muted: bool, mention: bool, sk: &Skin) -> El {
         .h(18.0)
         .min_w(18.0)
         .px(5.0)
-        .radius(9.0)
+        // Mentions are squircles; unread counts are round.
+        .radius(if mention { 5.0 } else { 9.0 })
         .fill(fill)
         .center()
         .child(

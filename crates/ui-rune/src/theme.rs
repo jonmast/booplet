@@ -125,6 +125,30 @@ fn t_dim(dark: bool) -> Color {
     tok::theme(dark).text_secondary
 }
 
+/// The mention pill's fill: a burnt amber, deliberately not one of the six
+/// accent slots (a mention must stay distinct from the unread count even when
+/// the reader picks the orange accent).
+///
+/// White text on it clears WCAG AA 4.5:1 in both palettes — measured 6.27:1 in
+/// the light theme and 5.12:1 in the dark one — and `tests` asserts it, because
+/// the old orange accent(3) was only ~2:1 behind white.
+pub fn mention_fill(dark: bool) -> Color {
+    if dark {
+        oklch(0.55, 0.14, 50.0)
+    } else {
+        oklch(0.50, 0.14, 50.0)
+    }
+}
+
+/// Two colours' WCAG contrast ratio (1:1 … 21:1). `Color::luminance` is a
+/// linear-light luminance, so the sRGB relative-luminance formula applies
+/// directly.
+pub fn contrast(a: Color, b: Color) -> f32 {
+    let (la, lb) = (a.luminance(), b.luminance());
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 pub fn avatar_color(seed: u64, dark: bool) -> Color {
     let hue = (seed % 360) as f32;
     oklch(if dark { 0.58 } else { 0.66 }, 0.085, hue)
@@ -153,4 +177,37 @@ pub fn initials(name: &str) -> String {
         }
     }
     if out.is_empty() { "?".into() } else { out }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mention_pill_clears_wcag_aa_in_both_palettes() {
+        for dark in [true, false] {
+            let ratio = contrast(mention_fill(dark), Color::WHITE);
+            assert!(
+                ratio >= 4.5,
+                "mention pill contrast on {} is {ratio:.2}:1, below 4.5:1",
+                if dark { "dark" } else { "light" }
+            );
+        }
+    }
+
+    #[test]
+    fn the_mention_fill_is_not_any_accent_slot() {
+        // A user can pick any accent; the mention badge must stay its own
+        // colour so it cannot be mistaken for the unread count.
+        for dark in [true, false] {
+            let mention = mention_fill(dark).hex();
+            for slot in 0..tok::ACCENT_NAMES.len() {
+                assert_ne!(
+                    mention,
+                    tok::accent(slot, dark).hex(),
+                    "mention fill collides with accent slot {slot}"
+                );
+            }
+        }
+    }
 }

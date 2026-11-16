@@ -1160,6 +1160,31 @@ fn every_network_has_its_own_rail_dot_and_glyph() {
 }
 
 #[test]
+fn a_mention_badge_is_not_the_unread_pill() {
+    let mut s = AppState::with_mock(8);
+    s.chats[0].unread = 2;
+    s.chats[0].mention = true;
+    s.chats[0].muted = false;
+    let rt = runtime(s);
+    let elements = rt.elements();
+    assert!(
+        elements.iter().any(|e| e.text.as_deref() == Some("@")),
+        "the mention badge draws its @"
+    );
+    let badge = elements
+        .iter()
+        .find(|e| {
+            e.fill.hex() == beeper_lite_rune::theme::mention_fill(true).hex()
+                && (e.radius - 5.0).abs() < 0.01
+        })
+        .expect("the @ sits in a mention-filled squircle");
+    assert!(
+        beeper_lite_rune::theme::contrast(badge.fill, rune::Color::WHITE) >= 4.5,
+        "white @ on the mention fill clears 4.5:1"
+    );
+}
+
+#[test]
 fn inbox_order_is_total_and_stable() {
     let a = chat("a", "A", Network::Sms, 5);
     let b = chat("b", "B", Network::Sms, 5);

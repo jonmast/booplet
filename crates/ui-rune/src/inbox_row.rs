@@ -273,7 +273,7 @@ fn unread_badge(chat: &Chat, sk: &Skin) -> Option<El> {
             if chat.muted {
                 sk.faint
             } else {
-                tok::accent(3, sk.dark)
+                crate::theme::mention_fill(sk.dark)
             },
         ));
     }
@@ -308,7 +308,9 @@ fn pill(label: String, count: u32, mention: bool, fill: Color) -> El {
     el().h(18.0)
         .min_w(18.0)
         .px(5.0)
-        .radius(9.0)
+        // A mention is a squircle with an `@`, not a round count: shape as well
+        // as colour separates it from the unread pill.
+        .radius(if mention { 5.0 } else { 9.0 })
         .fill(fill)
         .center()
         .animate_layout()
@@ -317,7 +319,7 @@ fn pill(label: String, count: u32, mention: bool, fill: Color) -> El {
                 .key(UnreadCountKey::new(format!("{count}-{mention}")).as_str())
                 .transition(motion::pop_in(0.55))
                 .motion(tok::motion::POP)
-                .font(TextStyle::new(if mention { 11.0 } else { 10.5 }, 600.0))
+                .font(TextStyle::new(10.5, 650.0))
                 .color(Color::WHITE)
                 .a11y_hidden(),
         )
