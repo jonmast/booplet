@@ -1534,6 +1534,7 @@ fn trace_media_summary(label: &str, rows: &[Msg]) {
     }
     let (mut images, mut stickers, mut videos, mut files, mut previews, mut preview_images) =
         (0, 0, 0, 0, 0, 0);
+    let mut sticker_thumbs = 0;
     let mut avatars = 0;
     for row in rows {
         if row.sender_avatar.is_some() {
@@ -1541,8 +1542,13 @@ fn trace_media_summary(label: &str, rows: &[Msg]) {
         }
         if let Some(spec) = &row.media_spec {
             match spec.kind {
+                Media::Sticker => {
+                    stickers += 1;
+                    if spec.thumbnail.is_some() {
+                        sticker_thumbs += 1;
+                    }
+                }
                 Media::Image => images += 1,
-                Media::Sticker => stickers += 1,
                 Media::Video => videos += 1,
                 Media::Voice | Media::File | Media::None => files += 1,
             }
@@ -1555,9 +1561,9 @@ fn trace_media_summary(label: &str, rows: &[Msg]) {
         }
     }
     trace(format_args!(
-        "{label}: media rows: {images} images, {stickers} stickers, {videos} videos, \
-         {files} voice/files, {previews} link previews ({preview_images} with an image), \
-         {avatars} avatars"
+        "{label}: media rows: {images} images, {stickers} stickers ({sticker_thumbs} with a \
+         stored thumbnail), {videos} videos, {files} voice/files, {previews} link previews \
+         ({preview_images} with an image), {avatars} avatars"
     ));
 }
 

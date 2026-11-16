@@ -1,0 +1,10 @@
+{
+  "events": [
+    { "t": 0.35, "type": "secondary-click", "key": "body-react-2" },
+    { "t": 1.05, "type": "tap", "key": "message-menu-item-react-2-react-more" },
+    { "t": 1.95, "type": "key", "name": "Escape" },
+    { "t": 2.45, "type": "secondary-click", "key": "reaction-react-1-❤️" },
+    { "t": 3.05, "type": "key", "name": "Escape" },
+    { "t": 3.55, "type": "move", "x": 10, "y": 10 }
+  ]
+}

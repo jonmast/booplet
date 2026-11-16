@@ -216,6 +216,35 @@ python3 scripts/qa/rune-emoji-colour.py "$OUT/scene-emoji.png"
   --size 1000x800 --scale 1 --theme "$THEME" --trace "$OUT/timeline-motion.jsonl" --duration 3.2
 python3 scripts/qa/rune-motion-lint.py "$OUT/timeline-motion.jsonl" --width 1000 --height 800
 
+# D2 — the timeline's daily-driver surfaces: the message menu, the reaction
+# picker, the who-reacted list, the source sheet and the received typing row.
+# 400 is the compact case for every overlay. The typing stills are taken after
+# the dots' one-shot shimmer so the golden is the resting row.
+snap "scene-context-menu-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene context-menu
+snap "scene-context-menu-400.png" --size 400x800 --scale 1.5 --at 0.4 --scene context-menu
+snap "scene-context-menu-mine-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene context-menu-mine
+snap "scene-reaction-picker-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene reaction-picker
+snap "scene-reaction-picker-400.png" --size 400x800 --scale 1.5 --at 0.6 --scene reaction-picker
+snap "scene-reaction-picker-mine-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene reaction-picker-mine
+snap "scene-reactors-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene reactors
+snap "scene-source-1000.png" --size 1000x800 --scale 1.5 --at 0.5 --scene source
+snap "scene-source-400.png" --size 400x800 --scale 1.5 --at 0.5 --scene source
+snap "scene-typing-indicator-1000.png" --size 1000x800 --scale 1.5 --at 1.2 --scene typing-indicator
+snap "scene-typing-indicator-400.png" --size 400x800 --scale 1.5 --at 1.2 --scene typing-indicator
+
+# The menu → picker → who-reacted walk. The trace lints the popovers' entrance
+# and reverse exit (in-window, ≤1.2 s, at rest); the typing trace proves the row
+# clears and the window then draws no frames.
+"$BIN" --scene timeline-reactions --script scripts/qa/rune-timeline-menu-motion.json \
+  --size 1000x800 --scale 1 --theme "$THEME" --strip "$OUT/timeline-menu-motion-strip.png" \
+  --every 5 --cols 8 --crop 380,60,620,620 --duration 4.4
+"$BIN" --scene timeline-reactions --script scripts/qa/rune-timeline-menu-motion.json \
+  --size 1000x800 --scale 1 --theme "$THEME" --trace "$OUT/timeline-menu-motion.jsonl" --duration 4.4
+python3 scripts/qa/rune-motion-lint.py "$OUT/timeline-menu-motion.jsonl" --width 1000 --height 800
+"$BIN" --scene typing-expire --size 1000x800 --scale 1 --theme "$THEME" \
+  --trace "$OUT/typing-motion.jsonl" --duration 3.0
+python3 scripts/qa/rune-motion-lint.py "$OUT/typing-motion.jsonl" --width 1000 --height 800
+
 # P7 — the keyboard shortcut sheet. It is rendered from `shortcuts::ROWS`, so these
 # stills are the table at this platform's spelling (Ctrl on Linux, ⌘ on macOS), and
 # the 400 frame proves the sheet reflows to one column. The motion script opens and

@@ -745,6 +745,12 @@ keyed!(
     "voice-time-"
 );
 keyed!(
+    /// One message bubble (the drawn rounded body, not its row); the id is the
+    /// message id. The context menu and reaction picker anchor to it.
+    MessageBubbleKey,
+    "bubble-"
+);
+keyed!(
     /// A message's context menu (right-click, long-press, the Menu key).
     MessageMenuKey,
     "message-menu"

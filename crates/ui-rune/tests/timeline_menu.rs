@@ -10,7 +10,7 @@ use beeper_lite_ui_model::model::{Chat, Msg, Reaction};
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::keys::{
     MessageBodyKey, MessageMenuItemKey, MessageMenuKey, ReactionPickerCellKey, ReactionPickerKey,
-    ReactionPillKey, ReactorsKey, SourceTextKey, TimelineKey, TypingKey,
+    MessageBubbleKey, ReactionPillKey, ReactorsKey, SourceTextKey, TimelineKey, TypingKey,
 };
 use beeper_lite_rune::shortcuts::{self, Layer};
 use beeper_lite_rune::timeline_fixtures as fx;
@@ -193,12 +193,11 @@ fn my_own_message_offers_edit_and_delete_and_the_menu_aligns_trailing() {
         );
     }
     let menu = rect(&rt, MessageMenuKey::raw().as_str()).expect("menu");
-    let row = rect(&rt, beeper_lite_rune::keys::MessageRowKey::new("react-4").as_str())
-        .expect("row");
-    // Anchored to the bubble's side: the menu's right edge is at the row's.
+    let bubble = rect(&rt, MessageBubbleKey::new("react-4").as_str()).expect("bubble");
+    // Anchored to the bubble's side: the menu's right edge is at the bubble's.
     assert!(
-        (menu[0] + menu[2] - (row[0] + row[2])).abs() <= 2.5,
-        "menu {menu:?} aligns to row {row:?}"
+        (menu[0] + menu[2] - (bubble[0] + bubble[2])).abs() <= 2.5,
+        "menu {menu:?} aligns to bubble {bubble:?}"
     );
 }
 
@@ -305,16 +304,15 @@ fn the_reaction_picker_is_anchored_above_its_bubble_and_grows_from_it() {
     settle(&mut rt, 40);
 
     let picker = rect(&rt, ReactionPickerKey::raw().as_str()).expect("picker");
-    let row = rect(&rt, beeper_lite_rune::keys::MessageRowKey::new("react-2").as_str())
-        .expect("row");
-    let gap = row[1] - (picker[1] + picker[3]);
+    let bubble = rect(&rt, MessageBubbleKey::new("react-2").as_str()).expect("bubble");
+    let gap = bubble[1] - (picker[1] + picker[3]);
     assert!(
         (-1.0..=8.0).contains(&gap),
-        "picker bottom is 6 pt above the row: picker {picker:?}, row {row:?}, gap {gap}"
+        "picker bottom is 6 pt above the bubble: picker {picker:?}, bubble {bubble:?}, gap {gap}"
     );
     assert!(
-        (picker[0] - row[0]).abs() <= 2.5,
-        "incoming picker aligns to the row's leading edge"
+        (picker[0] - bubble[0]).abs() <= 2.5,
+        "incoming picker aligns to the bubble's leading edge"
     );
     let pose = rt
         .presented_pose(ReactionPickerKey::raw().as_str())

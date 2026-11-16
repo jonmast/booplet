@@ -1,7 +1,7 @@
 //! The message popovers: context menu, reaction picker, "who reacted" and the
 //! source sheet.
 //!
-//! Every one is anchored to a keyed piece of the timeline (`MessageRowKey`,
+//! Every one is anchored to a keyed piece of the timeline (`MessageBubbleKey`,
 //! `ReactionPillKey`) and mounted at the root, because an overlay inside a
 //! scroll viewport would be clipped and could not cover the message list. Their
 //! state lives in [`crate::timeline_menu`]; Escape's layer stack is
@@ -178,7 +178,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         .border(1.0, sk.border)
         .shadow(16.0, 42.0, Color::BLACK.alpha(0.45))
         .anchored(
-            crate::keys::MessageRowKey::new(&msg.id),
+            crate::keys::MessageBubbleKey::new(&msg.id),
             Side::Bottom,
             if msg.mine { Align::End } else { Align::Start },
             6.0,
@@ -415,8 +415,17 @@ fn reaction_picker(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         quick = quick.child(picker_cell(s, msg, emoji, 36.0, 34.0, 18.0, sk));
     }
     let mut grid = col().w_full().equal_columns(8).gaps(3.0, 3.0);
-    for emoji in beeper_lite_core::emoji::popular().into_iter().take(24) {
-        grid = grid.child(picker_cell(s, msg, emoji.as_str(), 29.0, 29.0, 15.0, sk));
+    let mut seen: Vec<&'static str> = Vec::new();
+    for emoji in beeper_lite_core::emoji::popular() {
+        if seen.len() >= 24 {
+            break;
+        }
+        let glyph = emoji.as_str();
+        if seen.contains(&glyph) {
+            continue;
+        }
+        seen.push(glyph);
+        grid = grid.child(picker_cell(s, msg, glyph, 29.0, 29.0, 15.0, sk));
     }
     col()
         .key(ReactionPickerKey::raw())
@@ -429,7 +438,7 @@ fn reaction_picker(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         .border(1.0, sk.border)
         .shadow(18.0, 46.0, Color::BLACK.alpha(0.46))
         .anchored(
-            crate::keys::MessageRowKey::new(&msg.id),
+            crate::keys::MessageBubbleKey::new(&msg.id),
             Side::Top,
             if msg.mine { Align::End } else { Align::Start },
             6.0,

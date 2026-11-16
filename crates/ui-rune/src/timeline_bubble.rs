@@ -491,6 +491,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
     let actions_id = msg.id.clone();
     let showing = s.actions_msg.as_deref() == Some(msg.id.as_str());
     let mut bubble = el()
+        .key(crate::keys::MessageBubbleKey::new(&msg.id))
         .label(if showing {
             "Hide message actions"
         } else {
@@ -746,7 +747,11 @@ pub fn row_for(s: &AppState, index: usize, sk: &Skin, max_w: f32) -> El {
 
 /// A sticker sits alone: no bubble, no meta, no avatar clutter.
 fn sticker_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin) -> El {
-    let mut stack = col().gap(3.0).child(timeline_media::sticker(s, msg, sk));
+    let mut stack = col().gap(3.0).child(
+        el()
+            .key(crate::keys::MessageBubbleKey::new(&msg.id))
+            .child(timeline_media::sticker(s, msg, sk)),
+    );
     if !msg.reactions.is_empty() {
         stack = stack.child(timeline_reactions::row_for(s, msg, sk, msg.mine));
     }
