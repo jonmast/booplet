@@ -12,6 +12,12 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SEND_MODULE='crates/app/src/live/send.rs'
+# The Rune port's one outgoing module (P12), and its UI-side gate. Only these
+# two files may name an outgoing Matrix API; the UI file only calls the backend
+# trait, never matrix-sdk.
+RUNE_SEND_MODULE='crates/ui-model/src/live_send.rs'
+RUNE_SEND_UI='crates/ui-rune/src/send_live.rs'
+RUNE_SEND_TEST='crates/ui-model/tests/live_send.rs'
 
 # Forbidden client APIs (messages, reactions, typing, receipts, edits,
 # redactions, account-data / state writes, room mutations). The one exception is
@@ -24,10 +30,12 @@ if rg -n --glob '*.rs' --glob "!${SEND_MODULE}" "$pattern" crates/; then
   exit 1
 fi
 
-# Outgoing message APIs are likewise confined to the send module.
-if rg -n --glob '*.rs' --glob "!${SEND_MODULE}" \
+# Outgoing message APIs are likewise confined to the send modules (the GTK one
+# and the Rune port's).
+if rg -n --glob '*.rs' --glob "!${SEND_MODULE}" --glob "!${RUNE_SEND_MODULE}" \
+  --glob "!${RUNE_SEND_TEST}" \
   'timeline\.send|send_reply|timeline\.toggle_reaction' crates/; then
-  echo "ERROR: outgoing timeline APIs are only allowed in $SEND_MODULE." >&2
+  echo "ERROR: outgoing timeline APIs are only allowed in $SEND_MODULE and $RUNE_SEND_MODULE." >&2
   exit 1
 fi
 
@@ -151,8 +159,48 @@ fi
 # The live adapter is read-only: no outgoing timeline or room API may appear in
 # it, and no room/media/state write anywhere in the shared model crate.
 if rg -n 'timeline\.send|send_reply|toggle_reaction|send_read_receipt|typing_notice' \
-  crates/ui-model/src crates/ui-rune/src --glob '!**/tests/**' 2>/dev/null; then
+  crates/ui-model/src crates/ui-rune/src --glob '!**/tests/**' \
+  --glob '!**/live_send.rs' 2>/dev/null; then
   echo "ERROR: the Rune port must not call outgoing Matrix APIs." >&2
+  exit 1
+fi
+
+# The Rune send module must exist, must be the only source of the outgoing
+# timeline call, and must be gated by `live-send` exactly like the GTK module.
+for f in "$RUNE_SEND_MODULE" "$RUNE_SEND_UI"; do
+  if [[ ! -f "$f" ]]; then
+    echo "ERROR: the Rune port is missing $f" >&2
+    exit 1
+  fi
+done
+if ! rg -q 'timeline\.send|send_reply' "$RUNE_SEND_MODULE"; then
+  echo "ERROR: $RUNE_SEND_MODULE does not contain the text/reply send path." >&2
+  exit 1
+fi
+if ! rg -q -U '#\[cfg\(feature = "live-send"\)\]\n(pub )?mod live_send;' crates/ui-model/src/lib.rs; then
+  echo "ERROR: $RUNE_SEND_MODULE must be gated by #[cfg(feature = \"live-send\")]." >&2
+  exit 1
+fi
+if rg -q '^default\s*=\s*\[.*live' crates/ui-model/Cargo.toml; then
+  echo "ERROR: the Rune port's live/live-send features must not be enabled by default." >&2
+  exit 1
+fi
+if ! rg -q '^live-send\s*=\s*\[.*live' crates/ui-model/Cargo.toml; then
+  echo "ERROR: crates/ui-model must keep the live-send feature (implying live)." >&2
+  exit 1
+fi
+# Even inside the Rune send modules, receipts, typing, edits, redactions,
+# reactions and account-data/state writes are forbidden: the user's exception
+# covers text + replies only.
+rune_send_forbidden='send_read_receipt|send_single_receipt|send_multiple_receipts|mark_as_read|typing_notice|set_account_data|send_state_event|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|send_attachment|toggle_reaction|send_gallery|\.redact\(|\.edit\('
+if rg -n "$rune_send_forbidden" "$RUNE_SEND_MODULE" "$RUNE_SEND_UI"; then
+  echo "ERROR: $RUNE_SEND_MODULE must only send text/replies; receipts, typing, edits and state writes are forbidden." >&2
+  exit 1
+fi
+# The UI half consults the feature itself, so the default build compiles the
+# call out instead of relying on a backend flag.
+if ! rg -q 'cfg!\(feature = "live-send"\)' "$RUNE_SEND_UI"; then
+  echo "ERROR: $RUNE_SEND_UI must gate its call site on cfg!(feature = \"live-send\")." >&2
   exit 1
 fi
 
