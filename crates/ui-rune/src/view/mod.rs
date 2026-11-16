@@ -7,7 +7,10 @@
 pub mod accounts;
 pub mod composer;
 pub mod inbox;
+pub mod info;
 pub mod lightbox;
+pub mod search;
+pub mod settings;
 pub mod switcher;
 pub mod timeline;
 pub mod widgets;
@@ -17,12 +20,16 @@ pub mod wizard_login;
 use rune::{Cx, El, TextStyle, col, el, row, text};
 
 use crate::app::{AppState, SIDEBAR_MIN, WIDE_AT};
+use crate::info_panel;
 use crate::keys::{LabKey, RootKey, SidebarKey};
 use crate::theme::Skin;
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
-    let dark = cx.system_dark();
-    let sk = Skin::new(dark);
+    // The palette is the user's preference (`Appearance::System` follows the
+    // window) and their accent slot; every colour below is read from it each
+    // frame, so a change crossfades instead of snapping.
+    let dark = s.settings.dark(cx.system_dark());
+    let sk = Skin::themed(dark, s.settings.accent);
     let [w, h] = cx
         .layout_size(RootKey::raw().as_str())
         .unwrap_or([s.width, s.height]);
@@ -64,6 +71,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(el().h(1.0).w_full().fill(sk.border))
         .child(composer::composer(s, &sk, wide, w));
     body = body.child(chat);
+    // Chat info docks at the trailing edge (P11). The column is reserved here so
+    // docking *narrows* the chat — the composer and the timeline scrollbar stay
+    // inside the window instead of sliding under the panel. It reserves nothing as
+    // a sheet or while closed, and the chat column keeps its key and path either
+    // way, so the width change is a spring on the conversation, not a remount.
+    if s.info_open && info_panel::docked(w) {
+        body = body.child(el().w(info_panel::dock(w, true)).h_full().fill(sk.bg));
+    }
 
     let mut root = col()
         .key(RootKey::raw())
@@ -77,6 +92,25 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // not cover the message list. This is the documented `El::anchored` contract.
     root = root.children(composer::overlays(s, &sk, cx, w, h));
 
+    // P11's two layers: the find bar hangs under the chat header (above the
+    // timeline, below every modal), and the chat info surface is a dock or a
+    // sheet. The info surface mounts after the find bar because a sheet covers
+    // it; opening info closes the bar in the first place (`info_panel::apply`).
+    if s.search.find {
+        root = root.child(search::find_bar(s, &sk, w, h));
+    }
+    if s.info_open {
+        root = root.child(info::surface(s, &sk, w, h));
+    } else if !s.search.find {
+        // The way into chat info, in the corner the chat header leaves free. It
+        // yields that corner to the find bar rather than stacking on it.
+        root = root.child(info::toggle_button(s, &sk, w));
+    }
+    // The global search layer is a modal over the whole window, like the switcher.
+    if s.search.open {
+        root = root.child(search::layer(s, &sk, w, h));
+    }
+
     if s.switcher_open {
         root = root.child(switcher::switcher(s, &sk));
     }
@@ -87,8 +121,19 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // the shell and lightbox and *before* the toasts: anything the accounts
     // surface reports has to be readable while it is open (the GTK probe's
     // P2-1 was a toast painting under the popout).
+    // Settings sits below the accounts surface: the Accounts section's "Manage
+    // accounts" opens P4's surface *above* Settings, so Escape closes the
+    // surface first and then Settings (one layer per press, topmost first).
+    if s.settings.open {
+        root = root.child(settings::layer(s, &sk, w, h));
+    }
     if s.wizard.layer != crate::wizard::Layer::Closed {
         root = root.child(accounts::layer(s, &sk, w, h));
+    }
+    // The shortcut sheet (P7) is the topmost layer: it mounts after the wizard so
+    // Escape closes it first, and its rows come from the same table as the keys.
+    if s.help {
+        root = root.child(crate::help::sheet(s, &sk, w, h));
     }
     if !s.toasts.is_empty() {
         let mut stack = col().gap(6.0).items_center();

@@ -715,6 +715,8 @@ dependencies = [
  "beeper-lite-ui-model",
  "chrono",
  "rune",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

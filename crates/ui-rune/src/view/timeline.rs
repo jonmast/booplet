@@ -59,8 +59,11 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
                         .truncate(),
                 )
                 .child(
+                    // What the client knows: the network, and the member count for
+                    // a group. Presence is not part of the bridge state, so the
+                    // header never claims "online".
                     text(if chat.is_dm {
-                        format!("{} · online", chat.network.label())
+                        chat.network.label().to_string()
                     } else {
                         format!("{} · {} members", chat.network.label(), chat.members)
                     })
@@ -142,6 +145,9 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
                 .w_full()
                 .selection_group(true)
                 .virtual_rows_version(s.timeline.len())
+                .on_visible_rows(move |s: &mut AppState, visible| {
+                    s.media_window(visible, max_w)
+                })
                 .virtual_rows(
                     s.timeline.len(),
                     64.0,
@@ -166,7 +172,6 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
         .child(timeline_scroll::scrollbar(s, sk, viewport_key.clone()));
 
     let mut body = col()
-        .key(crate::keys::ConversationKey::raw())
         .grow(1.0)
         .min_w(0.0)
         .h_full()

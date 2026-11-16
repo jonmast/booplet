@@ -166,7 +166,7 @@ pub static ROWS: &[Shortcut] = &[
         Group::Lists,
         When::Layer,
         "Close the top layer",
-        "A sheet, the lightbox, the switcher, a reply",
+        "A sheet, the lightbox, the switcher, a picker or a reply",
     ),
     // -- navigation ------------------------------------------------------------
     row(
@@ -383,7 +383,7 @@ pub static ROWS: &[Shortcut] = &[
     // -- the window ------------------------------------------------------------
     row(
         Action::Settings,
-        "mod+,",
+        "mod+comma",
         Group::Window,
         When::Anywhere,
         "Accounts and settings",
@@ -444,8 +444,10 @@ pub fn layer_open(s: &AppState) -> bool {
     s.switcher_open
         || s.lightbox.is_some()
         || s.help
+        || s.settings.open
         || s.wizard.any_layer()
         || s.picker.open
+        || s.attach_menu
         || s.completion.open
         || s.mode.is_some()
 }
@@ -500,23 +502,15 @@ pub fn dispatch(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
     }
 }
 
-/// The seam for the message field: chords the app must win even while the editor has
+/// The seam for a text field: chords the app must win even while the editor has
 /// focus. Rune routes a focused field's keys to the editor before `on_key`, and a
 /// multi-line editor takes ⌘↑/⌘↓ (line start/end) and ⌥↑/⌥↓ (line up/down) for
-/// itself. `composer::input_key` calls this *after* its picker/completion/`Escape`
-/// handling and returns its answer, so only these chords leave the field:
-///
-/// ```ignore
-/// crate::shortcuts::on_input_key(s, e, tx)
-/// ```
-///
-/// Everything else — Ctrl+Z/A/C/V, Shift+Enter, typing — returns `false` and stays
-/// in the draft.
+/// itself. `composer::input_key` calls this first and returns its answer, so the
+/// table — not the editor — decides those chords. It is [`dispatch`] because the
+/// field's own rows ([`When::Field`]) already resolve to `None`: Ctrl+Z/A/C/V,
+/// Shift+Enter, Tab and typing return `false` and stay in the draft.
 pub fn on_input_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
-    match action_for(e, s) {
-        Some(action @ (Action::Cycle(_) | Action::Unread(_))) => apply(s, action, tx),
-        _ => false,
-    }
+    dispatch(s, e, tx)
 }
 
 /// Apply an action. Returns whether it did anything (Escape with nothing to close,
@@ -561,7 +555,13 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
             }
         }
         Action::Settings => {
-            s.update(AppMsg::Wizard(crate::wizard::WizardMsg::Open), tx);
+            // The settings surface owns the account list now; P4's accounts
+            // surface is its Accounts section (one screen deeper). Ctrl+, goes
+            // here and nowhere else, so the binding and the help row agree.
+            s.update(
+                AppMsg::Settings(crate::settings::SettingsMsg::Open),
+                tx,
+            );
             true
         }
         Action::CloseWindow => {
@@ -623,8 +623,15 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
         s.update(AppMsg::CloseSwitcher, tx);
         return true;
     }
-    // The field's own handler runs before this table, so these are the cases where
-    // the composer is not focused but an emoji surface is still attached to it.
+    // The composer's own surfaces (P3) come last but are still layers: Escape closes
+    // them wherever focus is. The field's handler takes them first while the composer
+    // has focus; this is the path when the list, a sheet or the switcher's field holds
+    // it (the GTK app left the picker floating open in that case).
+    if s.attach_menu {
+        // The message the field itself uses, so the menu dismisses one way.
+        s.update(AppMsg::ToggleAttach, tx);
+        return true;
+    }
     if s.picker.open {
         s.update(AppMsg::PickerClose, tx);
         return true;
@@ -646,6 +653,7 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
 
 /// One line of the help sheet: what it does, the detail under it, and the chords
 /// that do it in this platform's spelling.
+#[derive(Clone)]
 pub struct HelpRow {
     pub title: &'static str,
     pub detail: &'static str,
@@ -737,28 +745,21 @@ pub fn primary_name(platform: KeyPlatform) -> &'static str {
     }
 }
 
-/// The key event a binding's first chord arrives as on `platform`. Modifiers are the
-/// ones that platform reports: ⌘ is `cmd + logo` on macOS and Ctrl is `cmd + ctrl` on
-/// Linux, exactly as a window delivers them. `tests/keys_shortcuts.rs` presses every
-/// row on both mappings with this, so the platform resolution is proven, not assumed.
-pub fn key_event(binding: &Binding, platform: KeyPlatform) -> KeyEvent {
-    let chord = binding
-        .keys
-        .chords_on(platform)
-        .first()
-        .copied()
-        .unwrap_or_else(|| Chord::new(ChordKey::Char('k')));
+/// The key event a chord arrives as on `platform`. Modifiers are the ones that
+/// platform reports: ⌘ is `cmd + logo` on macOS and Ctrl is `cmd + ctrl` on Linux,
+/// exactly as a window delivers them.
+pub fn event_for_chord(chord: Chord, platform: KeyPlatform) -> KeyEvent {
     let mut mods = Mods::default();
     for m in chord.mods_on(platform) {
         match m {
-            ChordMod::Primary if platform == KeyPlatform::Mac => {
-                mods.cmd = true;
-                mods.logo = true;
-            }
-            ChordMod::Primary => {
-                mods.cmd = true;
-                mods.ctrl = true;
-            }
+            // A bare `cmd` is Rune's own spelling for "this platform's primary
+            // modifier" (`Mods`: "a `Mods` with `cmd` and neither key holds
+            // `platform`'s primary"). Spelling it out — `cmd + logo` for ⌘,
+            // `cmd + ctrl` for Ctrl — would be resolved against *this* build's
+            // keyboard, so a Linux test host could not press the macOS form. The
+            // modifiers a platform actually reports are asserted by name in
+            // `the_platforms_do_not_share_a_command_modifier`.
+            ChordMod::Primary => mods.cmd = true,
             ChordMod::Ctrl if platform == KeyPlatform::Mac => mods.ctrl = true,
             ChordMod::Ctrl => {
                 mods.cmd = true;
@@ -790,8 +791,24 @@ pub fn key_event(binding: &Binding, platform: KeyPlatform) -> KeyEvent {
         ChordKey::PrintScreen => Key::PrintScreen,
         ChordKey::ScrollLock => Key::ScrollLock,
         ChordKey::Pause => Key::Pause,
+        // A future key Rune grows: nothing in the table uses it yet, and a test
+        // would fail on the row that did rather than silently pressing F0.
+        _ => Key::Function(0),
     };
     KeyEvent { key, mods }
+}
+
+/// [`event_for_chord`] for a binding's first chord: what pressing the row looks
+/// like. `tests/keys_shortcuts.rs` presses every chord of every row on both
+/// platform mappings, so the platform resolution is proven, not assumed.
+pub fn key_event(binding: &Binding, platform: KeyPlatform) -> KeyEvent {
+    let chord = binding
+        .keys
+        .chords_on(platform)
+        .first()
+        .copied()
+        .unwrap_or_else(|| Chord::new(ChordKey::Char('k')));
+    event_for_chord(chord, platform)
 }
 
 #[cfg(test)]

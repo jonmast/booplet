@@ -425,6 +425,237 @@ keyed!(
     "help-row-"
 );
 
+// -- P5: settings -----------------------------------------------------------
+
+keyed!(
+    /// The settings surface (a layer above the shell, below the accounts surface).
+    SettingsKey,
+    "settings"
+);
+keyed!(
+    /// The settings card.
+    SettingsCardKey,
+    "settings-card"
+);
+keyed!(
+    /// The settings surface's close button.
+    SettingsCloseKey,
+    "settings-close"
+);
+keyed!(
+    /// One section in the nav; the id is `Section::id()`.
+    SettingsNavKey,
+    "settings-nav-"
+);
+keyed!(
+    /// One pane of the surface; the id is `Section::id()`, so a section change is
+    /// a real mount/unmount and the pane can slide.
+    SettingsPaneKey,
+    "settings-pane-"
+);
+keyed!(
+    /// One option of a segmented choice; the id is `<choice>-<value>`.
+    SettingsChoiceKey,
+    "settings-choice-"
+);
+keyed!(
+    /// One accent swatch; the id is the slot index.
+    SettingsAccentKey,
+    "settings-accent-"
+);
+keyed!(
+    /// One switch row; the id is `Pref::id()` or `<account id>/<switch>`.
+    SettingsToggleKey,
+    "settings-toggle-"
+);
+keyed!(
+    /// One account row in the Accounts section; the id is the account row id.
+    SettingsAccountRowKey,
+    "settings-account-"
+);
+keyed!(
+    /// One account row's remove button; the id is the account row id.
+    SettingsDeleteKey,
+    "settings-delete-"
+);
+keyed!(
+    /// The inline confirm's Remove button; the id is the account row id.
+    SettingsConfirmKey,
+    "settings-confirm-"
+);
+keyed!(
+    /// The inline confirm's Cancel button; the id is the account row id.
+    SettingsCancelDeleteKey,
+    "settings-cancel-delete-"
+);
+keyed!(
+    /// "Manage accounts…" in the Accounts section (opens P4's surface).
+    SettingsManageKey,
+    "settings-manage"
+);
+keyed!(
+    /// "Reset settings" in the About pane.
+    SettingsResetKey,
+    "settings-reset"
+);
+keyed!(
+    /// The banner a recovered/migrated store raises.
+    SettingsNoticeKey,
+    "settings-notice"
+);
+keyed!(
+    /// The banner's dismiss button.
+    SettingsNoticeDismissKey,
+    "settings-notice-dismiss"
+);
+keyed!(
+    /// The footer's Done button.
+    SettingsDoneKey,
+    "settings-done"
+);
+keyed!(
+    /// The appearance pane's live preview row.
+    SettingsPreviewKey,
+    "settings-preview"
+);
+
+keyed!(
+    /// The chat info surface (docked at the trailing edge when wide, a sheet
+    /// over the whole window when narrow).
+    InfoPanelKey,
+    "info"
+);
+keyed!(
+    /// The chat info surface's close button.
+    InfoCloseKey,
+    "info-close"
+);
+keyed!(
+    /// The small round "info" control over the conversation's top trailing
+    /// corner: the surface's way in without a chord.
+    InfoToggleKey,
+    "info-toggle"
+);
+keyed!(
+    /// The chat info surface's "find in conversation" action (the find bar has
+    /// no chord of its own yet; P7 owns Ctrl+F).
+    InfoFindKey,
+    "info-find"
+);
+keyed!(
+    /// The info panel's mute toggle.
+    InfoMuteKey,
+    "info-mute"
+);
+keyed!(
+    /// The info panel's pin toggle.
+    InfoPinKey,
+    "info-pin"
+);
+keyed!(
+    /// The info panel's archive/unarchive action.
+    InfoArchiveKey,
+    "info-archive"
+);
+keyed!(
+    /// One participant row in the info panel; the id is the person's name.
+    InfoPersonKey,
+    "info-person-"
+);
+keyed!(
+    /// One shared-media tile in the info panel; the id is the message id.
+    InfoMediaKey,
+    "info-media-"
+);
+keyed!(
+    /// The info panel's read-only badge (live builds).
+    InfoBadgeKey,
+    "info-badge"
+);
+keyed!(
+    /// The in-chat find bar card.
+    FindBarKey,
+    "find"
+);
+keyed!(
+    /// The find bar's query field.
+    FindInputKey,
+    "find-input"
+);
+keyed!(
+    /// The find bar's "3 of 12" readout.
+    FindCountKey,
+    "find-count"
+);
+keyed!(
+    /// The find bar's previous-hit button.
+    FindPrevKey,
+    "find-prev"
+);
+keyed!(
+    /// The find bar's next-hit button.
+    FindNextKey,
+    "find-next"
+);
+keyed!(
+    /// The find bar's close button.
+    FindCloseKey,
+    "find-close"
+);
+keyed!(
+    /// The find bar's empty state ("No matches in this conversation").
+    FindEmptyKey,
+    "find-empty"
+);
+keyed!(
+    /// The find bar's "search all chats" button (switches to the global layer).
+    FindAllKey,
+    "find-all"
+);
+keyed!(
+    /// One hit row in the find bar; the id is the message id, so a hit keeps its
+    /// element when a page of history is prepended.
+    FindHitKey,
+    "find-hit-"
+);
+keyed!(
+    /// The painted mark over the first range of the *current* hit. Rune's
+    /// `TextHighlight` can carry a key, which puts it in the element list: that is
+    /// how `tests/search.rs` proves a highlight is drawn, and where.
+    FindMarkKey,
+    "find-mark"
+);
+keyed!(
+    /// The global search layer.
+    SearchKey,
+    "search"
+);
+keyed!(
+    /// The global search query field.
+    SearchInputKey,
+    "search-input"
+);
+keyed!(
+    /// One global result row; the id is `chat-<chat id>` or `msg-<message id>`.
+    SearchRowKey,
+    "search-row-"
+);
+keyed!(
+    /// One scope chip (All / Chats / Messages); the id is the scope's name.
+    SearchScopeKey,
+    "search-scope-"
+);
+keyed!(
+    /// The global search layer's close button.
+    SearchCloseKey,
+    "search-close"
+);
+keyed!(
+    /// The global search layer's empty state.
+    SearchEmptyKey,
+    "search-empty"
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

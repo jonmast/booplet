@@ -249,6 +249,32 @@ fn main() {
             ("group", scene_group),
             ("lab", scene_lab),
             ("shortcuts", scene_shortcuts),
+            // P5 — the settings surface. One still per section, plus a light
+            // palette on a dark window, compact density, an armed delete and the
+            // recovered-store banner.
+            ("settings", beeper_lite_rune::settings_scenes::appearance),
+            (
+                "settings-notifications",
+                beeper_lite_rune::settings_scenes::notifications,
+            ),
+            (
+                "settings-accounts",
+                beeper_lite_rune::settings_scenes::accounts,
+            ),
+            ("settings-privacy", beeper_lite_rune::settings_scenes::privacy),
+            ("settings-about", beeper_lite_rune::settings_scenes::about),
+            (
+                "settings-accent",
+                beeper_lite_rune::settings_scenes::accent,
+            ),
+            ("settings-light", beeper_lite_rune::settings_scenes::light),
+            (
+                "settings-compact",
+                beeper_lite_rune::settings_scenes::compact,
+            ),
+            ("settings-delete", beeper_lite_rune::settings_scenes::delete),
+            ("settings-notice", beeper_lite_rune::settings_scenes::notice),
+            ("settings-narrow", beeper_lite_rune::settings_scenes::narrow),
             ("inbox-unread", scene_inbox_unread),
             ("inbox-pinned", scene_inbox_pinned),
             ("inbox-network", scene_inbox_network),
@@ -306,10 +332,30 @@ fn main() {
             ("attach", scene_attach),
             ("attach-staged", scene_attach_staged),
             ("counter", scene_counter),
+            // P11 — chat info, the find bar, global search and the toast policy.
+            ("info", beeper_lite_rune::info_scenes::docked),
+            ("info-group", beeper_lite_rune::info_scenes::group),
+            ("info-empty", beeper_lite_rune::info_scenes::empty),
+            ("find", beeper_lite_rune::search_scenes::find_hits),
+            ("find-none", beeper_lite_rune::search_scenes::find_none),
+            ("find-snippet", beeper_lite_rune::search_scenes::find_snippet),
+            ("search", beeper_lite_rune::search_scenes::search_all),
+            ("search-messages", beeper_lite_rune::search_scenes::search_messages),
+            ("notify", beeper_lite_rune::search_scenes::notify),
+            ("notify-muted", beeper_lite_rune::search_scenes::notify_muted),
         ],
         on_key: Some(on_key),
         poll: Some(poll),
+        // P8: the window's wake handle goes to the live backend (event-driven
+        // sync instead of a 500 ms poll) and to Rune's image decoder (a decoded
+        // media blob paints without a further request).
+        setup: Some(|s: &mut AppState, waker: rune::Waker| s.attach_waker(waker)),
         min_size: Some((360.0, 480.0)),
-        ..AppSpec::new("beeper-lite · Rune", (1340.0, 900.0), AppState::new, view::view)
+        ..AppSpec::new(
+            "beeper-lite · Rune",
+            (1340.0, 900.0),
+            AppState::app,
+            view::view,
+        )
     });
 }

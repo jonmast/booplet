@@ -19,7 +19,7 @@ use beeper_lite_ui_model::fuzzy::fuzzy;
 use beeper_lite_ui_model::live_diff::TimelineChange;
 use beeper_lite_ui_model::mock::{self, MockBackend};
 use beeper_lite_ui_model::model::{
-    Account, Chat, InboxFilter, Msg, ReplyRef, Tick, inbox_order,
+    Account, Chat, InboxFilter, LinkPreview, MediaSpec, Msg, ReplyRef, Tick, inbox_order,
 };
 use rune::{Live, Pixels, TextEdit, Tx};
 
@@ -96,6 +96,18 @@ pub enum AppMsg {
     },
     StreamTick,
     Backend(BackendEvent),
+    /// A live media blob arrived and is now decoded (P8): `key` is the texture
+    /// cache key the planner asked for. The view reads the handle back through
+    /// `AppState::media_image`; the commit this causes is what repaints the row.
+    MediaLoaded {
+        key: String,
+        bytes: std::sync::Arc<[u8]>,
+    },
+    /// A live media fetch failed; the key is remembered so the row does not ask
+    /// again on every frame.
+    MediaFailed {
+        key: String,
+    },
     Toast(String),
     ExpireToasts,
     Boot,
@@ -167,6 +179,18 @@ pub enum AppMsg {
     CycleRecent(i32),
     /// Step through unread chats by ±1 (⌥↑ / ⌥↓).
     CycleUnread(i32),
+    /// The settings surface: appearance, notifications, accounts, privacy,
+    /// about — and the versioned store behind them (P5).
+    Settings(crate::settings::SettingsMsg),
+    /// The chat info surface: open/close. Docked at the trailing edge when wide,
+    /// a sheet over the whole window when narrow — one element either way, so a
+    /// resize across the breakpoint animates the same surface instead of
+    /// cross-fading two.
+    Info(crate::info_panel::InfoMsg),
+    /// The in-chat find bar and the global search layer. P7's Ctrl+F calls
+    /// `Search(SearchMsg::FindInChat)`; the chord itself stays in the shortcut
+    /// table, which P7 owns.
+    Search(crate::search_state::SearchMsg),
 }
 
 pub struct AppState {
@@ -191,6 +215,10 @@ pub struct AppState {
     /// The row under the pointer; its hover actions are mounted while it is set.
     pub hovered_row: Option<String>,
     pub photos: Vec<Pixels>,
+    /// Live timeline media: the visible-row planner, the decoded-texture LRU and
+    /// the requests in flight (P8). Private: the view reads it through
+    /// `bubble_image`/`preview_image`/`avatar_image`, never the raw store.
+    media: crate::media_live::MediaState,
     pub lightbox: Option<String>,
     /// The emoji picker (open, query, category, active cell, tone, recents). While it is
     /// open the composer keeps focus and typing filters the picker.
@@ -230,6 +258,11 @@ pub struct AppState {
     /// The message whose action bar is open (P2's react/reply/edit/delete
     /// affordances). One at a time; a click toggles it.
     pub actions_msg: Option<String>,
+    /// Messages newer than this instant enter with presence motion. Opening a
+    /// chat (or receiving a whole page) sets it to *now*, so a freshly mounted
+    /// page arrives still — the live smoke's 277 rows × 1.3 s of row springs
+    /// were a page counting as "new messages".
+    pub fresh_after: i64,
     /// Messages whose reaction list is expanded past the first four pills.
     pub expanded_reactions: std::collections::HashSet<String>,
     /// The message a reply jump just landed on; it wears a ring for ~1.2 s.
@@ -249,12 +282,33 @@ pub struct AppState {
     pub wizard: Wizard,
     /// The keyboard shortcut sheet, rendered from `shortcuts::ROWS`.
     pub help: bool,
+    /// Settings (P5): the surface's state and the preferences it persists.
+    pub settings: crate::settings::Settings,
     /// Chats in most-recently-used order, newest first: ⌃⇥ walks this rather than
     /// the inbox order, which is what "back to the chat I was just in" means.
     pub recent: Vec<String>,
     /// Where ⌃⇥ is in `recent`, so a second press keeps walking instead of
     /// bouncing between the last two chats.
     recent_at: usize,
+    /// The `ui-state.json` this app remembers its last opened chat in. `None`
+    /// for fixtures, tests and headless tooling runs (a golden must not depend
+    /// on someone's chat history).
+    ui_state: Option<std::path::PathBuf>,
+    /// The chat the last session ended on, read once at launch.
+    last_chat: Option<String>,
+    /// The chat info surface (P11): docked or a sheet, decided by the width.
+    pub info_open: bool,
+    /// The find bar and the global search layer (P11).
+    pub search: crate::search_state::Search,
+    /// When an arriving message earns a toast, and whether a desktop note would
+    /// go out at all (P11; P5's notifications page drives the same flags).
+    pub notify_policy: crate::notify::Policy,
+    /// The desktop seam. [`crate::notify::Noop`] everywhere but a build that opts
+    /// in *and* a test that installs a recorder — nothing posts by default.
+    pub desktop: Box<dyn crate::notify::Desktop>,
+    /// The last policy answer, kept for the tests and for `--trace` debugging:
+    /// "why did that message not toast" is a value, not a guess.
+    pub last_decision: Option<crate::notify::Decision>,
 }
 
 impl AppState {
@@ -262,9 +316,25 @@ impl AppState {
         Self::with_backend(choose_backend())
     }
 
-    /// The small, instant fixture used by tests and most snapshots.
+    /// The binary's constructor: the deterministic mock (or the read-only live
+    /// adapter) *and* the saved preferences. Headless tooling runs (`--snap`,
+    /// `--strip`, `--trace`, `--script`) skip the store — a golden must not
+    /// depend on the developer's theme, accent or density.
+    pub fn app() -> AppState {
+        let mut state = AppState::new();
+        if !crate::settings::tooling_run()
+            && let Ok(config) = beeper_lite_core::config::Config::from_env()
+        {
+            state.settings = crate::settings::Settings::load(&config);
+        }
+        state
+    }
+
+    /// The small, instant fixture used by tests and most snapshots. No ui-state
+    /// store: a test or a golden must not open the developer's last chat.
     pub fn fixture() -> AppState {
-        let mut state = Self::with_backend((Rc::new(MockBackend::small()), None));
+        let mut state =
+            Self::with_backend_and_store((Rc::new(MockBackend::small()), None), None);
         state.stream = false;
         // Deterministic: the mock provisioning scan only advances when the
         // binary asks for it, so a test or golden can sit on the QR screen.
@@ -276,24 +346,64 @@ impl AppState {
     /// 1,000 rows: the inbox must stay id-addressed at that size, so filters,
     /// actions and the keyboard cursor cannot depend on an index.
     pub fn with_mock(count: usize) -> AppState {
-        let mut state = Self::with_backend((Rc::new(MockBackend::new(count)), None));
+        let mut state =
+            Self::with_backend_and_store((Rc::new(MockBackend::new(count)), None), None);
         state.stream = false;
         state.wizard.auto_scan = false;
         state
     }
 
     fn with_backend((backend, events): (Rc<dyn Backend>, Option<Receiver<BackendEvent>>)) -> AppState {
+        AppState::with_backend_and_store((backend, events), ui_state_path())
+    }
+
+    /// A state over an explicit backend and event channel: the live integration
+    /// test scripts a backend here (the binary picks one in `choose_backend`).
+    /// Media requests and cancellations are visible to the caller's backend.
+    pub fn with_backend_for_test(
+        backend: Rc<dyn Backend>,
+        events: Option<Receiver<BackendEvent>>,
+    ) -> AppState {
+        AppState::with_backend_and_store((backend, events), None)
+    }
+
+    /// A mock state that persists its last opened chat to `path`: the launch
+    /// test uses it to restart the app against the same store.
+    pub fn with_mock_and_store(count: usize, path: std::path::PathBuf) -> AppState {
+        let mut state = AppState::with_backend_and_store(
+            (Rc::new(MockBackend::new(count)), None),
+            Some(path),
+        );
+        state.stream = false;
+        state.wizard.auto_scan = false;
+        state
+    }
+
+    /// The launch selection: the last chat this store remembers when it is
+    /// still in the inbox, else the first row (Beeper's pinned-first order).
+    fn with_backend_and_store(
+        (backend, events): (Rc<dyn Backend>, Option<Receiver<BackendEvent>>),
+        store: Option<std::path::PathBuf>,
+    ) -> AppState {
         let chats = backend.chats();
         let accounts = backend.accounts();
         let account_name = backend.account_name();
-        let selected = chats.first().map(|c| c.id.clone()).unwrap_or_default();
+        let last_chat = store.as_deref().and_then(load_last_chat_in);
+        let selected = last_chat
+            .as_ref()
+            .filter(|id| chats.iter().any(|c| &c.id == *id))
+            .cloned()
+            .or_else(|| chats.first().map(|c| c.id.clone()))
+            .unwrap_or_default();
         let timeline = if selected.is_empty() {
             Vec::new()
         } else {
             backend.open_chat(&selected)
         };
         let mut composer = TextEdit::new("");
-        composer.focused = true;
+        // A read-only account must not open on a caret: the field is not
+        // focused, so the "Read-only account" placeholder stays visible.
+        composer.focused = live_can_compose(&backend);
         let stream = std::env::var_os("BEEPER_STREAM").is_some();
         let now = mock::now_secs();
         let mut state = AppState {
@@ -314,6 +424,7 @@ impl AppState {
             cursor: None,
             hovered_row: None,
             photos: photos::photos(),
+            media: crate::media_live::MediaState::new(),
             lightbox: None,
             picker: crate::emoji::Picker::default(),
             completion: crate::emoji::Completion::default(),
@@ -336,6 +447,7 @@ impl AppState {
             toasts: Vec::new(),
             now,
             actions_msg: None,
+            fresh_after: i64::MAX,
             expanded_reactions: std::collections::HashSet::new(),
             flash: None,
             flash_until: 0.0,
@@ -348,8 +460,16 @@ impl AppState {
             booted: false,
             wizard: Wizard::new(),
             help: false,
+            settings: crate::settings::Settings::memory(),
             recent: Vec::new(),
             recent_at: 0,
+            info_open: false,
+            search: crate::search_state::Search::new(),
+            notify_policy: crate::notify::Policy::default(),
+            desktop: Box::new(crate::notify::Noop),
+            last_decision: None,
+            ui_state: store,
+            last_chat,
         };
         state.note_recent(&selected);
         state
@@ -521,6 +641,12 @@ impl AppState {
             } => self.react(&chat_id, &msg_id, &emoji),
             AppMsg::StreamTick => self.stream_tick(),
             AppMsg::Backend(event) => self.backend_event(event, tx),
+            AppMsg::MediaLoaded { key, bytes } => {
+                if self.media.loaded(&key, &bytes) {
+                    tx.animated();
+                }
+            }
+            AppMsg::MediaFailed { key } => self.media.failed(&key),
             AppMsg::Toast(text) => self.toast(text),
             AppMsg::ExpireToasts => {
                 let now = self.last_frame;
@@ -597,7 +723,74 @@ impl AppState {
             AppMsg::Help(open) => self.set_help(open, tx),
             AppMsg::CycleRecent(step) => self.cycle_recent(step, tx),
             AppMsg::CycleUnread(step) => self.cycle_unread(step, tx),
+            AppMsg::Settings(msg) => self.apply_settings(msg, tx),
+            AppMsg::Info(msg) => crate::info_panel::apply(self, msg, tx),
+            AppMsg::Search(msg) => self.apply_search(msg, tx),
         }
+    }
+
+    /// One place for the settings surface's effects. The surface owns its own
+    /// state; the app owns what a change means outside it — a palette
+    /// crossfade, an account leaving the list, the accounts surface opening
+    /// above it.
+    fn apply_settings(&mut self, msg: crate::settings::SettingsMsg, tx: &mut Tx) {
+        use crate::settings::Effect;
+        let was_open = self.settings.open;
+        let effect = self.settings.apply(msg);
+        match effect {
+            Effect::None => {}
+            Effect::Theme => {
+                // Every fill, border, shadow and text colour springs on this.
+                // Rune leads text's colour so a palette crossfade never dips
+                // through zero contrast mid-way; nothing here snaps.
+                tx.color_motion(crate::settings::THEME_SPRING);
+                tx.animated();
+            }
+            Effect::Repaint => tx.animated(),
+            Effect::Reset => {
+                tx.color_motion(crate::settings::THEME_SPRING);
+                tx.animated();
+                self.toast("Settings reset to their defaults".into());
+            }
+            Effect::Toast(text) => self.toast(text),
+            Effect::ManageAccounts => self.update(AppMsg::Wizard(WizardMsg::Open), tx),
+            Effect::RemoveAccount(id) => self.remove_account(&id),
+        }
+        if self.settings.open != was_open {
+            // Focus follows the layer, as it does for the shortcut sheet: the
+            // close button while the surface is up, the draft when it goes away.
+            if self.settings.open {
+                self.composer.focused = false;
+                self.picker.open = false;
+                self.completion.close();
+                self.attach_menu = false;
+                tx.focus(crate::keys::SettingsCloseKey::raw().as_str(), false);
+            } else {
+                self.composer.focused = true;
+                tx.focus(ComposerKey::raw().as_str(), false);
+            }
+        }
+    }
+
+    /// Remove an account (mock only). The live account list comes from the
+    /// server's `com.beeper.bridge_state`; a local delete there would be
+    /// overwritten by the next sync, and it is a write the read-only build
+    /// refuses with the same toast as any other local mutation.
+    fn remove_account(&mut self, id: &str) {
+        if self.backend.is_live() {
+            self.toast("Read-only account — accounts cannot be removed here".into());
+            return;
+        }
+        let Some(pos) = self
+            .accounts
+            .iter()
+            .position(|account| crate::view::accounts::row_id(account) == id)
+        else {
+            return;
+        };
+        let account = self.accounts.remove(pos);
+        let name = crate::view::accounts::network_label(&account);
+        self.toast(format!("Removed {name} (mock)"));
     }
 
     /// One place for the wizard's effects: the sheet changes its own state, the
@@ -652,10 +845,18 @@ impl AppState {
             self.lightbox = None;
             self.at_top = false;
             self.show_latest = false;
+            // The outgoing chat's media is no longer visible: abort its fetches
+            // (the LRU keeps what already decoded).
+            for key in self.media.leave() {
+                self.backend.cancel_media(&key);
+            }
             self.timeline = self.open_timeline(id);
+            // A page that was already there arrives still: only messages newer
+            // than the moment the chat opened animate in.
+            self.fresh_after = mock::now_secs();
             let draft = self.drafts.get(id).cloned().unwrap_or_default();
             self.composer = TextEdit::new(draft);
-            self.composer.focused = true;
+            self.composer.focused = self.can_compose();
             self.composer.focus = self.composer.text.len();
             self.composer.anchor = self.composer.focus;
             if let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) {
@@ -666,6 +867,8 @@ impl AppState {
             // A fresh chat starts at its end; one viewport per chat means no
             // programmatic scroll that could cancel a held press.
             let _ = tx;
+            // The next launch opens this chat (ui-state).
+            self.save_last_chat();
         }
         self.close_switcher();
         true
@@ -989,8 +1192,73 @@ impl AppState {
         tx.scroll_to_bottom(TimelineKey::raw().as_str());
     }
 
-    fn load_older(&mut self) {
-        if self.pages >= MAX_PAGES || self.loading_older || self.selected.is_empty() {
+    // -- live media (P8) ----------------------------------------------------
+
+    /// Attach the window's wake handle and Rune's image decoder. `AppSpec::setup`
+    /// is the only place Rune hands out a waker, so the binary and every scene
+    /// call this once; a fixture without it keeps the bookkeeping but paints
+    /// no live texture.
+    pub fn attach_waker(&mut self, waker: rune::Waker) {
+        self.media.attach_decoder(rune::ImageCache::new(waker.clone()));
+        self.backend.set_waker(waker);
+    }
+
+    /// The timeline viewport's visible rows changed: plan fetches for the media
+    /// in them (and cancel what scrolled out). Called from the viewport's
+    /// `on_visible_rows`, which ignores the return value: a request changes no
+    /// visible state, the bytes arrive later as [`AppMsg::MediaLoaded`].
+    pub fn media_window(&mut self, visible: std::ops::Range<usize>, max_w: f32) -> bool {
+        if !self.backend.is_live() {
+            return false;
+        }
+        let chat_id = self.selected.clone();
+        let plan = self.media.plan(&chat_id, &self.timeline, visible, max_w);
+        for key in plan.cancel {
+            self.backend.cancel_media(&key);
+        }
+        for request in plan.start {
+            self.backend.request_media(request);
+        }
+        false
+    }
+
+    /// The decoded texture for a message's live media, if it has arrived. `max_w`
+    /// is the timeline column's width budget: the planner asked for the same
+    /// size, so the key matches.
+    pub fn bubble_image(&self, msg: &Msg, max_w: f32) -> Option<&rune::Image> {
+        let key = msg.media_spec.as_ref()?.cache_key(crate::media_live::bubble_px(
+            max_w,
+            crate::media_live::REQUEST_SCALE,
+        ));
+        self.media.image(&key)
+    }
+
+    /// The decoded `Pixels` handle for a cache key, for a view that draws through
+    /// `El::pixels` rather than Rune's `Image` (lightbox, video frames).
+    pub fn media_pixels(&self, key: &str) -> Option<&rune::Pixels> {
+        self.media.image(key).map(rune::Image::pixels)
+    }
+
+    /// The decoded texture for a link card's `og:image`, if it has arrived.
+    pub fn preview_image(&self, preview: &LinkPreview) -> Option<&rune::Image> {
+        let key = preview
+            .image
+            .as_ref()?
+            .cache_key(crate::media_live::link_px());
+        self.media.image(&key)
+    }
+
+    /// The decoded texture for an avatar (`mxc://…`) at `pt` points.
+    pub fn avatar_image(&self, mxc: &str, pt: f32) -> Option<&rune::Image> {
+        let spec = MediaSpec::avatar(mxc);
+        let key = spec.cache_key(crate::media_live::avatar_px(
+            pt,
+            crate::media_live::REQUEST_SCALE,
+        ));
+        self.media.image(&key)
+    }
+
+    fn load_older(&mut self) {        if self.pages >= MAX_PAGES || self.loading_older || self.selected.is_empty() {
             return;
         }
         if self.backend.is_live() {
@@ -1116,6 +1384,10 @@ impl AppState {
             ),
             120,
         );
+        // Policy first (it only reads the row's muted flag and the open chat), then
+        // the row: the toast and the badge tell the same story in one frame.
+        let mention = chat.id != self.selected && self.stream_seq % 9 == 0;
+        self.notify_message(&chat.id, &msg, mention);
         if chat.id == self.selected {
             self.timeline.push(msg);
         } else if let Some(row) = self.chats.iter_mut().find(|c| c.id == chat.id) {
@@ -1167,6 +1439,9 @@ impl AppState {
                     rows.sort_by_key(|m| m.ts);
                 }
                 self.timeline = rows;
+                // A whole page arriving is not "new messages": nothing in it
+                // animates in.
+                self.fresh_after = mock::now_secs();
                 self.loading_older = false;
             }
             BackendEvent::TimelineChanges { chat_id, changes } => {
@@ -1241,12 +1516,21 @@ impl AppState {
                     }
                 }
                 self.chats.sort_by(inbox_order);
+                // The notification policy (P11) runs after the row is updated, so
+                // a toast and the badge tell the same story.
+                self.notify_message(&chat_id, &msg, false);
             }
             BackendEvent::TimelinePrepend { chat_id, rows } => {
                 if chat_id == self.selected {
                     self.timeline.splice(0..0, rows);
                 }
                 self.loading_older = false;
+            }
+            BackendEvent::Media { key, bytes } => {
+                self.update(AppMsg::MediaLoaded { key, bytes }, tx);
+            }
+            BackendEvent::MediaFailed { key } => {
+                self.update(AppMsg::MediaFailed { key }, tx);
             }
             BackendEvent::Notice(text) => self.toast(text),
             BackendEvent::NeedsLogin(detail) => {
@@ -1260,10 +1544,31 @@ impl AppState {
         rows.sort_by(inbox_order);
         self.chats = rows;
         if self.selected.is_empty() && !self.chats.is_empty() {
-            let id = self.chats[0].id.clone();
+            // A live launch has no rows at construction: pick the chat this
+            // store remembers when it is still in the inbox, else the first row
+            // (the pinned one).
+            let id = self
+                .last_chat
+                .clone()
+                .filter(|id| self.chats.iter().any(|c| &c.id == id))
+                .or_else(|| self.chats.first().map(|c| c.id.clone()))
+                .unwrap_or_default();
             self.selected = id.clone();
             self.timeline = self.open_timeline(&id);
         }
+    }
+
+    /// Remember the open chat for the next launch (`ui-state.json`). The file is
+    /// shared with the GTK app: only `last_chat` is written, every other key is
+    /// kept as it was.
+    fn save_last_chat(&self) {
+        let Some(path) = self.ui_state.as_deref() else {
+            return;
+        };
+        if self.selected.is_empty() {
+            return;
+        }
+        save_last_chat_in(path, &self.selected);
     }
 
     // -- switcher / toasts --------------------------------------------------
@@ -1320,16 +1625,33 @@ impl AppState {
             self.actions_msg = None;
             changed = true;
         }
+        // The find bar's hit list follows the timeline (a page prepended above it,
+        // a message arriving below, a chat switch) without every mutation site
+        // knowing search exists. Hits are held by id, so this updates the count,
+        // never the reader's place.
+        if self.search_tick() {
+            changed = true;
+        }
 
-        // A live backend delivers events on a channel; a resting window draws
-        // nothing, so wake just often enough to drain it (the same 500 ms cost
-        // GTK's stream had).
+        // A live backend delivers events on a channel. It also holds the window's
+        // waker (`Backend::set_waker`), so every queued event wakes this poll:
+        // there is no periodic drain. A resting window asks for no frames at all
+        // (the idle-CPU rule); the sync thread's first event asks for one.
         if self.events.is_some() {
             let mut arrived = false;
             for _ in 0..32 {
                 let event = self.events.as_ref().and_then(|rx| rx.try_recv().ok());
                 let Some(event) = event else { break };
-                self.backend_event(event, tx);
+                match event {
+                    // Media decodes on Rune's image worker and paints through its
+                    // own handle; the delivery still goes through the one media
+                    // hook P2's view reads.
+                    BackendEvent::Media { key, bytes } => {
+                        self.update(AppMsg::MediaLoaded { key, bytes }, tx)
+                    }
+                    BackendEvent::MediaFailed { key } => self.update(AppMsg::MediaFailed { key }, tx),
+                    event => self.backend_event(event, tx),
+                }
                 changed = true;
                 arrived = true;
             }
@@ -1340,7 +1662,6 @@ impl AppState {
                 // this package is asked to keep.
                 tx.animated();
             }
-            tx.wake_after(std::time::Duration::from_millis(500));
         }
 
         // The delivery tick walks ✓ → ✓✓ → blue ✓✓ over ~1.4 s, each stage a
@@ -1734,9 +2055,85 @@ impl Default for AppState {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The last opened chat (`ui-state.json`)
+// ---------------------------------------------------------------------------
+
+/// The GTK app's UI-state file name. Both UIs read `last_chat` from the same
+/// place because both write the same data dir; Rune preserves every other key.
+pub const UI_STATE_FILE: &str = "ui-state.json";
+
+/// Where the last-chat store lives: an explicit `BEEPERLITE_UI_STATE` file, or
+/// `ui-state.json` in the core data dir.
+///
+/// Headless tooling runs (`--snap`, `--strip`, `--trace`, `--script`) get no
+/// store at all: a golden must not depend on the developer's chat history.
+pub fn ui_state_path() -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("BEEPERLITE_UI_STATE") {
+        return Some(path.into());
+    }
+    if rune::is_headless() {
+        return None;
+    }
+    beeper_lite_core::config::Config::from_env()
+        .ok()
+        .map(|config| config.data_dir.join(UI_STATE_FILE))
+}
+
+/// `last_chat` from a `ui-state.json`, or `None` when the file is missing,
+/// unreadable, not ours, or the user closed the chat (`last_chat: null`).
+pub fn load_last_chat_in(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value
+        .get("last_chat")
+        .and_then(serde_json::Value::as_str)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
+/// Write `last_chat` into a `ui-state.json`, keeping every other key the GTK
+/// app (or a later version) put there. Best effort: a read-only home directory
+/// must not take the UI down.
+pub fn save_last_chat_in(path: &std::path::Path, chat_id: &str) {
+    let mut value = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .filter(serde_json::Value::is_object)
+        .unwrap_or_else(|| serde_json::json!({ "version": 2 }));
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    map.insert(
+        "last_chat".to_string(),
+        serde_json::Value::String(chat_id.to_string()),
+    );
+    map.entry("version")
+        .or_insert_with(|| serde_json::Value::from(2));
+    let Ok(body) = serde_json::to_string_pretty(&value) else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, format!("{body}\n")).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
 /// Pick the backend once at startup. The default is the deterministic mock:
 /// snapshots, tests and CI never open a session. `BEEPER_LIVE=1` in a build with
 /// the `live` feature opens the stored read-only session instead.
+/// `AppState::can_compose` before there is an `AppState`: the same gate.
+fn live_can_compose(backend: &Rc<dyn Backend>) -> bool {
+    if backend.is_live() {
+        cfg!(feature = "live-send") && backend.can_send()
+    } else {
+        backend.can_send()
+    }
+}
+
 fn choose_backend() -> (Rc<dyn Backend>, Option<Receiver<BackendEvent>>) {
     #[cfg(feature = "live")]
     {
