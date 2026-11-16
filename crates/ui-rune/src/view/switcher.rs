@@ -106,6 +106,12 @@ pub fn switcher(s: &AppState, sk: &Skin) -> El {
         .on_input_change(|s: &mut AppState, tx: &mut Tx| {
             s.update(AppMsg::SwitcherChanged, tx)
         })
+        // The switcher owns ↑/↓/Return while it is open. Rune hands a focused field
+        // its arrows before `on_key`, so the field delegates to the shortcut table
+        // rather than duplicating the matching (P7).
+        .on_input_key(|s: &mut AppState, e: &rune::KeyEvent, tx: &mut Tx| {
+            crate::shortcuts::on_input_key(s, e, tx)
+        })
         .on_submit(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::SwitcherAccept, tx));
 
     let card = col()

@@ -473,6 +473,13 @@ fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
 /// only while the field is focused; Command/Ctrl chords are left to the editor and the app
 /// (Ctrl+Z, Ctrl+A, Ctrl+K all still work).
 pub fn input_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx, columns: usize) -> bool {
+    // The app's chords that would otherwise land in the editor (⌘↑/⌘↓ cycle the
+    // inbox, ⌥↑/⌥↓ the unread ones) come from the one shortcut table (P7). It claims
+    // nothing the field owns: `When::Field` rows resolve to "not mine", so
+    // ⌘Z/⌘A/⌘C/⌘V, Shift+Enter and typing still fall through to the editor below.
+    if crate::shortcuts::on_input_key(s, e, tx) {
+        return true;
+    }
     if e.mods.cmd || e.mods.ctrl {
         return false;
     }
