@@ -140,7 +140,7 @@ if ! grep -q 'live-send = \[' crates/ui-rune/Cargo.toml; then
   echo "ERROR: crates/ui-rune must keep the live-send feature gate." >&2
   exit 1
 fi
-if ! rg -q 'cfg!\(feature = "live-send"\)' crates/ui-rune/src; then
+if ! grep -rqF 'cfg!(feature = "live-send")' crates/ui-rune/src; then
   echo "ERROR: AppState::can_compose must check the live-send feature." >&2
   exit 1
 fi
