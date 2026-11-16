@@ -672,7 +672,9 @@ already gated. **Acceptance:** mock-server tests only; the user performs any liv
   (`EventTimelineItem::local_echo_send_handle`) from the diff stream. `AppMsg::Retry` passes the
   failed row's transaction id and content back; the adapter re-enables the queue and unwedges the
   *same* queued event (same transaction id, content and reply relation), falling back to a fresh
-  queued send only if unwedge fails. The inbox row shows the pending clock meanwhile.
+  queued send only if unwedge fails. The inbox row shows the pending clock meanwhile. A send
+  refused before any echo exists (`SendRejected`) puts the text back into an empty composer rather
+  than losing it.
 - **Tick.** `Tick::Sending` is new: the mock's own echo starts there and walks
   `◷ → ✓ → ✓✓ → ✓✓` over ~1.4 s; the live mapper maps `EventSendState::NotSentYet` and Beeper's
   `PENDING` status to it, and `merge_tick` never walks a sent/delivered row backwards. The timeline
