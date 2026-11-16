@@ -3,8 +3,11 @@
 //! It opens the stored session, paints the inbox from
 //! `beeper_lite_core::roomlist` (warm cache, store reconcile, then classic
 //! `/sync` diffs) and opens one room's matrix-sdk-ui timeline at a time for
-//! reading. It never sends: there is no outgoing call in this file, and
-//! `can_send` is false.
+//! reading. It never sends unless the off-by-default `live-send` feature is
+//! compiled in: with it, the only outgoing path is
+//! [`crate::live_send`] (text and replies), reached through
+//! [`Backend::send_with_reply`]; without it, `can_send` is false and this file
+//! contains no outgoing call at all.
 //!
 //! The rich mapping (per-message profiles, Beeper delivery reports, edits,
 //! redactions, stickers, link previews, media specs, reactions) lives in
@@ -116,6 +119,10 @@ struct OpenTimeline {
     room_id: String,
     timeline: Arc<Timeline>,
     cancel: oneshot::Sender<()>,
+    /// The send handles behind this room's local echoes, for in-place retry
+    /// (P12). They belong to the timeline: switching rooms drops them.
+    #[cfg(feature = "live-send")]
+    outgoing: crate::live_send::LiveOutbox,
 }
 
 impl LiveBackend {
@@ -179,6 +186,100 @@ impl LiveBackend {
             }
         });
         Ok(backend)
+    }
+}
+
+/// Outgoing text and replies (P12). Compiled only with `live-send`: without it
+/// there is no method here and `can_send` stays false.
+#[cfg(feature = "live-send")]
+impl LiveBackend {
+    /// The one open timeline, labelled with its room id.
+    fn open_room(&self) -> Option<(String, Arc<Timeline>)> {
+        self.open.lock().ok().and_then(|slot| {
+            slot.as_ref()
+                .map(|open| (open.room_id.clone(), open.timeline.clone()))
+        })
+    }
+
+    /// Queue a text message or reply on the open room's timeline.
+    ///
+    /// The timeline makes the local echo; `note_echoes` records the echo's own
+    /// `SendHandle` under its transaction id as the diff arrives, so a failed
+    /// echo can be retried in place. Returns false when no matching timeline is
+    /// open (the UI then keeps the draft).
+    fn spawn_send(&self, chat_id: &str, body: &str, reply_to: Option<&str>) -> bool {
+        let Some((room_id, timeline)) = self.open_room() else {
+            return false;
+        };
+        if room_id != chat_id {
+            return false;
+        }
+        let body = body.to_owned();
+        let reply = reply_to.map(str::to_owned);
+        let events = self.events.clone();
+        self.rt.spawn(async move {
+            let request = match reply.as_deref() {
+                Some(event_id) => crate::live_send::Request::Reply {
+                    body: &body,
+                    event_id,
+                },
+                None => crate::live_send::Request::Text(&body),
+            };
+            if let Err(e) = request.send(&timeline).await {
+                // The body never reaches the trace; the error is the queue's
+                // own wording, and the UI says the same fixed sentence.
+                trace(format_args!("send: could not queue: {e}"));
+                events.send(BackendEvent::Notice("Could not send the message".into()));
+            }
+        });
+        true
+    }
+
+    /// Retry a failed echo in place (same transaction id). If the queue cannot
+    /// be unwedged, fall back to dropping the failed echo and sending the same
+    /// text again, so a press is never a dead end.
+    ///
+    /// `body`/`reply_to` come from the row the user pressed: they are only used
+    /// by the fallback, never by the in-place retry.
+    fn spawn_retry(
+        &self,
+        chat_id: &str,
+        txn_id: &str,
+        body: &str,
+        reply_to: Option<&str>,
+    ) -> bool {
+        let Some((timeline, handle)) = self.open.lock().ok().and_then(|mut slot| {
+            let open = slot.as_mut()?;
+            if open.room_id != chat_id {
+                return None;
+            }
+            let timeline = open.timeline.clone();
+            let handle = open.outgoing.take(txn_id)?;
+            Some((timeline, handle))
+        }) else {
+            return false;
+        };
+        let body = body.to_owned();
+        let reply = reply_to.map(str::to_owned);
+        let events = self.events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = crate::live_send::retry(&timeline, &handle).await {
+                trace(format_args!("send: retry could not unwedge: {e}"));
+                let _ = handle.abort().await;
+                let request = match reply.as_deref() {
+                    Some(event_id) => crate::live_send::Request::Reply {
+                        body: &body,
+                        event_id,
+                    },
+                    None => crate::live_send::Request::Text(&body),
+                };
+                if let Err(e) = request.send(&timeline).await {
+                    trace(format_args!("send: retry resend failed: {e}"));
+                    events.send(BackendEvent::Notice("Could not retry the message".into()));
+                }
+            }
+        });
+        true
     }
 }
 
@@ -443,10 +544,51 @@ impl Backend for LiveBackend {
     }
 
     fn can_send(&self) -> bool {
-        // The live account is read-only in this port stage. `ui-rune` re-checks
-        // its own `live-send` feature in `AppState::can_compose`; this adapter
-        // has no outgoing path at all (see scripts/check-readonly.sh).
-        false
+        // This adapter has an outgoing path only when the (off by default)
+        // `live-send` feature is compiled in. `ui-rune`'s `AppState::can_compose`
+        // checks the same feature independently, so both halves must agree.
+        #[cfg(feature = "live-send")]
+        {
+            true
+        }
+        #[cfg(not(feature = "live-send"))]
+        {
+            false
+        }
+    }
+
+    fn echoes_via_timeline(&self) -> bool {
+        cfg!(feature = "live-send")
+    }
+
+    fn send_with_reply(&self, chat_id: &str, body: &str, reply_to: Option<&str>) -> bool {
+        #[cfg(feature = "live-send")]
+        {
+            self.spawn_send(chat_id, body, reply_to)
+        }
+        #[cfg(not(feature = "live-send"))]
+        {
+            let _ = (chat_id, body, reply_to);
+            false
+        }
+    }
+
+    fn retry_send(
+        &self,
+        chat_id: &str,
+        txn_id: &str,
+        body: &str,
+        reply_to: Option<&str>,
+    ) -> bool {
+        #[cfg(feature = "live-send")]
+        {
+            self.spawn_retry(chat_id, txn_id, body, reply_to)
+        }
+        #[cfg(not(feature = "live-send"))]
+        {
+            let _ = (chat_id, txn_id, body, reply_to);
+            false
+        }
     }
 
     fn account_name(&self) -> String {
@@ -731,9 +873,14 @@ async fn run_timeline(
             room_id: room_id.clone(),
             timeline: timeline.clone(),
             cancel: cancel_tx,
+            #[cfg(feature = "live-send")]
+            outgoing: Default::default(),
         });
     }
     let (mut items, mut stream) = timeline.subscribe().await;
+    // Local echoes already in the cache (a reopened room with a pending send)
+    // get their retry handles registered with the first page.
+    note_echoes(&open_slot, &room_id, items.iter());
     trace(format_args!(
         "{label}: opened with {} source items in {:?}",
         items.len(),
@@ -843,6 +990,7 @@ async fn run_timeline(
             batch = stream.next() => {
                 match batch {
                     Some(diffs) => {
+                        note_echo_diff(&open_slot, &room_id, &diffs);
                         let mut changes = Vec::new();
                         for diff in diffs {
                             apply_source(&mut window, &mut items, diff, &ctx, &mut changes);
@@ -862,6 +1010,83 @@ async fn run_timeline(
         }
     }
     Ok(())
+}
+
+/// Remember the `SendHandle` behind each local echo in `items`, keyed by the
+/// transaction id the UI's row uses. The handle is the SDK's own (exposed by the
+/// echo), so a retry re-queues exactly the event the user sees.
+#[cfg(feature = "live-send")]
+fn note_echoes<'a>(
+    open_slot: &Arc<Mutex<Option<OpenTimeline>>>,
+    room_id: &str,
+    items: impl Iterator<Item = &'a Arc<TimelineItem>>,
+) {
+    let mut found = Vec::new();
+    for item in items {
+        let Some(event) = item.as_event() else {
+            continue;
+        };
+        if !event.is_local_echo() {
+            continue;
+        }
+        let Some(txn) = event.transaction_id() else {
+            continue;
+        };
+        let Some(handle) = event.local_echo_send_handle() else {
+            continue;
+        };
+        found.push((txn.to_string(), handle));
+    }
+    if found.is_empty() {
+        return;
+    }
+    if let Ok(mut slot) = open_slot.lock()
+        && let Some(open) = slot.as_mut()
+        && open.room_id == room_id
+    {
+        for (txn, handle) in found {
+            open.outgoing.insert(&txn, handle);
+        }
+    }
+}
+
+#[cfg(not(feature = "live-send"))]
+fn note_echoes<'a>(
+    _open_slot: &Arc<Mutex<Option<OpenTimeline>>>,
+    _room_id: &str,
+    _items: impl Iterator<Item = &'a Arc<TimelineItem>>,
+) {
+}
+
+/// The same for a stream batch, before it is applied.
+#[cfg(feature = "live-send")]
+fn note_echo_diff(
+    open_slot: &Arc<Mutex<Option<OpenTimeline>>>,
+    room_id: &str,
+    diffs: &[VectorDiff<Arc<TimelineItem>>],
+) {
+    for diff in diffs {
+        match diff {
+            VectorDiff::Append { values } | VectorDiff::Reset { values } => {
+                note_echoes(open_slot, room_id, values.iter());
+            }
+            VectorDiff::PushFront { value }
+            | VectorDiff::PushBack { value }
+            | VectorDiff::Insert { value, .. }
+            | VectorDiff::Set { value, .. } => {
+                note_echoes(open_slot, room_id, std::iter::once(value));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(not(feature = "live-send"))]
+fn note_echo_diff(
+    _open_slot: &Arc<Mutex<Option<OpenTimeline>>>,
+    _room_id: &str,
+    _diffs: &[VectorDiff<Arc<TimelineItem>>],
+) {
 }
 
 /// Build the room's live timeline. Receipt tracking is observation-only: this

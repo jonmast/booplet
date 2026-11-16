@@ -200,6 +200,10 @@ impl Chat {
 pub enum Tick {
     #[default]
     None,
+    /// Queued or in flight: a local echo the homeserver has not acknowledged
+    /// yet. Both paths show it (the mock's own echo and matrix-sdk's live one),
+    /// so the timeline draws a pending clock instead of claiming a send.
+    Sending,
     Sent,
     Delivered,
     Read,
@@ -207,15 +211,16 @@ pub enum Tick {
 }
 
 impl Tick {
-    /// 0 none, 1 sent, 2 delivered, 3 read, 4 failed: what the tick transition
-    /// keys on.
+    /// 0 none, 1 sending, 2 sent, 3 delivered, 4 read, 5 failed: the order the
+    /// mock's tick walk compares (and the key a tick glyph transitions on).
     pub fn stage(self) -> u8 {
         match self {
             Tick::None => 0,
-            Tick::Sent => 1,
-            Tick::Delivered => 2,
-            Tick::Read => 3,
-            Tick::Failed => 4,
+            Tick::Sending => 1,
+            Tick::Sent => 2,
+            Tick::Delivered => 3,
+            Tick::Read => 4,
+            Tick::Failed => 5,
         }
     }
 }

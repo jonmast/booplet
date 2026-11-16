@@ -134,11 +134,43 @@ pub trait Backend {
     fn request_older(&self, _chat_id: &str, _limit: usize) {}
 
     /// Hand a composed message to the backend. The UI owns the local echo; the
-    /// mock only records that the send was accepted, and the live adapter has
-    /// no outgoing path in this port stage (it returns false). The whole call
-    /// site is gated by `AppState::can_compose`, which is false for live builds
-    /// without `live-send`.
+    /// mock only records that the send was accepted, and a live backend returns
+    /// false unless the off-by-default `live-send` feature compiled an outgoing
+    /// path (P12). The whole call site is gated by `AppState::can_compose`,
+    /// which is false for live builds without `live-send`.
     fn send(&self, _chat_id: &str, _body: &str) -> bool {
+        false
+    }
+
+    /// Whether an outgoing message's local echo arrives from the backend's own
+    /// timeline instead of being created by the UI. matrix-sdk-ui appends the
+    /// echo (and moves it `Sending → Sent → Failed`) on a live-send build; the
+    /// mock is synchronous, so the UI makes its own echo.
+    fn echoes_via_timeline(&self) -> bool {
+        false
+    }
+
+    /// Send text, optionally as a reply, on the backend's outgoing path.
+    ///
+    /// The default keeps the mock's local-echo acceptance (`send`); only a
+    /// `live-send` live backend implements a Matrix send, and the UI reaches
+    /// this method through `ui-rune::send_live` (the one gated call site).
+    fn send_with_reply(&self, chat_id: &str, body: &str, _reply_to: Option<&str>) -> bool {
+        self.send(chat_id, body)
+    }
+
+    /// Retry the failed local echo identified by `txn_id` in place (same
+    /// transaction id, so the homeserver de-duplicates it). `body`/`reply_to`
+    /// are the row's own content, used only by a live-send fallback that has to
+    /// re-queue instead of unwedging. Live-send only; the mock retries by
+    /// restarting its own tick walk.
+    fn retry_send(
+        &self,
+        _chat_id: &str,
+        _txn_id: &str,
+        _body: &str,
+        _reply_to: Option<&str>,
+    ) -> bool {
         false
     }
 

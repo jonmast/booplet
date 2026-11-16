@@ -308,7 +308,7 @@ pub fn tick_for(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String,
     }
     match input.send_state {
         SendState::Failed => Tick::Failed,
-        SendState::NotSentYet => Tick::None,
+        SendState::NotSentYet => Tick::Sending,
         SendState::Sent | SendState::None => {
             if input.read_by_others && ctx.network.reads_receipts() {
                 Tick::Read
@@ -324,7 +324,8 @@ pub fn tick_for(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String,
 pub fn merge_tick(old: Tick, new: Tick) -> Tick {
     match (old, new) {
         (Tick::Read, _) => old,
-        (Tick::Delivered, Tick::Sent | Tick::None) => old,
+        (Tick::Delivered, Tick::Sent | Tick::Sending | Tick::None) => old,
+        (Tick::Sent, Tick::Sending) => old,
         _ => new,
     }
 }
@@ -347,8 +348,8 @@ pub fn effective_content(raw: &Value) -> Value {
 
 /// Parse `com.beeper.message_send_status` content into `(target, tick)`.
 ///
-/// `PENDING` maps to [`Tick::None`] (no glyph): [`Tick`] has no "sending" stage
-/// yet, and showing a sent tick for a pending message would be a lie.
+/// `PENDING` maps to [`Tick::Sending`]: the timeline shows a pending clock, not
+/// a sent tick, until the bridge reports `SUCCESS`.
 pub fn send_status(content: &Value) -> Option<(String, Tick)> {
     let target = content
         .get("m.relates_to")?
@@ -368,7 +369,7 @@ pub fn send_status(content: &Value) -> Option<(String, Tick)> {
                 Tick::Sent
             }
         }
-        "PENDING" => Tick::None,
+        "PENDING" => Tick::Sending,
         "FAIL_RETRIABLE" | "FAIL_PERMANENT" => Tick::Failed,
         _ => Tick::Sent,
     };
@@ -724,7 +725,10 @@ mod tests {
         assert_eq!(send_status(&sent), Some(("$evt".to_owned(), Tick::Sent)));
 
         let pending = json!({"m.relates_to": {"event_id": "$evt"}, "status": "PENDING"});
-        assert_eq!(send_status(&pending), Some(("$evt".to_owned(), Tick::None)));
+        assert_eq!(
+            send_status(&pending),
+            Some(("$evt".to_owned(), Tick::Sending))
+        );
 
         let failed = json!({
             "m.relates_to": {"event_id": "$evt"},
@@ -743,6 +747,11 @@ mod tests {
         assert_eq!(merge_tick(Tick::Read, Tick::Delivered), Tick::Read);
         assert_eq!(merge_tick(Tick::Sent, Tick::Delivered), Tick::Delivered);
         assert_eq!(merge_tick(Tick::Sent, Tick::Failed), Tick::Failed);
+        // A bridge's late PENDING report must not walk a row backwards to the
+        // pending clock (P12).
+        assert_eq!(merge_tick(Tick::Sent, Tick::Sending), Tick::Sent);
+        assert_eq!(merge_tick(Tick::Delivered, Tick::Sending), Tick::Delivered);
+        assert_eq!(merge_tick(Tick::Sending, Tick::Sent), Tick::Sent);
     }
 
     #[test]
