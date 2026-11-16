@@ -148,12 +148,9 @@ fn menu_settings(s: &mut AppState, tx: &mut Tx) {
 pub fn run(spec: AppSpec<AppState>) {
     #[cfg(target_os = "macos")]
     {
-        let mut app = rune::App::new(spec)
-            .standard_menus()
-            .titlebar(
-                rune::Titlebar::new(TITLEBAR_HEIGHT)
-                    .traffic_lights(TRAFFIC_LIGHTS.0, TRAFFIC_LIGHTS.1),
-            );
+        let mut app = rune::App::new(spec).standard_menus().titlebar(
+            rune::Titlebar::new(TITLEBAR_HEIGHT).traffic_lights(TRAFFIC_LIGHTS.0, TRAFFIC_LIGHTS.1),
+        );
         for entry in MENU {
             let mut item = rune::MenuItem::new(entry.title, entry.run).keys_first();
             if let Some(menu) = entry.menu {

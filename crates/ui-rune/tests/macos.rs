@@ -27,12 +27,7 @@ fn fixture() -> AppState {
 /// The visible effect of one action, for comparing the menu path with the
 /// keyboard path.
 fn fingerprint(s: &AppState) -> (bool, bool, bool, String) {
-    (
-        s.switcher_open,
-        s.help,
-        s.settings.open,
-        s.selected.clone(),
-    )
+    (s.switcher_open, s.help, s.settings.open, s.selected.clone())
 }
 
 #[test]
@@ -123,7 +118,10 @@ fn the_help_sheet_reads_command_chords_on_macos() {
 
     // The same rows are Ctrl on Linux: the mapping is Rune's, not a hard-coded
     // macOS spelling that would break the existing platform.
-    assert_eq!(labels(Action::Switch, KeyPlatform::Linux), ["Ctrl+K", "Ctrl+F"]);
+    assert_eq!(
+        labels(Action::Switch, KeyPlatform::Linux),
+        ["Ctrl+K", "Ctrl+F"]
+    );
     assert_eq!(labels(Action::Settings, KeyPlatform::Linux), ["Ctrl+,"]);
 }
 
