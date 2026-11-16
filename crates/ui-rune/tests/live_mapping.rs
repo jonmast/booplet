@@ -7,9 +7,11 @@
 
 use beeper_lite_rune::AppState;
 use beeper_lite_rune::app::AppMsg;
+use beeper_lite_rune::timeline_rows;
 use beeper_lite_ui_model::backend::BackendEvent;
-use beeper_lite_ui_model::live_diff::TimelineChange;
-use beeper_lite_ui_model::model::{Media, MediaSpec, Msg, Tick};
+use beeper_lite_ui_model::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
+use beeper_lite_ui_model::live_map::{EventInput, Kind, MapContext, SendState};
+use beeper_lite_ui_model::model::{Media, MediaSpec, Msg, Network, Tick};
 use rune::Tx;
 
 fn text(id: &str, body: &str, sender: &str, own: bool) -> Msg {
@@ -18,6 +20,26 @@ fn text(id: &str, body: &str, sender: &str, own: bool) -> Msg {
         msg.tick = Tick::Sent;
     }
     msg
+}
+
+/// A plain message input at an explicit second, for the ordering test.
+fn timed(id: &str, ts: i64) -> EventInput {
+    EventInput {
+        event_id: id.into(),
+        sender_id: "@maya:beeper.com".into(),
+        sender_name: Some("Maya".into()),
+        avatar_url: None,
+        own: false,
+        timestamp_ms: ts * 1_000,
+        kind: Kind::Message {
+            content: serde_json::json!({"msgtype": "m.text", "body": id}),
+            edited: false,
+        },
+        send_state: SendState::Sent,
+        read_by_others: false,
+        reactions: Vec::new(),
+        reply: None,
+    }
 }
 
 #[test]
@@ -89,6 +111,59 @@ fn app_state_applies_incremental_changes_without_rebuilding() {
     );
     assert_eq!(state.timeline.len(), 1);
     assert_eq!(state.timeline[0].id, "$new");
+}
+
+/// A bridge replay delivers yesterday's row after today's: it must join
+/// yesterday's block, not start a second day section below today's messages.
+#[test]
+fn a_bridge_late_row_from_yesterday_joins_its_section() {
+    let day = 1_700_006_400_i64.div_euclid(86_400);
+    let ctx = MapContext::new("@me:beeper.com", Network::WhatsApp);
+    let (mut window, first) = TimelineWindow::from_inputs(
+        ctx,
+        vec![
+            timed("$y1", day * 86_400),
+            timed("$y2", day * 86_400 + 60),
+            timed("$today", (day + 1) * 86_400),
+        ],
+    );
+
+    let mut state = AppState::fixture();
+    let chat_id = state.selected.clone();
+    let mut tx = Tx::default();
+    state.update(
+        AppMsg::Backend(BackendEvent::TimelineReset {
+            chat_id: chat_id.clone(),
+            rows: first,
+        }),
+        &mut tx,
+    );
+    let changes = window.apply(SourceDiff::PushBack {
+        value: timed("$late", day * 86_400 + 30),
+    });
+    assert!(!changes.is_empty());
+    state.update(
+        AppMsg::Backend(BackendEvent::TimelineChanges { chat_id, changes }),
+        &mut tx,
+    );
+
+    let ids: Vec<&str> = state.timeline.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        ["$y1", "$late", "$y2", "$today"],
+        "the late row belongs above today's block"
+    );
+    let dividers: Vec<&str> = (0..state.timeline.len())
+        .filter(|&index| timeline_rows::plan(&state.timeline, index).day)
+        .map(|index| state.timeline[index].id.as_str())
+        .collect();
+    assert_eq!(
+        dividers,
+        ["$y1", "$today"],
+        "one divider per local day, not a second Yesterday"
+    );
+    let ts: Vec<i64> = state.timeline.iter().map(|row| row.ts).collect();
+    assert!(ts.windows(2).all(|pair| pair[0] <= pair[1]), "{ts:?}");
 }
 
 #[test]
