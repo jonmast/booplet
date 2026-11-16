@@ -1,0 +1,194 @@
+# CI for the Rune port (package P9).
+#
+# What runs, and why it is split:
+#   gates       the cheap always-run checks: the vendored-Rune pin/integrity gate and the
+#               read-only/live-send gate. No build, no display.
+#   build       `cargo build --locked --offline -p beeper-lite-rune` in the repo's nix devshell,
+#               plus proof that building Rune never touched the network: `cargo fetch` may fill
+#               the crates.io cache, and the build must leave `~/.cargo/git/checkouts/rune-*`
+#               absent (before P9 the six Rune entries were git dependencies and this directory
+#               was mandatory; now everything Rune comes from vendor/rune by path).
+#   tests       `cargo test -p beeper-lite-ui-model -p beeper-lite-rune` (mock backend, no display,
+#               no session, no network).
+#   snapshots   `RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh`: the golden matrix, the motion strips
+#               and `--trace` runs with `scripts/qa/rune-motion-lint.py`/`rune-emoji-lint.py`.
+#               Strict fails if a committed PNG under docs/qa/rune/ changed.
+#   gtk         `cargo check -p beeper-lite-app`: the port must not break the GTK daily driver.
+#
+# Environment: everything goes through `nix develop` (flake.nix), which is the only definition of
+# this project's toolchain. The default shell supplies, for the whole workspace:
+#   - rustc/cargo/clippy/rustfmt (no rustup on the host),
+#   - pkg-config, cmake, perl, openssl, sqlite, dbus (core), git,
+#   - GTK: gtk4, gtk4.dev, libadwaita, libadwaita.dev, gobject-introspection, adwaita-icon-theme,
+#   - Rune's native links and dlopens: libxkbcommon, wayland, vulkan-loader, libGL, fontconfig,
+#     freetype, and LD_LIBRARY_PATH/VK_ICD_FILENAMES/FONTCONFIG_FILE wired in shellHook,
+#   - media: gstreamer + base/good for GTK voice/video.
+# The snapshot job additionally needs a Vulkan ICD in CI (a runner has no /run/opengl-driver);
+# it installs Mesa's software rasteriser (lavapipe) through `nix shell nixpkgs#mesa` and points
+# VK_ICD_FILENAMES at it. No compositor, X server or Wayland session is used anywhere: every Rune
+# run is offscreen (`--snap`/`--strip`/`--trace`) and every GTK command is `cargo check`.
+name: ui-rune
+
+on:
+  push:
+    branches: [main, ui/rune]
+    paths:
+      - "crates/**"
+      - "vendor/rune/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "flake.nix"
+      - "flake.lock"
+      - "scripts/**"
+      - "docs/qa/rune/**"
+      - ".github/workflows/ui-rune.yml"
+  pull_request:
+    paths:
+      - "crates/**"
+      - "vendor/rune/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "flake.nix"
+      - "flake.lock"
+      - "scripts/**"
+      - "docs/qa/rune/**"
+      - ".github/workflows/ui-rune.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-rune-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Set explicitly: the devshell otherwise defaults to $PWD/target, which is what we want, but
+  # jobs should not depend on that.
+  CARGO_TARGET_DIR: target
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  gates:
+    name: pin + read-only gates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: ripgrep (scripts/check-readonly.sh greps with rg)
+        run: command -v rg >/dev/null || { sudo apt-get update && sudo apt-get install -y ripgrep; }
+      # No devshell needed: both gates are text/checksum checks.
+      - name: Rune pin, vendored-source integrity and live-send gate
+        run: |
+          scripts/qa/check-rune-pin.sh
+          scripts/check-readonly.sh
+
+  build:
+    name: build (locked, offline, vendored Rune)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      # The crates.io registry cache only: `target` is 10+ GB here and the repository's whole
+      # cache budget is 10 GB, so caching it would evict the other jobs. A cold build is ~10 min.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+      - name: Build the port from the vendored sources
+        run: |
+          set -euo pipefail
+          # Fill the crates.io cache once, online. Everything Rune is a path dependency, so this
+          # cannot download Rune; the next step proves that.
+          nix develop -c cargo fetch --locked
+          nix develop -c cargo build --locked --offline -p beeper-lite-rune
+          # The proof the vendoring is real: a git build of Rune would have left a checkout here.
+          if compgen -G "$HOME/.cargo/git/checkouts/rune-*" > /dev/null; then
+            echo "::error::building Rune still fetched a git checkout; the vendored path deps are not in effect"
+            exit 1
+          fi
+          # ... and the lock must name the vendored paths, not the remote.
+          if grep -q 'github.com/anomalyco/rune' Cargo.lock; then
+            echo "::error::Cargo.lock still resolves Rune from the git remote"
+            exit 1
+          fi
+
+  tests:
+    name: tests (mock)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      # The crates.io registry cache only: `target` is 10+ GB here and the repository's whole
+      # cache budget is 10 GB, so caching it would evict the other jobs. A cold build is ~10 min.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+      - name: cargo test (no display, no session, no network)
+        run: |
+          nix develop -c cargo fetch --locked
+          nix develop -c cargo test --locked --offline -p beeper-lite-ui-model -p beeper-lite-rune
+
+  snapshots:
+    name: snapshots strict + motion lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      # The crates.io registry cache only: `target` is 10+ GB here and the repository's whole
+      # cache budget is 10 GB, so caching it would evict the other jobs. A cold build is ~10 min.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+      - name: Render the matrix + motion traces and lint them
+        run: |
+          set -euo pipefail
+          nix develop -c cargo fetch --locked
+          # A headless runner has no GPU driver stack: give wgpu a Vulkan ICD (Mesa lavapipe) and
+          # keep every draw on the CPU. The devshell's FONTCONFIG_FILE keeps emoji/CJK/Arabic
+          # deterministic, and BEEPER_NOW is frozen inside rune-snap.sh.
+          ICD=$(nix build --no-link --print-out-paths nixpkgs#mesa)/share/vulkan/icd.d
+          export VK_ICD_FILENAMES="$ICD/lvp_icd.x86_64.json"
+          export LIBGL_ALWAYS_SOFTWARE=1
+          export CARGO_NET_OFFLINE=true
+          RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh
+      - name: Upload the rendered frames when they differ
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rune-snapshots
+          path: |
+            docs/qa/rune/
+          retention-days: 7
+
+  gtk:
+    name: gtk app still builds
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      # The crates.io registry cache only: `target` is 10+ GB here and the repository's whole
+      # cache budget is 10 GB, so caching it would evict the other jobs. A cold build is ~10 min.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+      - name: cargo check -p beeper-lite-app (GTK4 + libadwaita from the devshell)
+        run: |
+          nix develop -c cargo fetch --locked
+          nix develop -c cargo check --locked --offline -p beeper-lite-app
