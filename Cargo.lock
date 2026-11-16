@@ -727,6 +727,7 @@ dependencies = [
  "futures-util",
  "matrix-sdk",
  "matrix-sdk-base",
+ "matrix-sdk-test",
  "matrix-sdk-ui",
  "serde",
  "serde_json",
