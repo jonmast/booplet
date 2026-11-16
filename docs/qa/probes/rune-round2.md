@@ -17,6 +17,30 @@
 
 This is a defect report only: nothing on `ui/rune` was edited by this pass.
 
+## Fix status — round 2 (branch `ui/rune-qa2`, 2026-11-16)
+
+All fixes below were made on `ui/rune-qa2` (based on `fa1afd2`) and are awaiting the
+coordinator's merge; the live-timeline work in `ui-model/src/live.rs`, `live_media.rs`,
+`timeline_*.rs` and `view/timeline.rs` was left to the other agent.
+
+| Finding | Severity | Status | Evidence |
+|---|---|---|---|
+| P2-1 inbox hover commits the view | P2 | **fixed** | rows are Rune hover groups; the action pill is always mounted at `group_opacity(0.0, 1.0)`. `tests/inbox.rs::hover_is_paint_only_and_the_action_pill_rests_hidden` asserts the runtime's commit counter does not move while crossing rows (and the painted opacity goes 0 → 1); `scene-inbox-hover-1000.png` is now the same pointer path via `scripts/qa/rune-inbox-hover.json`. |
+| P2-2 clippy gate red (`panic!`) | P2 | **fixed** | `attachment/picker.rs`'s guard `debug_assert!`s (release builds return before any subprocess); `cargo clippy -p beeper-lite-rune --all-targets` exits 0; a `clippy` job is in `.github/workflows/ui-rune.yml`. Batch C's audio/video seams already carried scoped `#[allow(clippy::panic)]` and are unchanged. |
+| P2-3 inbox avatars are initials | P2 | **fixed in the UI, one live-adapter line blocked by isolation** | `Backend::avatar_mxc` (tiny default-`None` addition), `MediaState::plan_inbox_avatars` (shared request ledger/LRU, own wanted set), `inbox_media_window` on the sidebar's visible rows, and `chat_avatar_for` painting the fetched photo with `motion::overlay_fade`. `tests/inbox_avatar.rs` (scripted live backend) proves one fetch per visible row, cancel on scroll-away, fade-in, and `textures_len <= MAX_TEXTURES`. **Gap:** `LiveBackend` keeps the URI in its private `avatars` map; the forbidden file needs one override: `fn avatar_mxc(&self, id: &str) -> Option<String> { self.avatars.lock().ok().and_then(|m| m.get(id).cloned()) }`. Until then live rows paint initials (mock/tests are complete). |
+| P2-4 start to first paint | P2 | **fixed (debug measured; release not run)** | the real window defers mock-photo generation and the live session start to `App::on_ready` → `AppState::warm_start`; headless goldens stay eager. Debug `--first-pixels` (mock, same binary, `BEEPERLITE_DEFER_START=0` vs `=1`): `state_ms` **109 ms → 6 ms** (3 runs each), first frame **1057 → 924 ms**. A release build was aborted: `/` had 6.6–6.9 GB free, below the build headroom; `target/release` was removed. |
+| P3-1 six stringly element keys | P3 | **fixed except `upload-ring` (timeline batch)** | `ComposerDropHintKey`, `StagedThumbKey` (all three mounts), `StagedSizeKey` added and used; `scripts/qa/check-element-keys.sh` fails on a string-literal `.key()` outside `keys.rs` and runs in `rune-snap.sh` + CI. The timeline batch owns `timeline_*.rs`/`view/timeline.rs`, so the gate excludes them; `UploadRingKey`/`UploadRingDotKey` are already in `keys.rs` for that batch. |
+| P3-2 caret over “Read-only account” | P3 | **fixed** | `input::poll` focuses the composer only when `can_compose()`; `tests/timeline_render.rs::a_read_only_backend_opens_without_a_caret` now asserts the *element* reports `focused=false` and `caret=None` after the boot frames, not just the model. |
+| P3-3 badge glyph contrast | P3 | **fixed** | `theme::badge_ink()` is a near-black that clears 4.5:1 on all six brand fills in both palettes, including the rail dot's 90 % fill composited over rail/sidebar. `theme::tests::every_network_badge_glyph_clears_wcag_aa_on_its_brand_fill` measures every slot; all inbox/rail avatars use it. The timeline sender badge is in the timeline batch's file and keeps white ink for now. |
+
+Goldens: **130 rendered from pinned `/tmp/opencode/rune-bin-3a1987e`**, 64 PNGs changed
+(rail/avatar badge ink + the script-driven hover still); `RUNE_SNAP_STRICT=1
+scripts/qa/rune-snap.sh` exits 0 with no diff. Round-2 gates on the final commit:
+`cargo test -p beeper-lite-ui-model -p beeper-lite-rune` (all green), `--features live` and
+`--features live,live-send` checks, clippy `--all-targets`, `check-readonly`;
+`check-rune-pin`; `check-element-keys`; GTK `cargo check -p beeper-lite-app`; macOS
+aarch64 cross-check.
+
 ## Fix status — round 1
 
 | Finding | Severity | Round-2 verdict | Evidence |
