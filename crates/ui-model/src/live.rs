@@ -1381,27 +1381,40 @@ struct CacheTail {
 async fn cache_tail(client: &matrix_sdk::Client, room_id: &RoomId) -> Option<CacheTail> {
     let (cache, _handle) = client.event_cache().room(room_id).await.ok()?;
     let events = cache.events().await.ok()?;
-    let mut times = events
+    let times: Vec<i64> = events
         .iter()
         .filter_map(|event| event.timestamp_raw())
-        .map(|ts| u64::from(ts.0) as i64);
-    let first = times.next()?;
-    let (mut newest, mut last) = (first, first);
-    for ts in times {
-        newest = newest.max(ts);
-        last = ts;
-    }
+        .map(|ts| u64::from(ts.0) as i64)
+        .collect();
+    let newest = times.iter().copied().max()?;
     Some(CacheTail {
         newest,
         count: events.len(),
-        inverted: cache_is_inverted(first, last, events.len()),
+        inverted: cache_is_inverted(&times),
     })
 }
 
-/// A linked chunk stored newest-first. One event is trivially ordered; only a
-/// real descending envelope is evidence of the old reversed seed.
-fn cache_is_inverted(first: i64, last: i64, len: usize) -> bool {
-    len > 1 && first > last
+/// A linked chunk stored newest-first.
+///
+/// The old reversed seed put *nearly every* adjacent pair in descending order.
+/// A single late or backfilled event at the tail (a bridge replay) makes one
+/// descending pair in an otherwise ascending cache, and one pair in the middle
+/// is the same shape; neither is the seed defect. Requiring a strict majority
+/// of adjacent pairs to descend keeps the repair for a genuinely reversed
+/// cache while a normal sync tail no longer clears every room.
+fn cache_is_inverted(times: &[i64]) -> bool {
+    let mut pairs = 0usize;
+    let mut descending = 0usize;
+    for pair in times.windows(2) {
+        if pair[0] == pair[1] {
+            continue;
+        }
+        pairs += 1;
+        if pair[0] > pair[1] {
+            descending += 1;
+        }
+    }
+    descending > 0 && descending * 2 > pairs
 }
 
 /// The server's newest timestamp when the cache genuinely lost a batch.
@@ -1978,16 +1991,66 @@ mod tests {
     }
 
     /// A cache seeded by the old `dir=b` path has the right newest event in the
-    /// wrong order; the timestamp probe alone can never see it.
+    /// wrong order; the timestamp probe alone can never see it. The test looks
+    /// at the whole envelope, not just first-vs-last: one late event at the tail
+    /// must not look like a reversed cache.
     #[test]
     fn an_inverted_cache_envelope_is_stale() {
-        assert!(cache_is_inverted(1_700_000_030_000, 1_700_000_010_000, 3));
-        assert!(!cache_is_inverted(1_700_000_010_000, 1_700_000_030_000, 3));
-        assert!(!cache_is_inverted(1_700_000_030_000, 1_700_000_030_000, 1));
+        assert!(cache_is_inverted(&[
+            1_700_000_030_000,
+            1_700_000_020_000,
+            1_700_000_010_000
+        ]));
         assert!(
-            !cache_is_inverted(1_700_000_030_000, 1_700_000_030_000, 2),
+            cache_is_inverted(&[
+                1_700_000_040_000,
+                1_700_000_030_000,
+                1_700_000_010_000,
+                1_700_000_020_000,
+            ]),
+            "a mostly descending envelope is still inverted even with one outlier"
+        );
+        assert!(!cache_is_inverted(&[
+            1_700_000_010_000,
+            1_700_000_030_000,
+            1_700_000_060_000
+        ]));
+        assert!(!cache_is_inverted(&[1_700_000_030_000]));
+        assert!(
+            !cache_is_inverted(&[1_700_000_030_000, 1_700_000_030_000]),
             "equal timestamps in one page are not evidence of inversion"
         );
+    }
+
+    /// QA3 P2-3: a bridge-late event lands at the cache tail with an older
+    /// timestamp. An otherwise ascending cache must not be reported inverted —
+    /// that repair clears every room and reseeds from the newest page, which
+    /// cannot bring the late row back.
+    #[test]
+    fn one_old_tail_event_does_not_look_inverted() {
+        // The user's shape: 17:36, 17:37 … then a replayed 17:36:30 tail event.
+        let mut cache: Vec<i64> = (0..30).map(|k| 1_700_000_100_000 + k * 1_000).collect();
+        cache.push(1_700_000_030_000); // older than every row above
+        assert!(!cache_is_inverted(&cache));
+        assert!(
+            !cache_is_inverted(&[1_700_000_030_000, 1_700_000_010_000, 1_700_000_020_000]),
+            "one out-of-order pair in an ascending cache is not inversion"
+        );
+    }
+
+    /// A genuinely reversed chunk with a single outlier still repairs: the
+    /// majority of adjacent pairs must descend, so the old seed's defect is
+    /// still detected even if a sync appended one event at the tail.
+    #[test]
+    fn a_reversed_cache_with_a_tail_outlier_still_repairs() {
+        let reversed: Vec<i64> = (0..30)
+            .rev()
+            .map(|k| 1_700_000_000_000 + k * 1_000)
+            .collect();
+        assert!(cache_is_inverted(&reversed));
+        let mut with_tail = reversed;
+        with_tail.push(1_700_000_050_000); // newest event at the tail
+        assert!(cache_is_inverted(&with_tail));
     }
 
     fn reply_input_event(id: &str, target: &str, resolved: Option<(&str, &str)>) -> EventInput {
