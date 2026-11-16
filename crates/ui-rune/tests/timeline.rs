@@ -8,7 +8,7 @@
 //! it.
 
 use beeper_lite_rune::app::PAGE;
-use beeper_lite_rune::keys::TimelineKey;
+use beeper_lite_rune::keys::{MessageRowKey, TimelineKey};
 use beeper_lite_rune::{AppState, view};
 use rune::{Env, Runtime};
 
