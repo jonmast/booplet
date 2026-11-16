@@ -44,7 +44,15 @@ impl Skin {
             border: t.card_border,
             text: t.text,
             dim: t.text_secondary,
-            faint: t.text_secondary.alpha(0.62),
+            // QA round 1 (P2-2): the old 0.62-alpha secondary tier composited to
+            // 3.61:1 on the dark card and 2.53:1 on the light background. A solid
+            // tier, measured by the test below, keeps the hierarchy and clears AA
+            // on every surface it is drawn on.
+            faint: if dark {
+                oklch(0.63, 0.008, 265.0)
+            } else {
+                oklch(0.52, 0.01, 265.0)
+            },
             hover: t.hover,
             accent,
             accent_top: if dark {
@@ -207,6 +215,39 @@ mod tests {
                     tok::accent(slot, dark).hex(),
                     "mention fill collides with accent slot {slot}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn every_text_tier_clears_wcag_aa_on_every_surface_it_is_drawn_on() {
+        // QA round 1, P2-2: `faint` was a 0.62-alpha secondary and fell to
+        // 2.5:1 on the light palette. Timestamps, day dividers, the chat
+        // header's network line and the search placeholder all use this tier,
+        // so it must clear AA on the shell's four fills, not just on the
+        // background the probe happened to measure.
+        for dark in [true, false] {
+            let sk = Skin::new(dark);
+            let surfaces = [
+                ("bg", sk.bg),
+                ("rail", sk.rail),
+                ("sidebar", sk.sidebar),
+                ("card", sk.card),
+            ];
+            let tiers = [
+                ("primary", sk.text),
+                ("secondary", sk.dim),
+                ("faint", sk.faint),
+            ];
+            for (tier, fg) in tiers {
+                for (surface, bg) in surfaces {
+                    let ratio = contrast(fg, bg);
+                    assert!(
+                        ratio >= 4.5,
+                        "{tier} text on {} {surface} is {ratio:.2}:1, below 4.5:1",
+                        if dark { "dark" } else { "light" }
+                    );
+                }
             }
         }
     }

@@ -241,9 +241,15 @@ fn link_card(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Opti
     )
 }
 
-fn tick_color(tick: Tick, dim: Color, sk: &Skin) -> Color {
+fn tick_color(tick: Tick, dim: Color, sk: &Skin, mine: bool) -> Color {
     match tick {
-        Tick::Read => sk.accent.alpha(0.95),
+        // QA round 1 (P2-1): accent-on-accent was 1.5:1 on an own bubble. The
+        // read state is the one a user looks for, so it goes full white there
+        // (4.8:1 on the darkest end of the accent gradient, 3.3:1 at the top)
+        // and keeps a distinct step from `Sent`/`Delivered`'s 72% white. Other
+        // people's bubbles stay on the palette's ink.
+        Tick::Read if mine => Color::WHITE,
+        Tick::Read => sk.accent,
         Tick::Failed => sk.danger,
         _ => dim,
     }
@@ -332,7 +338,7 @@ fn meta(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
                 .child(
                     text(glyph)
                         .font(TextStyle::new(10.0, 550.0))
-                        .color(tick_color(msg.tick, dim, sk)),
+                        .color(tick_color(msg.tick, dim, sk, mine)),
                 );
             let tick = match ring {
                 Some(ring) => row().gap(3.0).items_center().child(ring).child(tick),
@@ -936,5 +942,29 @@ mod tests {
         assert_eq!(tick_glyph(Tick::Delivered), "✓✓");
         assert_eq!(tick_glyph(Tick::Read), "✓✓");
         assert_eq!(tick_glyph(Tick::Failed), "!");
+    }
+
+    #[test]
+    fn read_ticks_clear_non_text_contrast_on_own_bubbles_in_both_palettes() {
+        // QA round 1, P2-1: `Read` was accent-on-accent (1.5:1 dark, ~1.0:1
+        // light). WCAG's non-text minimum is 3:1; the bubble's own gradient runs
+        // from `accent_top` to `accent_bottom`, so both ends must pass.
+        for dark in [true, false] {
+            let sk = Skin::new(dark);
+            let dim = Color::WHITE.alpha(0.72);
+            let read = tick_color(Tick::Read, dim, &sk, true);
+            for (end, fill) in [("top", sk.accent_top), ("bottom", sk.accent_bottom)] {
+                let ratio = crate::theme::contrast(read, fill);
+                assert!(
+                    ratio >= 3.0,
+                    "read tick on the {end} of an own bubble is {ratio:.2}:1 in the {} palette",
+                    if dark { "dark" } else { "light" }
+                );
+            }
+            // Sent/Delivered keep their translucent ink, and Read is visibly
+            // brighter, so the three states stay distinguishable.
+            assert_ne!(read.hex(), dim.hex());
+            assert!(read.a > dim.a, "read is more opaque than sent/delivered");
+        }
     }
 }
