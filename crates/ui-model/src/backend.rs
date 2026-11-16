@@ -274,7 +274,7 @@ pub trait Backend {
     /// the room's media URI. The live adapter's room list keeps the URI, so the
     /// inbox avatar planner can compute the same texture key
     /// ([`MediaSpec::cache_key`]) its fetch will answer with. A backend whose
-    /// rows are mock/procedural returns `None`.
+    /// rows are mock or paint procedural avatars returns `None`.
     fn avatar_mxc(&self, _chat_id: &str) -> Option<String> {
         None
     }

@@ -29,9 +29,9 @@ use crate::compose_mode::{self, AttachKind, Mode};
 use crate::emoji::{self, GROUPS, TONES};
 use crate::keys::{
     AttachButtonKey, AttachMenuKey, AttachOptionKey, AttachScrimKey, CompletionKey,
-    CompletionRowKey, ComposerBoxKey, ComposerCountKey, ComposerKey, EmojiButtonKey, ModeBarKey,
-    PickerCellKey, PickerKey, PickerRingKey, PickerScrimKey, PickerTabKey, PickerToneKey,
-    StagedChipKey,
+    CompletionRowKey, ComposerBoxKey, ComposerCountKey, ComposerDropHintKey, ComposerKey,
+    EmojiButtonKey, ModeBarKey, PickerCellKey, PickerKey, PickerRingKey, PickerScrimKey,
+    PickerTabKey, PickerToneKey, StagedChipKey, StagedSizeKey, StagedThumbKey,
 };
 use crate::motion;
 use crate::theme::Skin;
@@ -186,7 +186,7 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
     if drop {
         // The drop target says what it will do while the drag is over it.
         card = card.child(
-            el().key("composer-drop-hint")
+            el().key(ComposerDropHintKey::raw())
                 .pb(2.0)
                 .label("Drop to attach")
                 .child(
@@ -438,7 +438,7 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
 /// otherwise), its name, kind and size, and a dismiss.
 fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
     let preview = if let Some(image) = &staged.preview {
-        el().key("staged-thumb")
+        el().key(StagedThumbKey::raw())
             .size(44.0, 32.0)
             .radius(7.0)
             .clip_rounded(7.0)
@@ -447,7 +447,7 @@ fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
         match (staged.kind, staged.photo) {
             (AttachKind::Photo, Some(index)) => match s.photos.get(index) {
                 Some(pixels) => el()
-                    .key("staged-thumb")
+                    .key(StagedThumbKey::raw())
                     .size(44.0, 32.0)
                     .radius(7.0)
                     .clip_rounded(7.0)
@@ -484,7 +484,7 @@ fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
                     } else {
                         staged.detail()
                     })
-                    .key("staged-size")
+                    .key(StagedSizeKey::raw())
                     .font(TextStyle::new(10.0, 400.0))
                     .color(sk.faint)
                     .truncate(),
@@ -509,7 +509,7 @@ fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
 
 /// The non-image thumbnail: the kind's glyph in a tinted tile.
 fn staged_glyph(staged: &compose_mode::Staged, sk: &Skin) -> El {
-    el().key("staged-thumb")
+    el().key(StagedThumbKey::raw())
         .size(44.0, 32.0)
         .radius(7.0)
         .fill(sk.hover)

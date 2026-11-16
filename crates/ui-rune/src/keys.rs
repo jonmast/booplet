@@ -248,6 +248,11 @@ keyed!(
     "emoji-completion-row-"
 );
 keyed!(
+    /// One inbox row's fetched room photo; the id is the chat id.
+    ChatAvatarKey,
+    "chat-avatar-"
+);
+keyed!(
     /// The reply/edit bar above the composer's input row.
     ModeBarKey,
     "composer-mode"
@@ -271,6 +276,31 @@ keyed!(
     /// The staged attachment chip above the input row.
     StagedChipKey,
     "composer-staged"
+);
+keyed!(
+    /// The composer's "Drop to attach" hint while a file is over it.
+    ComposerDropHintKey,
+    "composer-drop-hint"
+);
+keyed!(
+    /// The staged attachment's 44×32 thumbnail (picked image or kind glyph).
+    StagedThumbKey,
+    "staged-thumb"
+);
+keyed!(
+    /// The staged attachment's kind and size line.
+    StagedSizeKey,
+    "staged-size"
+);
+keyed!(
+    /// A sending attachment's determinate upload ring.
+    UploadRingKey,
+    "upload-ring"
+);
+keyed!(
+    /// One dot of the upload ring; the id is the dot index.
+    UploadRingDotKey,
+    "upload-ring-dot-"
 );
 keyed!(
     /// The draft's character count, shown for a long message.
@@ -408,6 +438,7 @@ keyed!(
     ReactionMoreKey,
     "reaction-more-"
 );
+
 keyed!(
     /// A message's delivery ticks; the id is the message id.
     TicksKey,

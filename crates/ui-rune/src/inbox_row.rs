@@ -1,8 +1,13 @@
 //! One inbox row: avatar, name, preview, time, unread state and hover actions.
 //!
 //! Everything the row shows is a pure function of `Chat` plus the app state (the
-//! live composer draft, the hovered id, the keyboard cursor). The actions send
-//! `AppMsg`s; nothing here mutates state.
+//! live composer draft, the keyboard cursor). The actions send `AppMsg`s;
+//! nothing here mutates state.
+//!
+//! Hover is paint-only: the row is a Rune hover group and the action pill rests
+//! at `group_opacity(0.0, 1.0)`. Entering or leaving a row therefore redraws
+//! without committing a view pass, which is what QA round 2 (P2-1) measured
+//! six times per scroll.
 //!
 //! Presentation follows `docs/design/ux-spec.md` §3.4: the name is bold when
 //! unread, the preview is `You:`/`Sender:`/bare per core's preview rules, one
@@ -18,11 +23,13 @@ use crate::keys::{ChatRowKey, RowActionKey, UnreadCountKey};
 use crate::motion;
 use crate::theme::Skin;
 use crate::util::short_time;
-use crate::view::widgets::chat_avatar;
+use crate::view::widgets::chat_avatar_for;
 
 /// Beeper's row height. The virtual list, the scroll estimate and the row all
 /// use this one number.
 pub const ROW_H: f32 = 62.0;
+/// The row avatar's edge in points. Favourites draw the same texture at 34.
+pub const ROW_AVATAR_PT: f32 = 40.0;
 
 /// The preview line a row shows: the live draft when there is one, otherwise
 /// core's one-line preview (see `Chat::preview_line`).
@@ -68,11 +75,9 @@ pub fn list_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
 
 pub fn chat_row(s: &AppState, chat: &Chat, sk: &Skin) -> El {
     let id = chat.id.clone();
-    let hover_id = id.clone();
     let unread = chat.unread > 0;
     let selected = chat.id == s.selected;
     let cursored = s.cursor.as_deref() == Some(chat.id.as_str()) && !selected;
-    let hovered = s.hovered_row.as_deref() == Some(chat.id.as_str());
     let draft = s.draft_text(&chat.id).is_some() || chat.draft;
 
     let time = if chat.ts > 0 {
@@ -181,10 +186,13 @@ pub fn chat_row(s: &AppState, chat: &Chat, sk: &Skin) -> El {
         } else {
             sk.text.alpha(0.05)
         })
+        // A hover group lights the action pill without a state change: the
+        // pointer moving across rows is paint-only (QA round 2, P2-1).
+        .hover_group()
         // Colour and unread-state changes settle instead of snapping.
         .motion(tok::motion::SETTLE)
         .child(bar)
-        .child(chat_avatar(chat, 40.0, sk))
+        .child(chat_avatar_for(s, chat, ROW_AVATAR_PT, sk))
         .child(body);
 
     if cursored {
@@ -198,9 +206,10 @@ pub fn chat_row(s: &AppState, chat: &Chat, sk: &Skin) -> El {
                 .border(1.0, sk.accent.alpha(0.55)),
         );
     }
-    if hovered {
-        r = r.child(actions(s, chat, sk));
-    }
+    // Always mounted, resting at zero opacity: `group_opacity` reveals it as a
+    // paint step and Rune keeps a zero-opacity subtree out of hit testing, so a
+    // press at rest reaches the row, never an unseen action.
+    r = r.child(actions(chat, sk).group_opacity(0.0, 1.0));
 
     let mention = if chat.mention { ", mentions you" } else { "" };
     r = r
@@ -224,13 +233,6 @@ pub fn chat_row(s: &AppState, chat: &Chat, sk: &Skin) -> El {
         .on_middle_press({
             let id = id.clone();
             move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Archive(id.clone()), tx)
-        })
-        .on_hover_change(move |s: &mut AppState, over: bool, tx: &mut Tx| {
-            if over {
-                s.update(AppMsg::HoverRow(Some(hover_id.clone())), tx);
-            } else if s.hovered_row.as_deref() == Some(hover_id.as_str()) {
-                s.update(AppMsg::HoverRow(None), tx);
-            }
         })
         .on_press_tx({
             let id = id.clone();
@@ -352,7 +354,7 @@ fn tick_glyph(chat: &Chat, sk: &Skin) -> Option<El> {
 
 /// The hover actions Beeper reveals at a row's trailing edge. They sit above
 /// the timestamp in a small pill, so the row's text never reflows.
-fn actions(_s: &AppState, chat: &Chat, sk: &Skin) -> El {
+fn actions(chat: &Chat, sk: &Skin) -> El {
     let id = chat.id.clone();
     let archive_label = if chat.archived {
         "Move to Inbox"

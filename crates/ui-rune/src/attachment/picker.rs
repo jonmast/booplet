@@ -2,9 +2,10 @@
 //! subprocess-backed chooser.
 //!
 //! Read [`super`] for the incident that makes the seam mandatory. The short
-//! version: no test may construct [`SystemPicker`], and its `new`/`pick` panic
+//! version: no test may construct [`SystemPicker`], and its `new`/`pick` refuse
 //! under the test harness as a second line of defence after the fake being the
-//! only picker the test constructors install.
+//! only picker the test constructors install (a debug build asserts; a release
+//! build returns before any subprocess).
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -28,17 +29,23 @@ pub fn tests_active() -> bool {
     cfg!(test) || TESTS_ACTIVE.load(Ordering::SeqCst)
 }
 
-/// The guard inside the real picker: constructing or running it in a test is a
-/// bug in the test setup, not something to paper over.
-fn refuse_in_tests() {
-    if tests_active() {
-        // This is the one permitted panic outside a test body (see the brief):
-        // it must fire *before* any subprocess can reach D-Bus.
-        panic!(
-            "SystemPicker must never be constructed or run in tests; install \
-             attachment::FakePicker instead (see attachment/picker.rs)"
-        );
+/// Whether the test harness is active, which the real picker's call sites must
+/// refuse. A debug build stops on the assertion with the fix in its message; a
+/// release build compiles it out, so every call site also returns early: no
+/// subprocess and no D-Bus activation happens in either. No `panic!` in
+/// production code (the crate denies it), and the guard still fires before a
+/// chooser could be spawned.
+fn refuse_in_tests() -> bool {
+    let active = tests_active();
+    debug_assert!(
+        !active,
+        "SystemPicker must never be constructed or run in tests; install \
+         attachment::FakePicker instead (see attachment/picker.rs)"
+    );
+    if active {
+        eprintln!("beeper-lite-rune: refusing the system picker in a test harness");
     }
+    active
 }
 
 /// What kind of file the chooser is asked for.
@@ -219,9 +226,9 @@ impl FilePicker for FakePicker {
 pub struct SystemPicker;
 
 impl SystemPicker {
-    /// The binary's picker. Panics under the test harness by design.
+    /// The binary's picker. Refuses under the test harness by design.
     pub fn new() -> SystemPicker {
-        refuse_in_tests();
+        let _ = refuse_in_tests();
         SystemPicker
     }
 
@@ -258,7 +265,9 @@ impl FilePicker for SystemPicker {
     }
 
     fn pick(&self, kind: PickKind) -> Option<PickedFile> {
-        refuse_in_tests();
+        if refuse_in_tests() {
+            return None;
+        }
         let path =
             SystemPicker::run("zenity", kind).or_else(|| SystemPicker::run("kdialog", kind))?;
         PickedFile::at(path)

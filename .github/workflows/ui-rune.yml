@@ -10,6 +10,9 @@
 #               was mandatory; now everything Rune comes from vendor/rune by path).
 #   tests       `cargo test -p beeper-lite-ui-model -p beeper-lite-rune` (mock backend, no display,
 #               no session, no network).
+#   clippy      `cargo clippy -p beeper-lite-rune --all-targets` with the crate's own deny list
+#               (`unwrap_used`/`expect_used`/`panic` outside tests). QA round 2 found this gate red
+#               while `cargo test` stayed green; it is now a job.
 #   snapshots   `RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh`: the golden matrix, the motion strips
 #               and `--trace` runs with `scripts/qa/rune-motion-lint.py`/`rune-emoji-lint.py`.
 #               Strict fails if a committed PNG under docs/qa/rune/ changed.
@@ -136,6 +139,26 @@ jobs:
         run: |
           nix develop -c cargo fetch --locked
           nix develop -c cargo test --locked --offline -p beeper-lite-ui-model -p beeper-lite-rune
+
+  clippy:
+    name: clippy (crate lint denies)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - uses: DeterminateSystems/magic-nix-cache-action@main
+      # The crates.io registry cache only: `target` is 10+ GB here and the repository's whole
+      # cache budget is 10 GB, so caching it would evict the other jobs. A cold build is ~10 min.
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+          restore-keys: cargo-registry-
+      - name: cargo clippy --all-targets (crate denies: unwrap/expect/panic)
+        run: |
+          nix develop -c cargo fetch --locked
+          nix develop -c cargo clippy --locked --offline -p beeper-lite-rune --all-targets
 
   snapshots:
     name: snapshots strict + motion lint

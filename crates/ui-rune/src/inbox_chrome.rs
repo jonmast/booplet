@@ -15,7 +15,7 @@ use crate::keys::{InboxChipKey, InboxEmptyKey, RailNetKey, RailSpaceKey, UnreadC
 use crate::motion;
 use crate::theme::Skin;
 use crate::view::widgets::{
-    avatar, badge_text, chat_avatar, filter_chip, icon_plus, icon_search, network_dot,
+    avatar, badge_text, chat_avatar_for, filter_chip, icon_plus, icon_search, network_dot,
 };
 
 // ---------------------------------------------------------------------------
@@ -742,7 +742,7 @@ fn fav_chip(
         .size(38.0, 38.0)
         .radius(19.0)
         .center()
-        .child(chat_avatar(chat, 34.0, sk));
+        .child(chat_avatar_for(s, chat, 34.0, sk));
     if unread {
         ring = ring.child(
             el().absolute(27.0, -1.0)

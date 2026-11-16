@@ -135,16 +135,6 @@ fn scene_inbox_compact(s: &mut AppState) {
     s.compact_list_viewed = true;
 }
 
-fn scene_inbox_hover(s: &mut AppState) {
-    // The hover actions are state, so a still frame can show them.
-    let id = s
-        .visible_ids()
-        .get(1)
-        .cloned()
-        .or_else(|| s.chats.first().map(|c| c.id.clone()));
-    s.hovered_row = id;
-}
-
 fn scene_inbox_disconnected(s: &mut AppState) {
     if let Some(account) = s
         .accounts
@@ -184,7 +174,6 @@ fn scene_inbox_favourites(s: &mut AppState) {
     if let Some(open) = ids.get(2) {
         s.quiet(AppMsg::Select(open.clone()));
     }
-    s.hovered_row = None;
 }
 
 // P3 — the composer's emoji surfaces. The picker is open in the stills so the panel, its
@@ -346,7 +335,6 @@ fn main() {
             ("inbox-network", scene_inbox_network),
             ("inbox-archive", scene_inbox_archive),
             ("inbox-zero", scene_inbox_zero),
-            ("inbox-hover", scene_inbox_hover),
             ("inbox-disconnected", scene_inbox_disconnected),
             ("inbox-favourites", scene_inbox_favourites),
             ("inbox-compact", scene_inbox_compact),

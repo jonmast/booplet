@@ -71,8 +71,6 @@ pub enum AppMsg {
     Cursor(i32),
     /// Open the chat under the keyboard cursor (Enter).
     OpenCursor,
-    /// Hover reveals a row's actions; `None` clears it.
-    HoverRow(Option<String>),
     /// Archive/unarchive a chat by id. Mock only: the live account is read-only.
     Archive(String),
     /// Archive/unarchive the open chat (Ctrl/⌘+E). Same gate as [`AppMsg::Archive`].
@@ -248,6 +246,12 @@ pub enum AppMsg {
 pub struct AppState {
     pub backend: Rc<dyn Backend>,
     events: Option<Receiver<BackendEvent>>,
+    /// The window's wake handle, kept so a deferred live start (see
+    /// [`AppState::warm_start`]) can install it on the real backend.
+    waker: Option<rune::Waker>,
+    /// A live backend that `on_ready` still has to start. The first frame runs on
+    /// a placeholder so session setup never blocks it (QA round 2, P2-4).
+    pending_live: bool,
     pub chats: Vec<Chat>,
     pub accounts: Vec<Account>,
     pub account_name: String,
@@ -270,8 +274,6 @@ pub struct AppState {
     pub compact_list_viewed: bool,
     /// Keyboard cursor in the inbox (a chat id), independent of the open chat.
     pub cursor: Option<String>,
-    /// The row under the pointer; its hover actions are mounted while it is set.
-    pub hovered_row: Option<String>,
     /// Chats that arrived while the window was open (`ChatDiff::Added`). Their
     /// row enters with presence instead of mounting at full size in one frame;
     /// the set is never pruned, because a chat at the edge stays in the mounted
@@ -282,6 +284,9 @@ pub struct AppState {
     /// the requests in flight (P8). Private: the view reads it through
     /// `bubble_image`/`preview_image`/`avatar_image`, never the raw store.
     media: crate::media_live::MediaState,
+    /// The inbox rows the virtual list last reported visible, so an avatar
+    /// delivery can plan the next batch (the in-flight cap makes it batches).
+    inbox_avatar_window: Option<std::ops::Range<usize>>,
     /// When the current chat was selected and whether its first picture has been
     /// painted yet: the probe's time-to-first-image, printed under
     /// `BEEPER_TIMELINE_TRACE` (a duration, never a body).
@@ -432,10 +437,40 @@ pub struct AppState {
 
 impl AppState {
     pub fn new() -> AppState {
-        let mut state = Self::with_backend(choose_backend());
+        Self::binary(false)
+    }
+
+    /// The binary's state, optionally deferring session and photo setup to
+    /// [`AppState::warm_start`] (called from `App::on_ready`).
+    ///
+    /// Rune's guidance is explicit: the first frame draws during window
+    /// creation, so keep the initial state and first view cheap and start slow
+    /// work from `on_ready`. The live session's tokio runtime and the three
+    /// procedural photos are the app-side work QA round 2 (P2-4) saw in front of
+    /// the first frame; both are harmless a frame later (the live inbox is
+    /// empty until `ChatsReset` anyway).
+    fn binary(defer: bool) -> AppState {
+        let pending_live = defer && live_requested();
+        let mut state = if pending_live {
+            // The placeholder looks live (the composer stays read-only) and has
+            // no rows: `set_chats` selects the remembered/first room when the
+            // real backend's `ChatsReset` arrives.
+            Self::with_backend_and_store_photos(
+                (Rc::new(StartingLive), None),
+                ui_state_path(),
+                !defer,
+            )
+        } else if defer {
+            // The mock inbox is needed for frame 0; the procedural photos are
+            // not (every reader uses `.get(…)` and falls back to a tile).
+            Self::with_backend_and_store_photos(choose_backend(), ui_state_path(), false)
+        } else {
+            Self::with_backend(choose_backend())
+        };
+        state.pending_live = pending_live;
         // The real binary is the only place the real picker exists. It spawns a
         // dialog only when the user presses Attach; constructing it launches
-        // nothing, and under the test harness its constructor panics.
+        // nothing, and under the test harness its constructor refuses.
         state.file_picker = Box::new(attachment::SystemPicker::new());
         // Batch C: the real audio sink opens on the first play (never at
         // startup) and the real video handoff is `xdg-open`. Both refuse
@@ -448,12 +483,45 @@ impl AppState {
         state
     }
 
+    /// The startup work Rune's `on_ready` can take off the first frame: start
+    /// the deferred live session and build the mock photos. Idempotent, so a
+    /// window that is created twice (or a test calling it) is safe.
+    ///
+    /// `tx.instant()` keeps the second frame still: Rune animates nothing in the
+    /// first second, and this state change is not a user gesture.
+    pub fn warm_start(&mut self, tx: &mut Tx) {
+        if self.pending_live {
+            self.pending_live = false;
+            match start_live() {
+                Some((backend, events)) => {
+                    if let Some(waker) = self.waker.clone() {
+                        backend.set_waker(waker);
+                    }
+                    self.events = events;
+                    self.backend = backend;
+                }
+                None => {
+                    // The old eager path fell back to the mock when the session
+                    // could not be opened; keep that, but still start read-only
+                    // (the placeholder's `is_live` is replaced by the mock's
+                    // writable one only because there is no account at all).
+                    let count = mock_chat_count();
+                    self.backend = Rc::new(MockBackend::new(count));
+                }
+            }
+        }
+        if self.photos.is_empty() {
+            self.photos = photos::photos();
+        }
+        tx.instant();
+    }
+
     /// The binary's constructor: the deterministic mock (or the read-only live
     /// adapter) *and* the saved preferences. Headless tooling runs (`--snap`,
     /// `--strip`, `--trace`, `--script`) skip the store — a golden must not
     /// depend on the developer's theme, accent or density.
     pub fn app() -> AppState {
-        let mut state = AppState::new();
+        let mut state = AppState::binary(defer_start());
         if crate::settings::tooling_run() {
             // Headless QA (`--snap`/`--trace`/`--strip`) is not a person: it
             // stages fixture files, never a portal, and it never opens an audio
@@ -547,6 +615,14 @@ impl AppState {
         (backend, events): (Rc<dyn Backend>, Option<Receiver<BackendEvent>>),
         store: Option<std::path::PathBuf>,
     ) -> AppState {
+        Self::with_backend_and_store_photos((backend, events), store, true)
+    }
+
+    fn with_backend_and_store_photos(
+        (backend, events): (Rc<dyn Backend>, Option<Receiver<BackendEvent>>),
+        store: Option<std::path::PathBuf>,
+        photos: bool,
+    ) -> AppState {
         let chats = backend.chats();
         let accounts = backend.accounts();
         let account_name = backend.account_name();
@@ -571,6 +647,8 @@ impl AppState {
         let mut state = AppState {
             backend,
             events,
+            waker: None,
+            pending_live: false,
             chats,
             accounts,
             account_name,
@@ -585,10 +663,10 @@ impl AppState {
             filter: InboxFilter::All,
             compact_list_viewed: false,
             cursor: None,
-            hovered_row: None,
             fresh_rows: std::collections::HashSet::new(),
-            photos: photos::photos(),
+            photos: if photos { photos::photos() } else { Vec::new() },
             media: crate::media_live::MediaState::new(),
+            inbox_avatar_window: None,
             media_since: None,
             media_first_painted: false,
             opened_chats: 0,
@@ -793,7 +871,6 @@ impl AppState {
                     tx.focus(ChatRowKey::new(&id).as_str(), false);
                 }
             }
-            AppMsg::HoverRow(id) => self.hovered_row = id,
             AppMsg::Archive(id) => self.archive_chat(&id, tx, false),
             AppMsg::ArchiveCurrent => {
                 let id = self.selected.clone();
@@ -924,6 +1001,15 @@ impl AppState {
                 if painted {
                     self.repump_media();
                 }
+                // The sidebar's avatars fetch in the same batches, and a delivery
+                // is the slot that lets the next one start.
+                self.replan_inbox_avatars();
+                if self.backend.is_live() && key.starts_with("avatar:") {
+                    // The row paints a new texture; make the commit visible even
+                    // if the delivery did not decode (a headless test's no-decoder
+                    // path still resolves the bookkeeping).
+                    tx.animated();
+                }
             }
             AppMsg::MediaFailed { key } => {
                 if self.audio.failed(&key) {
@@ -939,6 +1025,7 @@ impl AppState {
                 // A failure is also a slot: ask for the next picture in the
                 // window instead of leaving it queued behind a dead request.
                 self.repump_media();
+                self.replan_inbox_avatars();
             }
             AppMsg::Toast(text) => self.toast(text),
             AppMsg::ExpireToasts => {
@@ -1670,7 +1757,9 @@ impl AppState {
         self.viewer.attach_waker(waker.clone());
         // A staged photo's thumbnail decodes on the same worker as the bubbles.
         self.attach_decoder = Some(rune::ImageCache::new(waker.clone()));
-        self.backend.set_waker(waker);
+        self.backend.set_waker(waker.clone());
+        // A deferred live start installs this on the real adapter.
+        self.waker = Some(waker);
     }
 
     /// The timeline viewport's visible rows changed: plan fetches for the media
@@ -1747,6 +1836,71 @@ impl AppState {
         self.media
             .image(&key)
             .filter(|image| image.error().is_none())
+    }
+
+    /// Decoded textures resident in the shared media LRU (bounded by
+    /// `media_live::MAX_TEXTURES`). The inbox avatars share this bound.
+    pub fn media_textures_len(&self) -> usize {
+        self.media.textures_len()
+    }
+
+    /// The inbox row's room avatar, when the live backend knows the URI and its
+    /// texture has arrived. Rows are drawn at 40 pt (favourites at 34), so the
+    /// request size is the 40 pt one shared by both: the LRU keeps one texture
+    /// per room, downsampled for the smaller cell.
+    pub fn chat_avatar_image(&self, chat_id: &str) -> Option<&rune::Image> {
+        let mxc = self.backend.avatar_mxc(chat_id)?;
+        let key = MediaSpec::avatar(mxc).cache_key(crate::media_live::avatar_px(
+            crate::inbox_row::ROW_AVATAR_PT,
+            crate::media_live::REQUEST_SCALE,
+        ));
+        self.media
+            .image(&key)
+            .filter(|image| image.error().is_none())
+    }
+
+    /// The inbox viewport's visible rows changed: plan live room-avatar fetches
+    /// for them, one per visible row, and cancel the ones that scrolled away.
+    ///
+    /// Paint-only like [`AppState::media_window`]: the handler returns false, so
+    /// a scroll does not commit a view pass for a request.
+    pub fn inbox_avatar_window(&self) -> Option<std::ops::Range<usize>> {
+        self.inbox_avatar_window.clone()
+    }
+
+    pub fn inbox_media_window(&mut self, visible: std::ops::Range<usize>) -> bool {
+        self.inbox_avatar_window = Some(visible);
+        self.replan_inbox_avatars();
+        false
+    }
+
+    fn replan_inbox_avatars(&mut self) {
+        if !self.backend.is_live() {
+            return;
+        }
+        let Some(range) = self.inbox_avatar_window.clone() else {
+            return;
+        };
+        let ids = self.visible_ids();
+        let start = range.start.min(ids.len());
+        let end = range.end.min(ids.len());
+        let mut rows = Vec::new();
+        for id in &ids[start..end] {
+            if let Some(mxc) = self.backend.avatar_mxc(id) {
+                rows.push((id.clone(), mxc));
+            }
+        }
+        let px = crate::media_live::avatar_px(
+            crate::inbox_row::ROW_AVATAR_PT,
+            crate::media_live::REQUEST_SCALE,
+        );
+        let plan = self.media.plan_inbox_avatars(&rows, px);
+        for key in plan.cancel {
+            self.backend.cancel_media(&key);
+        }
+        for request in plan.start {
+            self.backend.request_media(request);
+        }
     }
 
     fn load_older(&mut self) {
@@ -2959,24 +3113,93 @@ fn live_can_compose(backend: &Rc<dyn Backend>) -> bool {
     }
 }
 
-fn choose_backend() -> (Rc<dyn Backend>, Option<Receiver<BackendEvent>>) {
+/// Whether this process was asked for the read-only live account.
+fn live_requested() -> bool {
     #[cfg(feature = "live")]
     {
-        if std::env::var_os("BEEPER_LIVE").is_some() {
-            match beeper_lite_ui_model::live::LiveBackend::start() {
-                Ok(backend) => {
-                    let events = backend.take_events();
-                    return (Rc::new(backend), events);
-                }
-                Err(e) => eprintln!("beeper-lite-rune: live backend failed: {e:#}"),
+        std::env::var_os("BEEPER_LIVE").is_some()
+    }
+    #[cfg(not(feature = "live"))]
+    {
+        false
+    }
+}
+
+/// Whether the real window should defer session/photo setup to `on_ready`.
+///
+/// Headless QA runs warm synchronously: a golden must paint the same photos on
+/// frame 0 as it always did. `BEEPERLITE_DEFER_START=1` forces the deferred path
+/// in tooling so `--first-pixels` can measure it (QA round 2, Batch S).
+fn defer_start() -> bool {
+    match std::env::var_os("BEEPERLITE_DEFER_START").as_deref() {
+        // A/B switch for the QA harness: 1 forces the deferred path in a
+        // headless run, 0 forces the eager one.
+        Some(v) if v == "0" => return false,
+        Some(_) => return true,
+        None => {}
+    }
+    !crate::settings::tooling_run()
+}
+
+fn mock_chat_count() -> usize {
+    std::env::var("BEEPER_MOCK_CHATS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(1000)
+}
+
+/// The live adapter, when it starts at all. `None` is the old eager path's
+/// "print why and fall back to the mock".
+fn start_live() -> Option<(Rc<dyn Backend>, Option<Receiver<BackendEvent>>)> {
+    #[cfg(feature = "live")]
+    {
+        match beeper_lite_ui_model::live::LiveBackend::start() {
+            Ok(backend) => {
+                let events = backend.take_events();
+                Some((Rc::new(backend), events))
+            }
+            Err(e) => {
+                eprintln!("beeper-lite-rune: live backend failed: {e:#}");
+                None
             }
         }
     }
-    let count = std::env::var("BEEPER_MOCK_CHATS")
-        .ok()
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(1000);
-    (Rc::new(MockBackend::new(count)), None)
+    #[cfg(not(feature = "live"))]
+    {
+        None
+    }
+}
+
+fn choose_backend() -> (Rc<dyn Backend>, Option<Receiver<BackendEvent>>) {
+    if live_requested()
+        && let Some(live) = start_live()
+    {
+        return live;
+    }
+    (Rc::new(MockBackend::new(mock_chat_count())), None)
+}
+
+/// The live adapter's stand-in before `warm_start` runs. It reports itself as
+/// live so a read-only build never flashes an enabled composer, and it has no
+/// rows: the deferred session's `ChatsReset` is the only inbox source.
+struct StartingLive;
+
+impl Backend for StartingLive {
+    fn label(&self) -> &str {
+        "live"
+    }
+
+    fn is_live(&self) -> bool {
+        true
+    }
+
+    fn chats(&self) -> Vec<Chat> {
+        Vec::new()
+    }
+
+    fn open_chat(&self, _chat_id: &str) -> Vec<Msg> {
+        Vec::new()
+    }
 }
 
 #[cfg(test)]
@@ -3006,6 +3229,23 @@ mod tests {
         assert_eq!(state.chat(&second).map(|c| c.unread), Some(0));
         state.update(AppMsg::Select(first), &mut tx());
         assert_eq!(state.composer.text, "unsent");
+    }
+
+    #[test]
+    fn warm_start_fills_the_deferred_photos_once() {
+        // Batch S: the binary's deferred constructor starts without photos
+        // (frame 0 draws a placeholder tile); `on_ready` fills them. A second
+        // window creation must not rebuild them.
+        let mut state = AppState::fixture();
+        state.photos.clear();
+        let mut tx = Tx::default();
+        state.warm_start(&mut tx);
+        assert_eq!(state.photos.len(), 3, "the three mock photos");
+        let first = state.photos[0].size();
+        assert!(first.0 > 0 && first.1 > 0);
+        state.warm_start(&mut tx);
+        assert_eq!(state.photos.len(), 3);
+        assert_eq!(state.photos[0].size(), first, "the fill is idempotent");
     }
 
     #[test]
