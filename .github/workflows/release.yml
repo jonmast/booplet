@@ -12,7 +12,7 @@
 #             packages a tar.gz. Dependencies come from apt, not the nix
 #             devshell: a nix-built binary would link against the runner's
 #             glibc/nix store and would not run on ordinary distributions.
-#   macos     builds and packages the .app on macos-14 (Apple silicon) through
+#   macos     builds and packages the .app on macos-15 (Apple silicon) through
 #             `scripts/mac-app`, which ad-hoc signs the bundle (`codesign -s -`),
 #             then zips it with `ditto`.
 #   release   publishes both artifacts to a DRAFT GitHub release; nothing is
@@ -125,7 +125,7 @@ jobs:
   macos:
     name: macos aarch64
     needs: prepare
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
