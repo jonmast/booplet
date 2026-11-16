@@ -5,15 +5,22 @@
 //! says, what Escape puts back, and how Submit applies an edit instead of sending. The state is
 //! one `Option<Mode>` on `AppState`, so the bar cannot disagree with the draft.
 //!
-//! Attachments are staged here (a mock photo, a file, a voice note) and sent by `submit` as a
-//! local media row — no portal dialog, no upload: the live account is read-only and QA never
-//! opens a file picker.
+//! Attachments are staged here: a picked/dropped/pasted file with its real name and size, and
+//! sent by `submit` as one media row plus the composer's caption. The picker itself is the
+//! [`crate::attachment`] seam — tests and headless scenes get fixtures, never a portal.
 //!
 //! Live is read-only: `AppState::submit` refuses an edit or an attachment when `can_compose()`
 //! is false, exactly as `send` refuses a message. An edit is a local write to the mock timeline
-//! (`edited` is already part of `Msg`), never a matrix-sdk call.
+//! (`edited` is already part of `Msg`), never a matrix-sdk call. On a `live-send` build the
+//! upload path is `ui-model`'s `live_send::send_attachment`, reached through
+//! `ui-rune::send_live`; a default build has no upload call site at all.
+
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use beeper_lite_ui_model::model::{Media, Msg, ReplyRef};
+
+use crate::attachment::{PickedFile, is_image_path, is_voice_path};
 
 /// Matrix's `m.room.message` body budget, in characters. The composer refuses longer text and
 /// shows the count before that; Rune's editor has no max length of its own.
@@ -47,9 +54,9 @@ impl AttachKind {
 
     pub fn hint(self) -> &'static str {
         match self {
-            AttachKind::Photo => "a mock photo from the local set",
-            AttachKind::File => "a small file chip",
-            AttachKind::Voice => "a waveform placeholder",
+            AttachKind::Photo => "an image from the picker",
+            AttachKind::File => "any file, with its size",
+            AttachKind::Voice => "an audio file",
         }
     }
 
@@ -61,6 +68,26 @@ impl AttachKind {
         }
     }
 
+    /// The kind a picker request is for.
+    pub fn pick_kind(self) -> crate::attachment::PickKind {
+        match self {
+            AttachKind::Photo => crate::attachment::PickKind::Photo,
+            AttachKind::File => crate::attachment::PickKind::File,
+            AttachKind::Voice => crate::attachment::PickKind::Voice,
+        }
+    }
+
+    /// What an arbitrary dropped or pasted path is: an image, an audio file, or a file.
+    pub fn for_path(path: &std::path::Path) -> AttachKind {
+        if is_image_path(path) {
+            AttachKind::Photo
+        } else if is_voice_path(path) {
+            AttachKind::Voice
+        } else {
+            AttachKind::File
+        }
+    }
+
     pub fn media(self) -> Media {
         match self {
             AttachKind::Photo => Media::Image,
@@ -68,24 +95,89 @@ impl AttachKind {
             AttachKind::Voice => Media::Voice,
         }
     }
-
-    /// The chip's file name.
-    pub fn file_name(self, seq: usize) -> String {
-        match self {
-            AttachKind::Photo => format!("photo-{seq}.jpg"),
-            AttachKind::File => format!("notes-{seq}.pdf"),
-            AttachKind::Voice => format!("voice-{seq}.ogg"),
-        }
-    }
 }
 
 /// An attachment waiting to be sent with the next Submit.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// The bytes are read at send time, not at stage time, so a huge picked file
+/// costs nothing until the user actually sends it (and the size gate has
+/// already refused the truly over-budget ones). A pasted image has no path: its
+/// PNG bytes travel in `bytes`.
+#[derive(Clone, Debug)]
 pub struct Staged {
     pub kind: AttachKind,
     pub name: String,
-    /// Index into `AppState::photos` for a photo; `None` for a file or a voice note.
+    pub size: u64,
+    /// The picked/dropped file. `None` for a clipboard image.
+    pub path: Option<PathBuf>,
+    /// A pasted PNG, exactly as the clipboard gave it.
+    pub bytes: Option<Arc<[u8]>>,
+    /// Index into `AppState::photos` for the mock scene preview; `None` once a
+    /// real thumbnail is available or when the file is not an image.
     pub photo: Option<usize>,
+    /// A decoded thumbnail for a real image (the app's image cache creates it
+    /// where a window waker exists). Tests without a waker fall back to the
+    /// glyph and still prove the row.
+    pub preview: Option<rune::Image>,
+}
+
+impl Staged {
+    /// A staged file from the picker, a drop or a clipboard file.
+    pub fn from_picked(file: &PickedFile, kind: AttachKind) -> Staged {
+        Staged {
+            kind,
+            name: file.name.clone(),
+            size: file.size,
+            path: Some(file.path.clone()),
+            bytes: None,
+            photo: None,
+            preview: None,
+        }
+    }
+
+    /// A staged clipboard image; `name` is the PNG's display name.
+    pub fn from_pasted(name: impl Into<String>, bytes: Arc<[u8]>) -> Staged {
+        Staged {
+            kind: AttachKind::Photo,
+            name: name.into(),
+            size: bytes.len() as u64,
+            path: None,
+            bytes: Some(bytes),
+            photo: None,
+            preview: None,
+        }
+    }
+
+    /// The file's bytes for the upload path. A missing file is an error the UI
+    /// turns into a toast; bytes read here never touch the network.
+    pub fn read(&self) -> std::io::Result<Vec<u8>> {
+        match (&self.path, &self.bytes) {
+            (_, Some(bytes)) => Ok(bytes.to_vec()),
+            (Some(path), None) => std::fs::read(path),
+            (None, None) => Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "the attachment has neither a path nor bytes",
+            )),
+        }
+    }
+
+    /// What the row says under the name: kind and size.
+    pub fn detail(&self) -> String {
+        format!(
+            "{} · {}",
+            self.kind.label(),
+            crate::attachment::format_size(self.size)
+        )
+    }
+
+    /// The MIME type the upload carries.
+    pub fn mime(&self) -> &'static str {
+        if self.bytes.is_some() && self.kind == AttachKind::Photo {
+            "image/png"
+        } else {
+            crate::attachment::mime_for(&self.name)
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

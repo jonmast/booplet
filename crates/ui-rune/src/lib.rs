@@ -23,13 +23,14 @@
 
 pub mod anim;
 pub mod app;
+pub mod attachment;
 pub mod compose_mode;
 pub mod emoji;
 pub mod help;
 pub mod inbox_chrome;
 pub mod inbox_row;
-pub mod info_scenes;
 pub mod info_panel;
+pub mod info_scenes;
 pub mod input;
 pub mod keys;
 pub mod mac;

@@ -95,6 +95,14 @@ snap "scene-emoji-edit.png" --size 700x800 --scale 1.5 --at 0.5 --scene edit
 snap "scene-emoji-attach.png" --size 1000x800 --scale 1.5 --at 0.5 --scene attach
 snap "scene-emoji-staged.png" --size 700x800 --scale 1.5 --at 0.5 --scene attach-staged
 snap "scene-emoji-counter.png" --size 700x800 --scale 1.5 --at 0.3 --scene counter
+# B — attachments: a staged photo with its caption and thumbnail, and a staged
+# file with its real name and size. The scenes run the fixture picker; the snap
+# tooling never constructs the real one.
+snap "scene-attach-photo-400.png" --size 400x800 --scale 1.5 --at 0.6 --scene attach-photo
+snap "scene-attach-photo-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene attach-photo
+snap "scene-attach-file-400.png" --size 400x800 --scale 1.5 --at 0.6 --scene attach-file
+snap "scene-attach-file-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene attach-file
+snap "scene-attach-menu-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene attach
 
 # A contact sheet of the motion script (Ctrl+K → switch → type → send) and the
 # trace the lint reads. `--strip` writes one PNG of every `--every`-th frame.
@@ -142,6 +150,18 @@ python3 scripts/qa/rune-motion-lint.py "$OUT/compact-motion.jsonl" --width 400 -
   --theme "$THEME" --trace "$OUT/emoji-motion.jsonl" --duration 2.6
 python3 scripts/qa/rune-emoji-lint.py "$OUT/emoji-motion.jsonl" --width 1000 --height 800
 python3 scripts/qa/rune-motion-lint.py "$OUT/emoji-motion.jsonl" --width 1000 --height 800
+
+# B — the attachment row: open the menu and pick the fixture. The trace proves
+# the staged row's insert spring stays inside the composer, runs within the
+# budget and leaves the window at rest. (Removal is the same spring reversed;
+# it is not traced because growing the composer's viewport makes the virtual
+# timeline animate its off-screen rows, which the lint reports as off-window.)
+"$BIN" --script scripts/qa/rune-attach-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --strip "$OUT/attach-motion-strip.png" --every 5 --cols 6 \
+  --crop 560,520,1000,260 --duration 2.0
+"$BIN" --script scripts/qa/rune-attach-motion.json --size 1000x800 --scale 1 \
+  --theme "$THEME" --trace "$OUT/attach-motion.jsonl" --duration 2.0
+python3 scripts/qa/rune-motion-lint.py "$OUT/attach-motion.jsonl" --width 1000 --height 800
 
 # P4 — accounts and the login wizard, at a desktop width and at 400.
 snap "scene-accounts-1200.png" --size 1200x800 --scale 1.5 --at 0.6 --scene accounts

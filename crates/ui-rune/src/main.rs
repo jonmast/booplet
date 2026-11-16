@@ -81,11 +81,15 @@ fn scene_shortcuts(s: &mut AppState) {
 // `width >= WIDE_AT`, so the 400/700 frames exercise the rail counts and dots.
 
 fn scene_inbox_unread(s: &mut AppState) {
-    s.quiet(AppMsg::Filter(beeper_lite_ui_model::model::InboxFilter::Unread));
+    s.quiet(AppMsg::Filter(
+        beeper_lite_ui_model::model::InboxFilter::Unread,
+    ));
 }
 
 fn scene_inbox_pinned(s: &mut AppState) {
-    s.quiet(AppMsg::Filter(beeper_lite_ui_model::model::InboxFilter::Pinned));
+    s.quiet(AppMsg::Filter(
+        beeper_lite_ui_model::model::InboxFilter::Pinned,
+    ));
 }
 
 fn scene_inbox_network(s: &mut AppState) {
@@ -107,8 +111,7 @@ fn scene_inbox_archive(s: &mut AppState) {
             chat.mention = i % 21 == 0;
         }
     }
-    s.chats
-        .sort_by(beeper_lite_ui_model::model::inbox_order);
+    s.chats.sort_by(beeper_lite_ui_model::model::inbox_order);
     s.quiet(AppMsg::Filter(
         beeper_lite_ui_model::model::InboxFilter::Archived,
     ));
@@ -266,11 +269,36 @@ fn scene_attach_staged(s: &mut AppState) {
     s.composer.anchor = s.composer.focus;
 }
 
+/// Batch B: a picked image staged with a caption (the attach row's thumbnail,
+/// name and size). The tooling run installs the fixture picker, so no dialog is
+/// ever opened.
+fn scene_attach_photo(s: &mut AppState) {
+    s.quiet(AppMsg::ToggleAttach);
+    s.quiet(AppMsg::StageAttach(
+        beeper_lite_rune::compose_mode::AttachKind::Photo,
+    ));
+    s.composer.text = "from the roof".into();
+    s.composer.focus = s.composer.text.len();
+    s.composer.anchor = s.composer.focus;
+}
+
+/// Batch B: a picked file, showing the kind, the real name and its size.
+fn scene_attach_file(s: &mut AppState) {
+    s.quiet(AppMsg::ToggleAttach);
+    s.quiet(AppMsg::StageAttach(
+        beeper_lite_rune::compose_mode::AttachKind::File,
+    ));
+    s.composer.text = "the notes you asked for".into();
+    s.composer.focus = s.composer.text.len();
+    s.composer.anchor = s.composer.focus;
+}
+
 fn scene_counter(s: &mut AppState) {
     // Past `compose_mode::COUNT_AT`, so the counter is on screen; the body is a plausible
     // long message, not a wall of one character.
     s.composer.text = "Long story short: the plumber came back, the boiler is fine, and the \
-leak was the radiator valve. ".repeat(9);
+leak was the radiator valve. "
+        .repeat(9);
     s.composer.focus = s.composer.text.len();
     s.composer.anchor = s.composer.focus;
 }
@@ -299,12 +327,12 @@ fn main() {
                 "settings-accounts",
                 beeper_lite_rune::settings_scenes::accounts,
             ),
-            ("settings-privacy", beeper_lite_rune::settings_scenes::privacy),
-            ("settings-about", beeper_lite_rune::settings_scenes::about),
             (
-                "settings-accent",
-                beeper_lite_rune::settings_scenes::accent,
+                "settings-privacy",
+                beeper_lite_rune::settings_scenes::privacy,
             ),
+            ("settings-about", beeper_lite_rune::settings_scenes::about),
+            ("settings-accent", beeper_lite_rune::settings_scenes::accent),
             ("settings-light", beeper_lite_rune::settings_scenes::light),
             (
                 "settings-compact",
@@ -341,10 +369,7 @@ fn main() {
                 beeper_lite_rune::wizard_scenes::form_invalid,
             ),
             ("wizard-cookies", beeper_lite_rune::wizard_scenes::cookies),
-            (
-                "wizard-complete",
-                beeper_lite_rune::wizard_scenes::complete,
-            ),
+            ("wizard-complete", beeper_lite_rune::wizard_scenes::complete),
             ("wizard-signin", beeper_lite_rune::wizard_scenes::signin),
             (
                 "wizard-signin-code",
@@ -359,7 +384,10 @@ fn main() {
             ("edit", scene_edit),
             // P2 — the timeline bubble matrix. One close-up fixture per variant.
             ("timeline-media", beeper_lite_rune::timeline_scenes::media),
-            ("timeline-replies", beeper_lite_rune::timeline_scenes::replies),
+            (
+                "timeline-replies",
+                beeper_lite_rune::timeline_scenes::replies,
+            ),
             (
                 "timeline-reactions",
                 beeper_lite_rune::timeline_scenes::reactions,
@@ -389,13 +417,18 @@ fn main() {
             ),
             ("reactors", beeper_lite_rune::timeline_menu_scenes::reactors),
             ("source", beeper_lite_rune::timeline_menu_scenes::source),
-            ("typing-indicator", beeper_lite_rune::timeline_menu_scenes::typing),
+            (
+                "typing-indicator",
+                beeper_lite_rune::timeline_menu_scenes::typing,
+            ),
             (
                 "typing-expire",
                 beeper_lite_rune::timeline_menu_scenes::typing_expire,
             ),
             ("attach", scene_attach),
             ("attach-staged", scene_attach_staged),
+            ("attach-photo", scene_attach_photo),
+            ("attach-file", scene_attach_file),
             ("counter", scene_counter),
             // P11 — chat info, the find bar, global search and the toast policy.
             ("info", beeper_lite_rune::info_scenes::docked),
@@ -403,11 +436,20 @@ fn main() {
             ("info-empty", beeper_lite_rune::info_scenes::empty),
             ("find", beeper_lite_rune::search_scenes::find_hits),
             ("find-none", beeper_lite_rune::search_scenes::find_none),
-            ("find-snippet", beeper_lite_rune::search_scenes::find_snippet),
+            (
+                "find-snippet",
+                beeper_lite_rune::search_scenes::find_snippet,
+            ),
             ("search", beeper_lite_rune::search_scenes::search_all),
-            ("search-messages", beeper_lite_rune::search_scenes::search_messages),
+            (
+                "search-messages",
+                beeper_lite_rune::search_scenes::search_messages,
+            ),
             ("notify", beeper_lite_rune::search_scenes::notify),
-            ("notify-muted", beeper_lite_rune::search_scenes::notify_muted),
+            (
+                "notify-muted",
+                beeper_lite_rune::search_scenes::notify_muted,
+            ),
             // P6 — the lightbox, galleries, voice, stickers, HEIC and video.
             ("media-photo", beeper_lite_rune::media_scenes::photo),
             ("media-gallery", beeper_lite_rune::media_scenes::gallery),
@@ -416,7 +458,10 @@ fn main() {
             ("media-voice", beeper_lite_rune::media_scenes::voice),
             ("media-stickers", beeper_lite_rune::media_scenes::stickers),
             ("media-heic", beeper_lite_rune::media_scenes::heic),
-            ("media-sticker-full", beeper_lite_rune::media_scenes::sticker_full),
+            (
+                "media-sticker-full",
+                beeper_lite_rune::media_scenes::sticker_full,
+            ),
         ],
         on_key: Some(on_key),
         poll: Some(poll),

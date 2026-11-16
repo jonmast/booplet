@@ -12,10 +12,10 @@ use crate::app::{AppMsg, AppState};
 use crate::keys::{
     LinkCardKey, MessageBodyKey, MsgActionKey, MsgActionsKey, ReplyQuoteKey, TicksKey,
 };
+use crate::theme::{Skin, avatar_color, sender_color};
 use crate::timeline_media;
 use crate::timeline_reactions;
 use crate::timeline_rows::{RowKind, RowPlan};
-use crate::theme::{Skin, avatar_color, sender_color};
 
 /// The bubble's radius; a run's tail corner is pulled in to 5.
 const RADIUS: f32 = 15.0;
@@ -38,9 +38,7 @@ pub fn links_in(body: &str) -> Vec<(std::ops::Range<usize>, String)> {
             i += rest.chars().next().map(char::len_utf8).unwrap_or(1);
             continue;
         };
-        let len = rest
-            .find(|c: char| c.is_whitespace())
-            .unwrap_or(rest.len());
+        let len = rest.find(|c: char| c.is_whitespace()).unwrap_or(rest.len());
         let raw = &rest[..len];
         // Trailing punctuation belongs to the sentence, not the link.
         let url = raw.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '"', '\'']);
@@ -64,7 +62,11 @@ fn body_text(msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El {
     let hits = links_in(&msg.body);
     let spans: Vec<Span> = hits
         .iter()
-        .map(|(range, _)| Span::new(range.start, range.end).color(link).underline(link.alpha(0.55)))
+        .map(|(range, _)| {
+            Span::new(range.start, range.end)
+                .color(link)
+                .underline(link.alpha(0.55))
+        })
         .collect();
     let mut t = text(msg.body.clone())
         .key(MessageBodyKey::new(&msg.id))
@@ -88,7 +90,11 @@ fn body_text(msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El {
 
 fn reply_quote(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
     let reply = msg.reply.as_ref()?;
-    let dim = if mine { Color::WHITE.alpha(0.78) } else { sk.dim };
+    let dim = if mine {
+        Color::WHITE.alpha(0.78)
+    } else {
+        sk.dim
+    };
     let bar = if mine {
         Color::WHITE.alpha(0.6)
     } else {
@@ -96,8 +102,7 @@ fn reply_quote(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
     };
     let msg_id = msg.id.clone();
     Some(
-        el()
-            .key(ReplyQuoteKey::new(&msg.id))
+        el().key(ReplyQuoteKey::new(&msg.id))
             .w_full()
             .max_w(max_w)
             .px(1.0)
@@ -151,8 +156,16 @@ fn reply_quote(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
 fn link_card(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
     let preview = msg.link_preview.as_ref()?;
     let fg = if mine { Color::WHITE } else { sk.text };
-    let dim = if mine { Color::WHITE.alpha(0.78) } else { sk.dim };
-    let faint = if mine { Color::WHITE.alpha(0.62) } else { sk.faint };
+    let dim = if mine {
+        Color::WHITE.alpha(0.78)
+    } else {
+        sk.dim
+    };
+    let faint = if mine {
+        Color::WHITE.alpha(0.62)
+    } else {
+        sk.faint
+    };
     let url = if preview.url.is_empty() {
         format!("https://{}", preview.domain)
     } else {
@@ -165,15 +178,14 @@ fn link_card(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Opti
         // The bridge's `og:image` is fetched through the homeserver like any
         // other attachment (read-only GET); the gradient and star are only the
         // placeholder while it is on its way.
-        let mut tile = el()
-            .w(54.0)
-            .h(54.0)
-            .radius(10.0)
-            .clip_rounded(10.0);
+        let mut tile = el().w(54.0).h(54.0).radius(10.0).clip_rounded(10.0);
         tile = match s.preview_image(preview) {
             Some(image) => tile.pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
             None => tile
-                .gradient(avatar_color(seed, dark), avatar_color(seed, dark).alpha(0.55))
+                .gradient(
+                    avatar_color(seed, dark),
+                    avatar_color(seed, dark).alpha(0.55),
+                )
                 .center()
                 .child(
                     text("✦")
@@ -211,8 +223,7 @@ fn link_card(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Opti
             .truncate(),
         );
     Some(
-        el()
-            .key(LinkCardKey::new(&msg.id))
+        el().key(LinkCardKey::new(&msg.id))
             .w_full()
             .max_w(max_w)
             .radius(10.0)
@@ -251,8 +262,12 @@ fn tick_glyph(tick: Tick) -> &'static str {
     }
 }
 
-fn meta(msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
-    let dim = if mine { Color::WHITE.alpha(0.72) } else { sk.dim };
+fn meta(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
+    let dim = if mine {
+        Color::WHITE.alpha(0.72)
+    } else {
+        sk.dim
+    };
     let mut out = row().w_full().justify_end().items_center().gap(4.0);
     // The clock belongs to the last bubble of a sender run: a run reads as one
     // block, and a time under every line is noise (the GTK timeline's rule). A
@@ -267,8 +282,7 @@ fn meta(msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
     if msg.edited {
         out = out.child(
             // Keyed on "edited" so the label pops in when an edit lands.
-            el()
-                .key(format!("edited-{}", msg.id))
+            el().key(format!("edited-{}", msg.id))
                 .transition(crate::motion::pop_in(0.6))
                 .motion(rune::tok::motion::POP)
                 .child(
@@ -284,8 +298,7 @@ fn meta(msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
         if msg.tick == Tick::Failed {
             let id = msg.id.clone();
             out = out.child(
-                el()
-                    .key(TicksKey::new(&msg.id))
+                el().key(TicksKey::new(&msg.id))
                     .h(18.0)
                     .px(6.0)
                     .radius(9.0)
@@ -303,26 +316,73 @@ fn meta(msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
                     ),
             );
         } else if !glyph.is_empty() {
-            out = out.child(
-                el()
-                    .key(TicksKey::new(&msg.id))
-                    // Keyed by stage: each step mounts a new glyph that springs
-                    // in, so the walk is a motion, not a text swap.
-                    .child(
-                        el()
-                            .key(format!("tick-{}-{}", msg.id, msg.tick.stage()))
-                            .transition(crate::motion::pop_in(0.5))
-                            .motion(rune::tok::motion::POP)
-                            .child(
-                                text(glyph)
-                                    .font(TextStyle::new(10.0, 550.0))
-                                    .color(tick_color(msg.tick, dim, sk)),
-                            ),
-                    ),
-            );
+            // A sending attachment wears the upload ring beside its clock: the
+            // fraction is the app's frame-clock estimate, the ring is the same
+            // "working" signal the pending glyph is, and it unmounts the moment
+            // the row leaves Sending.
+            let ring = (msg.media != beeper_lite_ui_model::model::Media::None
+                && msg.tick == Tick::Sending)
+                .then(|| s.upload_fraction(&msg.id))
+                .flatten()
+                .map(|fraction| upload_ring(fraction, sk));
+            let tick = el()
+                .key(format!("tick-{}-{}", msg.id, msg.tick.stage()))
+                .transition(crate::motion::pop_in(0.5))
+                .motion(rune::tok::motion::POP)
+                .child(
+                    text(glyph)
+                        .font(TextStyle::new(10.0, 550.0))
+                        .color(tick_color(msg.tick, dim, sk)),
+                );
+            let tick = match ring {
+                Some(ring) => row().gap(3.0).items_center().child(ring).child(tick),
+                None => row().items_center().child(tick),
+            };
+            out = out.child(el().key(TicksKey::new(&msg.id)).child(tick));
         }
     }
     out
+}
+
+/// How many dots of the ring are lit for `fraction`, always 1..=dots (a pending
+/// upload shows motion even before its first byte estimate).
+fn ring_active(fraction: f32, dots: usize) -> usize {
+    if dots == 0 {
+        return 0;
+    }
+    let fraction = if fraction.is_finite() {
+        fraction.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    ((fraction * dots as f32).ceil() as usize).clamp(1, dots)
+}
+
+/// The upload ring: eight dots around a small circle, the first
+/// `fraction × 8` in the accent. A determinate 13 pt indicator that fits beside
+/// the clock without moving the bubble.
+fn upload_ring(fraction: f32, sk: &Skin) -> El {
+    const DOTS: usize = 8;
+    const SIZE: f32 = 13.0;
+    let active = ring_active(fraction, DOTS);
+    let mut ring = el().key("upload-ring").size(SIZE, SIZE);
+    for i in 0..DOTS {
+        let angle = i as f32 / DOTS as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+        let x = SIZE * 0.5 + angle.cos() * 4.4 - 1.1;
+        let y = SIZE * 0.5 + angle.sin() * 4.4 - 1.1;
+        ring = ring.child(
+            el().key(format!("upload-ring-dot-{i}"))
+                .absolute(x, y)
+                .size(2.2, 2.2)
+                .radius(1.1)
+                .fill(if i < active {
+                    sk.accent
+                } else {
+                    sk.faint.alpha(0.45)
+                }),
+        );
+    }
+    ring
 }
 
 /// The bubble's own corner radii: a run reads as one stack, so the side facing
@@ -350,8 +410,7 @@ fn action(
     sk: &Skin,
     f: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
 ) -> El {
-    el()
-        .key(MsgActionKey::new(format!("{msg_id}-{name}")).as_str())
+    el().key(MsgActionKey::new(format!("{msg_id}-{name}")).as_str())
         .size(23.0, 23.0)
         .radius(7.0)
         .center()
@@ -385,39 +444,67 @@ fn action_bar(msg: &Msg, sk: &Skin) -> El {
         .radius(10.0)
         .fill(sk.card)
         .border(1.0, sk.border)
-        .shadow(2.0, 10.0, Color::BLACK.alpha(if sk.dark { 0.3 } else { 0.12 }))
+        .shadow(
+            2.0,
+            10.0,
+            Color::BLACK.alpha(if sk.dark { 0.3 } else { 0.12 }),
+        )
         .transition(crate::motion::pop_in(0.8))
         .motion(rune::tok::motion::POP)
-        .child(action(&msg.id, "react", "❤", "React with ❤️", sk, move |s, tx| {
-            s.update(
-                AppMsg::React {
-                    chat_id: s.selected.clone(),
-                    msg_id: react_id.clone(),
-                    emoji: "❤️".into(),
-                },
-                tx,
-            )
-        }))
-        .child(action(&msg.id, "reply", "↩", "Reply", sk, move |s, tx| {
-            s.update(
-                AppMsg::ReplyTo {
-                    sender: reply.0.clone(),
-                    excerpt: reply.1.clone(),
-                    msg_id: reply.2.clone(),
-                },
-                tx,
-            )
-        }));
+        .child(action(
+            &msg.id,
+            "react",
+            "❤",
+            "React with ❤️",
+            sk,
+            move |s, tx| {
+                s.update(
+                    AppMsg::React {
+                        chat_id: s.selected.clone(),
+                        msg_id: react_id.clone(),
+                        emoji: "❤️".into(),
+                    },
+                    tx,
+                )
+            },
+        ))
+        .child(action(
+            &msg.id,
+            "reply",
+            "↩",
+            "Reply",
+            sk,
+            move |s, tx| {
+                s.update(
+                    AppMsg::ReplyTo {
+                        sender: reply.0.clone(),
+                        excerpt: reply.1.clone(),
+                        msg_id: reply.2.clone(),
+                    },
+                    tx,
+                )
+            },
+        ));
     if msg.mine {
         let edit_id = msg.id.clone();
         let del_id = msg.id.clone();
         bar = bar
-            .child(action(&msg.id, "edit", "✎", "Edit message", sk, move |s, tx| {
-                s.update(AppMsg::EditMessage(edit_id.clone()), tx)
-            }))
-            .child(action(&msg.id, "delete", "⌫", "Delete message", sk, move |s, tx| {
-                s.update(AppMsg::DeleteLocally(del_id.clone()), tx)
-            }));
+            .child(action(
+                &msg.id,
+                "edit",
+                "✎",
+                "Edit message",
+                sk,
+                move |s, tx| s.update(AppMsg::EditMessage(edit_id.clone()), tx),
+            ))
+            .child(action(
+                &msg.id,
+                "delete",
+                "⌫",
+                "Delete message",
+                sk,
+                move |s, tx| s.update(AppMsg::DeleteLocally(del_id.clone()), tx),
+            ));
     }
     bar
 }
@@ -441,15 +528,15 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             row()
                 .gap(6.0)
                 .items_center()
-                .child(
-                    text("🔒")
-                        .font(TextStyle::new(11.0, 400.0))
-                        .a11y_hidden(),
-                )
+                .child(text("🔒").font(TextStyle::new(11.0, 400.0)).a11y_hidden())
                 .child(
                     text("Waiting for the keys to this message")
                         .font(TextStyle::new(12.0, 400.0))
-                        .color(if mine { Color::WHITE.alpha(0.85) } else { sk.faint }),
+                        .color(if mine {
+                            Color::WHITE.alpha(0.85)
+                        } else {
+                            sk.faint
+                        }),
                 ),
         );
     } else {
@@ -486,7 +573,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
         }
     }
 
-    inner = inner.child(meta(msg, sk, mine, plan));
+    inner = inner.child(meta(s, msg, sk, mine, plan));
 
     let actions_id = msg.id.clone();
     let showing = s.actions_msg.as_deref() == Some(msg.id.as_str());
@@ -585,15 +672,13 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
                     Some(image) => el()
                         .size(26.0, 26.0)
                         .child(
-                            el()
-                                .size(26.0, 26.0)
+                            el().size(26.0, 26.0)
                                 .radius(13.0)
                                 .clip_rounded(13.0)
                                 .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
                         )
                         .child(
-                            el()
-                                .absolute(11.0, 11.0)
+                            el().absolute(11.0, 11.0)
                                 .size(15.0, 15.0)
                                 .radius(7.5)
                                 .fill(rune::tok::accent(net.accent_slot(), sk.dark))
@@ -604,13 +689,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
                                         .a11y_hidden(),
                                 ),
                         ),
-                    None => crate::view::widgets::avatar(
-                        seed,
-                        &msg.sender,
-                        26.0,
-                        net,
-                        sk,
-                    ),
+                    None => crate::view::widgets::avatar(seed, &msg.sender, 26.0, net, sk),
                 }
             } else {
                 el()
@@ -701,8 +780,7 @@ pub fn day_divider(label: &str, sk: &Skin) -> El {
         .gap(9.0)
         .child(el().grow(1.0).h(1.0).fill(sk.border))
         .child(
-            el()
-                .h(21.0)
+            el().h(21.0)
                 .px(9.0)
                 .radius(10.5)
                 .fill(sk.card)
@@ -746,8 +824,7 @@ pub fn row_for(s: &AppState, index: usize, sk: &Skin, max_w: f32) -> El {
 /// A sticker sits alone: no bubble, no meta, no avatar clutter.
 fn sticker_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin) -> El {
     let mut stack = col().gap(3.0).child(
-        el()
-            .key(crate::keys::MessageBubbleKey::new(&msg.id))
+        el().key(crate::keys::MessageBubbleKey::new(&msg.id))
             .child(timeline_media::sticker(s, msg, sk)),
     );
     if !msg.reactions.is_empty() {
@@ -799,7 +876,10 @@ mod tests {
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].1, "https://example.com/a?b=1");
         assert_eq!(hits[1].1, "http://x.dev");
-        assert_eq!(&"see https://example.com/a?b=1"[hits[0].0.clone()], &hits[0].1);
+        assert_eq!(
+            &"see https://example.com/a?b=1"[hits[0].0.clone()],
+            &hits[0].1
+        );
     }
 
     #[test]
@@ -831,6 +911,22 @@ mod tests {
         plan.first = true;
         assert_eq!(corners(true, &plan), [RADIUS, RADIUS, TIGHT, RADIUS]);
         assert_eq!(corners(false, &plan), [RADIUS, RADIUS, RADIUS, TIGHT]);
+    }
+
+    #[test]
+    fn the_upload_ring_never_reads_empty_or_full_while_sending() {
+        assert_eq!(
+            ring_active(0.0, 8),
+            1,
+            "at least one dot lights immediately"
+        );
+        assert_eq!(ring_active(0.5, 8), 4);
+        assert_eq!(ring_active(1.0, 8), 8);
+        assert_eq!(
+            ring_active(f32::NAN, 8),
+            1,
+            "a broken clock cannot light everything"
+        );
     }
 
     #[test]

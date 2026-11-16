@@ -7,10 +7,12 @@
 //! backend. Without the feature the functions below compile to `false` and the
 //! Matrix send code is not part of the build at all.
 //!
-//! The typed surface is text plus an optional reply — nothing else. There is no
-//! function here for an edit, a redaction, a reaction, a receipt, a typing
-//! notification or account data, and `scripts/check-readonly.sh` fails the
-//! build if one appears anywhere outside `ui-model`'s `live_send` module.
+//! The typed surface is text, an optional reply, and one staged attachment with
+//! its caption — nothing else. There is no function here for an edit, a
+//! redaction, a reaction, a receipt, a typing notification or account data, and
+//! `scripts/check-readonly.sh` fails the build if a forbidden API appears
+//! anywhere else. The upload path itself is `ui-model::live_send`'s typed
+//! `send_attachment`; this file only hands it plain data and the gate.
 //!
 //! On a live-send build the local echo is matrix-sdk-ui's, not ours: the SDK
 //! appends the pending bubble and moves it `Sending → Sent → Failed`, and the
@@ -19,6 +21,8 @@
 //! timeline row carry the state.
 
 use beeper_lite_ui_model::backend::Backend;
+
+use crate::compose_mode::Staged;
 
 /// The `live-send` feature is compiled in. False by default.
 pub const ENABLED: bool = cfg!(feature = "live-send");
@@ -67,12 +71,61 @@ pub fn retry(
     }
 }
 
+/// Hand one staged attachment (plus the composer's caption) to the backend.
+///
+/// The UI never reads the file here: a live backend reads it on its own task and
+/// checks the server's `m.upload.size` there, before any upload request. A
+/// default build compiles the whole hand-off out and answers `false`, so the
+/// staged row survives and the read-only toast is the only outcome.
+pub fn submit_attachment(
+    backend: &dyn Backend,
+    chat_id: &str,
+    staged: &Staged,
+    caption: Option<&str>,
+    reply_to: Option<&str>,
+    txn: &str,
+) -> bool {
+    #[cfg(feature = "live-send")]
+    {
+        let request = beeper_lite_ui_model::backend::AttachmentRequest {
+            chat_id: chat_id.to_owned(),
+            name: staged.name.clone(),
+            mime: staged.mime().to_owned(),
+            path: staged.path.clone(),
+            bytes: staged.bytes.clone(),
+            caption: caption.map(str::to_owned),
+            reply_to: reply_to.map(str::to_owned),
+            txn: txn.to_owned(),
+        };
+        backend.send_attachment(request)
+    }
+    #[cfg(not(feature = "live-send"))]
+    {
+        let _ = (backend, chat_id, staged, caption, reply_to, txn);
+        false
+    }
+}
+
+/// Retry a failed upload in place. The queue holds the bytes and caption, so
+/// this names the echo's transaction id and nothing else.
+pub fn retry_attachment(backend: &dyn Backend, chat_id: &str, txn_id: &str) -> bool {
+    #[cfg(feature = "live-send")]
+    {
+        backend.retry_attachment(chat_id, txn_id)
+    }
+    #[cfg(not(feature = "live-send"))]
+    {
+        let _ = (backend, chat_id, txn_id);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
-    use beeper_lite_ui_model::backend::{Backend, BackendEvent};
+    use beeper_lite_ui_model::backend::{AttachmentRequest, Backend, BackendEvent};
     use beeper_lite_ui_model::model::{Chat, Msg, Network};
     use rune::Tx;
 
@@ -85,6 +138,8 @@ mod tests {
     struct GateBackend {
         sent: Arc<Mutex<Vec<(String, String, Option<String>)>>>,
         retried: Arc<Mutex<Vec<(String, String)>>>,
+        attachments: Arc<Mutex<Vec<AttachmentRequest>>>,
+        retried_attachments: Arc<Mutex<Vec<(String, String)>>>,
     }
 
     impl Backend for GateBackend {
@@ -124,9 +179,25 @@ mod tests {
             }
             true
         }
+
+        fn send_attachment(&self, request: AttachmentRequest) -> bool {
+            if let Ok(mut attachments) = self.attachments.lock() {
+                attachments.push(request);
+            }
+            true
+        }
+
+        fn retry_attachment(&self, chat_id: &str, txn_id: &str) -> bool {
+            if let Ok(mut retried) = self.retried_attachments.lock() {
+                retried.push((chat_id.into(), txn_id.into()));
+            }
+            true
+        }
     }
 
-    fn state_over(backend: GateBackend) -> (AppState, Arc<Mutex<Vec<(String, String, Option<String>)>>>) {
+    fn state_over(
+        backend: GateBackend,
+    ) -> (AppState, Arc<Mutex<Vec<(String, String, Option<String>)>>>) {
         let sent = backend.sent.clone();
         let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
         state.composer.focused = true;
@@ -158,7 +229,11 @@ mod tests {
         let mut tx = Tx::default();
         let before = state.timeline.len();
         state.update(AppMsg::Send, &mut tx);
-        assert_eq!(state.timeline.len(), before, "no local echo on a live backend");
+        assert_eq!(
+            state.timeline.len(),
+            before,
+            "no local echo on a live backend"
+        );
         assert_eq!(
             state.composer.text.is_empty(),
             ENABLED,
@@ -194,7 +269,9 @@ mod tests {
             &mut Tx::default(),
         );
         state.composer.replace_text("hi there");
-        state.update(AppMsg::Send, &mut Tx::default());
+        // Reply mode is the composer's Enter (`Submit`), which carries the quote;
+        // `Send` is the plain-message hook the scripts use.
+        state.update(AppMsg::Submit, &mut Tx::default());
         let sent = sent.lock().map(|s| s.clone()).unwrap_or_default();
         assert_eq!(sent.first().map(|s| s.1.as_str()), Some("hi there"));
         assert_eq!(
@@ -225,7 +302,10 @@ mod tests {
             "a send refused before its echo must not eat the text"
         );
         assert!(
-            state.toasts.iter().any(|t| t.text.contains("back in the composer")),
+            state
+                .toasts
+                .iter()
+                .any(|t| t.text.contains("back in the composer")),
             "the refusal is explained"
         );
     }
@@ -248,5 +328,60 @@ mod tests {
                 "a default build cannot retry a live send"
             );
         }
+    }
+
+    #[test]
+    fn an_attachment_hand_off_is_gated_and_carries_its_caption_and_txn() {
+        use std::path::PathBuf;
+
+        use crate::compose_mode::{AttachKind, Staged};
+
+        let backend = GateBackend::default();
+        let attachments = backend.attachments.clone();
+        let retried_attachments = backend.retried_attachments.clone();
+        let state = AppState::with_backend_for_test(Rc::new(backend), None);
+        let staged = Staged {
+            kind: AttachKind::File,
+            name: "notes.txt".into(),
+            size: 5,
+            path: Some(PathBuf::from("/tmp/notes.txt")),
+            bytes: None,
+            photo: None,
+            preview: None,
+        };
+        let accepted = super::submit_attachment(
+            &*state.backend,
+            "room-a",
+            &staged,
+            Some("a caption"),
+            Some("$original"),
+            "txn-1",
+        );
+        assert_eq!(
+            accepted, ENABLED,
+            "a default build compiles the upload hand-off out"
+        );
+        let requests = attachments.lock().map(|v| v.clone()).unwrap_or_default();
+        if ENABLED {
+            let request = requests.first().expect("the live build handed it over");
+            assert_eq!(request.name, "notes.txt");
+            assert_eq!(request.mime, "text/plain");
+            assert_eq!(request.caption.as_deref(), Some("a caption"));
+            assert_eq!(request.reply_to.as_deref(), Some("$original"));
+            assert_eq!(request.txn, "txn-1");
+            assert_eq!(
+                request.path.as_deref(),
+                Some(PathBuf::from("/tmp/notes.txt").as_path())
+            );
+        } else {
+            assert!(requests.is_empty(), "no upload request on a default build");
+        }
+        let retried = super::retry_attachment(&*state.backend, "room-a", "txn-1");
+        assert_eq!(retried, ENABLED);
+        let retried = retried_attachments
+            .lock()
+            .map(|v| v.clone())
+            .unwrap_or_default();
+        assert_eq!(retried.len(), usize::from(ENABLED));
     }
 }

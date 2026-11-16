@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 
 use beeper_lite_core::roomlist::preview_line;
-use beeper_lite_ui_model::backend::{Backend, BackendEvent, ChatDiff};
+use beeper_lite_ui_model::backend::{Backend, BackendEvent, ChatDiff, DEFAULT_MAX_UPLOAD};
 use beeper_lite_ui_model::fuzzy::fuzzy;
 use beeper_lite_ui_model::live_diff::TimelineChange;
 use beeper_lite_ui_model::mock::{self, MockBackend};
@@ -23,6 +23,8 @@ use beeper_lite_ui_model::model::{
 };
 use rune::{Live, Pixels, TextEdit, Tx};
 
+use crate::attachment::{self, FilePicker, PickedFile};
+use crate::compose_mode::{AttachKind, Staged};
 use crate::keys::{ChatRowKey, ComposerKey, TimelineKey};
 use crate::photos;
 use crate::wizard::{Effect as WizardEffect, Wizard, WizardMsg};
@@ -133,7 +135,11 @@ pub enum AppMsg {
     PickerText(String),
     PickerBackspace,
     /// Arrow movement over the picker grid (dx within a row, dy by rows).
-    PickerMove { dx: i32, dy: i32, columns: usize },
+    PickerMove {
+        dx: i32,
+        dy: i32,
+        columns: usize,
+    },
     /// Insert the highlighted emoji at the caret (Enter/click).
     PickerAccept,
     /// Insert the emoji at cell `index` (a click, not just the ring's cell).
@@ -205,10 +211,13 @@ pub enum AppMsg {
     CancelMode,
     /// Open/close the attachments menu above its button.
     ToggleAttach,
-    /// Stage a mock attachment (no file dialog: QA never opens a portal).
+    /// Open the file picker for one attachment kind and stage what it returns.
+    /// The picker is a trait object: tests and headless scenes get fixtures.
     StageAttach(crate::compose_mode::AttachKind),
     /// Drop the staged attachment.
     RemoveAttach,
+    /// A drag carrying files is over the composer (`true`) or left it (`false`).
+    DropHover(bool),
     /// The composer's Enter and send button: an edit saves, a reply sends with its quote,
     /// otherwise it is a plain send.
     Submit,
@@ -299,12 +308,26 @@ pub struct AppState {
     /// Reply/edit mode. P2 owns the timeline gestures that start it; the bar and Submit are
     /// the composer half.
     pub mode: Option<crate::compose_mode::Mode>,
-    /// An attachment picked from the composer's menu, waiting for the next Submit. Mock only:
-    /// there is no upload path, and staging is refused on the read-only live account.
-    pub staged: Option<crate::compose_mode::Staged>,
+    /// An attachment picked, dropped or pasted, waiting for the next Submit with the
+    /// composer's caption. Staging is local and works on a read-only account; only Send is
+    /// refused (and a `live-send` build uploads it through the one gated module).
+    pub staged: Option<Staged>,
+    /// The picker seam. [`attachment::FakePicker`] in tests, fixtures and headless scenes;
+    /// [`attachment::SystemPicker`] only in the real binary's constructor.
+    pub file_picker: Box<dyn FilePicker>,
+    /// Rune's image decoder for a staged photo's thumbnail. `None` without a window waker
+    /// (unit tests, fixtures): the row still draws, with the mock/monogram fallback.
+    attach_decoder: Option<rune::ImageCache>,
+    /// A file drag is over the composer: draw the drop highlight.
+    pub drop_hover: bool,
+    /// The attachment upload whose progress ring is walking: `(txn, started_at)`.
+    upload: Option<(String, f64)>,
+    /// A live attachment sent but not yet echoed: `(txn, staged)`, restored if the
+    /// backend refuses before a local echo exists.
+    pending_attach: Option<(String, Staged)>,
     /// The attachments menu is open above its button.
     pub attach_menu: bool,
-    /// Deterministic mock file numbering (`photo-1.jpg`, `voice-2.ogg`).
+    /// Deterministic mock file numbering, kept for the scenes' fixture names.
     attach_seq: usize,
     /// Live scroll offset and max, published by the timeline viewport.
     pub scroll_at: Live<[f32; 2]>,
@@ -401,7 +424,12 @@ pub struct AppState {
 
 impl AppState {
     pub fn new() -> AppState {
-        Self::with_backend(choose_backend())
+        let mut state = Self::with_backend(choose_backend());
+        // The real binary is the only place the real picker exists. It spawns a
+        // dialog only when the user presses Attach; constructing it launches
+        // nothing, and under the test harness its constructor panics.
+        state.file_picker = Box::new(attachment::SystemPicker::new());
+        state
     }
 
     /// The binary's constructor: the deterministic mock (or the read-only live
@@ -410,6 +438,11 @@ impl AppState {
     /// depend on the developer's theme, accent or density.
     pub fn app() -> AppState {
         let mut state = AppState::new();
+        if crate::settings::tooling_run() {
+            // Headless QA (`--snap`/`--trace`/`--strip`) is not a person: it
+            // stages fixture files, never a portal.
+            state.file_picker = Box::new(attachment::FakePicker::default());
+        }
         if !crate::settings::tooling_run()
             && let Ok(config) = beeper_lite_core::config::Config::from_env()
         {
@@ -428,8 +461,8 @@ impl AppState {
     /// The small, instant fixture used by tests and most snapshots. No ui-state
     /// store: a test or a golden must not open the developer's last chat.
     pub fn fixture() -> AppState {
-        let mut state =
-            Self::with_backend_and_store((Rc::new(MockBackend::small()), None), None);
+        attachment::picker::note_test_harness();
+        let mut state = Self::with_backend_and_store((Rc::new(MockBackend::small()), None), None);
         state.stream = false;
         // Deterministic: the mock provisioning scan only advances when the
         // binary asks for it, so a test or golden can sit on the QR screen.
@@ -441,6 +474,7 @@ impl AppState {
     /// 1,000 rows: the inbox must stay id-addressed at that size, so filters,
     /// actions and the keyboard cursor cannot depend on an index.
     pub fn with_mock(count: usize) -> AppState {
+        attachment::picker::note_test_harness();
         let mut state =
             Self::with_backend_and_store((Rc::new(MockBackend::new(count)), None), None);
         state.stream = false;
@@ -448,7 +482,9 @@ impl AppState {
         state
     }
 
-    fn with_backend((backend, events): (Rc<dyn Backend>, Option<Receiver<BackendEvent>>)) -> AppState {
+    fn with_backend(
+        (backend, events): (Rc<dyn Backend>, Option<Receiver<BackendEvent>>),
+    ) -> AppState {
         AppState::with_backend_and_store((backend, events), ui_state_path())
     }
 
@@ -459,16 +495,16 @@ impl AppState {
         backend: Rc<dyn Backend>,
         events: Option<Receiver<BackendEvent>>,
     ) -> AppState {
+        attachment::picker::note_test_harness();
         AppState::with_backend_and_store((backend, events), None)
     }
 
     /// A mock state that persists its last opened chat to `path`: the launch
     /// test uses it to restart the app against the same store.
     pub fn with_mock_and_store(count: usize, path: std::path::PathBuf) -> AppState {
-        let mut state = AppState::with_backend_and_store(
-            (Rc::new(MockBackend::new(count)), None),
-            Some(path),
-        );
+        attachment::picker::note_test_harness();
+        let mut state =
+            AppState::with_backend_and_store((Rc::new(MockBackend::new(count)), None), Some(path));
         state.stream = false;
         state.wizard.auto_scan = false;
         state
@@ -542,6 +578,11 @@ impl AppState {
             completion: crate::emoji::Completion::default(),
             mode: None,
             staged: None,
+            file_picker: Box::new(attachment::FakePicker::default()),
+            attach_decoder: None,
+            drop_hover: false,
+            upload: None,
+            pending_attach: None,
             attach_menu: false,
             attach_seq: 0,
             scroll_at: Live::new([0.0, 0.0]),
@@ -630,7 +671,11 @@ impl AppState {
     /// The rows the inbox shows, in Beeper's order: pinned first, then the
     /// newest real message. The view and the keyboard cursor share this.
     pub fn visible_ids(&self) -> Vec<String> {
-        let mut rows: Vec<&Chat> = self.chats.iter().filter(|c| self.filter.matches(c)).collect();
+        let mut rows: Vec<&Chat> = self
+            .chats
+            .iter()
+            .filter(|c| self.filter.matches(c))
+            .collect();
         rows.sort_by(|a, b| inbox_order(a, b));
         rows.into_iter().map(|c| c.id.clone()).collect()
     }
@@ -804,9 +849,9 @@ impl AppState {
                 }
             }
             AppMsg::LoadOlder => self.load_older(),
-            AppMsg::OpenLightbox(id) => self.update(AppMsg::Media(
-                crate::media_viewer::MediaMsg::Open(id),
-            ), tx),
+            AppMsg::OpenLightbox(id) => {
+                self.update(AppMsg::Media(crate::media_viewer::MediaMsg::Open(id)), tx)
+            }
             AppMsg::CloseLightbox => {
                 crate::media_viewer::close(self, tx);
             }
@@ -911,7 +956,14 @@ impl AppState {
             AppMsg::StageAttach(kind) => self.stage_attach(kind, tx),
             AppMsg::RemoveAttach => {
                 self.staged = None;
+                self.upload = None;
                 self.focus_composer(tx);
+            }
+            AppMsg::DropHover(over) => {
+                if self.drop_hover != over {
+                    self.drop_hover = over;
+                    tx.animated();
+                }
             }
             AppMsg::Submit => self.submit(tx),
             AppMsg::ShowActions(id) => self.actions_msg = id,
@@ -1264,7 +1316,8 @@ impl AppState {
         }
     }
 
-    fn cycle(&mut self, step: i32, tx: &mut Tx) {        let visible = self.filtered();
+    fn cycle(&mut self, step: i32, tx: &mut Tx) {
+        let visible = self.filtered();
         if visible.is_empty() {
             return;
         }
@@ -1488,11 +1541,7 @@ impl AppState {
         // The mock demonstrates Beeper's swipe-to-reply on a plain send; the live
         // path never invents a relation (a plain live send carries none).
         if msg.reply.is_none()
-            && let Some(last) = self
-                .timeline
-                .iter()
-                .rev()
-                .find(|m| !m.notice && !m.mine)
+            && let Some(last) = self.timeline.iter().rev().find(|m| !m.notice && !m.mine)
         {
             msg.reply = Some(ReplyRef {
                 sender: last.sender.clone(),
@@ -1501,7 +1550,10 @@ impl AppState {
             });
         }
         let id = msg.id.clone();
-        self.sent.entry(chat_id.clone()).or_default().push(msg.clone());
+        self.sent
+            .entry(chat_id.clone())
+            .or_default()
+            .push(msg.clone());
         self.timeline.push(msg);
         self.tick = Some((id, -1.0));
         self.now = now;
@@ -1562,8 +1614,11 @@ impl AppState {
     /// call this once; a fixture without it keeps the bookkeeping but paints
     /// no live texture.
     pub fn attach_waker(&mut self, waker: rune::Waker) {
-        self.media.attach_decoder(rune::ImageCache::new(waker.clone()));
+        self.media
+            .attach_decoder(rune::ImageCache::new(waker.clone()));
         self.viewer.attach_waker(waker.clone());
+        // A staged photo's thumbnail decodes on the same worker as the bubbles.
+        self.attach_decoder = Some(rune::ImageCache::new(waker.clone()));
         self.backend.set_waker(waker);
     }
 
@@ -1599,11 +1654,16 @@ impl AppState {
     /// is the timeline column's width budget: the planner asked for the same
     /// size, so the key matches.
     pub fn bubble_image(&self, msg: &Msg, max_w: f32) -> Option<&rune::Image> {
-        let key = msg.media_spec.as_ref()?.cache_key(crate::media_live::bubble_px(
-            max_w,
-            crate::media_live::REQUEST_SCALE,
-        ));
-        self.media.image(&key).filter(|image| image.error().is_none())
+        let key = msg
+            .media_spec
+            .as_ref()?
+            .cache_key(crate::media_live::bubble_px(
+                max_w,
+                crate::media_live::REQUEST_SCALE,
+            ));
+        self.media
+            .image(&key)
+            .filter(|image| image.error().is_none())
     }
 
     /// The decoded `Pixels` handle for a cache key, for a view that draws through
@@ -1621,7 +1681,9 @@ impl AppState {
             .image
             .as_ref()?
             .cache_key(crate::media_live::link_px());
-        self.media.image(&key).filter(|image| image.error().is_none())
+        self.media
+            .image(&key)
+            .filter(|image| image.error().is_none())
     }
 
     /// The decoded texture for an avatar (`mxc://…`) at `pt` points.
@@ -1631,10 +1693,13 @@ impl AppState {
             pt,
             crate::media_live::REQUEST_SCALE,
         ));
-        self.media.image(&key).filter(|image| image.error().is_none())
+        self.media
+            .image(&key)
+            .filter(|image| image.error().is_none())
     }
 
-    fn load_older(&mut self) {        if self.pages >= MAX_PAGES || self.loading_older || self.selected.is_empty() {
+    fn load_older(&mut self) {
+        if self.pages >= MAX_PAGES || self.loading_older || self.selected.is_empty() {
             return;
         }
         if self.backend.is_live() {
@@ -1782,6 +1847,7 @@ impl AppState {
         }
         if self.backend.is_live() {
             let chat_id = self.selected.clone();
+            let is_media = msg.media != beeper_lite_ui_model::model::Media::None;
             let (body, reply_to) = match self.timeline.iter().find(|m| m.id == msg_id) {
                 Some(msg) => (
                     msg.body.clone(),
@@ -1789,17 +1855,27 @@ impl AppState {
                 ),
                 None => return,
             };
-            if !crate::send_live::retry(
-                &*self.backend,
-                &chat_id,
-                msg_id,
-                &body,
-                reply_to.as_deref(),
-            ) {
+            let accepted = if is_media {
+                // The queue holds the attachment's bytes and caption; retrying
+                // unwedges that echo, same transaction id, no second upload.
+                crate::send_live::retry_attachment(&*self.backend, &chat_id, msg_id)
+            } else {
+                crate::send_live::retry(
+                    &*self.backend,
+                    &chat_id,
+                    msg_id,
+                    &body,
+                    reply_to.as_deref(),
+                )
+            };
+            if !accepted {
                 return;
             }
             if let Some(msg) = self.timeline.iter_mut().find(|m| m.id == msg_id) {
                 msg.tick = Tick::Sending;
+            }
+            if is_media {
+                self.upload = Some((msg_id.to_string(), -1.0));
             }
             self.tick = None;
             return;
@@ -1943,9 +2019,7 @@ impl AppState {
                             }
                         }
                         TimelineChange::Tick { event_id, tick } => {
-                            if let Some(msg) =
-                                self.timeline.iter_mut().find(|m| m.id == event_id)
-                            {
+                            if let Some(msg) = self.timeline.iter_mut().find(|m| m.id == event_id) {
                                 msg.tick = tick;
                             }
                         }
@@ -1969,12 +2043,7 @@ impl AppState {
                     .map(|c| c.chat_type())
                     .unwrap_or(beeper_lite_core::classify::ChatType::Dm);
                 let preview = crate::util::one_line(
-                    &preview_line(
-                        &msg.body,
-                        Some(msg.sender.as_str()),
-                        msg.mine,
-                        chat_type,
-                    ),
+                    &preview_line(&msg.body, Some(msg.sender.as_str()), msg.mine, chat_type),
                     120,
                 );
                 if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
@@ -2010,6 +2079,20 @@ impl AppState {
                     self.composer.focused = true;
                 }
                 self.toast("Could not send — your message is back in the composer".into());
+            }
+            BackendEvent::AttachmentRejected { chat_id, txn } => {
+                // The upload refused before any echo: restore the staged row so
+                // the file is not lost, and say why in the same fixed sentence
+                // the other refusals use.
+                if chat_id == self.selected
+                    && let Some((pending, staged)) = self.pending_attach.take()
+                    && pending == txn
+                {
+                    self.staged = Some(staged);
+                    self.composer.focused = true;
+                }
+                self.upload = None;
+                self.toast("Could not upload — the attachment is still staged".into());
             }
             BackendEvent::NeedsLogin(detail) => {
                 self.live_error = Some(detail.unwrap_or_else(|| "Sign in to Beeper".into()));
@@ -2177,7 +2260,9 @@ impl AppState {
                     BackendEvent::Media { key, bytes } => {
                         self.update(AppMsg::MediaLoaded { key, bytes }, tx)
                     }
-                    BackendEvent::MediaFailed { key } => self.update(AppMsg::MediaFailed { key }, tx),
+                    BackendEvent::MediaFailed { key } => {
+                        self.update(AppMsg::MediaFailed { key }, tx)
+                    }
                     event => self.backend_event(event, tx),
                 }
                 changed = true;
@@ -2221,6 +2306,34 @@ impl AppState {
             }
         }
 
+        // The attachment upload's ring walks while its row is sending. The
+        // fraction is a working signal on the frame clock (the SDK does not
+        // expose per-byte progress through the queued attachment path); when the
+        // row leaves Sending the ring unmounts, and the sent tick takes over.
+        if let Some((id, started)) = self.upload.clone() {
+            if started < 0.0 {
+                self.upload = Some((id, t));
+                tx.wake_after(std::time::Duration::from_millis(16));
+            } else if self
+                .timeline
+                .iter()
+                .find(|m| m.id == id)
+                .is_some_and(|m| m.tick == Tick::Sending)
+            {
+                tx.wake_after(std::time::Duration::from_millis(16));
+            } else {
+                self.upload = None;
+                changed = true;
+            }
+        }
+        // A live attachment has an echo once the timeline carries its row: the
+        // pre-echo restore no longer applies.
+        if let Some((txn, _)) = &self.pending_attach
+            && self.timeline.iter().any(|m| &m.id == txn)
+        {
+            self.pending_attach = None;
+        }
+
         // Mock stream: one incoming message every ~3 s while enabled.
         if self.stream {
             tx.wake_after(std::time::Duration::from_millis(500));
@@ -2246,8 +2359,7 @@ impl AppState {
         }
         // Back-pagination: reaching the top loads one page. The viewport's
         // `scroll_anchor()` keeps the reader's row in place across the prepend.
-        if at_top && !self.loading_older && self.pages < MAX_PAGES && t - self.last_prepend > 1.5
-        {
+        if at_top && !self.loading_older && self.pages < MAX_PAGES && t - self.last_prepend > 1.5 {
             self.last_prepend = t;
             self.load_older();
             changed = true;
@@ -2362,8 +2474,7 @@ impl AppState {
         }
         let cursor = end;
         let recents = self.picker.recents.clone();
-        self.completion
-            .sync(&self.composer.text, cursor, &recents);
+        self.completion.sync(&self.composer.text, cursor, &recents);
     }
 
     fn accept_completion(&mut self, tx: &mut Tx) {
@@ -2494,53 +2605,128 @@ impl AppState {
         self.send_with_reply(reply, tx);
     }
 
-    // -- attachments (mock only: no dialog, no upload) -----------------------
+    // -- attachments: the picker seam, staging and the one upload path --------
 
-    /// Stage a file from the composer's menu. The live account is read-only, so staging there
-    /// is refused with the same toast as any other local write.
-    fn stage_attach(&mut self, kind: crate::compose_mode::AttachKind, tx: &mut Tx) {
+    /// Open the picker for `kind`, then stage its answer.
+    ///
+    /// Staging is a local act: it works on a read-only account too (the row and
+    /// its caption prepare locally, Send refuses with the existing toast). Only
+    /// the picker is allowed to touch the desktop, and it is the injected seam.
+    fn stage_attach(&mut self, kind: AttachKind, tx: &mut Tx) {
         self.attach_menu = false;
         if self.mode.is_some() {
             self.toast("Finish the edit or reply first".into());
             return;
         }
-        if self.backend.is_live() {
-            // Text and replies only on the live account (P12): there is no
-            // upload path, so staging would be a promise this build cannot keep.
-            self.toast("Attachments are not available on the live account".into());
+        let Some(picked) = self.file_picker.pick(kind.pick_kind()) else {
+            // A cancel (or a system with no dialog installed) stages nothing.
+            self.focus_composer(tx);
+            return;
+        };
+        if !kind.pick_kind().accepts(&picked.path) {
+            self.toast(kind.label().to_string() + " needs a matching file type");
             return;
         }
-        if !self.can_compose() {
-            self.toast("Read-only account — attachments are disabled".into());
+        self.stage_picked(picked, kind, tx);
+    }
+
+    /// A dropped file (or the first of several).
+    ///
+    /// Called from the composer's `on_drop_files`; a drop is the OS's own file
+    /// handle, so there is no picker and no portal at all.
+    pub fn stage_dropped(&mut self, paths: &[std::path::PathBuf], tx: &mut Tx) {
+        let Some(first) = paths.first() else {
+            return;
+        };
+        if self.mode.is_some() {
+            self.toast("Finish the edit or reply first".into());
+            return;
+        }
+        if paths.len() > 1 {
+            self.toast("One attachment per message — using the first".into());
+        }
+        let kind = AttachKind::for_path(first);
+        match PickedFile::at(first.clone()) {
+            Some(picked) => self.stage_picked(picked, kind, tx),
+            None => self.toast(attachment::picker::Refusal::Unreadable.toast()),
+        }
+    }
+
+    /// A pasted image, as the clipboard's PNG bytes.
+    ///
+    /// Called from the composer field's `on_input_paste`, which returns `true`
+    /// so the PNG is never typed into the draft as text.
+    pub fn stage_pasted(&mut self, bytes: std::sync::Arc<[u8]>, tx: &mut Tx) {
+        if self.mode.is_some() {
+            self.toast("Finish the edit or reply first".into());
+            return;
+        }
+        let size = bytes.len() as u64;
+        if let Err(refusal) = attachment::picker::check_size(size, self.max_upload_size()) {
+            self.toast(refusal.toast());
             return;
         }
         self.attach_seq += 1;
-        let seq = self.attach_seq;
-        let photo = (kind == crate::compose_mode::AttachKind::Photo)
-            .then(|| (seq + 2) % self.photos.len().max(1));
-        self.staged = Some(crate::compose_mode::Staged {
-            kind,
-            name: kind.file_name(seq),
-            photo,
-        });
-        self.attach_menu = false;
+        let mut staged =
+            Staged::from_pasted(format!("pasted-image-{}.png", self.attach_seq), bytes);
+        staged.photo = Some((self.attach_seq + 2) % self.photos.len().max(1));
+        self.staged = Some(staged);
         self.focus_composer(tx);
     }
 
-    /// Queue the staged attachment plus the caption (mock): a local media row with the same
-    /// delivery tick a text send gets. Nothing leaves the process — the name avoids the
-    /// read-only guard's forbidden upload API on purpose.
-    fn queue_attachment(
-        &mut self,
-        staged: crate::compose_mode::Staged,
-        reply: Option<ReplyRef>,
-        tx: &mut Tx,
-    ) {
-        if self.backend.is_live() {
-            self.staged = Some(staged);
-            self.toast("Attachments are not available on the live account".into());
+    /// The one gate every staging path shares: the size budget, the staged row
+    /// and its thumbnail. Nothing is read from the file here beyond metadata.
+    fn stage_picked(&mut self, picked: PickedFile, kind: AttachKind, tx: &mut Tx) {
+        if let Err(refusal) = attachment::picker::check_size(picked.size, self.max_upload_size()) {
+            self.toast(refusal.toast());
             return;
         }
+        self.attach_seq += 1;
+        let mut staged = Staged::from_picked(&picked, kind);
+        if kind == AttachKind::Photo {
+            // The mock scenes and unit tests keep a deterministic thumbnail; a
+            // real window decodes the picked file on Rune's image worker.
+            staged.photo = Some((self.attach_seq + 2) % self.photos.len().max(1));
+            if let Some(decoder) = &self.attach_decoder {
+                staged.preview = Some(decoder.file(&picked.path, 44.0, 2.0));
+            }
+        }
+        self.staged = Some(staged);
+        self.attach_menu = false;
+        self.drop_hover = false;
+        self.focus_composer(tx);
+    }
+
+    /// The server's mocked upload budget, which the staged row is checked
+    /// against before a byte leaves the process.
+    pub fn max_upload_size(&self) -> u64 {
+        let limit = self.backend.max_upload_size();
+        if limit == 0 {
+            DEFAULT_MAX_UPLOAD
+        } else {
+            limit
+        }
+    }
+
+    /// The staged attachment's upload fraction, for the sending row's ring.
+    pub fn upload_fraction(&self, txn: &str) -> Option<f32> {
+        let (id, started) = self.upload.as_ref()?;
+        if id != txn || *started < 0.0 {
+            return None;
+        }
+        let elapsed = (self.last_frame - started).max(0.0);
+        // Fast at first, then easing out; the ring is a "working" signal, not a
+        // byte counter (the SDK does not expose per-byte progress here).
+        Some((elapsed / 1.1).clamp(0.06, 0.97) as f32)
+    }
+
+    /// Queue the staged attachment plus the caption.
+    ///
+    /// Mock: a local media row with the same delivery tick a text send gets.
+    /// Live-send: one `live_send::send_attachment` through the backend, whose
+    /// timeline makes the local echo; a default build has no call site and
+    /// refuses with the read-only toast.
+    fn queue_attachment(&mut self, staged: Staged, reply: Option<ReplyRef>, tx: &mut Tx) {
         if !self.can_compose() {
             self.staged = Some(staged);
             self.toast("This build cannot send".into());
@@ -2551,12 +2737,40 @@ impl AppState {
             self.staged = Some(staged);
             return;
         };
-        let (chat_name, chat_type) = (chat.name.clone(), chat.chat_type());
+        let chat_type = chat.chat_type();
         let chat_id = self.selected.clone();
         let now = mock::now_secs();
+        self.attach_seq += 1;
+        let txn = format!("{chat_id}-attach-{}-{}", now, self.attach_seq);
+
+        if crate::send_live::echo_from_timeline(&*self.backend) {
+            // The live adapter owns the echo; the ring walks from the submit
+            // until the echo reports Sent (or Failed, where retry is offered).
+            let reply_to = reply.as_ref().and_then(|r| r.event_id.clone());
+            if !crate::send_live::submit_attachment(
+                &*self.backend,
+                &chat_id,
+                &staged,
+                (!caption.is_empty()).then_some(caption.as_str()),
+                reply_to.as_deref(),
+                &txn,
+            ) {
+                self.staged = Some(staged);
+                self.toast("Could not start the upload — the attachment is still staged".into());
+                return;
+            }
+            self.upload = Some((txn.clone(), -1.0));
+            self.pending_attach = Some((txn, staged.clone()));
+            self.now = now;
+            self.composer.clear();
+            self.focus_composer(tx);
+            tx.scroll_to_bottom(TimelineKey::raw().as_str());
+            return;
+        }
+
         let seq = self.sent.get(&chat_id).map(|v| v.len()).unwrap_or(0);
         let mut msg = Msg::new(
-            format!("{chat_id}-local-{seq}"),
+            txn.clone(),
             "You",
             if caption.is_empty() {
                 staged.name.clone()
@@ -2569,20 +2783,24 @@ impl AppState {
         msg.fresh = true;
         msg.tick = Tick::Sending;
         msg.media = staged.kind.media();
-        msg.photo = staged.photo;
+        msg.photo = staged.photo.or_else(|| {
+            (staged.kind == AttachKind::Photo).then(|| (seq + 2) % self.photos.len().max(1))
+        });
         msg.reply = reply;
-        let id = msg.id.clone();
-        self.sent.entry(chat_id.clone()).or_default().push(msg.clone());
+        self.sent
+            .entry(chat_id.clone())
+            .or_default()
+            .push(msg.clone());
         self.timeline.push(msg);
-        self.tick = Some((id, -1.0));
+        self.tick = Some((txn.clone(), -1.0));
+        self.upload = Some((txn, -1.0));
         self.now = now;
         let described = if caption.is_empty() {
             format!("{} (attachment)", staged.kind.label())
         } else {
             caption.clone()
         };
-        let preview =
-            crate::util::one_line(&preview_line(&described, None, true, chat_type), 120);
+        let preview = crate::util::one_line(&preview_line(&described, None, true, chat_type), 120);
         if let Some(row) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             row.preview = preview;
             row.ts = now;
@@ -2590,7 +2808,6 @@ impl AppState {
             row.draft = false;
             row.tick = Tick::Sending;
         }
-        let _ = chat_name;
         self.composer.clear();
         self.focus_composer(tx);
         tx.scroll_to_bottom(TimelineKey::raw().as_str());
@@ -2777,18 +2994,11 @@ mod tests {
     #[test]
     fn filtering_switches_to_a_visible_chat() {
         let mut state = AppState::fixture();
-        let non_pinned = state
-            .chats
-            .iter()
-            .find(|c| !c.pinned)
-            .map(|c| c.id.clone());
+        let non_pinned = state.chats.iter().find(|c| !c.pinned).map(|c| c.id.clone());
         let Some(non_pinned) = non_pinned else { return };
         state.update(AppMsg::Select(non_pinned), &mut tx());
         state.update(AppMsg::Filter(InboxFilter::Pinned), &mut tx());
-        assert!(state
-            .selected_chat()
-            .map(|c| c.pinned)
-            .unwrap_or(false));
+        assert!(state.selected_chat().map(|c| c.pinned).unwrap_or(false));
     }
 
     #[test]
@@ -2809,7 +3019,10 @@ mod tests {
             }
         }
         let state = AppState::with_backend((Rc::new(ReadOnly), None));
-        assert!(!state.can_compose(), "a live backend must not send by default");
+        assert!(
+            !state.can_compose(),
+            "a live backend must not send by default"
+        );
         assert!(!cfg!(feature = "live-send"));
     }
 }

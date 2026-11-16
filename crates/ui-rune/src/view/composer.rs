@@ -28,12 +28,12 @@ use crate::app::{AppMsg, AppState};
 use crate::compose_mode::{self, AttachKind, Mode};
 use crate::emoji::{self, GROUPS, TONES};
 use crate::keys::{
-    AttachButtonKey, AttachMenuKey, AttachOptionKey, ComposerBoxKey, ComposerCountKey, ComposerKey,
-    CompletionKey, CompletionRowKey, EmojiButtonKey, ModeBarKey, PickerCellKey, PickerKey,
-    PickerTabKey, PickerToneKey, StagedChipKey,
+    AttachButtonKey, AttachMenuKey, AttachOptionKey, CompletionKey, CompletionRowKey,
+    ComposerBoxKey, ComposerCountKey, ComposerKey, EmojiButtonKey, ModeBarKey, PickerCellKey,
+    PickerKey, PickerTabKey, PickerToneKey, StagedChipKey,
 };
-use crate::theme::Skin;
 use crate::motion;
+use crate::theme::Skin;
 
 const PAD: f32 = 10.0;
 const CELL_H: f32 = 30.0;
@@ -83,6 +83,21 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
             input_key(s, e, tx, columns)
         })
         .on_input_change(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::ComposeChanged, tx))
+        // A pasted image or file becomes a staged attachment, not text in the
+        // draft. Returning true stops Rune's editor from inserting the PNG's
+        // bytes as characters; plain text paste takes the normal path.
+        .on_input_paste(|s: &mut AppState, content, tx| {
+            if let Some(image) = content.image() {
+                let bytes: std::sync::Arc<[u8]> = std::sync::Arc::from(image.png());
+                s.stage_pasted(bytes, tx);
+                true
+            } else if let Some(first) = content.files().first() {
+                s.stage_dropped(std::slice::from_ref(first), tx);
+                true
+            } else {
+                false
+            }
+        })
         .on_submit(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Submit, tx));
 
     let empty = s.composer.text.trim().is_empty();
@@ -94,11 +109,22 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
     let send = el()
         .size(30.0, 30.0)
         .radius(15.0)
-        .gradient(send_fill, if empty || !can_send { sk.faint } else { sk.accent_bottom })
+        .gradient(
+            send_fill,
+            if empty || !can_send {
+                sk.faint
+            } else {
+                sk.accent_bottom
+            },
+        )
         .center()
         .press_scale(0.9)
         .label("Send")
-        .child(text("↑").font(TextStyle::new(14.0, 700.0)).color(Color::WHITE))
+        .child(
+            text("↑")
+                .font(TextStyle::new(14.0, 700.0))
+                .color(Color::WHITE),
+        )
         .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Submit, tx));
 
     // The emoji button. The picker is anchored to the composer above this button and scales
@@ -131,6 +157,8 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
 
     let attach = attach_button(s, sk);
     let count = compose_mode::count(&s.composer.text);
+    let over = count > compose_mode::MAX_CHARS;
+    let drop = s.drop_hover;
     let mut card = row()
         .grow(1.0)
         .min_w(0.0)
@@ -139,10 +167,12 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         .gap(4.0)
         .items_end()
         .radius(16.0)
-        .fill(sk.card)
+        .fill(if drop { sk.accent.alpha(0.10) } else { sk.card })
         .border(
             1.0,
-            if open {
+            if drop {
+                sk.accent
+            } else if open {
                 sk.accent.alpha(0.55)
             } else {
                 sk.border
@@ -151,12 +181,23 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         .shadow(1.0, 6.0, Color::BLACK.alpha(0.12))
         .child(attach)
         .child(auto_grow(field, 1, 5).grow(1.0).min_w(0.0));
+    if drop {
+        // The drop target says what it will do while the drag is over it.
+        card = card.child(
+            el().key("composer-drop-hint")
+                .pb(2.0)
+                .label("Drop to attach")
+                .child(
+                    text("Drop to attach")
+                        .font(TextStyle::new(10.0, 600.0))
+                        .color(sk.accent),
+                ),
+        );
+    }
     if count >= compose_mode::COUNT_AT {
         // The counter only appears for a long message, so it never crowds a normal one.
-        let over = count > compose_mode::MAX_CHARS;
         card = card.child(
-            el()
-                .key(ComposerCountKey::raw())
+            el().key(ComposerCountKey::raw())
                 .pb(2.0)
                 .label(format!("{count} characters"))
                 .child(
@@ -177,8 +218,14 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         .child(send);
 
     // The whole composer is one box, so the picker's anchor is above a reply/edit bar too,
-    // not just above the input row.
-    let mut boxed = col().key(ComposerBoxKey::raw()).w_full().min_w(0.0);
+    // not just above the input row. It is also the drop target: a file dropped anywhere on
+    // the composer stages it, and the border says so while the drag is over it.
+    let mut boxed = col()
+        .key(ComposerBoxKey::raw())
+        .w_full()
+        .min_w(0.0)
+        .on_drop_files(|s: &mut AppState, files, tx| s.stage_dropped(files, tx))
+        .on_drop_hover(|s: &mut AppState, over, tx| s.update(AppMsg::DropHover(over), tx));
     if let Some(mode) = &s.mode {
         boxed = boxed.child(mode_bar(mode, sk));
     }
@@ -240,8 +287,7 @@ fn mode_bar(mode: &Mode, sk: &Skin) -> El {
                 ),
         )
         .child(
-            el()
-                .size(22.0, 22.0)
+            el().size(22.0, 22.0)
                 .radius(11.0)
                 .center()
                 .hover(sk.hover)
@@ -262,8 +308,7 @@ fn mode_bar(mode: &Mode, sk: &Skin) -> El {
 fn attach_button(s: &AppState, sk: &Skin) -> El {
     let open = s.attach_menu;
     let can = s.can_compose();
-    el()
-        .key(AttachButtonKey::raw())
+    el().key(AttachButtonKey::raw())
         .size(28.0, 28.0)
         .radius(14.0)
         .center()
@@ -315,8 +360,7 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
                 .press_scale(0.98)
                 .label(kind.label())
                 .child(
-                    el()
-                        .size(26.0, 26.0)
+                    el().size(26.0, 26.0)
                         .radius(7.0)
                         .fill(sk.hover)
                         .center()
@@ -348,7 +392,6 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
                 }),
         );
     }
-    let _ = s;
     col()
         .key(AttachMenuKey::raw())
         .w(300.0)
@@ -377,41 +420,40 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
                 )
                 .child(el().grow(1.0))
                 .child(
-                    text("mock files · no dialog")
-                        .font(TextStyle::new(9.5, 500.0))
-                        .color(sk.faint),
+                    text(format!(
+                        "max {} · or drop a file",
+                        crate::attachment::format_size(s.max_upload_size())
+                    ))
+                    .font(TextStyle::new(9.5, 500.0))
+                    .color(sk.faint),
                 ),
         )
         .child(list)
 }
 
-/// The staged attachment, above the input row: a thumbnail (a real mock photo for an image),
-/// its name and kind, and a dismiss.
+/// The staged attachment, above the input row: a thumbnail (the picked image's
+/// own pixels when the window has a decoder, the mock photo in scenes, a glyph
+/// otherwise), its name, kind and size, and a dismiss.
 fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
-    let preview = match (staged.kind, staged.photo) {
-        (AttachKind::Photo, Some(index)) => match s.photos.get(index) {
-            Some(pixels) => el()
-                .size(44.0, 32.0)
-                .radius(7.0)
-                .clip_rounded(7.0)
-                .pixels_fit(pixels, SurfaceFit::Fill),
-            None => el()
-                .size(44.0, 32.0)
-                .radius(7.0)
-                .fill(sk.hover)
-                .center()
-                .child(text("🖼").font(TextStyle::new(13.0, 400.0))),
-        },
-        _ => el()
+    let preview = if let Some(image) = &staged.preview {
+        el().key("staged-thumb")
             .size(44.0, 32.0)
             .radius(7.0)
-            .fill(sk.hover)
-            .center()
-            .child(
-                text(staged.kind.glyph())
-                    .font(TextStyle::new(14.0, 400.0))
-                    .a11y_hidden(),
-            ),
+            .clip_rounded(7.0)
+            .pixels_fit(image.pixels(), SurfaceFit::Fill)
+    } else {
+        match (staged.kind, staged.photo) {
+            (AttachKind::Photo, Some(index)) => match s.photos.get(index) {
+                Some(pixels) => el()
+                    .key("staged-thumb")
+                    .size(44.0, 32.0)
+                    .radius(7.0)
+                    .clip_rounded(7.0)
+                    .pixels_fit(pixels, SurfaceFit::Fill),
+                None => staged_glyph(staged, sk),
+            },
+            _ => staged_glyph(staged, sk),
+        }
     };
     row()
         .key(StagedChipKey::raw())
@@ -435,18 +477,19 @@ fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
                         .truncate(),
                 )
                 .child(
-                    text(match staged.kind {
-                        AttachKind::Photo => "Photo · ready to send",
-                        AttachKind::File => "File · ready to send",
-                        AttachKind::Voice => "Voice note · ready to send",
+                    text(if s.composer.text.trim().is_empty() {
+                        format!("{} · add a caption below", staged.detail())
+                    } else {
+                        staged.detail()
                     })
+                    .key("staged-size")
                     .font(TextStyle::new(10.0, 400.0))
-                    .color(sk.faint),
+                    .color(sk.faint)
+                    .truncate(),
                 ),
         )
         .child(
-            el()
-                .size(22.0, 22.0)
+            el().size(22.0, 22.0)
                 .radius(11.0)
                 .center()
                 .hover(sk.hover)
@@ -459,6 +502,20 @@ fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
                         .a11y_hidden(),
                 )
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::RemoveAttach, tx)),
+        )
+}
+
+/// The non-image thumbnail: the kind's glyph in a tinted tile.
+fn staged_glyph(staged: &compose_mode::Staged, sk: &Skin) -> El {
+    el().key("staged-thumb")
+        .size(44.0, 32.0)
+        .radius(7.0)
+        .fill(sk.hover)
+        .center()
+        .child(
+            text(staged.kind.glyph())
+                .font(TextStyle::new(14.0, 400.0))
+                .a11y_hidden(),
         )
 }
 
@@ -494,27 +551,69 @@ pub fn input_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx, columns: usize) ->
                 true
             }
             Key::Left => {
-                s.update(AppMsg::PickerMove { dx: -1, dy: 0, columns }, tx);
+                s.update(
+                    AppMsg::PickerMove {
+                        dx: -1,
+                        dy: 0,
+                        columns,
+                    },
+                    tx,
+                );
                 true
             }
             Key::Right => {
-                s.update(AppMsg::PickerMove { dx: 1, dy: 0, columns }, tx);
+                s.update(
+                    AppMsg::PickerMove {
+                        dx: 1,
+                        dy: 0,
+                        columns,
+                    },
+                    tx,
+                );
                 true
             }
             Key::Up => {
-                s.update(AppMsg::PickerMove { dx: 0, dy: -1, columns }, tx);
+                s.update(
+                    AppMsg::PickerMove {
+                        dx: 0,
+                        dy: -1,
+                        columns,
+                    },
+                    tx,
+                );
                 true
             }
             Key::Down => {
-                s.update(AppMsg::PickerMove { dx: 0, dy: 1, columns }, tx);
+                s.update(
+                    AppMsg::PickerMove {
+                        dx: 0,
+                        dy: 1,
+                        columns,
+                    },
+                    tx,
+                );
                 true
             }
             Key::Home => {
-                s.update(AppMsg::PickerMove { dx: -JUMP, dy: 0, columns }, tx);
+                s.update(
+                    AppMsg::PickerMove {
+                        dx: -JUMP,
+                        dy: 0,
+                        columns,
+                    },
+                    tx,
+                );
                 true
             }
             Key::End => {
-                s.update(AppMsg::PickerMove { dx: JUMP, dy: 0, columns }, tx);
+                s.update(
+                    AppMsg::PickerMove {
+                        dx: JUMP,
+                        dy: 0,
+                        columns,
+                    },
+                    tx,
+                );
                 true
             }
             Key::Enter if !e.mods.shift => {
@@ -568,6 +667,12 @@ pub fn input_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx, columns: usize) ->
         s.update(AppMsg::CancelMode, tx);
         return true;
     }
+    // The attached file's own layer: one Escape drops it, before Escape falls
+    // through to the window (help, search, compact back…). The draft stays.
+    if e.key == Key::Escape && s.staged.is_some() {
+        s.update(AppMsg::RemoveAttach, tx);
+        return true;
+    }
     false
 }
 
@@ -584,8 +689,7 @@ pub fn overlays(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) 
         // Any press outside the panel closes it — a popover's outside click, without a modal
         // (the composer keeps focus and typing).
         out.push(
-            el()
-                .fill(Color::TRANSPARENT)
+            el().fill(Color::TRANSPARENT)
                 .key("picker-scrim")
                 .absolute(0.0, 0.0)
                 .w_full()
@@ -595,8 +699,7 @@ pub fn overlays(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) 
         out.push(picker(s, sk, cx, w));
     } else if s.attach_menu {
         out.push(
-            el()
-                .fill(Color::TRANSPARENT)
+            el().fill(Color::TRANSPARENT)
                 .key("attach-scrim")
                 .absolute(0.0, 0.0)
                 .w_full()
@@ -659,8 +762,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
         if active {
             // One ring, keyed: arrow keys pop it to its new cell instead of fading 60 cells.
             cell = cell.child(
-                el()
-                    .key("picker-ring")
+                el().key("picker-ring")
                     .absolute(0.0, 0.0)
                     .size(cell_w, CELL_H)
                     .radius(8.0)
@@ -676,7 +778,9 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
         .max_h(CELL_H * GRID_ROWS + GAP * (GRID_ROWS - 1.0))
         .min_h(0.0)
         .shrink()
-        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .scroll_edge_fade(10.0)
         .child(grid);
 
@@ -704,8 +808,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
 
     let mut tabs = row().w_full().gap(2.0).items_center();
     tabs = tabs.child(
-        el()
-            .size(28.0, 24.0)
+        el().size(28.0, 24.0)
             .radius(6.0)
             .center()
             .fill(if s.picker.group.is_none() {
@@ -724,8 +827,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
     for (i, group) in GROUPS.iter().enumerate() {
         let selected = s.picker.group == Some(i);
         tabs = tabs.child(
-            el()
-                .key(PickerTabKey::new(i.to_string()))
+            el().key(PickerTabKey::new(i.to_string()))
                 .size(28.0, 24.0)
                 .radius(6.0)
                 .center()
@@ -744,7 +846,11 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
                 )
                 .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
                     // Clicking the active tab goes back to recents, so no dead tab.
-                    let next = if s.picker.group == Some(i) { None } else { Some(i) };
+                    let next = if s.picker.group == Some(i) {
+                        None
+                    } else {
+                        Some(i)
+                    };
                     s.update(AppMsg::PickerCategory(next), tx)
                 }),
         );
@@ -756,8 +862,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
             let selected = s.picker.tone == *tone;
             let swatch = emoji::toned(wave, *tone);
             tones = tones.child(
-                el()
-                    .key(PickerToneKey::new(i.to_string()))
+                el().key(PickerToneKey::new(i.to_string()))
                     .size(20.0, 20.0)
                     .radius(10.0)
                     .center()
@@ -827,9 +932,7 @@ fn emoji_origin(cx: &mut Cx<AppState>, panel_w: f32) -> f32 {
     let boxed = cx.layout_with(ComposerBoxKey::raw().as_str(), |r| [r[0], r[2]]);
     let button = cx.layout_with(EmojiButtonKey::raw().as_str(), |r| [r[0], r[2]]);
     match (boxed, button) {
-        (Some([x, w]), Some([bx, bw])) if w > 1.0 => {
-            (((bx + bw * 0.5) - x) / w).clamp(0.02, 0.98)
-        }
+        (Some([x, w]), Some([bx, bw])) if w > 1.0 => (((bx + bw * 0.5) - x) / w).clamp(0.02, 0.98),
         _ => fallback,
     }
 }

@@ -22,11 +22,27 @@ RUNE_SEND_TEST='crates/ui-model/tests/live_send.rs'
 # Forbidden client APIs (messages, reactions, typing, receipts, edits,
 # redactions, account-data / state writes, room mutations). The one exception is
 # `crates/app/src/live/send.rs`, which is only compiled under `live-send`.
-pattern='room\.send|send_read_receipt|send_single_receipt|send_multiple_receipts|typing_notice|mark_as_read|set_account_data|send_state_event|\.redact\(|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|send_attachment|send_gallery'
+pattern='room\.send|send_read_receipt|send_single_receipt|send_multiple_receipts|typing_notice|mark_as_read|set_account_data|send_state_event|\.redact\(|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|send_gallery'
 
-if rg -n --glob '*.rs' --glob "!${SEND_MODULE}" "$pattern" crates/; then
+# The Rune upload path is allowed in exactly one file
+# (`crates/ui-model/src/live_send.rs`), never in the UI half and never in the
+# read-only live adapter (`live.rs` only calls that module's typed function).
+if rg -n --glob '*.rs' --glob "!${SEND_MODULE}" --glob "!${RUNE_SEND_MODULE}" "$pattern" crates/; then
   echo
   echo "ERROR: forbidden mutating API found outside the live-send module; beeper-lite is read-only by default." >&2
+  exit 1
+fi
+# The Matrix upload call itself (`Timeline::send_attachment`,
+# `Room::send_attachment`, `send_queue().send_attachment`) exists only in the
+# typed module; everywhere else may only name the module's function or the
+# backend trait method.
+if rg -n --glob '*.rs' --glob "!${RUNE_SEND_MODULE}" --glob "!${RUNE_SEND_TEST}" \
+  'timeline\s*\.send_attachment|room\(\)\.send_attachment|send_queue\(\)\s*\.send_attachment' crates/; then
+  echo "ERROR: the Matrix upload API belongs only to $RUNE_SEND_MODULE." >&2
+  exit 1
+fi
+if rg -n 'send_gallery' "$RUNE_SEND_UI" "$RUNE_SEND_MODULE"; then
+  echo "ERROR: galleries are not part of the live-send exception (one attachment per send)." >&2
   exit 1
 fi
 
@@ -190,11 +206,21 @@ if ! rg -q '^live-send\s*=\s*\[.*live' crates/ui-model/Cargo.toml; then
   exit 1
 fi
 # Even inside the Rune send modules, receipts, typing, edits, redactions,
-# reactions and account-data/state writes are forbidden: the user's exception
-# covers text + replies only.
-rune_send_forbidden='send_read_receipt|send_single_receipt|send_multiple_receipts|mark_as_read|typing_notice|set_account_data|send_state_event|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|send_attachment|toggle_reaction|send_gallery|\.redact\(|\.edit\('
+# reactions, galleries and account-data/state writes are forbidden: the user's
+# exception covers text, replies and one attachment per send.
+rune_send_forbidden='send_read_receipt|send_single_receipt|send_multiple_receipts|mark_as_read|typing_notice|set_account_data|send_state_event|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|toggle_reaction|send_gallery|\.redact\(|\.edit\('
 if rg -n "$rune_send_forbidden" "$RUNE_SEND_MODULE" "$RUNE_SEND_UI"; then
-  echo "ERROR: $RUNE_SEND_MODULE must only send text/replies; receipts, typing, edits and state writes are forbidden." >&2
+  echo "ERROR: $RUNE_SEND_MODULE must only send text, replies and one attachment; receipts, typing, edits, galleries and state writes are forbidden." >&2
+  exit 1
+fi
+# The attachment half is present, typed, and gated on the same live-send module:
+# its size gate asks the homeserver before any byte is uploaded.
+if ! rg -q 'pub async fn send_attachment' "$RUNE_SEND_MODULE"; then
+  echo "ERROR: $RUNE_SEND_MODULE is missing the typed attachment upload." >&2
+  exit 1
+fi
+if ! rg -q 'load_or_fetch_max_upload_size' "$RUNE_SEND_MODULE"; then
+  echo "ERROR: the attachment upload must check the server's media config before uploading." >&2
   exit 1
 fi
 # The UI half consults the feature itself, so the default build compiles the
@@ -204,4 +230,4 @@ if ! rg -q 'cfg!\(feature = "live-send"\)' "$RUNE_SEND_UI"; then
   exit 1
 fi
 
-echo "read-only guard: OK (sending is confined to the live-send module and off by default; no receipts/typing/account-data writes; receipt tracking is observation-only; device verification is to-device/crypto only)"
+echo "read-only guard: OK (text/reply/one-attachment sending is confined to the live-send module and off by default; no receipts/typing/account-data writes; receipt tracking is observation-only; device verification is to-device/crypto only)"

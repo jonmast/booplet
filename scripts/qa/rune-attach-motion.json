@@ -1,0 +1,6 @@
+{
+  "events": [
+    { "t": 0.3, "type": "tap", "key": "composer-attach" },
+    { "t": 0.7, "type": "tap", "key": "attach-option-0" }
+  ]
+}
