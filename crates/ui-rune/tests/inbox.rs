@@ -882,6 +882,65 @@ fn a_new_favourite_enters_with_presence_and_shifts_the_rest_smoothly() {
 }
 
 #[test]
+fn an_unpinned_favourite_leaves_and_the_rest_close_the_gap() {
+    let mut rt = runtime(AppState::with_mock(40));
+    settle(&mut rt, 40);
+    let favs: Vec<String> = favourite_chats(&rt.state)
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert!(favs.len() >= 3);
+    let gone = favs[1].clone();
+    let watched: Vec<String> = favs.iter().skip(2).cloned().collect();
+    let before: Vec<f32> = watched
+        .iter()
+        .map(|id| fav_x(&rt, id).expect("a favourite chip"))
+        .collect();
+
+    rt.update(|s, tx| s.update(AppMsg::Pin(gone.clone()), tx));
+    let mut last = before.clone();
+    let mut fading = false;
+    let mut saw_motion = false;
+    for frame in 0..120 {
+        rt.frame(1.0 / 120.0);
+        if let Some(cell) = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(FavKey::new(&gone).as_str()))
+            && cell.exiting
+            && cell.opacity < 0.95
+        {
+            fading = true;
+        }
+        for (k, id) in watched.iter().enumerate() {
+            if let Some(now) = fav_x(&rt, id) {
+                assert!(
+                    (now - last[k]).abs() <= 16.0,
+                    "{id} jumped {} pt on frame {frame}",
+                    now - last[k]
+                );
+                if (now - last[k]).abs() > 0.5 {
+                    saw_motion = true;
+                }
+                last[k] = now;
+            }
+        }
+    }
+    assert!(fading, "the removed cell fades instead of vanishing");
+    assert!(saw_motion, "the cells after it glide left");
+    for (k, id) in watched.iter().enumerate() {
+        let landed = fav_x(&rt, id).expect("still a favourite");
+        assert!(
+            (landed - (before[k] - 60.0)).abs() < 1.0,
+            "{id} lands one cell left: {landed} from {}",
+            before[k]
+        );
+    }
+    assert!(rt.presented(FavKey::new(&gone).as_str()).is_none());
+    assert!(!rt.animating, "the strip settles");
+}
+
+#[test]
 fn an_arriving_chat_slides_in_at_the_list_edge() {
     let mut rt = runtime(AppState::with_mock(20));
     settle(&mut rt, 40);
