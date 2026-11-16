@@ -123,7 +123,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         root = root.child(switcher::switcher(s, &sk));
     }
     if s.lightbox.is_some() {
-        root = root.child(lightbox::lightbox(s, &sk, w, h));
+        root = root.child(lightbox::lightbox(s, &sk, w, h, max_bubble));
     }
     // Accounts and the add-account sheet are layers of their own, mounted after
     // the shell and lightbox and *before* the toasts: anything the accounts

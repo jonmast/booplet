@@ -109,7 +109,9 @@ fn seed_of(id: &str) -> u64 {
 /// bubble_image`, keyed by `MediaSpec::cache_key`), then the mock's procedural
 /// photo, then the event's own blurhash colours, then a neutral tint. The box is
 /// always the photo's aspect, so nothing reflows when the bytes land.
-fn picture(
+/// `pub(crate)` so the media package's sticker and voice widgets share one
+/// picture path instead of a second copy.
+pub(crate) fn picture(
     s: &AppState,
     msg: &Msg,
     w: f32,
@@ -229,8 +231,23 @@ fn play_badge(size: f32, fill: Color, glyph: Color) -> El {
         )
 }
 
-/// One pressable tile. `matched` is set on the single image a lightbox open
-/// corresponds to, so the `matched` flight has both halves.
+/// How a tile takes part in the lightbox's `matched` flight.
+///
+/// `Image` is a single picture: its element key *is* the matched id, so the tile
+/// and the lightbox picture are one identity for keys and for the flight. `Cell`
+/// is a gallery cell: it keeps its own `MediaKey` (tests and hit targets name the
+/// cell) and still claims the message's matched id, so opening a cell flies from
+/// that cell rather than from nowhere.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Flight {
+    None,
+    Image,
+    Cell,
+}
+
+/// One pressable tile. `flight` is how it takes part in the lightbox's `matched`
+/// animation: an `Image` tile and its lightbox picture are one identity, a `Cell`
+/// keeps its grid key and flies too.
 fn tile(
     s: &AppState,
     msg: &Msg,
@@ -240,7 +257,7 @@ fn tile(
     radius: f32,
     sk: &Skin,
     dim: Color,
-    matched: bool,
+    flight: Flight,
     max_w: f32,
 ) -> El {
     let open_id = msg.id.clone();
@@ -293,9 +310,13 @@ fn tile(
             s.update(AppMsg::OpenLightbox(open_id.clone()), tx)
         })
         .child(body);
-    if matched {
-        let key = MatchedPhotoKey::new(&msg.id);
-        out = out.key(key.as_str()).matched(key);
+    match flight {
+        Flight::None => {}
+        Flight::Image => {
+            let key = MatchedPhotoKey::new(&msg.id);
+            out = out.key(key.as_str()).matched(key);
+        }
+        Flight::Cell => out = out.matched(MatchedPhotoKey::new(&msg.id)),
     }
     out
 }
@@ -305,11 +326,14 @@ pub fn single(s: &AppState, msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El 
     let dim = if mine { Color::WHITE.alpha(0.8) } else { sk.dim };
     let (w, h) = single_box(aspect_of(msg), max_w);
     let key = MediaKey::new(format!("{}-0", msg.id));
-    tile(s, msg, key, w, h, 12.0, sk, dim, true, max_w)
+    tile(s, msg, key, w, h, 12.0, sk, dim, Flight::Image, max_w)
 }
 
 /// A gallery grid: 2 tiles side by side, 3 as one tall tile beside two stacked,
 /// 4 as a 2×2. Every tile is pressable; the lightbox opens the tile's message.
+/// Every tile also carries the message's `matched` id (P6): only the tile whose
+/// message is in the lightbox has a counterpart on a given frame, so opening and
+/// closing a gallery picture flies from and to *that* cell.
 pub fn gallery(s: &AppState, tiles: &[(usize, &Msg)], sk: &Skin, max_w: f32, mine: bool) -> El {
     let dim = if mine { Color::WHITE.alpha(0.8) } else { sk.dim };
     let (w, h) = gallery_box(max_w);
@@ -326,7 +350,7 @@ pub fn gallery(s: &AppState, tiles: &[(usize, &Msg)], sk: &Skin, max_w: f32, min
             radius,
             sk,
             dim,
-            false,
+            Flight::Cell,
             max_w,
         )
     };
@@ -385,66 +409,11 @@ pub fn gallery(s: &AppState, tiles: &[(usize, &Msg)], sk: &Skin, max_w: f32, min
     }
 }
 
-/// A voice note: a play affordance, a waveform and the length.
-pub fn voice(msg: &Msg, sk: &Skin, mine: bool) -> El {
-    let fg = if mine { Color::WHITE } else { sk.text };
-    let dim = if mine { Color::WHITE.alpha(0.72) } else { sk.dim };
-    let bar = if mine {
-        Color::WHITE.alpha(0.85)
-    } else {
-        sk.accent
-    };
-    let total = msg.media_spec.as_ref().and_then(|m| m.duration_ms).or(Some(12_000));
-    let amps = waveform(seed_of(&msg.id), 25);
-    let toast = |s: &mut AppState, _tx: &mut rune::Tx| {
-        s.quiet(AppMsg::Toast(
-            "Voice playback lands with the media package".into(),
-        ))
-    };
-    row()
-        .w_full()
-        .h(34.0)
-        .items_center()
-        .gap(7.0)
-        .child(
-            el()
-                .size(24.0, 24.0)
-                .radius(12.0)
-                .fill(if mine {
-                    Color::WHITE.alpha(0.28)
-                } else {
-                    sk.accent.alpha(0.2)
-                })
-                .center()
-                .press_scale(0.9)
-                .label("Play voice message")
-                .on_press_tx(toast)
-                .child(
-                    text("▶")
-                        .font(TextStyle::new(9.0, 600.0))
-                        .color(fg)
-                        .a11y_hidden(),
-                ),
-        )
-        .child(
-            row()
-                .key(crate::keys::VoiceWaveKey::new(&msg.id).as_str())
-                .gap(2.0)
-                .h(22.0)
-                .items_center()
-                .children(amps.into_iter().map(|a| {
-                    el()
-                        .w(2.0)
-                        .h((4.0 + a * 16.0).round())
-                        .radius(1.0)
-                        .fill(bar.alpha(0.9))
-                })),
-        )
-        .child(
-            text(duration_label(total))
-                .font(TextStyle::new(10.5, 500.0).features("'tnum' 1"))
-                .color(dim),
-        )
+/// A voice note: the transport row (play/pause, a seekable waveform, the
+/// position). P6 owns the player state and the waveform; this keeps the call
+/// sites in the bubble code unchanged.
+pub fn voice(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
+    crate::media_voice::bubble(s, msg, sk, mine)
 }
 
 /// A file card: a document glyph, the name and a size.
@@ -524,54 +493,11 @@ pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
         )
 }
 
-/// A sticker: an image at sticker size with no bubble behind it. A sticker whose
-/// bytes have not arrived keeps its box and says "Sticker", so it never reads as
-/// an empty bubble; a mock sticker that carries an emoji draws it large.
+/// A sticker: an image at sticker size with no bubble behind it. P6 owns the
+/// four-state rendering (texture, reserved box, emoji, labelled card) and the
+/// lightbox press; the bubble code calls one function.
 pub fn sticker(s: &AppState, msg: &Msg, sk: &Skin) -> El {
-    let body = msg.body.trim().to_string();
-    let emoji = !body.is_empty() && body.chars().count() <= 4;
-    let has_spec = msg.media_spec.is_some();
-    if has_spec && !emoji {
-        let (w, h) = single_box(aspect_of(msg).max(0.8), 148.0);
-        let dim = sk.dim;
-        return el()
-            .w(w)
-            .h(h)
-            .child(picture(s, msg, w, h, 14.0, sk, dim, 148.0))
-            .child(
-                el()
-                    .absolute(0.0, h - 22.0)
-                    .h(16.0)
-                    .px(6.0)
-                    .radius(8.0)
-                    .fill(Color::BLACK.alpha(0.42))
-                    .center()
-                    .child(
-                        text("STICKER")
-                            .font(TextStyle::new(8.5, 700.0))
-                            .color(Color::WHITE.alpha(0.9)),
-                    ),
-            );
-    }
-    el()
-        .size(116.0, 116.0)
-        .center()
-        .child(if emoji {
-            // An emoji sticker draws from the colour emoji font, which is why the
-            // family/ZWJ fix matters here too.
-            text(body)
-                .font(TextStyle::new(88.0, 400.0))
-                .color(sk.text)
-                .rotate(-0.06)
-        } else {
-            text(if body.is_empty() {
-                "Sticker".to_string()
-            } else {
-                body
-            })
-            .font(TextStyle::new(12.0, 500.0))
-            .color(sk.dim)
-        })
+    crate::media_sticker::bubble(s, msg, sk)
 }
 
 /// `image/heic` → `HEIC`; anything unknown is a generic `file`.

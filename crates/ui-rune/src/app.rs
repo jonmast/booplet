@@ -89,6 +89,10 @@ pub enum AppMsg {
     LoadOlder,
     OpenLightbox(String),
     CloseLightbox,
+    /// The media viewer's gestures (P6): open/close, gallery steps, zoom/pan,
+    /// save, voice transport. One variant so every lightbox action is one arm
+    /// here and one function in `media_viewer`.
+    Media(crate::media_viewer::MediaMsg),
     React {
         chat_id: String,
         msg_id: String,
@@ -220,6 +224,15 @@ pub struct AppState {
     /// `bubble_image`/`preview_image`/`avatar_image`, never the raw store.
     media: crate::media_live::MediaState,
     pub lightbox: Option<String>,
+    /// The lightbox's gallery, zoom/pan, full-size textures and save state (P6).
+    /// `lightbox` above stays the current item's id: P2's bubble and P7's Escape
+    /// table read one value, and this owns everything else.
+    pub viewer: crate::media_viewer::Viewer,
+    /// The voice note that is playing (at most one) and its frame-clock position.
+    pub voice: crate::media_voice::VoicePlay,
+    /// Where Save writes. `None` in fixtures and tests (a golden must not write to
+    /// the developer's Downloads); the binary resolves the real folder.
+    pub media_save_dir: Option<std::path::PathBuf>,
     /// The emoji picker (open, query, category, active cell, tone, recents). While it is
     /// open the composer keeps focus and typing filters the picker.
     pub picker: crate::emoji::Picker,
@@ -341,6 +354,9 @@ impl AppState {
             // last session ended on at the top.
             state.restore_recent();
         }
+        // The binary may write downloads (a lightbox Save); fixtures and tests
+        // never do, so a golden cannot touch the developer's folder.
+        state.media_save_dir = crate::media_save::default_dir();
         state
     }
 
@@ -449,6 +465,9 @@ impl AppState {
             photos: photos::photos(),
             media: crate::media_live::MediaState::new(),
             lightbox: None,
+            viewer: crate::media_viewer::Viewer::new(),
+            voice: crate::media_voice::VoicePlay::default(),
+            media_save_dir: None,
             picker: crate::emoji::Picker::default(),
             completion: crate::emoji::Completion::default(),
             mode: None,
@@ -657,8 +676,13 @@ impl AppState {
                 }
             }
             AppMsg::LoadOlder => self.load_older(),
-            AppMsg::OpenLightbox(id) => self.lightbox = Some(id),
-            AppMsg::CloseLightbox => self.lightbox = None,
+            AppMsg::OpenLightbox(id) => self.update(AppMsg::Media(
+                crate::media_viewer::MediaMsg::Open(id),
+            ), tx),
+            AppMsg::CloseLightbox => {
+                crate::media_viewer::close(self, tx);
+            }
+            AppMsg::Media(msg) => crate::media_viewer::apply(self, msg, tx),
             AppMsg::React {
                 chat_id,
                 msg_id,
@@ -667,7 +691,8 @@ impl AppState {
             AppMsg::StreamTick => self.stream_tick(),
             AppMsg::Backend(event) => self.backend_event(event, tx),
             AppMsg::MediaLoaded { key, bytes } => {
-                if self.media.loaded(&key, &bytes) {
+                let viewer = self.viewer.loaded(&key, &bytes);
+                if self.media.loaded(&key, &bytes) || viewer {
                     tx.animated();
                 }
             }
@@ -867,7 +892,10 @@ impl AppState {
             self.selected = id.to_string();
             self.pages = 0;
             self.loading_older = false;
-            self.lightbox = None;
+            // The lightbox belongs to the conversation it was opened in, and a
+            // voice note from it stops when its chat goes away.
+            crate::media_viewer::close(self, tx);
+            self.voice.stop();
             self.at_top = false;
             self.show_latest = false;
             // The outgoing chat's media is no longer visible: abort its fetches
@@ -1303,6 +1331,7 @@ impl AppState {
     /// no live texture.
     pub fn attach_waker(&mut self, waker: rune::Waker) {
         self.media.attach_decoder(rune::ImageCache::new(waker.clone()));
+        self.viewer.attach_waker(waker.clone());
         self.backend.set_waker(waker);
     }
 
@@ -1742,6 +1771,13 @@ impl AppState {
         self.update(msg, &mut tx);
     }
 
+    /// The frame clock, in seconds since the window opened. The view reads it for
+    /// anything that moves between frames (a voice note's position); it is the same
+    /// clock `poll` is given, so the two never disagree.
+    pub fn clock(&self) -> f64 {
+        self.last_frame
+    }
+
     // -- frame poll ---------------------------------------------------------
 
     /// Called once per frame. Returns true when visible state changed.
@@ -1751,6 +1787,17 @@ impl AppState {
         self.now = mock::now_secs();
         let mut changed = false;
 
+        // A voice note plays on the frame clock: each frame it moves the played
+        // portion on and asks for the next one, and at the end (or paused) it asks
+        // for nothing. A note whose message left the timeline cannot keep playing.
+        if let Some(id) = self.voice.id.clone() {
+            if self.timeline.iter().all(|m| m.id != id) {
+                self.voice.stop();
+                changed = true;
+            } else if self.voice.tick(t, tx) {
+                changed = true;
+            }
+        }
         // A reply jump's ring fades out on its own.
         if self.flash.is_some() && t > self.flash_until {
             self.flash = None;

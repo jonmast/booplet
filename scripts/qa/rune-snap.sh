@@ -233,6 +233,31 @@ snap "scene-notify-400.png" --size 400x800 --scale 2 --at 0.4 --scene notify
 "$BIN" --script scripts/qa/rune-info-motion.json --size 1200x800 --scale 1 \
   --theme "$THEME" --trace "$OUT/info-motion.jsonl" --duration 4.8
 python3 scripts/qa/rune-motion-lint.py "$OUT/info-motion.jsonl" --width 1200 --height 800
+
+# P6 — the media viewer. The lightbox at full size, a gallery step, zoom and pan,
+# the voice note mid-play, all four sticker states, a HEIC still (its container
+# only) and the video fallback. The 400 frame proves the overlay reflows.
+snap "scene-media-photo-1200.png" --size 1200x800 --scale 1.5 --at 0.6 --scene media-photo
+snap "scene-media-photo-400.png" --size 400x800 --scale 2 --at 0.6 --scene media-photo
+snap "scene-media-gallery-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene media-gallery
+snap "scene-media-zoom-1200.png" --size 1200x800 --scale 1.5 --at 0.6 --scene media-zoom
+snap "scene-media-video-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene media-video
+snap "scene-media-voice-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene media-voice
+snap "scene-media-stickers-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene media-stickers
+snap "scene-media-heic-1000.png" --size 1000x800 --scale 1.5 --at 0.5 --scene media-heic
+snap "scene-media-sticker-full-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene media-sticker-full
+
+# The lightbox's own motion: tap a gallery tile (the picture flies out of it),
+# step to the next, zoom, drag, Escape (it flies back). The strip is cropped to
+# the window's middle so the flight is legible; the trace lint is the budget half
+# (in-window, ≤1.2 s, nothing animating at the tail).
+"$BIN" --scene timeline-media --script scripts/qa/rune-media-motion.json \
+  --size 1000x800 --scale 1 --theme "$THEME" --strip "$OUT/media-motion-strip.png" \
+  --every 9 --cols 8 --crop 250,40,500,720 --duration 7.2
+"$BIN" --scene timeline-media --script scripts/qa/rune-media-motion.json \
+  --size 1000x800 --scale 1 --theme "$THEME" --trace "$OUT/media-motion.jsonl" --duration 7.2
+python3 scripts/qa/rune-motion-lint.py "$OUT/media-motion.jsonl" --width 1000 --height 800
+
 if [[ "${RUNE_SNAP_STRICT:-0}" == "1" ]]; then
   if ! git diff --exit-code --stat -- "$OUT" >/dev/null; then
     echo "rune-snap: snapshots changed; review them and commit $OUT" >&2

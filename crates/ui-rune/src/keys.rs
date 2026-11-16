@@ -656,6 +656,95 @@ keyed!(
     "search-empty"
 );
 
+// -- P6: the media viewer, voice notes and video ------------------------------
+
+keyed!(
+    /// The lightbox's close control.
+    MediaCloseKey,
+    "media-close"
+);
+keyed!(
+    /// The lightbox's title line ("Photo · 2 of 5").
+    MediaTitleKey,
+    "media-title"
+);
+keyed!(
+    /// The lightbox's picture stage: the area the picture centres in and the drag
+    /// target for panning.
+    MediaStageKey,
+    "media-stage"
+);
+keyed!(
+    /// The lightbox's previous-item arrow.
+    MediaPrevKey,
+    "media-prev"
+);
+keyed!(
+    /// The lightbox's next-item arrow.
+    MediaNextKey,
+    "media-next"
+);
+keyed!(
+    /// The lightbox's zoom-out control.
+    MediaZoomOutKey,
+    "media-zoom-out"
+);
+keyed!(
+    /// The lightbox's zoom-in control.
+    MediaZoomInKey,
+    "media-zoom-in"
+);
+keyed!(
+    /// The lightbox's zoom readout; pressing it returns to fit.
+    MediaFitKey,
+    "media-fit"
+);
+keyed!(
+    /// The lightbox's save-to-Downloads control.
+    MediaSaveKey,
+    "media-save"
+);
+keyed!(
+    /// The zoom readout inside the fit button ("Fit", "150%").
+    MediaZoomLabelKey,
+    "media-zoom-label"
+);
+keyed!(
+    /// The video fallback card's own save button.
+    MediaPanelSaveKey,
+    "media-panel-save"
+);
+keyed!(
+    /// The video transport's play/pause control.
+    MediaVideoPlayKey,
+    "media-video-play"
+);
+keyed!(
+    /// The video transport's seek bar.
+    MediaSeekKey,
+    "media-seek"
+);
+keyed!(
+    /// The gallery filmstrip under the picture.
+    MediaFilmKey,
+    "media-film"
+);
+keyed!(
+    /// One filmstrip thumbnail; the id is the message id.
+    MediaThumbKey,
+    "media-thumb-"
+);
+keyed!(
+    /// A voice note's play/pause control; the id is the message id.
+    VoicePlayKey,
+    "voice-play-"
+);
+keyed!(
+    /// A voice note's position label; the id is the message id.
+    VoiceTimeKey,
+    "voice-time-"
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
