@@ -29,19 +29,20 @@ use crate::keys::{ChatRowKey, ComposerKey, TimelineKey};
 use crate::photos;
 use crate::wizard::{Effect as WizardEffect, Wizard, WizardMsg};
 
-/// The icon rail. It is always mounted (it is the compact navigation), so it is
-/// part of the inbox column's minimum width.
-pub const RAIL_W: f32 = 48.0;
-/// The chat sidebar's own width, without the rail.
+/// The chat sidebar's width: the inbox column as the user sees it. There is no
+/// icon rail in this port (the filters are chips above the list), so the column
+/// is one pane, not two.
 pub const SIDEBAR_W: f32 = 320.0;
-/// The inbox column as the user sees it: rail + sidebar. This is the "sidebar
-/// min" in the responsive rule.
-pub const SIDEBAR_MIN: f32 = RAIL_W + SIDEBAR_W;
+/// The inbox column's minimum width, which is the sidebar alone. GTK put a 48 pt
+/// rail in front of it; dropping the rail is a deliberate divergence, so the
+/// column no longer pays for a second navigation strip.
+pub const SIDEBAR_MIN: f32 = SIDEBAR_W;
 pub const CHAT_MIN: f32 = 380.0;
 /// Sidebar whenever `width >= SIDEBAR_MIN + CHAT_MIN`; below that, one chat and
 /// Ctrl+K. The GTK app's bug (8fcbd17) was a breakpoint *below* the sum of the
 /// fixed widths — 640 against a 340 pt sidebar and a 380 pt chat, with a rail on
-/// top — so the composer was clipped. This constant is that sum.
+/// top — so the composer was clipped. This constant is that sum: 320 + 380 = 700
+/// with the rail gone (it was 748 while the rail was mounted).
 pub const WIDE_AT: f32 = SIDEBAR_MIN + CHAT_MIN;
 
 /// How many messages one back-pagination page loads.
@@ -883,7 +884,7 @@ impl AppState {
                 }
             }
             AppMsg::ToggleArchiveSpace => {
-                // The rail's two spaces; a per-network filter is an Inbox
+                // The inbox's two spaces; a per-network filter is an Inbox
                 // breakdown, so Ctrl+; always lands on one of the two spaces.
                 let next = if self.filter == InboxFilter::Archived {
                     InboxFilter::All
@@ -3218,8 +3219,8 @@ mod tests {
 
     #[test]
     fn breakpoint_is_the_sum_of_the_minimums() {
-        assert_eq!(SIDEBAR_MIN, 368.0);
-        assert_eq!(WIDE_AT, 748.0);
+        assert_eq!(SIDEBAR_MIN, 320.0, "the sidebar alone: the rail is gone");
+        assert_eq!(WIDE_AT, 700.0);
         assert!(WIDE_AT >= SIDEBAR_MIN + CHAT_MIN);
     }
 

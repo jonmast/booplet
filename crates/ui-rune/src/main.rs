@@ -77,8 +77,9 @@ fn scene_shortcuts(s: &mut AppState) {
     s.quiet(AppMsg::Help(true));
 }
 
-// P1 — inbox states. The rail is visible at every width; the sidebar needs
-// `width >= WIDE_AT`, so the 400/700 frames exercise the rail counts and dots.
+// P1 — inbox states. There is no icon rail; the sidebar needs
+// `width >= WIDE_AT` (700 after the rail was removed), so 400 is the compact
+// inbox and 700/1000/1400 show the pane with its chips and counts.
 
 fn scene_inbox_unread(s: &mut AppState) {
     s.quiet(AppMsg::Filter(

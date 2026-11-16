@@ -79,19 +79,26 @@ crates/ui-rune                  one owner, one view function, Rune
 
 ### Responsive shell
 
-`WIDE_AT = SIDEBAR_MIN (rail 48 + sidebar 320 = 368) + CHAT_MIN (380) = 748`. The rail is always
-mounted, so the inbox column's minimum includes it; at 700 the composer's send button was clipped
-in the first snapshot matrix (the same class as the GTK 701 px overflow). The layout is computed
-from the current
-width on every frame — there is **no persisted mode and no compact pin**. At or above `WIDE_AT`
-the sidebar mounts with a presence transition (`motion::presence_sidebar`); below it the shell is a
-two-page stack: the inbox list is the root page (the rail stays mounted), and the open chat covers
-it with `motion::compact_page_forward`. The chat header's back button, Escape and Alt+Left return
-(`Layer::CompactChat`, bottom of the Escape stack), Ctrl+0 returns and focuses the list, and a
-resize across the breakpoint keeps the page the reader was on. The header shows an
-unread-elsewhere count. `tests/layout.rs` covers opening a chat and going back at 400, resizing in
-both directions, re-entering wide from a compact start (the GTK 8fcbd17 trap), and asserts the
-compact motion trace (`compact-motion.jsonl`) stays in-window and at rest.
+`WIDE_AT = SIDEBAR_MIN (320) + CHAT_MIN (380) = 700`. There is **no icon rail** in this port: the
+inbox column is the sidebar alone, and the filters live in the chip cluster above the list. That is
+a deliberate divergence from GTK, whose 48 pt rail held Inbox/Archive, the six network buttons,
+search, settings and the account avatar; here Archive is an `Archived` chip, the networks are
+network chips with their counts (and a red dot for a disconnected account), and search, new-chat
+and settings are the header's three icon buttons (the gear opens Settings, exactly like Ctrl/⌘+,).
+The rail's Inbox/Archive badge totals are the header's unread badge, which always counts the
+view you are in: on the default All view that is exactly the rail's Inbox total, and in the Archive
+it is the archive total. The layout is computed from the current width on every frame — there is **no persisted mode and no
+compact pin**. At or above `WIDE_AT` the sidebar mounts with a presence transition
+(`motion::presence_sidebar`); below it the shell is a two-page stack: the inbox list is the root
+page, and the open chat covers it with `motion::compact_page_forward`. The chat header's back
+button, Escape and Alt+Left return (`Layer::CompactChat`, bottom of the Escape stack), Ctrl+0
+returns and focuses the list, and a resize across the breakpoint keeps the page the reader was on.
+The header shows an unread-elsewhere count. `tests/layout.rs` covers opening a chat and going back
+at 400, resizing in both directions, re-entering wide from a compact start (the GTK 8fcbd17 trap),
+and asserts the compact motion trace (`compact-motion.jsonl`) stays in-window and at rest.
+Chat-info's round `i` is mounted **inside the conversation column**, so it belongs to the chat
+page and is not mounted (or hit-testable) while the compact inbox page is showing
+(QA round 3, P2-4).
 
 ### Motion
 
@@ -217,26 +224,44 @@ writes a short note in `docs/port/rune-port.md` (this file) and does it in its o
 `crates/ui-rune/tests/inbox.rs` (new), `docs/qa/rune/scene-inbox-*.png`.
 **GTK reference:** `crates/app/src/ui/inbox.rs`, `crates/app/src/ui/compact.rs` (rail), state
 actions in `crates/app/src/state.rs`.
-**Deliver:** rail network filters (counts, unread dots), filter chips for all Beeper states
-(All/Unread/DMs/Groups/Pinned/Archived + per-network), pinned-first sort (already in
-`ui-model::model::inbox_order`), row actions (archive, pin, mute, mark unread) applied through
-`AppMsg` (mock only; live disabled), draft/unread/mention/muted presentation parity, empty states,
-keyboard row navigation (↑↓ + Enter), list insert/remove motion, and snapshot scenes at 400/700/
-1000/1400.
+**Deliver:** network filters (counts, unread dots; the transport was GTK's rail at first, later removed —
+see the status note), filter chips for all Beeper states (All/Unread/DMs/Groups/Pinned/Archived +
+per-network), pinned-first sort (already in `ui-model::model::inbox_order`), row actions (archive,
+pin, mute, mark unread) applied through `AppMsg` (mock only; live disabled), draft/unread/mention/
+muted presentation parity, empty states, keyboard row navigation (↑↓ + Enter), list insert/remove
+motion, and snapshot scenes at 400/700/1000/1400.
 **Acceptance:** `tests/inbox.rs` drives 1,000 rows, filters, and archive/unarchive by id; snapshot
 matrix updated; motion lint still clean. **Depends:** none.
 
-**Status (P1): delivered.** Rail spaces (Inbox/Archive with unread counts) and per-network filters
-(counts, unread dots, a red × for a disconnected account); chips for
-All/Unread/DMs/Groups/Pinned/Archived plus a per-network row (hidden in Archive); pinned-first
-ordering shared by the view and the keyboard cursor; hover actions (archive/unarchive, pin/mute,
-mark unread, middle-click archive) through `AppMsg` with a live read-only guard; `You:`/DM/group/
-`Someone:` previews from core's `preview_line` (mock fixed to use it); draft preview from the live
-composer text; dot/count/`@`/muted badges, pin and mute glyphs, read-status checks, no timestamp
-for a message-less chat; three empty states; ↑/↓/Home/End/Enter list navigation with printable
-keys routed to the composer; reorder and removal slides (Rune's keyed-row measurement, asserted
-frame-by-frame in `tests/inbox.rs`); snapshots `scene-inbox-{unread,network,pinned,archive,zero,
-hover,disconnected}-*.png`; `scripts/qa/rune-inbox-motion.json` + trace lint for the reorder.
+**Status (P1): delivered.** Filter chips for All/Unread/DMs/Groups/Pinned/Archived plus the
+per-network chips in one wrapped compact cluster (hidden in Archive); the network chips carry
+their counts, and the header's unread badge keeps the rail's space total for the current view.
+Pinned-first ordering shared by the view and the keyboard cursor; hover actions (archive/unarchive,
+pin/mute, mark unread, middle-click archive) through `AppMsg` with a live read-only guard; `You:`/
+DM/group/`Someone:` previews from core's `preview_line` (mock fixed to use it); draft preview from
+the live composer text; dot/count/`@`/muted badges, pin and mute glyphs, read-status checks, no
+timestamp for a message-less chat; three empty states; ↑/↓/Home/End/Enter list navigation with
+printable keys routed to the composer; reorder and removal slides (Rune's keyed-row measurement,
+asserted frame-by-frame in `tests/inbox.rs`); snapshots `scene-inbox-{unread,network,pinned,archive,
+zero,hover,disconnected}-*.png`; `scripts/qa/rune-inbox-motion.json` + trace lint for the reorder.
+
+**Status (P1, rail removed 2026-11-16 — deliberate divergence).** The design decision is to drop
+GTK's 48 pt icon rail at every width: it duplicated the filter chips and cost the list ~150 pt of
+vertical space. What it uniquely held moved into the list header and the chips: search, new-chat
+and the settings gear are the header's three icon buttons (`InboxSearchKey`, `InboxNewChatKey`,
+`InboxSettingsKey`; the gear opens Settings like Ctrl/⌘+,), the account avatar and title/count
+were already there, Archive is the `Archived` chip, and the six network buttons are the network
+chips — with their counts and a red dot for a disconnected account. The chip cluster is one
+wrapping row (`filter_chips`), filters first then networks, compact 22–24 pt chips: three lines at
+the 320 pt pane instead of the old four rows plus spacers, and nothing scrolls out of pointer or
+screen-reader reach. The state chips deliberately carry no numbers — the header's unread badge is
+the space total, and a per-chip count appearing on the first archive would re-wrap the row and
+shift the list under the pointer (`an_archive_removal_does_not_snap_the_rows_below` in
+`tests/inbox.rs` caught exactly that). Network counts sit in a fixed-width slot so a 9→10 change
+cannot re-wrap their two rows. `WIDE_AT` falls to 700 (sidebar 320 + chat 380); the rail-only
+`RAIL_W`/`RailKey`/`RailSpaceKey`/`RailNetKey`, the rail helpers and `view::widgets::rail_button`
+are gone, and `tests/{keys,layout,macos,inbox}.rs` assert the new header entry points and that no
+`rail` node exists.
 
 **Status (P1, D1 addendum 2026-11-16): the favourites grid and the edge arrival.** A pin is a
 favourite (GTK's own rule: `favorite || pinned`; this model has no separate flag), and
@@ -263,8 +288,8 @@ stay "the Nth chat", per the brief, and the help sheet says so.
 
 **Status (P1, E addendum 2026-11-16): badges and the archive chords.** Every network now has its
 own badge glyph (`i`, `SMS`, `WA`, `SIG`, `TG`, `DC`, `·`) and its own accent slot; the UI shrinks
-two/three-letter forms to fit (`view::widgets::badge_pt`), `tests/inbox.rs` checks all six rail
-dots, and the `ui-model` model test checks uniqueness including the live mapper's `Other`
+two/three-letter forms to fit (`view::widgets::badge_pt`), `tests/inbox.rs` checks all six network
+chips, and the `ui-model` model test checks uniqueness including the live mapper's `Other`
 fallback. The mention badge is its own amber squircle (`theme::mention_fill`), not the unread
 pill's accent circle: white text clears WCAG AA in both palettes (6.27:1 light, 5.12:1 dark,
 asserted), and the shape differs too. Ctrl/⌘+E archives the open chat and leaves it open so a
@@ -475,7 +500,7 @@ result.
   frames.
 - **Gaps:** no live provisioning (by design — `live-send` only, and agents never run it); ⌘/Ctrl+,
   now opens P5's settings, whose Accounts section opens this surface (there is no separate chord and
-  no rail gear yet — the rail is P1's file); delete-account and per-account notification toggles are
+  the inbox header's gear is the pointer form); delete-account and per-account notification toggles are
   P5's; the expiry line is static
   ("about 30 minutes") rather than a per-second countdown, to keep the waiting screen at zero frames;
   the timings (8 s scan, 30 min expiry) are mock constants.
@@ -889,7 +914,7 @@ bundle. **Depends:** P7, P9.
   `Cx::chrome_insets`, mounts a 28 pt `.window_drag()` band and lays the body at `h - height`.
   Full screen gives 0 insets, so the band goes; Linux gives 0, so goldens are byte-identical and
   the band has no Linux snapshot (`tests/macos.rs` sets a 28 pt inset on a real runtime and
-  asserts the rail starts below it; the arithmetic is unit-tested).
+  asserts the inbox starts below it; the arithmetic is unit-tested).
 - **Bundle.** `scripts/mac-app` builds `--release --locked` on the Mac, assembles
   `dist/beeper-lite.app` (Info.plist: `com.beeperlite.rune`, 11.0 minimum, high-res, category; a
   committed 512 px placeholder icon turned into `.icns` with `sips`+`iconutil`) and ad-hoc signs,
@@ -962,7 +987,10 @@ tray/layer-shell overlay (optional), read-only badges. **Depends:** P1/P2.
   find-400,search-1000,search-400,notify-1000,notify-400}.png`, rendered by
   `scripts/qa/rune-snap.sh` at narrow and wide widths (1200 docks, 1000/400 are sheets). The
   snapshots were inspected and fixed two real defects (the find bar/info toggle using the previous
-  frame's `s.wide()` at 400, and the off-window toast stack). `scripts/qa/rune-info-motion.json`
+  frame's `s.wide()` at 400, and the off-window toast stack). QA round 3 (P2-4) moved the toggle
+  from the root into the conversation column: it now belongs to the chat page, so at 400 it is not
+  mounted (nor hit-testable) while the compact inbox page is showing, and `tests/info.rs` taps the
+  old corner to prove the press lands on the inbox search card instead. `scripts/qa/rune-info-motion.json`
   (tap the toggle, jump the window 700 pt narrower, Escape) drives the gitignored
   `info-motion-strip.png`/`info-motion.jsonl`: lint 288 frames, 274 animations, longest 933 ms,
   29 idle frames, 0 off-window, 0 left animating.

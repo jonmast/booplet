@@ -225,6 +225,10 @@ pub fn icon_plus(color: Color) -> El {
         )
 }
 
+/// A settings gear: a ring with four teeth and a hub. At 14 pt eight teeth turn
+/// into mush, so the four cardinal ones carry the shape (the rail's gear used to
+/// be a plain ring; in the header it is the only settings affordance, so it has
+/// to read as a gear at a glance).
 pub fn icon_gear(color: Color) -> El {
     el().size(14.0, 14.0)
         .child(
@@ -237,6 +241,34 @@ pub fn icon_gear(color: Color) -> El {
             el().absolute(5.0, 5.0)
                 .size(4.0, 4.0)
                 .radius(2.0)
+                .fill(color),
+        )
+        .child(
+            el().absolute(6.0, -1.0)
+                .w(2.0)
+                .h(3.0)
+                .radius(0.6)
+                .fill(color),
+        )
+        .child(
+            el().absolute(6.0, 12.0)
+                .w(2.0)
+                .h(3.0)
+                .radius(0.6)
+                .fill(color),
+        )
+        .child(
+            el().absolute(-1.0, 6.0)
+                .w(3.0)
+                .h(2.0)
+                .radius(0.6)
+                .fill(color),
+        )
+        .child(
+            el().absolute(12.0, 6.0)
+                .w(3.0)
+                .h(2.0)
+                .radius(0.6)
                 .fill(color),
         )
 }
@@ -265,25 +297,15 @@ pub fn icon_back(color: Color) -> El {
         )
 }
 
-pub fn rail_button(icon: El, active: bool, sk: &Skin) -> El {
-    el().size(34.0, 34.0)
-        .radius(10.0)
-        .center()
-        .fill(if active { sk.card } else { Color::TRANSPARENT })
-        .hover(if active {
-            Color::TRANSPARENT
-        } else {
-            sk.hover.alpha(0.7)
-        })
-        .press_scale(0.92)
-        .child(icon)
-}
-
-/// A filter chip; the selected one gets a filled accent pill.
+/// A filter chip; the selected one gets a filled accent pill. The chip carries
+/// no count of its own: the filter row must keep one line at the 320 pt pane and
+/// a count appearing (0→1 on the first archive) would change its width and
+/// re-wrap the cluster, shifting the whole list under the pointer. The unread
+/// total lives in the header's badge instead (see `inbox_chrome::header`).
 pub fn filter_chip(label: &str, active: bool, sk: &Skin) -> El {
-    el().h(26.0)
-        .px(9.0)
-        .radius(13.0)
+    el().h(24.0)
+        .px(6.0)
+        .radius(12.0)
         .center()
         .fill(if active {
             sk.accent.alpha(0.9)
@@ -303,17 +325,7 @@ pub fn filter_chip(label: &str, active: bool, sk: &Skin) -> El {
         .transition(crate::motion::pop_in(0.9))
         .child(
             text(label.to_string())
-                .font(TextStyle::new(11.0, if active { 600.0 } else { 500.0 }))
+                .font(TextStyle::new(10.5, if active { 600.0 } else { 500.0 }))
                 .color(if active { Color::WHITE } else { sk.dim }),
         )
-}
-
-/// The rail's five network dots, in Beeper's order.
-pub fn network_dot(net: Network, sk: &Skin) -> El {
-    el().size(20.0, 20.0)
-        .radius(10.0)
-        .fill(tok::accent(net.accent_slot(), sk.dark).alpha(0.9))
-        .center()
-        .child(badge_text(net, 9.0, badge_ink()).a11y_hidden())
-        .label(net.label())
 }

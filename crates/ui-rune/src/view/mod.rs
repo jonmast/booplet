@@ -43,7 +43,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let max_bubble = if wide {
         (w - SIDEBAR_MIN - 120.0).clamp(260.0, 520.0)
     } else {
-        (w - crate::app::RAIL_W - 1.0 - 70.0).clamp(170.0, 420.0)
+        (w - 70.0).clamp(170.0, 420.0)
     };
 
     // A platform whose window keeps its controls over the content (macOS, with
@@ -54,11 +54,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let mut body = row()
         .w_full()
         .h(crate::mac::body_height(h, insets.height))
-        .min_h(0.0)
-        .child(inbox::rail(s, &sk))
-        .child(el().w(1.0).h_full().fill(sk.border));
+        .min_h(0.0);
 
-    let chat = col()
+    let mut chat = col()
         .key(crate::keys::ConversationKey::raw())
         .grow(1.0)
         .min_w(0.0)
@@ -69,6 +67,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(timeline::conversation(s, &sk, wide, max_bubble))
         .child(el().h(1.0).w_full().fill(sk.border))
         .child(composer::composer(s, &sk, wide, w));
+    // The way into chat info is chat chrome, not shell chrome: it is mounted
+    // *inside* the conversation column so it belongs to that page. In the compact
+    // two-page stack the chat is only mounted while it is the visible page, so
+    // the button cannot paint over — or be pressed on — the inbox's search field
+    // (QA round 3, P2-4). Its corner is also the find bar's, so the bar wins it.
+    if !s.info_open && !s.search.find {
+        chat = chat.child(info::toggle_button(s, &sk, w));
+    }
 
     if wide {
         // Presence: crossing `WIDE_AT` slides the sidebar in from the leading
@@ -130,10 +136,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
     if s.info_open {
         root = root.child(info::surface(s, &sk, w, h));
-    } else if !s.search.find {
-        // The way into chat info, in the corner the chat header leaves free. It
-        // yields that corner to the find bar rather than stacking on it.
-        root = root.child(info::toggle_button(s, &sk, w));
     }
     // The global search layer is a modal over the whole window, like the switcher.
     if s.search.open {

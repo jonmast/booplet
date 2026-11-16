@@ -57,10 +57,10 @@ light_snap() {
 scripts/qa/check-text-input.sh
 scripts/qa/check-element-keys.sh
 
-# The responsive matrix: narrow (400), just below the breakpoint (700),
-# desktop (1000) and wide (1400), at 1x, 1.5x and 2x. WIDE_AT is 748
-# (rail 48 + sidebar 320 + chat 380), so 700 exercises the compact layout and
-# 1000 the presence-mounted sidebar.
+# The responsive matrix: narrow (400), at the breakpoint (700), desktop (1000)
+# and wide (1400), at 1x, 1.5x and 2x. WIDE_AT is 700 (sidebar 320 + chat 380;
+# the icon rail is gone), so 400 exercises the compact layout and 700/1000 show
+# the presence-mounted sidebar.
 for w in 400 700 1000 1400; do
   for s in 1 1.5 2; do
     snap "wide-${w}-${s}x.png" --size "${w}x800" --scale "$s" --at 0.4
@@ -83,9 +83,9 @@ light_snap "scene-find-light-1000.png" --size 1000x800 --scale 1.5 --at 0.5 --sc
 light_snap "scene-search-light-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene search
 light_snap "scene-accounts-invalid-light-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-invalid
 
-# P1 — the inbox. The rail is present at every width; the sidebar needs
-# `>= WIDE_AT`, so 400/700 exercise the rail's counts and unread dots and
-# 1000/1400 show the pane itself.
+# P1 — the inbox. There is no icon rail: the chips carry the filter and network
+# counts, so the 400 frame is the compact inbox, 700 is the wide shell at its
+# breakpoint, and 1000/1400 show the pane itself.
 snap "scene-inbox-unread-400.png" --size 400x800 --scale 1.5 --at 0.4 --scene inbox-unread
 snap "scene-inbox-network-700.png" --size 700x800 --scale 1.5 --at 0.4 --scene inbox-network
 snap "scene-inbox-unread-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene inbox-unread

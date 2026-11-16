@@ -194,8 +194,8 @@ fn a_reported_titlebar_pushes_the_shell_down_by_exactly_its_height() {
     );
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
-    let (rail, _) = rt.presented("rail").expect("the rail is mounted");
-    assert_eq!(rail[1], 0.0, "with no insets the shell starts at the top");
+    let (side, _) = rt.presented("sidebar").expect("the sidebar is mounted");
+    assert_eq!(side[1], 0.0, "with no insets the shell starts at the top");
 
     // What a macOS window reports with App::titlebar: the band plus the
     // traffic lights' leading inset. Linux never sets this (the test is the
@@ -205,10 +205,10 @@ fn a_reported_titlebar_pushes_the_shell_down_by_exactly_its_height() {
     rt.set_chrome_insets(insets);
     rt.frame(1.0 / 60.0);
 
-    let (rail, _) = rt.presented("rail").expect("the rail stays mounted");
+    let (side, _) = rt.presented("sidebar").expect("the sidebar stays mounted");
     assert!(
-        (rail[1] - mac::TITLEBAR_HEIGHT).abs() < 0.5,
-        "the rail starts under the band, not beneath the traffic lights: {rail:?}"
+        (side[1] - mac::TITLEBAR_HEIGHT).abs() < 0.5,
+        "the inbox starts under the band, not beneath the traffic lights: {side:?}"
     );
     // The chat column stops at the window's bottom edge, not 28 pt below it.
     let (chat, _) = rt

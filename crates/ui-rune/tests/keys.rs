@@ -5,7 +5,10 @@
 //! newtypes make a *typo* a compile error; this test covers the other half: a
 //! key that is spelled right but never mounted.
 
-use beeper_lite_rune::keys::{ComposerKey, RootKey, SidebarKey, TimelineKey};
+use beeper_lite_rune::keys::{
+    ComposerKey, InboxNewChatKey, InboxSearchKey, InboxSettingsKey, RootKey, SidebarKey,
+    TimelineKey,
+};
 use beeper_lite_rune::{AppState, view};
 use rune::{Env, Runtime};
 
@@ -27,7 +30,9 @@ fn the_common_keys_resolve() {
         ComposerKey::raw().into(),
         beeper_lite_rune::keys::ChatListKey::raw().into(),
         beeper_lite_rune::keys::ChatRowsKey::raw().into(),
-        beeper_lite_rune::keys::RailKey::raw().into(),
+        InboxSearchKey::raw().into(),
+        InboxNewChatKey::raw().into(),
+        InboxSettingsKey::raw().into(),
         // The curated first chat's tail is mounted (the timeline sticks to the
         // bottom), so its message and body keys must resolve too.
         beeper_lite_rune::keys::MessageRowKey::new("cur-7").into(),
@@ -51,6 +56,18 @@ fn compact_keys_resolve_without_the_sidebar() {
     assert!(rt.presented(RootKey::raw().as_str()).is_some());
     assert!(rt.presented(ComposerKey::raw().as_str()).is_some());
     assert!(rt.presented(SidebarKey::raw().as_str()).is_none());
+    // The icon rail is gone at every width: there is no node to resolve.
+    assert!(
+        rt.presented("rail").is_none(),
+        "no rail in the compact shell"
+    );
+}
+
+#[test]
+fn the_wide_shell_has_no_rail_either() {
+    let rt = runtime(1200.0);
+    assert!(rt.presented(SidebarKey::raw().as_str()).is_some());
+    assert!(rt.presented("rail").is_none(), "no rail in the wide shell");
 }
 
 #[test]

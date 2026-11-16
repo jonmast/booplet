@@ -230,10 +230,10 @@ fn crossing_back_restores_the_sidebar() {
 }
 
 #[test]
-fn compact_has_no_inbox_rail_but_switcher_reaches_every_chat() {
+fn compact_has_no_rail_and_the_switcher_reaches_every_chat() {
     let mut rt = runtime(400.0, 800.0);
-    // The 48 pt icon rail stays; the 320 pt sidebar does not.
-    assert!(rt.presented("rail").is_some());
+    // There is no icon rail at any width; the compact root page is the inbox.
+    assert!(rt.presented("rail").is_none());
     assert!(rt.presented("chat-list").is_none());
     let mut tx = rune::Tx::default();
     rt.state
@@ -242,4 +242,13 @@ fn compact_has_no_inbox_rail_but_switcher_reaches_every_chat() {
     rt.frame(1.0 / 60.0);
     assert!(rt.presented("switcher").is_some());
     assert!(rt.state.matches().len() > 1);
+}
+
+#[test]
+fn the_wide_shell_also_has_no_rail() {
+    let rt = runtime(1200.0, 800.0);
+    assert!(rt.presented("rail").is_none());
+    // The sidebar is the first column now: no rail, no rule in front of it.
+    let sidebar = rt.presented("sidebar").expect("the sidebar is mounted").0;
+    assert_eq!(sidebar[0], 0.0, "the inbox starts at the window's edge");
 }
