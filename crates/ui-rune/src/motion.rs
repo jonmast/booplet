@@ -125,3 +125,22 @@ pub fn wait_pulse() -> rune::LoopSpec {
 pub fn history() -> Transition {
     Transition::none()
 }
+
+/// The chat info surface: in from the window's trailing edge by its own width,
+/// fading as it comes. Symmetric, so closing withdraws it the same way instead of
+/// cutting. The docked panel and the narrow sheet share it — crossing the
+/// breakpoint keeps the same element, so the dock *grows* into the sheet on the
+/// panel's own layout spring rather than cross-fading two different surfaces.
+pub fn info_panel() -> Transition {
+    Transition::move_edge(Edge::Trailing)
+        .combined(Transition::opacity())
+        .springs(tok::motion::pair::REFLOW)
+}
+
+/// The find bar: it belongs under the chat header, so it drops from it rather
+/// than appearing in the middle of the conversation.
+pub fn find_bar() -> Transition {
+    Transition::offset(0.0, -12.0)
+        .combined(Transition::opacity())
+        .springs(tok::motion::pair::POP)
+}
