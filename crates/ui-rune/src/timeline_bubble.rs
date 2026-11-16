@@ -11,6 +11,7 @@ use rune::{Color, El, Link, Span, TextStyle, col, el, row, text};
 use crate::app::{AppMsg, AppState};
 use crate::keys::{
     LinkCardKey, MessageBodyKey, MsgActionKey, MsgActionsKey, ReplyQuoteKey, TicksKey,
+    UploadRingDotKey, UploadRingKey,
 };
 use crate::theme::{Skin, avatar_color, sender_color};
 use crate::timeline_media;
@@ -371,13 +372,13 @@ fn upload_ring(fraction: f32, sk: &Skin) -> El {
     const DOTS: usize = 8;
     const SIZE: f32 = 13.0;
     let active = ring_active(fraction, DOTS);
-    let mut ring = el().key("upload-ring").size(SIZE, SIZE);
+    let mut ring = el().key(UploadRingKey::raw().as_str()).size(SIZE, SIZE);
     for i in 0..DOTS {
         let angle = i as f32 / DOTS as f32 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
         let x = SIZE * 0.5 + angle.cos() * 4.4 - 1.1;
         let y = SIZE * 0.5 + angle.sin() * 4.4 - 1.1;
         ring = ring.child(
-            el().key(format!("upload-ring-dot-{i}"))
+            el().key(UploadRingDotKey::new(&i.to_string()).as_str())
                 .absolute(x, y)
                 .size(2.2, 2.2)
                 .radius(1.1)
