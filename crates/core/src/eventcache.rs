@@ -222,6 +222,14 @@ pub async fn seed_from_history(client: &Client, room: &Room) -> Result<bool> {
         return Ok(false);
     }
     let seeded = page.chunk.len();
+    // `/messages?dir=b` returns the chunk **newest first**, while a sync
+    // timeline (and therefore the event cache's linked chunk) is oldest first.
+    // Feeding the page through unreversed showed a seeded room upside down:
+    // newer timestamps above older ones, with the true newest rows scrolled off
+    // the top. matrix-sdk's own back-pagination reverses its `/messages` page
+    // for the same reason.
+    let mut events = page.chunk;
+    events.reverse();
 
     let mut joined = JoinedRoomUpdate::default();
     joined.timeline = Timeline {
@@ -229,7 +237,7 @@ pub async fn seed_from_history(client: &Client, room: &Room) -> Result<bool> {
         // it, exactly what a limited sync delivers for a busy room.
         limited: true,
         prev_batch: page.end,
-        events: page.chunk,
+        events,
     };
     let mut updates = RoomUpdates::default();
     updates.joined.insert(room_id.to_owned(), joined);

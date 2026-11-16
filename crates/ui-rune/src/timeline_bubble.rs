@@ -623,21 +623,36 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             .shadow(3.0, 16.0, sk.accent.alpha(0.45))
             .motion(rune::tok::motion::POP);
     }
-    let mut stack = col().gap(3.0).child(bubble.child(inner));
-    if s.actions_msg.as_deref() == Some(msg.id.as_str()) && s.can_compose() {
-        let mut bar = row().w_full().px(2.0);
-        bar = if mine {
-            bar.justify_end()
-        } else {
-            bar.justify_start()
-        };
-        stack = stack.child(bar.child(action_bar(msg, sk)));
-    }
-    if !msg.reactions.is_empty() {
-        stack = stack.child(timeline_reactions::row_for(s, msg, sk, mine));
-    }
+    let reactions =
+        (!msg.reactions.is_empty()).then(|| timeline_reactions::row_for(s, msg, sk, mine));
+    let actions =
+        (s.actions_msg.as_deref() == Some(msg.id.as_str()) && s.can_compose()).then(|| {
+            let mut bar = row().w_full().px(2.0);
+            bar = if mine {
+                bar.justify_end()
+            } else {
+                bar.justify_start()
+            };
+            bar.child(action_bar(msg, sk))
+        });
+
+    // The avatar hangs off the *group's first bubble*, not off the row below it
+    // (the reaction chips and the action bar are separate layers). The GTK
+    // reference keeps the avatar in the message's own row and the chips inside
+    // the bubble; drawing the chips under the whole row instead dragged the
+    // avatar down beside them. So: avatar + (bubble, action bar) share one row,
+    // and the chips sit under the bubble, indented past the avatar column.
+    const AVATAR_W: f32 = 26.0;
+    const AVATAR_GAP: f32 = 8.0;
 
     let row_el = if mine {
+        let mut stack = col().gap(3.0).child(bubble.child(inner));
+        if let Some(actions) = actions {
+            stack = stack.child(actions);
+        }
+        if let Some(reactions) = reactions {
+            stack = stack.child(reactions);
+        }
         row().w_full().justify_end().px(12.0).py(1.0).child(stack)
     } else {
         let seed = msg
@@ -645,61 +660,75 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             .as_deref()
             .map(beeper_lite_ui_model::mock::hash64)
             .unwrap_or_else(|| beeper_lite_ui_model::mock::hash64(&msg.sender));
-        let mut body = col().gap(2.0).max_w(max_w);
+        let mut body = col().gap(2.0).max_w(max_w + AVATAR_W + AVATAR_GAP);
         if plan.first {
             body = body.child(
-                text(msg.sender.clone())
-                    .font(TextStyle::new(11.0, 650.0))
-                    .color(sender_color(seed, sk.dark))
-                    .px(4.0)
-                    .truncate(),
+                el().pl(AVATAR_W + AVATAR_GAP).child(
+                    text(msg.sender.clone())
+                        .font(TextStyle::new(11.0, 650.0))
+                        .color(sender_color(seed, sk.dark))
+                        .px(4.0)
+                        .truncate(),
+                ),
             );
         }
-        body = body.child(stack);
         let net = s
             .selected_chat()
             .map(|c| c.network)
             .unwrap_or(beeper_lite_ui_model::model::Network::Other);
+        // Bubble, actions and chips keep the old 3 pt rhythm; only the avatar
+        // moves up to the bubble so a chip row cannot drag it down.
+        let mut group = col().gap(3.0).child(
+            row()
+                .items_end()
+                .gap(AVATAR_GAP)
+                .child(el().w(AVATAR_W).child(if plan.first {
+                    // The live profile's avatar, when its bytes have arrived; the
+                    // gradient initials are the placeholder until then (and for
+                    // every mock row).
+                    match msg
+                        .sender_avatar
+                        .as_deref()
+                        .and_then(|mxc| s.avatar_image(mxc, 26.0))
+                    {
+                        Some(image) => el()
+                            .size(26.0, 26.0)
+                            .child(
+                                el().size(26.0, 26.0)
+                                    .radius(13.0)
+                                    .clip_rounded(13.0)
+                                    .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
+                            )
+                            .child(
+                                el().absolute(11.0, 11.0)
+                                    .size(15.0, 15.0)
+                                    .radius(7.5)
+                                    .fill(rune::tok::accent(net.accent_slot(), sk.dark))
+                                    .border(2.0, sk.bg)
+                                    .center()
+                                    .child(
+                                        crate::view::widgets::badge_text(net, 8.5, Color::WHITE)
+                                            .a11y_hidden(),
+                                    ),
+                            ),
+                        None => crate::view::widgets::avatar(seed, &msg.sender, 26.0, net, sk),
+                    }
+                } else {
+                    el()
+                }))
+                .child(bubble.child(inner)),
+        );
+        if let Some(actions) = actions {
+            group = group.child(actions.pl(AVATAR_W + AVATAR_GAP));
+        }
+        if let Some(reactions) = reactions {
+            group = group.child(reactions.pl(AVATAR_W + AVATAR_GAP));
+        }
+        body = body.child(group);
         row()
             .w_full()
-            .items_end()
-            .gap(8.0)
             .px(12.0)
             .py(if plan.first { 3.0 } else { 1.0 })
-            .child(el().w(26.0).child(if plan.first {
-                // The live profile's avatar, when its bytes have arrived; the
-                // gradient initials are the placeholder until then (and for
-                // every mock row).
-                match msg
-                    .sender_avatar
-                    .as_deref()
-                    .and_then(|mxc| s.avatar_image(mxc, 26.0))
-                {
-                    Some(image) => el()
-                        .size(26.0, 26.0)
-                        .child(
-                            el().size(26.0, 26.0)
-                                .radius(13.0)
-                                .clip_rounded(13.0)
-                                .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
-                        )
-                        .child(
-                            el().absolute(11.0, 11.0)
-                                .size(15.0, 15.0)
-                                .radius(7.5)
-                                .fill(rune::tok::accent(net.accent_slot(), sk.dark))
-                                .border(2.0, sk.bg)
-                                .center()
-                                .child(
-                                    crate::view::widgets::badge_text(net, 8.5, Color::WHITE)
-                                        .a11y_hidden(),
-                                ),
-                        ),
-                    None => crate::view::widgets::avatar(seed, &msg.sender, 26.0, net, sk),
-                }
-            } else {
-                el()
-            }))
             .child(body)
     };
 

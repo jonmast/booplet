@@ -228,3 +228,95 @@ async fn seed_pagination_makes_the_first_page_immediate() {
         "a room with cached events is not seeded again"
     );
 }
+
+/// `/messages?dir=b` returns its chunk **newest first**. Seeding feeds that
+/// page straight into the event cache's room update, which expects a sync
+/// timeline in chronological order, so the page must be reversed first. Without
+/// the reversal a seeded room shows its newest page upside down: later
+/// timestamps above earlier ones, and the true newest rows scrolled off the top
+/// (the live "17:37 above 17:36 / newer messages missing" report).
+#[tokio::test]
+async fn seeded_history_keeps_the_server_page_in_chronological_order() {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    server.mock_room_state_encryption().plain().mount().await;
+
+    let room_id = room_id!("!seed-order:example.org");
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@alice:example.org"));
+    let event = |body: &'static str, id, ts: u64| {
+        let id: matrix_sdk::ruma::OwnedEventId = id;
+        factory.text_msg(body).event_id(&id).server_ts(ts)
+    };
+
+    // A room the store knows about but whose event cache is still empty.
+    let builder = JoinedRoomBuilder::new(room_id).add_timeline_event(
+        event(
+            "state only",
+            event_id!("$state").to_owned(),
+            1_700_000_000_000,
+        )
+        .into_raw_sync(),
+    );
+    server
+        .mock_sync()
+        .ok(|response| {
+            response.add_joined_room(builder);
+        })
+        .mount()
+        .await;
+    client
+        .sync_once(SyncSettings::default())
+        .await
+        .expect("plain sync");
+    client.event_cache().subscribe().expect("subscribe");
+    let room = client.get_room(room_id).expect("room");
+
+    // `dir=b`: the newest event comes first in the chunk.
+    server
+        .mock_room_messages()
+        .ok(RoomMessagesResponseTemplate::default().events(vec![
+            event("newest", event_id!("$newest").to_owned(), 1_700_000_030_000),
+            event("middle", event_id!("$middle").to_owned(), 1_700_000_020_000),
+            event("oldest", event_id!("$oldest").to_owned(), 1_700_000_010_000),
+        ]))
+        .mount()
+        .await;
+
+    assert!(
+        eventcache::seed_from_history(&client, &room)
+            .await
+            .expect("seed"),
+        "an empty cache must be seeded"
+    );
+
+    let (cache, _handle) = client.event_cache().room(room_id).await.expect("cache");
+    let ids: Vec<String> = cache
+        .events()
+        .await
+        .expect("cached events")
+        .iter()
+        .filter_map(|event| event.event_id().map(ToString::to_string))
+        .collect();
+    assert_eq!(
+        ids,
+        ["$oldest", "$middle", "$newest"],
+        "a dir=b page is newest-first and must be reversed into the cache"
+    );
+
+    // The timeline the user sees must be ascending too.
+    let timeline = TimelineBuilder::new(&room)
+        .with_focus(TimelineFocus::Live {
+            hide_threaded_events: false,
+        })
+        .build()
+        .await
+        .expect("timeline");
+    let (items, _stream) = timeline.subscribe().await;
+    assert_eq!(
+        event_ids(&items),
+        ["$oldest", "$middle", "$newest"],
+        "a seeded timeline renders oldest-to-newest"
+    );
+}

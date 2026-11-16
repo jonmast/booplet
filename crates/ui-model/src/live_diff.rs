@@ -108,6 +108,12 @@ impl TimelineWindow {
             .collect()
     }
 
+    /// Borrow the visible rows, for a caller that only inspects them (the live
+    /// adapter asks which replies still need their quote details).
+    pub fn msgs(&self) -> impl Iterator<Item = &Msg> {
+        self.slots.iter().filter_map(|slot| slot.msg.as_ref())
+    }
+
     /// How many rows the view is showing.
     pub fn visible_len(&self) -> usize {
         self.visible

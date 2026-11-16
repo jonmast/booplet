@@ -514,6 +514,10 @@ fn hovering_a_message_mounts_its_actions_and_reply_starts_the_composer_mode() {
             .is_some(),
         "the reply affordance is mounted"
     );
+    // The bar mounts in flow, so the row animates to its new height; a person
+    // does not press it mid-slide, and a frame-1 press would land on the row
+    // below while the height is still settling.
+    settle(&mut rt, 6);
 
     assert!(click_key(
         &mut rt,
@@ -777,6 +781,37 @@ fn a_notice_does_not_split_a_day_into_two_dividers() {
         .filter(|t| t == "Fri")
         .count();
     assert_eq!(yesterday, 1, "one divider around the marker, not two");
+}
+
+/// The avatar belongs to the group's first bubble. Reaction chips and the
+/// action bar are drawn under it, so anchoring the avatar to the whole row
+/// dropped it beside the chips (the live "avatar next to the reaction row"
+/// report). The bubble's own row and the chip row are distinct rects now.
+#[test]
+fn the_avatar_hangs_off_the_first_bubble_not_its_chips() {
+    let mut rt = runtime(fx::reactions(NOW), (1000.0, 800.0));
+    settle(&mut rt, 6);
+    let elements = rt.elements();
+    let chip = elements
+        .iter()
+        .find(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|key| key.starts_with("reaction-react-1-"))
+        })
+        .expect("the first bubble's reaction chip");
+    // The 26 pt avatar's network badge sits at (11, 11) inside it, so the
+    // avatar's bottom is the badge's y + 15.
+    let badge = elements
+        .iter()
+        .find(|e| e.text.as_deref() == Some("TG") && e.path.contains("msg-react-1"))
+        .expect("the avatar's network badge");
+    let avatar_bottom = badge.rect[1] + 15.0;
+    assert!(
+        avatar_bottom <= chip.rect[1] + 0.5,
+        "the avatar ends at {avatar_bottom}, beside the chips at {}",
+        chip.rect[1]
+    );
 }
 
 #[test]

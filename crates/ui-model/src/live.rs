@@ -36,7 +36,7 @@ use futures_util::StreamExt;
 use matrix_sdk::RoomMemberships;
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::Direction;
-use matrix_sdk::ruma::{OwnedRoomId, RoomId, UInt};
+use matrix_sdk::ruma::{EventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
     DateDividerMode, EventSendState, InReplyToDetails, MembershipChange, MsgLikeKind, Profile,
@@ -914,6 +914,11 @@ fn key_label(key: &str) -> String {
     format!("{:08x}", (crate::mock::hash64(key) >> 32) as u32)
 }
 
+/// An event id in the trace, hashed: ids are account data and never printed.
+fn id_label(id: &str) -> String {
+    format!("{:08x}", (crate::mock::hash64(id) >> 32) as u32)
+}
+
 impl Drop for LiveBackend {
     fn drop(&mut self) {
         if let Ok(mut slot) = self.open.lock() {
@@ -1051,24 +1056,43 @@ async fn run_timeline(
     }) {
         return Ok(());
     }
+    // A live reply carries only its target's event id until somebody asks the
+    // timeline for the details; without this request every quote drew "…".
+    let mut reply_attempts: HashSet<String> = HashSet::new();
+    ask_for_reply_details(&timeline, window.msgs(), &mut reply_attempts);
 
     // A live matrix-sdk-ui timeline can only paginate *backwards*, so anything
     // the event cache missed at the tail is invisible forever. Compare the
     // cache tail with the server (one read-only `/messages` page) and rebuild
     // from the newest page when the store is behind. Old rows stay on screen
     // until the repaired snapshot arrives.
-    if let Some((cached_newest, cached_len)) = cached_tail {
+    if let Some(cached) = cached_tail {
         let server_newest = remote_tail(&room).await;
         trace(format_args!(
-            "{label}: tail check: cache {cached_len} events, newest {}; server newest {}",
-            clock(cached_newest),
+            "{label}: tail check: cache {} events, newest {}, order {}; server newest {}",
+            cached.count,
+            clock(cached.newest),
+            if cached.inverted {
+                "INVERTED"
+            } else {
+                "ascending"
+            },
             server_newest.map_or_else(|| "-".to_owned(), clock)
         ));
-        if let Some(server_newest) = stale_tail(cached_newest, server_newest) {
-            trace(format_args!(
-                "{label}: STALE TAIL: server is {} ms ahead; clearing the event cache",
-                server_newest - cached_newest
-            ));
+        let stale = stale_tail(cached.newest, server_newest);
+        if cached.inverted || stale.is_some() {
+            match stale {
+                Some(server_newest) => trace(format_args!(
+                    "{label}: STALE TAIL: server is {} ms ahead; clearing the event cache",
+                    server_newest - cached.newest
+                )),
+                // A cache seeded by the old `dir=b` path has the right newest
+                // event in the wrong order, so the timestamp probe alone can
+                // never see it. Clear it the same way.
+                None => trace(format_args!(
+                    "{label}: INVERTED CACHE: newest event is above the oldest; clearing the event cache"
+                )),
+            }
             // `forget_room` leaves a state entry behind in matrix-sdk 0.19 and
             // later `event_cache().room()` calls fail; the documented
             // "clear everything, keep the handles" path is the safe repair.
@@ -1090,6 +1114,19 @@ async fn run_timeline(
                         "{label}: repaired: {late} late batches, {} rows",
                         window.visible_len()
                     ));
+                    // The repair is only useful if the rebuilt cache is ordered;
+                    // say so instead of leaving the next open to discover it.
+                    if let Some(after) = cache_tail(&client, &id).await {
+                        trace(format_args!(
+                            "{label}: repaired cache: {} events, order {}",
+                            after.count,
+                            if after.inverted {
+                                "INVERTED"
+                            } else {
+                                "ascending"
+                            }
+                        ));
+                    }
                     trace_media_summary(&label, &window.rows());
                     if !events.send(BackendEvent::TimelineReset {
                         chat_id: room_id.clone(),
@@ -1097,6 +1134,7 @@ async fn run_timeline(
                     }) {
                         return Ok(());
                     }
+                    ask_for_reply_details(&timeline, window.msgs(), &mut reply_attempts);
                 }
                 Err(e) => trace(format_args!(
                     "{label}: could not clear the event cache: {e}"
@@ -1150,13 +1188,18 @@ async fn run_timeline(
                         for diff in diffs {
                             apply_source(&mut window, &mut items, diff, &ctx, &mut changes);
                         }
-                        if !changes.is_empty()
-                            && !events.send(BackendEvent::TimelineChanges {
+                        if !changes.is_empty() {
+                            if !events.send(BackendEvent::TimelineChanges {
                                 chat_id: room_id.clone(),
                                 changes,
-                            })
-                        {
-                            return Ok(());
+                            }) {
+                                return Ok(());
+                            }
+                            ask_for_reply_details(
+                                &timeline,
+                                window.msgs(),
+                                &mut reply_attempts,
+                            );
                         }
                     }
                     None => break,
@@ -1317,16 +1360,46 @@ async fn seed_history(client: &matrix_sdk::Client, room: &matrix_sdk::Room, labe
     }
 }
 
-/// `(newest cached event timestamp in ms, event count)`, or `None` when empty.
-async fn cache_tail(client: &matrix_sdk::Client, room_id: &RoomId) -> Option<(i64, usize)> {
+/// What the event cache can hand a live timeline before this open.
+struct CacheTail {
+    /// Newest cached `origin_server_ts` in ms.
+    newest: i64,
+    /// How many events the cache holds (a count is not private content).
+    count: usize,
+    /// The cache's first event is newer than its last one: its linked chunk is
+    /// stored newest-first. The seed path used to feed a `dir=b` page through
+    /// unreversed (fixed in `core::eventcache`), and caches written by that
+    /// build stay inverted on disk until they are rebuilt. A live timeline can
+    /// only paginate backwards, so the repair has to start here.
+    inverted: bool,
+}
+
+/// The cache's newest timestamp, count and whether its order is inverted, or
+/// `None` when empty.
+async fn cache_tail(client: &matrix_sdk::Client, room_id: &RoomId) -> Option<CacheTail> {
     let (cache, _handle) = client.event_cache().room(room_id).await.ok()?;
     let events = cache.events().await.ok()?;
-    let newest = events
+    let mut times = events
         .iter()
         .filter_map(|event| event.timestamp_raw())
-        .map(|ts| u64::from(ts.0) as i64)
-        .max()?;
-    Some((newest, events.len()))
+        .map(|ts| u64::from(ts.0) as i64);
+    let first = times.next()?;
+    let (mut newest, mut last) = (first, first);
+    for ts in times {
+        newest = newest.max(ts);
+        last = ts;
+    }
+    Some(CacheTail {
+        newest,
+        count: events.len(),
+        inverted: cache_is_inverted(first, last, events.len()),
+    })
+}
+
+/// A linked chunk stored newest-first. One event is trivially ordered; only a
+/// real descending envelope is evidence of the old reversed seed.
+fn cache_is_inverted(first: i64, last: i64, len: usize) -> bool {
+    len > 1 && first > last
 }
 
 /// The server's newest timestamp when the cache genuinely lost a batch.
@@ -1548,7 +1621,10 @@ fn decode_item(item: &TimelineItem, ctx: &MapContext) -> EventInput {
     match &content {
         TimelineItemContent::MsgLike(msglike) => {
             reactions = reaction_inputs(&msglike.reactions);
-            reply = msglike.in_reply_to.as_ref().map(reply_input);
+            reply = msglike
+                .in_reply_to
+                .as_ref()
+                .map(|reply| reply_input(reply, ctx));
             let raw = effective_raw(event);
             let raw_content = live_map::effective_content(&raw);
             if raw.get("type").and_then(Value::as_str) == Some("com.beeper.message_send_status") {
@@ -1590,6 +1666,61 @@ fn decode_item(item: &TimelineItem, ctx: &MapContext) -> EventInput {
         reactions,
         reply,
     }
+}
+
+/// Ask the timeline to fill in quote details for replies that only carry a
+/// target id.
+///
+/// matrix-sdk-ui fills `in_reply_to` lazily: the item names the replied-to
+/// event id and a client request (`Timeline::fetch_details_for_event`, one
+/// read-only GET) is what turns it into a sender and an excerpt. Without that
+/// request every quote drew the "…" placeholder forever.
+fn ask_for_reply_details<'a>(
+    timeline: &Arc<Timeline>,
+    rows: impl IntoIterator<Item = &'a Msg>,
+    attempted: &mut HashSet<String>,
+) {
+    for id in reply_ids_needing_details(rows, attempted) {
+        let Ok(event_id) = EventId::parse(&id) else {
+            continue;
+        };
+        let timeline = timeline.clone();
+        tokio::spawn(async move {
+            if let Err(e) = timeline.fetch_details_for_event(&event_id).await {
+                trace(format_args!(
+                    "reply details for {} failed: {e}",
+                    id_label(event_id.as_str())
+                ));
+            }
+        });
+    }
+}
+
+/// The row ids whose quote is still an id and that have not been asked for yet.
+///
+/// The id is the *reply* event's own id: `fetch_details_for_event` looks that
+/// row up and then reads its `in_reply_to`. A local echo's transaction id is
+/// not an event id, so it is skipped.
+fn reply_ids_needing_details<'a>(
+    rows: impl IntoIterator<Item = &'a Msg>,
+    attempted: &mut HashSet<String>,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    for row in rows {
+        let Some(reply) = &row.reply else { continue };
+        // `live_map::reply_ref` leaves the sender empty and the excerpt "…"
+        // until the SDK has the replied-to event's details.
+        if !reply.sender.is_empty() && reply.excerpt != "…" {
+            continue;
+        }
+        if !row.id.starts_with('$') {
+            continue;
+        }
+        if attempted.insert(row.id.clone()) {
+            out.push(row.id.clone());
+        }
+    }
+    out
 }
 
 fn blank(id: String, kind: Kind) -> EventInput {
@@ -1681,12 +1812,13 @@ fn reaction_inputs(
         .collect()
 }
 
-fn reply_input(reply: &InReplyToDetails) -> ReplyInput {
+fn reply_input(reply: &InReplyToDetails, ctx: &MapContext) -> ReplyInput {
     match &reply.event {
         TimelineDetails::Ready(embedded) => ReplyInput {
-            sender: Some(sender_from_profile(
+            sender: Some(reply_sender_name(
                 &embedded.sender_profile,
-                &embedded.sender.to_string(),
+                &embedded.sender,
+                ctx,
             )),
             excerpt: Some(excerpt_of(&embedded.content)),
             event_id: Some(reply.event_id.to_string()),
@@ -1699,14 +1831,23 @@ fn reply_input(reply: &InReplyToDetails) -> ReplyInput {
     }
 }
 
-fn sender_from_profile(profile: &TimelineDetails<Profile>, fallback: &str) -> String {
+/// A quote's sender: the loaded profile's display name, the room's member
+/// store, or the id's localpart — never the raw `@user:server` id.
+fn reply_sender_name(
+    profile: &TimelineDetails<Profile>,
+    sender: &matrix_sdk::ruma::OwnedUserId,
+    ctx: &MapContext,
+) -> String {
     if let TimelineDetails::Ready(profile) = profile
         && let Some(name) = profile.display_name.as_deref()
         && !name.trim().is_empty()
     {
         return name.to_owned();
     }
-    fallback.to_owned()
+    if let Some(name) = ctx.names.get(sender.as_str()) {
+        return name.clone();
+    }
+    sender.localpart().to_owned()
 }
 
 fn excerpt_of(content: &TimelineItemContent) -> String {
@@ -1832,5 +1973,173 @@ mod tests {
         assert!(keeps_open_timeline(Some("!room:x"), "!room:x"));
         assert!(!keeps_open_timeline(Some("!room:x"), "!room:y"));
         assert!(!keeps_open_timeline(None, "!room:x"));
+    }
+
+    /// A cache seeded by the old `dir=b` path has the right newest event in the
+    /// wrong order; the timestamp probe alone can never see it.
+    #[test]
+    fn an_inverted_cache_envelope_is_stale() {
+        assert!(cache_is_inverted(1_700_000_030_000, 1_700_000_010_000, 3));
+        assert!(!cache_is_inverted(1_700_000_010_000, 1_700_000_030_000, 3));
+        assert!(!cache_is_inverted(1_700_000_030_000, 1_700_000_030_000, 1));
+        assert!(
+            !cache_is_inverted(1_700_000_030_000, 1_700_000_030_000, 2),
+            "equal timestamps in one page are not evidence of inversion"
+        );
+    }
+
+    fn reply_input_event(id: &str, target: &str, resolved: Option<(&str, &str)>) -> EventInput {
+        EventInput {
+            event_id: id.into(),
+            sender_id: "@mel:beeper.com".into(),
+            sender_name: Some("Mel".into()),
+            avatar_url: None,
+            own: false,
+            timestamp_ms: 1_700_000_000_000,
+            kind: Kind::Message {
+                content: serde_json::json!({"msgtype": "m.text", "body": "answer"}),
+                edited: false,
+            },
+            send_state: SendState::Sent,
+            read_by_others: false,
+            reactions: Vec::new(),
+            reply: Some(ReplyInput {
+                sender: resolved.map(|(who, _)| who.to_owned()),
+                excerpt: resolved.map(|(_, body)| body.to_owned()),
+                event_id: Some(target.into()),
+            }),
+        }
+    }
+
+    #[test]
+    fn only_unresolved_replies_are_asked_for_once() {
+        let ctx = MapContext::new("@me:beeper.com", Network::WhatsApp);
+        let (window, _) = TimelineWindow::from_inputs(
+            ctx,
+            vec![
+                reply_input_event("$reply", "$target", None),
+                // Already resolved: the quote has a sender and a body.
+                reply_input_event("$done", "$target", Some(("Mel", "the quoted line"))),
+                // A pending local echo is keyed by its transaction id, which is
+                // not an event id the timeline can look up.
+                reply_input_event("~!txn", "$target", None),
+            ],
+        );
+        let mut attempted = HashSet::new();
+        let due = reply_ids_needing_details(window.msgs(), &mut attempted);
+        assert_eq!(due, ["$reply"]);
+        let again = reply_ids_needing_details(window.msgs(), &mut attempted);
+        assert!(
+            again.is_empty(),
+            "a failed/again row is not re-asked each batch"
+        );
+    }
+
+    /// The live defect: a reply whose quoted event is older than the loaded
+    /// page carried only the target's event id, so the UI drew "…" forever.
+    /// The adapter now asks `fetch_details_for_event` (one read-only GET) and
+    /// the timeline's follow-up diff fills the sender and the body in.
+    #[tokio::test]
+    async fn a_reply_quote_resolves_its_sender_and_body() {
+        use matrix_sdk::config::SyncSettings;
+        use matrix_sdk::ruma::{event_id, room_id as rid, user_id};
+        use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
+        use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server.mock_room_state_encryption().plain().mount().await;
+
+        let room_id = rid!("!reply-quote:example.org");
+        let factory = EventFactory::new()
+            .room(room_id)
+            .sender(user_id!("@mel:example.org"));
+        // The room is known, but its event cache is empty (the first open).
+        server
+            .mock_sync()
+            .ok(|response| {
+                response.add_joined_room(JoinedRoomBuilder::new(room_id));
+            })
+            .mount()
+            .await;
+        client
+            .sync_once(SyncSettings::default())
+            .await
+            .expect("sync");
+        client.event_cache().subscribe().expect("subscribe");
+        let room = client.get_room(room_id).expect("room");
+
+        // The newest page holds the reply only: the quoted message is older
+        // than the page, exactly the live case where model B's quote was "…".
+        server
+            .mock_room_messages()
+            .ok(RoomMessagesResponseTemplate::default().events(vec![
+                factory
+                    .text_msg("answer")
+                    .event_id(event_id!("$reply"))
+                    .reply_to(event_id!("$target"))
+                    .server_ts(1_700_000_020_000),
+            ]))
+            .mount()
+            .await;
+        // The quoted event is fetched by id when the reply asks for details.
+        server
+            .mock_room_event()
+            .match_event_id()
+            .ok(factory
+                .text_msg("the quoted line")
+                .event_id(event_id!("$target"))
+                .server_ts(1_700_000_010_000)
+                .into_event())
+            .mount()
+            .await;
+
+        assert!(
+            beeper_lite_core::eventcache::seed_from_history(&client, &room)
+                .await
+                .expect("seed"),
+            "the empty cache is seeded"
+        );
+
+        let timeline = open_timeline(&room).await.expect("timeline");
+        let (mut items, mut stream) = timeline.subscribe().await;
+        let mut ctx = MapContext::new("@me:example.org", Network::WhatsApp);
+        ctx.names.insert("@mel:example.org".into(), "Mel".into());
+        let inputs: Vec<_> = items.iter().map(|item| decode_item(item, &ctx)).collect();
+        let (mut window, rows) = TimelineWindow::from_inputs(ctx.clone(), inputs);
+        let reply = rows.iter().find(|row| row.id == "$reply").expect("row");
+        assert_eq!(
+            reply.reply.as_ref().map(|reply| reply.excerpt.as_str()),
+            Some("…"),
+            "a lazy reply starts with the placeholder"
+        );
+
+        assert_eq!(
+            reply_ids_needing_details(window.msgs(), &mut HashSet::new()),
+            ["$reply"]
+        );
+        ask_for_reply_details(&timeline, window.msgs(), &mut HashSet::new());
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            let Ok(Some(diffs)) = tokio::time::timeout_at(deadline, stream.next()).await else {
+                break;
+            };
+            for diff in diffs {
+                apply_source(&mut window, &mut items, diff, &ctx, &mut Vec::new());
+            }
+            let resolved = window
+                .msgs()
+                .find(|row| row.id == "$reply")
+                .and_then(|row| row.reply.as_ref())
+                .map(|reply| (reply.sender.clone(), reply.excerpt.clone()));
+            if resolved
+                .as_ref()
+                .is_some_and(|(who, body)| who == "Mel" && body == "the quoted line")
+            {
+                return;
+            }
+        }
+        panic!("the reply quote never resolved its sender and body");
     }
 }
