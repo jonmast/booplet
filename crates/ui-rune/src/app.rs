@@ -1255,7 +1255,6 @@ impl AppState {
     /// no live texture.
     pub fn attach_waker(&mut self, waker: rune::Waker) {
         self.media.attach_decoder(rune::ImageCache::new(waker.clone()));
-        self.viewer.attach_waker(waker.clone());
         self.backend.set_waker(waker);
     }
 

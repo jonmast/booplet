@@ -460,7 +460,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
                 inner = inner.child(timeline_media::single(s, msg, sk, max_w, mine));
             }
             Media::Voice => {
-                inner = inner.child(timeline_media::voice(s, msg, sk, mine));
+                inner = inner.child(timeline_media::voice(msg, sk, mine));
             }
             Media::File => {
                 inner = inner.child(timeline_media::file(msg, sk, mine));
