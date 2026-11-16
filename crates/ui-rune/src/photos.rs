@@ -26,6 +26,14 @@ fn srgb(v: f32) -> u8 {
 /// ground. Reads as a photograph at bubble size, is deterministic, and costs
 /// ~10 ms for the set.
 fn photo(w: u32, h: u32, kind: usize) -> Pixels {
+    let rgba = photo_rgba(w, h, kind);
+    let p = Pixels::new();
+    p.set(w, h, rgba);
+    p
+}
+
+/// The same photo as straight RGBA8, for the PNG the lightbox's Save writes.
+fn photo_rgba(w: u32, h: u32, kind: usize) -> Vec<u8> {
     // sky top, sky at the horizon, ground, sun, sun x (0..1).
     let (top, low, ground, sun, sx) = match kind {
         0 => (
@@ -76,9 +84,7 @@ fn photo(w: u32, h: u32, kind: usize) -> Pixels {
             rgba.extend([srgb(c[0]), srgb(c[1]), srgb(c[2]), 255]);
         }
     }
-    let p = Pixels::new();
-    p.set(w, h, rgba);
-    p
+    rgba
 }
 
 /// A 3:2 dusk, a 3:4 portrait and a 16:9 panorama — the shapes the bubble
@@ -87,6 +93,58 @@ pub fn photos() -> Vec<Pixels> {
     vec![photo(600, 400, 0), photo(420, 560, 1), photo(640, 360, 2)]
 }
 
+/// The full-size version of a photo, for the lightbox and for Save. The bubble's
+/// copy is 600 px wide (a timeline draws a third of the window); a viewer fills
+/// it, so it needs the real thing.
+pub fn detail(index: usize) -> Pixels {
+    let (w, h) = detail_size(index);
+    photo(w, h, index.min(2))
+}
+
+/// The pixels Save writes: the same full-size photo as RGBA8.
+pub fn save_rgba(index: usize) -> (u32, u32, Vec<u8>) {
+    let (w, h) = detail_size(index);
+    (w, h, photo_rgba(w, h, index.min(2)))
+}
+
+/// Height / width of the full-size photo, the form the viewer's fit box takes.
+pub fn aspect(index: usize) -> f32 {
+    let (w, h) = detail_size(index);
+    if w == 0 { 1.0 } else { h as f32 / w as f32 }
+}
+
+fn detail_size(index: usize) -> (u32, u32) {
+    match index.min(2) {
+        0 => (1200, 800),
+        1 => (840, 1120),
+        _ => (1280, 720),
+    }
+}
+
 pub fn ratio(index: usize) -> f32 {
     PHOTO_RATIO[index.min(PHOTO_RATIO.len() - 1)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_full_size_photo_keeps_its_ratio_and_has_pixels() {
+        for index in 0..3 {
+            let (w, h) = detail_size(index);
+            assert_eq!((w, h), detail(index).size());
+            let (rw, rh, rgba) = save_rgba(index);
+            assert_eq!((rw, rh), (w, h));
+            assert_eq!(rgba.len(), (w * h * 4) as usize);
+            let ratio = h as f32 / w as f32;
+            assert!((ratio - ratio_of(index)).abs() < 0.01);
+            assert!(rgba.chunks_exact(4).all(|px| px[3] == 255), "opaque");
+        }
+    }
+
+    fn ratio_of(index: usize) -> f32 {
+        let (w, h) = detail_size(index);
+        h as f32 / w as f32
+    }
 }

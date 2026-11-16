@@ -1,0 +1,9 @@
+{
+  "events": [
+    { "t": 0.3, "type": "tap", "key": "media-media-2-0" },
+    { "t": 1.6, "type": "key", "name": "Right" },
+    { "t": 2.9, "type": "key", "name": "+" },
+    { "t": 4.4, "type": "drag", "key": "photo-media-3", "dx": 54, "dy": 26, "dur": 0.35 },
+    { "t": 6.0, "type": "key", "name": "Escape" }
+  ]
+}
