@@ -1,0 +1,57 @@
+# Vendored Rune workspace root (package P9).
+#
+# This is NOT a workspace of this repository: beeper-lite's root `Cargo.toml` excludes
+# `vendor/`, and its `rune` dependency and `[patch.crates-io]` entries point into this tree by
+# path. The file exists so the vendored Rune crates, which inherit `edition`, `license` and
+# `[lints]` from Rune's own workspace (`edition.workspace = true`, `[lints] workspace = true`),
+# can be built unchanged. It mirrors upstream's root manifest at the rev in `../REV`: only the
+# members and the patch table are trimmed (the patch table lives at beeper-lite's root, because
+# a `[patch]` only applies from the workspace being built).
+#
+# Do not edit the vendored sources. To bump, follow "Bumping Rune" in `../README.md`.
+[workspace]
+resolver = "3"
+members = [
+    "crates/rune",
+    "crates/rune-motion",
+    "crates/rune-staging",
+    "crates/rune-taffy",
+    "crates/procwatch",
+]
+# Upstream excludes its patched third-party crates from its workspace too; they are consumed
+# through the patch table at the root of whatever builds Rune (here: beeper-lite's Cargo.toml).
+exclude = [
+    "vendor/accesskit_macos",
+    "vendor/accesskit_windows",
+    "vendor/parley_engine",
+    "vendor/tiny-skia-path",
+    "vendor/wgpu-hal",
+    "vendor/winit",
+]
+
+# Verbatim from upstream `Cargo.toml` `[workspace.package]`.
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+# Verbatim from upstream `Cargo.toml` `[workspace.lints]`.
+[workspace.lints.rust]
+# shared-lints begin
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+# shared-lints end
+unsafe_code = "allow" # shared: forbid; GPU and FFI code needs unsafe
+
+[workspace.lints.clippy]
+# shared-lints begin
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+disallowed_types = "deny"
+expect_used = "warn"
+todo = "warn"
+unwrap_used = "warn"
+# shared-lints end
+undocumented_unsafe_blocks = "warn" # shared: deny; errors left
+let_underscore_must_use = "warn" # shared: deny; errors left
+disallowed_methods = "warn" # shared: deny; errors left
