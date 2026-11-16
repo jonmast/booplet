@@ -377,12 +377,22 @@ attachments are still open.
   CancelMode, Submit}`; the bar sits above the input row (the picker's anchor is above it too),
   Escape restores an edit's draft, Submit saves an edit in place (`edited` is set, nothing is sent)
   or sends a reply with its quote. P2 still owns the timeline gestures that call these.
-- **Attachments:** a paperclip in the input card opens a three-item menu above the composer
-  (Photo/File/Voice note) anchored like the picker. Staging is mock-only and never opens a portal:
-  a photo takes a real pixel from the local set (the chip shows its thumbnail), a file/voice takes
-  a name. Submit sends a local media row (`Msg::media` + `photo`, the same delivery tick) with the
-  draft as its caption, or the file name when there is no caption; ✕ removes it. Staging is
-  refused while a reply/edit is open and on the read-only live account.
+- **Attachments (Batch B):** a paperclip in the input card opens the three-kind menu above the
+  composer (Photo/File/Voice note) anchored like the picker, and each item opens the **picker
+  seam** (`attachment::picker`): fixtures in tests/tooling, zenity/kdialog only in the real
+  binary, with a panic guard that fires if the real picker is ever constructed or run under the
+  harness. The composer is also a drop target and its field stages a pasted PNG or file without
+  typing bytes into the draft. The staged row has a real thumbnail (Rune's image cache when a
+  window waker exists; the mock photo otherwise), the file's name and a human size, a caption in
+  the composer, and two ways out (✕, or Escape at the attachment layer). Staging is checked
+  against `Backend::max_upload_size()` (default 50 MiB) and is allowed on the read-only account;
+  Submit refuses there with the existing toast. On a `live-send` build Submit uploads one
+  attachment + caption through `live_send::send_attachment`; the mock sends a local media row.
+  The local echo starts `Tick::Sending` and draws a progress ring beside its clock.
+- **Attachment tests/evidence:** `tests/composer_attach.rs` (12), the picker seam's own unit
+  tests (including the guard), `scene-attach-photo-{400,1000}` and
+  `scene-attach-file-{400,1000}`, and `scripts/qa/rune-attach-motion.json` (insert spring, lint
+  clean). See `parity-audit.md` Batch B for the live path and its gaps.
 - **Character counter:** from 700 characters the card shows the count (characters, not bytes);
   Submit refuses past Matrix's 65 536-character body budget with a toast explaining it.
 - **Tests:** `tests/composer_emoji.rs` (16) plus `emoji.rs`/`compose_mode.rs` unit tests, and the
@@ -969,9 +979,21 @@ already gated. **Acceptance:** mock-server tests only; the user performs any liv
   `◷ → ✓ → ✓✓ → ✓✓` over ~1.4 s; the live mapper maps `EventSendState::NotSentYet` and Beeper's
   `PENDING` status to it, and `merge_tick` never walks a sent/delivered row backwards. The timeline
   bubble and inbox row draw the clock; the retry control still starts at `! retry`.
-- **Refusals.** Live edits, local delete, attachments and staging remain refused with a toast;
-  the composer also honours `Chat::can_send_text`/`can_reply` and says so when a chat does not
-  accept the action. Text and reply only, by construction.
+- **Attachments (Batch B).** `live_send::send_attachment` is the second typed send: one file
+  (picked path or pasted PNG bytes) + caption + optional reply, with the UI's transaction id.
+  It calls `load_or_fetch_max_upload_size()` **before** reading/uploading is committed and
+  refuses an over-budget file with no request, then queues the media event
+  (`use_send_queue`) so the timeline owns one echo and the same retry handle as text.
+  `retry_attachment` unwedges that echo with the same transaction id (no second upload).
+  `AttachmentRejected` restores the staged row if the queue refuses before an echo. Staging
+  works on a read-only build; Send still refuses. The progress ring is time-based while the
+  echo is Sending (the queued SDK path exposes no per-byte progress to this UI): documented gap.
+  `scripts/check-readonly.sh` now confines the upload API to this module and requires the media
+  config check; galleries and every other write stay forbidden. The first live send is still
+  the user's (recipe: `docs/qa/rune-live-attach.md`); no agent ran it.
+- **Refusals.** Live edits, local delete and reactions remain refused with a toast; the composer
+  also honours `Chat::can_send_text`/`can_reply` and says so when a chat does not accept the
+  action. Text, replies and one attachment, by construction.
 - **Tests.** `crates/ui-model/tests/live_send.rs` (4, `MatrixMockServer` on loopback only): one
   `m.text` with no relation and the echo's transaction id equal to the HTTP path id; the reply
   `m.relates_to.m.in_reply_to` shape; a permanent 413 retried with the **same transaction id**;

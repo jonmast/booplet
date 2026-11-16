@@ -249,6 +249,58 @@ worktree/ownership and leaves the shared gates green (`cargo test`, read-only, p
    QA), add a `live-send`-gated upload path for one attachment plus caption, keep staging refused
    on read-only builds, and hand the user the live-send verification recipe. Exit: probe 10 run by
    the user, mock-server upload/send tests green, `check-readonly.sh` still green.
+   **Delivered (2026-11-16), probe 10 not run (agents must not run a live-send build).**
+   - **The picker is a seam.** `crates/ui-rune/src/attachment/picker.rs` owns
+     `trait FilePicker`; `FakePicker` answers from a queue then a committed fixture, and is what
+     every `AppState` test/fixture constructor and `--snap`/`--trace` installs. `SystemPicker`
+     (zenity, then kdialog — no new crate, no ashpd/portal handle) exists only in the binary's
+     `AppState::new`, and both its constructor and `pick` panic when `cfg!(test)` or a test
+     constructor has called `note_test_harness()`. No test can construct the real picker, and no
+     test spawns a process: the D-Bus/portal incident cannot recur.
+   - **Attach, drop, paste.** The paperclip menu opens the picker for Photo/File/Voice; the whole
+     composer is a drop target (`on_drop_files`/`on_drop_hover`, accent border while a drag is
+     over it); the field's `on_input_paste` stages a clipboard PNG (bytes travel with the send) or
+     a clipboard file and consumes the paste so PNG bytes never enter the draft.
+   - **The staged row** shows a real thumbnail (Rune's image cache decodes the picked file where
+     the window has a waker; fixtures/mock photos otherwise), name, kind and human size; ✕, and
+     Escape at its own layer order (picker → completion → menu → mode → attachment), remove it.
+     The composer draft is the attachment's caption. Insert uses `motion::enter_smooth()`; the row
+     is a single attachment per send by design.
+   - **The size gate** is `Backend::max_upload_size()` (mock/binary default 50 MiB), checked at
+     staging and again in the upload; an over-budget file never becomes a row and never reaches
+     the network. Staging itself is local and works on the read-only live account; Send refuses
+     with the existing toast (`AppState::can_compose`).
+   - **The live path** (`live-send` only): `ui-model/src/live_send.rs` gained the typed
+     `send_attachment` (caption, reply relation, explicit transaction id) and uses
+     `load_or_fetch_max_upload_size()` before the bytes leave, then the send queue for one local
+     echo; `live.rs` implements `send_attachment`/`retry_attachment` behind
+     `#[cfg(feature = "live-send")]`; `ui-rune/src/send_live.rs` is the gated UI hand-off.
+     `BackendEvent::AttachmentRejected` restores the staged row when the queue refuses before an
+     echo. Retry unwedges the same queued event (same transaction id), no second upload.
+   - **Echo and progress.** Mock: the local echo starts `Tick::Sending` and the bubble draws an
+     eight-dot progress ring beside the clock, advancing on the frame clock; it unmounts when the
+     tick moves on. Live: the SDK timeline's echo does the same through the ring keyed by the
+     transaction id the UI chose. The ring is a time-based working signal — matrix-sdk's queued
+     attachment path does not expose per-byte progress to us (gap).
+   - **Tests.** `ui-model/tests/live_send.rs` +3 mock-server tests (upload once and caption is the
+     media event's body; a too-large file is refused with **zero** upload requests; a 413 retries
+     with the same transaction id and one upload); `ui-rune/tests/composer_attach.rs` (12:
+     fixture staging, cancel, remove/Escape layering, drop, paste, over-budget refusal, caption
+     shape, ring advance/unmount); `send_live` tests prove the hand-off gate and its plain-data
+     fields; `attachment/picker.rs` unit tests include the panic guard.
+   - **Goldens / motion.** `scene-attach-photo-{400,1000}`, `scene-attach-file-{400,1000}`
+     (real fixture thumbnail, name, size, caption), and the insert motion trace
+     (`scripts/qa/rune-attach-motion.json`) lints clean (917 ms longest, at rest, in-window).
+     Removal is the same spring reversed; it is not traced because growing the composer's
+     viewport makes the virtual timeline animate its off-screen rows, which the lint reports as
+     off-window.
+   - **Gates.** `cargo test -p beeper-lite-ui-model -p beeper-lite-rune`,
+     `cargo check -p beeper-lite-rune --features live` and `--features live,live-send`,
+     `cargo check -p beeper-lite-app`, `scripts/check-readonly.sh` (extended: the upload API is
+     only in `live_send.rs`, must call the media config before uploading, galleries forbidden) and
+     `check-rune-pin.sh` are green.
+   - **For the user:** `docs/qa/rune-live-attach.md` is the recipe for probe 10 (plain text,
+     reply, one file with a caption, a forced failure + retry). No agent has run it.
 3. **Batch C — Linux audio and video playback (P1).**
    Files: `crates/ui-rune/src/media_voice.rs`, `media_video.rs`, new `media_audio.rs`,
    `crates/ui-rune/src/view/lightbox.rs` (sole owner; coordinate the HEIC box with Batch A by
