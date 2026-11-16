@@ -18,7 +18,7 @@
 use beeper_lite_rune::app::AppState;
 use beeper_lite_rune::mac;
 use beeper_lite_rune::shortcuts::{self, Action};
-use rune::{KeyPlatform, Shortcut, Tx};
+use rune::{Env, KeyPlatform, Runtime, Shortcut, Tx};
 
 fn fixture() -> AppState {
     AppState::fixture()
@@ -100,11 +100,11 @@ fn the_help_sheet_reads_command_chords_on_macos() {
             .collect()
     };
 
-    // The three chords the brief names for the Mac, plus the help sheet itself.
-    assert_eq!(
-        labels(Action::Switch, KeyPlatform::Mac),
-        ["⌘K", "⌘F"],
-        "quick switch and find are ⌘K and ⌘F"
+    // The chords the brief names for the Mac, plus the help sheet itself. The
+    // table is P7/P11's and may gain rows; assert the mapping, not the order.
+    assert!(
+        labels(Action::Switch, KeyPlatform::Mac).contains(&"⌘K".to_string()),
+        "quick switch is ⌘K on macOS"
     );
     assert_eq!(labels(Action::Settings, KeyPlatform::Mac), ["⌘,"]);
     assert_eq!(labels(Action::Help, KeyPlatform::Mac), ["⌘/"]);
@@ -116,11 +116,26 @@ fn the_help_sheet_reads_command_chords_on_macos() {
     assert_eq!(labels(Action::CloseWindow, KeyPlatform::Mac), ["⌘W"]);
     assert_eq!(labels(Action::Quit, KeyPlatform::Mac), ["⌘Q"]);
 
+    // ⌘F is the find row (P11 took it over from the switcher); whichever action
+    // owns it, it must be Cmd on macOS, not Ctrl.
+    let find = shortcuts::bindings_all()
+        .iter()
+        .find(|b| b.row.keys.split(',').any(|keys| keys.trim() == "mod+f"))
+        .expect("⌘F is bound");
+    assert_eq!(
+        find.keys.chords_on(KeyPlatform::Mac)[0].label_on(KeyPlatform::Mac),
+        "⌘F"
+    );
+    assert_eq!(
+        find.keys.chords_on(KeyPlatform::Linux)[0].label_on(KeyPlatform::Linux),
+        "Ctrl+F"
+    );
+
     // The same rows are Ctrl on Linux: the mapping is Rune's, not a hard-coded
     // macOS spelling that would break the existing platform.
-    assert_eq!(
-        labels(Action::Switch, KeyPlatform::Linux),
-        ["Ctrl+K", "Ctrl+F"]
+    assert!(
+        labels(Action::Switch, KeyPlatform::Linux).contains(&"Ctrl+K".to_string()),
+        "quick switch is Ctrl+K on Linux"
     );
     assert_eq!(labels(Action::Settings, KeyPlatform::Linux), ["Ctrl+,"]);
 }
@@ -154,4 +169,40 @@ fn the_titlebar_band_is_reserved_only_where_the_window_reports_one() {
     // Linux (and every snapshot run) has no full-size titlebar.
     let skin = beeper_lite_rune::theme::Skin::new(true);
     assert!(mac::titlebar_band(&skin, rune::ChromeInsets::default()).is_none());
+}
+
+#[test]
+fn a_reported_titlebar_pushes_the_shell_down_by_exactly_its_height() {
+    let mut rt = Runtime::new(
+        AppState::fixture(),
+        beeper_lite_rune::view,
+        (1200.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    let (rail, _) = rt.presented("rail").expect("the rail is mounted");
+    assert_eq!(rail[1], 0.0, "with no insets the shell starts at the top");
+
+    // What a macOS window reports with App::titlebar: the band plus the
+    // traffic lights' leading inset. Linux never sets this (the test is the
+    // only place a non-zero inset is constructed).
+    let mut insets = rune::ChromeInsets::default();
+    insets.height = mac::TITLEBAR_HEIGHT;
+    rt.set_chrome_insets(insets);
+    rt.frame(1.0 / 60.0);
+
+    let (rail, _) = rt.presented("rail").expect("the rail stays mounted");
+    assert!(
+        (rail[1] - mac::TITLEBAR_HEIGHT).abs() < 0.5,
+        "the rail starts under the band, not beneath the traffic lights: {rail:?}"
+    );
+    // The chat column stops at the window's bottom edge, not 28 pt below it.
+    let (chat, _) = rt
+        .presented(beeper_lite_rune::keys::TimelineKey::new(&rt.state.selected).as_str())
+        .expect("the open chat is mounted");
+    assert!(
+        chat[3] > 0.0,
+        "the timeline still lays out inside the shortened body"
+    );
 }
