@@ -1615,6 +1615,15 @@ impl AppState {
                 self.update(AppMsg::MediaFailed { key }, tx);
             }
             BackendEvent::Notice(text) => self.toast(text),
+            BackendEvent::SendRejected { chat_id, body } => {
+                // The send never became an echo: put the text back so a refused
+                // live send cannot silently eat the draft (P12).
+                if chat_id == self.selected && self.composer.text.trim().is_empty() {
+                    self.composer.replace_text(body);
+                    self.composer.focused = true;
+                }
+                self.toast("Could not send — your message is back in the composer".into());
+            }
             BackendEvent::NeedsLogin(detail) => {
                 self.live_error = Some(detail.unwrap_or_else(|| "Sign in to Beeper".into()));
                 self.toast("Live session unavailable — using the mock".into());

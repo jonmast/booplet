@@ -215,6 +215,7 @@ impl LiveBackend {
             return false;
         }
         let body = body.to_owned();
+        let chat_id = chat_id.to_owned();
         let reply = reply_to.map(str::to_owned);
         let events = self.events.clone();
         self.rt.spawn(async move {
@@ -227,9 +228,13 @@ impl LiveBackend {
             };
             if let Err(e) = request.send(&timeline).await {
                 // The body never reaches the trace; the error is the queue's
-                // own wording, and the UI says the same fixed sentence.
+                // own wording, and the UI says the same fixed sentence. No local
+                // echo exists, so hand the text back for the composer.
                 trace(format_args!("send: could not queue: {e}"));
-                events.send(BackendEvent::Notice("Could not send the message".into()));
+                events.send(BackendEvent::SendRejected {
+                    chat_id: chat_id.clone(),
+                    body,
+                });
             }
         });
         true

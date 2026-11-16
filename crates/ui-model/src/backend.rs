@@ -89,6 +89,13 @@ pub enum BackendEvent {
     Notice(String),
     /// The stored session could not be opened; the UI should show onboarding.
     NeedsLogin(Option<String>),
+    /// A composed message was refused before it reached the timeline (P12): no
+    /// local echo exists, so the UI puts the text back in the composer instead
+    /// of losing it. Only a live-send build can emit this.
+    SendRejected {
+        chat_id: String,
+        body: String,
+    },
 }
 
 pub trait Backend {

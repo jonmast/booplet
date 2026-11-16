@@ -72,7 +72,7 @@ mod tests {
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
-    use beeper_lite_ui_model::backend::Backend;
+    use beeper_lite_ui_model::backend::{Backend, BackendEvent};
     use beeper_lite_ui_model::model::{Chat, Msg, Network};
     use rune::Tx;
 
@@ -205,6 +205,28 @@ mod tests {
         assert!(
             state.timeline.is_empty(),
             "a live-send build waits for the SDK's own echo"
+        );
+    }
+
+    #[test]
+    fn a_refused_live_send_puts_the_draft_back() {
+        let (mut state, _sent) = state_over(GateBackend::default());
+        let chat_id = state.selected.clone();
+        state.composer.replace_text("");
+        state.update(
+            AppMsg::Backend(BackendEvent::SendRejected {
+                chat_id,
+                body: "hello live".into(),
+            }),
+            &mut Tx::default(),
+        );
+        assert_eq!(
+            state.composer.text, "hello live",
+            "a send refused before its echo must not eat the text"
+        );
+        assert!(
+            state.toasts.iter().any(|t| t.text.contains("back in the composer")),
+            "the refusal is explained"
         );
     }
 
