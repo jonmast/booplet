@@ -32,6 +32,7 @@ pub mod info_scenes;
 pub mod info_panel;
 pub mod input;
 pub mod keys;
+pub mod mac;
 pub mod media_live;
 pub mod motion;
 pub mod notify;

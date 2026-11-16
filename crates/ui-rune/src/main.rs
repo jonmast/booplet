@@ -238,7 +238,7 @@ leak was the radiator valve. ".repeat(9);
 }
 
 fn main() {
-    rune::run(AppSpec::<AppState> {
+    beeper_lite_rune::mac::run(AppSpec::<AppState> {
         scenes: &[
             ("wide", scene_none),
             ("switcher", scene_switcher),

@@ -1,0 +1,193 @@
+//! macOS packaging seams (P10).
+//!
+//! Rune owns the AppKit window and its event loop; this module is the thin layer
+//! that makes the port look and behave like a Mac app without forking the
+//! toolkit:
+//!
+//! * **The primary modifier is ⌘.** The port never spells a command chord: every
+//!   global binding lives in [`crate::shortcuts::ROWS`] as `mod+…`, which Rune
+//!   resolves to ⌘ on macOS and Ctrl elsewhere ([`rune::Keybind`]). [`MENU`]
+//!   below repeats the few chords the native menu bar shows, parsed with
+//!   [`rune::Shortcut`] on the same platform rule, so the menu and the table
+//!   cannot disagree. `tests/macos.rs` asserts both halves.
+//! * **A native menu bar.** Rune's [`rune::MenuItem`] wraps AppKit menus
+//!   (`vendor/rune/crates/rune/src/native_menu/`). [`run`] installs the app's
+//!   custom items once at startup and asks for the standard Edit and Window
+//!   menus ([`rune::App::standard_menus`]); items are `keys_first`, so the
+//!   view's own shortcut table still sees the chord first and a focused field
+//!   keeps ⌘Z/⌘C/⌘V.
+//! * **A titlebar band.** With full-size content the window's traffic lights
+//!   float over the view. [`titlebar_band`] draws the band the shell leaves for
+//!   them ([`TITLEBAR_HEIGHT`]) and [`body_height`] keeps the shell below it;
+//!   both are driven by [`rune::Cx::chrome_insets`], which is the real window's
+//!   measurement, so they disappear in full screen and on platforms with a
+//!   native frame (Linux, where the insets are 0 and the shell is unchanged).
+//!
+//! Everything here except [`run`] is platform-neutral and unit-tested on Linux;
+//! [`run`]'s macOS branch is the part the `macos-check` cross-compile covers and
+//! only a real Mac can link and run. `docs/port/macos.md` has the smoke list.
+//!
+//! There is no `rune-mac` crate in the pinned Rune tree: menus, the titlebar and
+//! the Cmd mapping are part of `rune` itself, so the port needs no extra
+//! platform layer.
+
+use rune::{AppSpec, El, Tx};
+
+use crate::app::AppState;
+use crate::shortcuts::{self, Action};
+use crate::theme::Skin;
+
+/// The band the shell draws over the window for AppKit's traffic lights.
+///
+/// 28 pt is AppKit's own titlebar height at the default control size; the
+/// window's `Titlebar` in [`run`] is given the same height, so the band the
+/// view reserves and the space the window moves the buttons into agree.
+pub const TITLEBAR_HEIGHT: f32 = 28.0;
+
+/// Where the close button's top-left sits in the band (AppKit's 14 pt buttons
+/// with an 8 pt inset), passed to [`rune::Titlebar::traffic_lights`].
+pub const TRAFFIC_LIGHTS: (f32, f32) = (16.0, 8.0);
+
+/// The shell's content height under a band of `insets` points.
+///
+/// A pure function so the shell's arithmetic is testable without a Mac; a
+/// zero inset (Linux, full screen) leaves the content exactly as it was.
+pub fn body_height(content: f32, insets: f32) -> f32 {
+    (content - insets.max(0.0)).max(0.0)
+}
+
+/// The band's height when the platform reports one: `Some(height)` above zero,
+/// `None` when the native frame is the whole titlebar.
+pub fn band_height(insets: f32) -> Option<f32> {
+    (insets > 0.0).then_some(insets)
+}
+
+/// The drag strip under the traffic lights, or `None` when the platform keeps
+/// its native titlebar.
+///
+/// It is mounted before the shell body in [`crate::view::view`], so the rail and
+/// the chat start below the buttons instead of sliding under them. The whole
+/// band moves the window (`.window_drag()`, Rune's AppKit drag region); the
+/// hairline is the same divider the shell uses between columns.
+pub fn titlebar_band(sk: &Skin, insets: rune::ChromeInsets) -> Option<El> {
+    let height = band_height(insets.height)?;
+    Some(
+        rune::el()
+            .w_full()
+            .h(height)
+            .fill(sk.bg)
+            .border_sides([0.0, 0.0, 0.5, 0.0], sk.border)
+            .window_drag(),
+    )
+}
+
+/// One item of the native menu bar, as data so the tests can check it against
+/// the keyboard table on both platforms.
+pub struct MenuEntry {
+    /// What the menu says (Apple's trailing ellipsis for "opens something").
+    pub title: &'static str,
+    /// The chord in Rune's `Keybind`/`Shortcut` syntax; `mod` is ⌘ on macOS.
+    pub keys: &'static str,
+    /// The shortcut action this item runs, so `tests/macos.rs` can prove the
+    /// menu item and the keyboard row agree.
+    pub action: Action,
+    /// The top-level menu; `None` is the app menu (where About/Hide/Quit live).
+    pub menu: Option<&'static str>,
+    /// What a click does. A plain `fn` because AppKit holds it for the app's
+    /// lifetime and `MenuItem` needs a non-capturing callable.
+    pub run: fn(&mut AppState, &mut Tx),
+}
+
+/// The menu bar's custom items. Deliberately short: the standard Edit and
+/// Window menus come from Rune (`App::standard_menus`), and everything else is
+/// in the keyboard sheet (⌘/), which is reachable from the app menu.
+///
+/// A chord listed here must also be a row in [`crate::shortcuts::ROWS`]; the
+/// test asserts the binding and the item resolve to the same [`Action`].
+pub static MENU: &[MenuEntry] = &[
+    MenuEntry {
+        title: "Quick Switch…",
+        keys: "mod+k",
+        action: Action::Switch,
+        menu: Some("Chat"),
+        run: menu_switch,
+    },
+    MenuEntry {
+        title: "Keyboard Shortcuts",
+        keys: "mod+/",
+        action: Action::Help,
+        menu: None,
+        run: menu_help,
+    },
+    MenuEntry {
+        title: "Settings…",
+        keys: "mod+comma",
+        action: Action::Settings,
+        menu: None,
+        run: menu_settings,
+    },
+];
+
+fn menu_switch(s: &mut AppState, tx: &mut Tx) {
+    let _ = shortcuts::apply(s, Action::Switch, tx);
+}
+
+fn menu_help(s: &mut AppState, tx: &mut Tx) {
+    let _ = shortcuts::apply(s, Action::Help, tx);
+}
+
+fn menu_settings(s: &mut AppState, tx: &mut Tx) {
+    let _ = shortcuts::apply(s, Action::Settings, tx);
+}
+
+/// Run the binary, with the macOS window and menu configuration when this is a
+/// macOS build.
+///
+/// [`crate::main`] calls this instead of [`rune::run`]; on Linux it is exactly
+/// `rune::run` (headless tools included), so goldens and gates are unchanged.
+pub fn run(spec: AppSpec<AppState>) {
+    #[cfg(target_os = "macos")]
+    {
+        let mut app = rune::App::new(spec)
+            .standard_menus()
+            .titlebar(
+                rune::Titlebar::new(TITLEBAR_HEIGHT)
+                    .traffic_lights(TRAFFIC_LIGHTS.0, TRAFFIC_LIGHTS.1),
+            );
+        for entry in MENU {
+            let mut item = rune::MenuItem::new(entry.title, entry.run).keys_first();
+            if let Some(menu) = entry.menu {
+                item = item.menu(menu);
+            }
+            if let Ok(keys) = entry.keys.parse::<rune::Shortcut>() {
+                item = item.key_equivalent(keys);
+            }
+            app = app.menu_item(item);
+        }
+        app.run();
+    }
+    #[cfg(not(target_os = "macos"))]
+    rune::run(spec);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shell_leaves_exactly_the_band_under_a_titlebar() {
+        assert_eq!(body_height(800.0, 0.0), 800.0);
+        assert_eq!(body_height(800.0, TITLEBAR_HEIGHT), 772.0);
+        // A window smaller than the band cannot underflow the content height.
+        assert_eq!(body_height(10.0, TITLEBAR_HEIGHT), 0.0);
+    }
+
+    #[test]
+    fn a_platform_without_insets_gets_no_band() {
+        assert_eq!(band_height(0.0), None);
+        assert_eq!(band_height(TITLEBAR_HEIGHT), Some(TITLEBAR_HEIGHT));
+        // The window's own measurement wins over the constant: a future AppKit
+        // titlebar height is reserved exactly, never half-covered.
+        assert_eq!(band_height(40.0), Some(40.0));
+    }
+}

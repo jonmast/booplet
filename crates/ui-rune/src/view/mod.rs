@@ -44,9 +44,14 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         (w - crate::app::RAIL_W - 1.0 - 70.0).clamp(170.0, 420.0)
     };
 
+    // A platform whose window keeps its controls over the content (macOS, with
+    // App::titlebar) reports what they take; the shell leaves that band at the
+    // top and starts below it. Linux reports zero, so this changes no golden.
+    let insets = cx.chrome_insets();
+
     let mut body = row()
         .w_full()
-        .h_full()
+        .h(crate::mac::body_height(h, insets.height))
         .min_h(0.0)
         .child(inbox::rail(s, &sk))
         .child(el().w(1.0).h_full().fill(sk.border));
@@ -84,8 +89,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .key(RootKey::raw())
         .w_full()
         .h_full()
-        .fill(sk.bg)
-        .child(body);
+        .fill(sk.bg);
+    if let Some(band) = crate::mac::titlebar_band(&sk, insets) {
+        root = root.child(band);
+    }
+    root = root.child(body);
 
     // The composer's emoji layers are anchored to the composer but mounted here, after the
     // shell: an overlay attached inside the composer would be clipped by its column and could
