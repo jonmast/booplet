@@ -161,9 +161,8 @@ pub enum AppMsg {
     /// Show every reaction of this message, or fold them back to four.
     ExpandReactions(String),
     /// Open the message menu for a message, or close it (`None`). Right-click,
-    /// long-press and the Menu key/Shift+F10 all land here: Rune's secondary
-    /// gesture owns a focused bubble, and the shortcut table's
-    /// `contextmenu, shift+f10` row covers a timeline with no bubble focus.
+    /// long-press and the Menu key/Shift+F10 all land here; the keyboard path
+    /// needs no extra shortcut row because Rune's secondary gesture owns it.
     MessageMenu(Option<String>),
     /// Open the reaction picker above a bubble, or close it.
     ReactionPicker(Option<String>),

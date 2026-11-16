@@ -722,10 +722,15 @@ window is in and tested in-process (no account is opened).
 - **Tests.** `tests/live_integration.rs` (8): request-once-and-cap, cancel on scroll-out, cancel on
   chat switch, delivered blob → drawable texture, failed fetch not retried, a resting live window
   asks for no frames, launch opens the remembered chat, and a stale/missing last chat falls back.
-- **Gaps:** none of this is exercised against a real account (coordinator only); `media_pixels`
-  (lightbox/video frames) has no consumer yet — P6 owns it; the waker path needs the real adapter,
-  so the mock's `set_waker` is a no-op; `scripts/qa/rune-idle.sh` (private headless sway, reads
-  `/proc` CPU over N idle seconds) was added but has not been run here (it needs a compositor).
+- **Gaps:** `media_pixels` (lightbox/video frames) has no consumer yet — P6 owns it; the waker path
+  needs the real adapter, so the mock's `set_waker` is a no-op; `scripts/qa/rune-idle.sh` (private
+  headless sway, reads `/proc` CPU over N idle seconds) was added but has not been run here (it
+  needs a compositor). The live account was exercised in Batch A (2026-11-16): bubbles, sender
+  avatars and link-card `og:image` paint decoded textures on the real account, requests are once
+  per key, cancelled on switch and pumped in batches; a live Discord sticker turned out to be
+  Lottie JSON (no decoder → labelled card); the `--features heic` path now decodes a fixture
+  through the nix shell's libheif; release RSS after 10 media-heavy chats is still unmeasured
+  (`docs/qa/rune-live-media.md`).
 
 ### P9 — Rune bump, vendoring and CI hardening
 **Owns:** `Cargo.toml`, `Cargo.lock`, `scripts/qa/check-rune-pin.sh`, `vendor/rune/` (new),

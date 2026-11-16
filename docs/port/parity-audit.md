@@ -33,11 +33,11 @@ ignored. The audit below follows code, not those stale notes.
 
 | Status | Count |
 |---|---|
-| done | 48 |
-| partial | 6 |
+| done | 49 |
+| partial | 9 |
 | missing | 17 |
 | mock-only | 3 |
-| unverified-live | 7 |
+| unverified-live | 3 |
 | **total** | **81** |
 
 ## Shell, layout and platform
@@ -82,11 +82,11 @@ ignored. The audit below follows code, not those stale notes.
 | "Who reacted" list | `ui/chat.rs` `reaction_list_popover` | mock/live-partial | hover opens the chip's people (`You` + mock roster names), secondary press pins it, Escape closes; live names only `You` and a count because `Reaction` carries no senders yet. `tests/timeline_menu.rs`; `scene-reactors-1000` | P3 |
 | Edits (label + updated body) | `live/timeline.rs` `m.new_content` | done | `tests/timeline_render.rs`; `ui-model/live_map.rs`; `scene-timeline-states` | P1 |
 | Redactions / local delete | `ui/chat.rs`, `live/timeline.rs` | done | mock `DeleteLocally` + live redaction mapping; `tests/timeline_render.rs` | P1 |
-| Media bubbles: image/gallery/video/voice/file/sticker | `ui/chat.rs`, `media.rs` | unverified-live | variants and tests exist (`tests/timeline_render.rs`, `tests/media.rs`), but live media was unwired when smoke ran and has not been re-run | P0 |
-| Live image fetch into bubbles, avatars, previews | `ui/inbox.rs` avatars, `media_cache.rs` | unverified-live | `AppState::media_window` → `media_live` → `live_media::fetch` is wired (`app.rs:1342`, `live.rs:751`); live smoke still reported placeholders | P0 |
-| Stickers (texture / emoji / labelled card, never an empty bubble) | `ui/chat.rs`, `media.rs` | unverified-live | `media_sticker.rs`, `timeline_bubble.rs:468`; live smoke failed by code before the fix; no live sticker re-check | P0 |
-| HEIC/HEIF stills | GTK unsupported (acceptance item) | partial | `media_heic.rs` + `timeline_heic.rs` behind `--features heic` + system libheif; default gate only proves the honest "no decoder" box | P1 |
-| Link previews incl. encrypted `og:image` | GTK placeholder only (probe P3) | unverified-live | `live_map.rs` link previews, `preview_image` + `media_live.rs:147`; `scene-timeline-links`; no live sample inspected | P1 |
+| Media bubbles: image/gallery/video/voice/file/sticker | `ui/chat.rs`, `media.rs` | partial | image bubbles, video posters, link cards and `og:image` verified live (`docs/qa/rune-live-media.md`); a live sticker fetched but its bytes were Discord Lottie, so it kept the labelled card; voice/video playback is the two rows below | P0 |
+| Live image fetch into bubbles, avatars, previews | `ui/inbox.rs` avatars, `media_cache.rs` | partial | verified live: bubbles, link-card `og:image` and message sender avatars paint decoded textures; inbox room avatars are still gradient initials (no live avatar request from the sidebar) | P0 |
+| Stickers (texture / emoji / labelled card, never an empty bubble) | `ui/chat.rs`, `media.rs` | partial | request/dedupe/cancel and the labelled card verified live (one Discord sticker, 173 KB Lottie JSON, no decoder); the texture path is fixture-tested, no decodable live sticker on this account | P0 |
+| HEIC/HEIF stills | GTK unsupported (acceptance item) | partial | `--features heic` build links the nix shell's libheif 1.23.1 and decodes `tests/fixtures/tiny.heic` to 24×16 RGBA into a bubble (`tests/live_integration.rs`); no live HEIC sample was served (bridged photos arrived as JPEG) | P1 |
+| Link previews incl. encrypted `og:image` | GTK placeholder only (probe P3) | done | live WhatsApp room: 12 previews, 12 with an `og:image`; the card fetched and painted one through the homeserver (224 px, 139 KB JPEG) | P1 |
 | Galleries + `matched` flight | `ui/viewer.rs` | done | `tests/media.rs` reads `presented_pose`; `scene-media-gallery` | P1 |
 | Delivery ticks per network, sending/failed/retry | `ui/chat.rs` `draw_delivery_ticks` | done | `Tick::Sending` walk `◷→✓→✓✓`; `tests/timeline_render.rs`; P12 mock-server tests | P1 |
 | Sender grouping + per-message profiles + Signal UUID names | `live/timeline.rs` (core fix) | partial | shared mapper uses `com.beeper.per_message_profile` and core member names; it still has GTK's `localpart` fallback (`live_map.rs:269`) | P1 |
@@ -233,6 +233,15 @@ worktree/ownership and leaves the shared gates green (`cargo test`, read-only, p
    images, stickers, avatars and `og:image`, prove the HEIC feature path, regenerate
    `scene-media-*`/`scene-timeline-*` only where pixels change. Exit: probes 8 passes live,
    `tests/media.rs` + `tests/live_integration.rs` green, no placeholder for a delivered blob.
+   **Delivered (2026-11-16), probe 8 run live read-only.** Fixed: every bubble picture is
+   requested at one texture size (a sticker's 148 pt box and the planner's 420 pt window used to
+   compute different cache keys, so live sticker bytes arrived and never drew); a delivery frees
+   the in-flight slot for the next picture; the backend drops a finished fetch from its map; a
+   failed HEIC decode keeps the labelled box instead of an empty texture; a link card paints its
+   `og:image`; a decode error is not painted as a blank picture; voice/file blobs are no longer
+   prefetched for cards that draw none; a failed thumbnail does not pull an original over 12 MB.
+   Results and the open gaps (Lottie stickers, inbox room avatars, release RSS) are in
+   `docs/qa/rune-live-media.md`.
 2. **Batch B — attachments and the live send gate (P0).**
    Files: `crates/ui-rune/src/view/composer.rs`, `compose_mode.rs`,
    `crates/ui-model/src/live_send.rs`, `crates/ui-rune/src/send_live.rs`, `Cargo.toml`
