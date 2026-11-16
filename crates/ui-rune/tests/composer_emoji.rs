@@ -20,11 +20,15 @@ use beeper_lite_rune::keys::{
 };
 use beeper_lite_rune::view;
 use beeper_lite_ui_model::model::Media;
-use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 fn runtime() -> Runtime<AppState> {
+    runtime_at(1000.0, 800.0)
+}
+
+fn runtime_at(w: f32, h: f32) -> Runtime<AppState> {
     let state = AppState::fixture();
-    let mut rt = Runtime::new(state, view, (1000.0, 800.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(state, view, (w, h), Env::new(true, 1.0));
     rt.on_key = Some(beeper_lite_rune::input::on_key);
     rt.poll = Some(beeper_lite_rune::input::poll);
     rt.frame(0.0);
@@ -135,6 +139,43 @@ fn a_pick_clicked_in_the_grid_is_the_cell_that_was_clicked() {
     let wanted = wanted.unwrap_or_default();
     assert_eq!(rt.state.composer.text, wanted);
     assert!(!wanted.is_empty());
+}
+
+#[test]
+fn the_shortcode_popup_hugs_the_caret_at_400() {
+    // QA round 1, P3-2: at 400 the fixed 300 pt popup was clamped to the window
+    // and opened at x=92 while the caret stayed near x=276. It must now stay
+    // inside the composer with one edge on the caret.
+    let mut rt = runtime_at(400.0, 800.0);
+    rt.state.composer.text = "dinner was great — now :thu".into();
+    rt.state.composer.focus = rt.state.composer.text.len();
+    rt.state.composer.anchor = rt.state.composer.focus;
+    rt.update(|s, tx| s.update(AppMsg::ComposeChanged, tx));
+    rt.frame(1.0 / 60.0);
+    for _ in 0..12 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(rt.state.completion.open, "`:thu` opened the completion");
+    let popup = rect(&rt, CompletionKey::raw().as_str());
+    let composer = rect(&rt, ComposerBoxKey::raw().as_str());
+    let caret = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(ComposerKey::raw().as_str()))
+        .and_then(|e| e.caret)
+        .expect("the focused composer reports its caret");
+    let caret_x = caret[0];
+    let left_hug = (popup[0] - caret_x).abs();
+    let right_hug = (popup[0] + popup[2] - caret_x).abs();
+    assert!(
+        left_hug <= 1.0 || right_hug <= 1.0,
+        "popup {popup:?} does not touch the caret at x={caret_x:.2}"
+    );
+    assert!(
+        popup[0] >= composer[0] - 0.5
+            && popup[0] + popup[2] <= composer[0] + composer[2] + 0.5,
+        "popup {popup:?} leaves the composer {composer:?}"
+    );
 }
 
 #[test]

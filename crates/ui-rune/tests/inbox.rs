@@ -1152,6 +1152,45 @@ fn every_network_has_its_own_rail_dot_and_glyph() {
 }
 
 #[test]
+fn a_three_digit_rail_badge_stays_inside_the_48_pt_rail() {
+    // QA round 1, P2-3: "99+" overflowed the rail by ~4 pt. The 1000-chat
+    // fixture has a network with >99 unread; this reproduces it deterministically.
+    let mut s = AppState::with_mock(120);
+    for c in &mut s.chats {
+        c.network = Network::WhatsApp;
+        c.unread = 1;
+    }
+    let rt = runtime(s);
+    let rail_w = beeper_lite_rune::app::RAIL_W;
+    let elements = rt.elements();
+    let mut checked = 0;
+    for e in &elements {
+        let key = e.key.as_deref().unwrap_or_default();
+        if key.starts_with("unread-count-rail-space-inbox-")
+            || key.starts_with("unread-count-rail-net-whatsapp-")
+        {
+            checked += 1;
+            let right = e.rect[0] + e.rect[2];
+            assert!(
+                e.rect[0] >= 0.0 && right <= rail_w + 0.01,
+                "{key} spans {:.1}..{:.1}, outside the {rail_w} pt rail",
+                e.rect[0],
+                right
+            );
+            let label = texts_under(&rt, key);
+            assert!(
+                label.iter().any(|t| t == "99+"),
+                "{key} is the three-character pill, saw {label:?}"
+            );
+        }
+    }
+    assert_eq!(
+        checked, 2,
+        "the inbox space pill and the WhatsApp network pill are both mounted"
+    );
+}
+
+#[test]
 fn a_mention_badge_is_not_the_unread_pill() {
     let mut s = AppState::with_mock(8);
     s.chats[0].unread = 2;

@@ -198,6 +198,7 @@ fn space_button(
         .on_press_tx(move |s: &mut AppState, tx: &mut Tx| s.update(msg.clone(), tx));
     if unread > 0 {
         b = b.child(count_badge(
+            format!("space-{}", label.to_lowercase()),
             unread,
             if active {
                 tok::accent(3, sk.dark)
@@ -269,7 +270,13 @@ fn rail_network(s: &AppState, net: Network, sk: &Skin) -> El {
             s.update(AppMsg::Filter(next), tx);
         });
     if unread > 0 {
-        wrap = wrap.child(count_badge(unread, sk.accent, sk, -4.0));
+        wrap = wrap.child(count_badge(
+            format!("net-{}", net.id()),
+            unread,
+            sk.accent,
+            sk,
+            -4.0,
+        ));
     }
     if broken {
         wrap = wrap.child(
@@ -309,14 +316,18 @@ fn rail_network(s: &AppState, net: Network, sk: &Skin) -> El {
     wrap
 }
 
-/// A tiny count pill pinned to an icon's top-trailing corner.
-fn count_badge(n: u32, fill: Color, sk: &Skin, y: f32) -> El {
+/// A tiny count pill pinned to an icon's top-trailing corner. `id` keeps the
+/// pill's keys unique between the two spaces and each network, and the pill is
+/// right-aligned to the icon (`pin`) so a three-character "99+" cannot run past
+/// the 48 pt rail (QA round 1, P2-3).
+fn count_badge(id: String, n: u32, fill: Color, sk: &Skin, y: f32) -> El {
     let label = if n > 99 {
         "99+".to_string()
     } else {
         n.to_string()
     };
-    el().absolute(23.0, y)
+    el().key(UnreadCountKey::new(format!("rail-{id}-{n}")).as_str())
+        .pin(None, Some(y), Some(-4.0), None)
         .h(14.0)
         .min_w(14.0)
         .px(3.0)
@@ -328,7 +339,6 @@ fn count_badge(n: u32, fill: Color, sk: &Skin, y: f32) -> El {
         .motion(tok::motion::POP)
         .child(
             text(label)
-                .key(UnreadCountKey::new(format!("rail-{n}")).as_str())
                 .transition(motion::pop_in(0.5))
                 .font(TextStyle::new(8.5, 700.0))
                 .color(Color::WHITE)

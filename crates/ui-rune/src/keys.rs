@@ -228,6 +228,21 @@ keyed!(
     "emoji-completion"
 );
 keyed!(
+    /// The emoji picker's outside-click scrim (closes the picker).
+    PickerScrimKey,
+    "picker-scrim"
+);
+keyed!(
+    /// The ring around the picker's active cell.
+    PickerRingKey,
+    "picker-ring"
+);
+keyed!(
+    /// The attachments menu's outside-click scrim (closes the menu).
+    AttachScrimKey,
+    "attach-scrim"
+);
+keyed!(
     /// One completion row; the id is the row index.
     CompletionRowKey,
     "emoji-completion-row-"

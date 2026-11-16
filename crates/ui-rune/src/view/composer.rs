@@ -21,19 +21,21 @@
 
 use rune::{
     Align, Color, Cx, El, Key, KeyEvent, ScrollSpec, Side, SurfaceFit, TextStyle, Tx, auto_grow,
-    col, el, row, text, text_input,
+    col, el, row, text,
 };
 
 use crate::app::{AppMsg, AppState};
 use crate::compose_mode::{self, AttachKind, Mode};
 use crate::emoji::{self, GROUPS, TONES};
 use crate::keys::{
-    AttachButtonKey, AttachMenuKey, AttachOptionKey, CompletionKey, CompletionRowKey,
-    ComposerBoxKey, ComposerCountKey, ComposerKey, EmojiButtonKey, ModeBarKey, PickerCellKey,
-    PickerKey, PickerTabKey, PickerToneKey, StagedChipKey,
+    AttachButtonKey, AttachMenuKey, AttachOptionKey, AttachScrimKey, CompletionKey,
+    CompletionRowKey, ComposerBoxKey, ComposerCountKey, ComposerKey, EmojiButtonKey, ModeBarKey,
+    PickerCellKey, PickerKey, PickerRingKey, PickerScrimKey, PickerTabKey, PickerToneKey,
+    StagedChipKey,
 };
 use crate::motion;
 use crate::theme::Skin;
+use crate::view::widgets;
 
 const PAD: f32 = 10.0;
 const CELL_H: f32 = 30.0;
@@ -58,7 +60,7 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
     // The picker's grid columns, so arrow keys move by one visual row. The view knows the
     // window width; the key handler does not, so it travels with the message.
     let columns = emoji::columns(panel_width(w));
-    let field = text_input(&s.composer, TextStyle::new(13.5, 400.0))
+    let field = widgets::text_input(&s.composer, TextStyle::new(13.5, 400.0), sk)
         .key(ComposerKey::raw())
         .w_full()
         .label("Message")
@@ -690,7 +692,7 @@ pub fn overlays(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) 
         // (the composer keeps focus and typing).
         out.push(
             el().fill(Color::TRANSPARENT)
-                .key("picker-scrim")
+                .key(PickerScrimKey::raw())
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
@@ -700,7 +702,7 @@ pub fn overlays(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) 
     } else if s.attach_menu {
         out.push(
             el().fill(Color::TRANSPARENT)
-                .key("attach-scrim")
+                .key(AttachScrimKey::raw())
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
@@ -762,7 +764,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
         if active {
             // One ring, keyed: arrow keys pop it to its new cell instead of fading 60 cells.
             cell = cell.child(
-                el().key("picker-ring")
+                el().key(PickerRingKey::raw())
                     .absolute(0.0, 0.0)
                     .size(cell_w, CELL_H)
                     .radius(8.0)
@@ -945,7 +947,28 @@ fn completion(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) ->
     }
     const ROW_H: f32 = 26.0;
     const VPAD: f32 = 4.0;
-    let popup_w = 300.0_f32.min((w - 16.0).max(200.0));
+    const HUG_MIN: f32 = 120.0;
+    // QA round 1 (P3-2): a fixed 300 pt popup clamped to the window opened far
+    // to the left of a caret near the right edge at 400-500 pt. Size it to the
+    // composer instead and keep one edge on the caret: to its right normally,
+    // flipping to its left when that side has more room, so the popup hugs the
+    // caret and never leaves the composer (or the window).
+    let composer = cx.layout_with(ComposerBoxKey::raw().as_str(), |r| [r[0], r[2]]);
+    let [left, cw] = composer.unwrap_or([8.0, (w - 16.0).max(200.0)]);
+    let right = left + cw;
+    let caret = cx.caret(ComposerKey::raw().as_str());
+    let caret_x = caret.map_or(left + 8.0, |c| c[0]);
+    let inset = 6.0;
+    let room_right = (right - inset - caret_x).max(0.0);
+    let room_left = (caret_x - left - inset).max(0.0);
+    let cap = 300.0_f32.min((cw - inset * 2.0).max(80.0));
+    let (popup_w, x) = if room_right >= HUG_MIN || room_right >= room_left {
+        (cap.min(room_right).max(80.0), caret_x)
+    } else {
+        let pw = cap.min(room_left).max(80.0);
+        (pw, caret_x - pw)
+    };
+    let x = x.clamp(left, (right - popup_w).max(left));
     let popup_h = s.completion.results.len() as f32 * ROW_H + VPAD * 2.0;
     // Hug the caret from above, but never over the input: the popup's bottom edge stops at
     // the composer's top edge (6 pt clear) even when the caret is on the first line.
@@ -953,13 +976,9 @@ fn completion(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) ->
         .layout_with(ComposerBoxKey::raw().as_str(), |r| r[1])
         .unwrap_or(h - 60.0);
     let ceiling = (composer_top - 6.0 - popup_h).max(8.0);
-    let caret = cx.caret(ComposerKey::raw().as_str());
-    let (x, y) = match caret {
-        Some([cx0, cy, _, _]) => (
-            cx0.clamp(8.0, (w - popup_w - 8.0).max(8.0)),
-            (cy - popup_h - 6.0).max(8.0).min(ceiling),
-        ),
-        None => (8.0, ceiling),
+    let y = match caret {
+        Some([_, cy, _, _]) => (cy - popup_h - 6.0).max(8.0).min(ceiling),
+        None => ceiling,
     };
 
     let mut list = col().w_full().gap(1.0);
