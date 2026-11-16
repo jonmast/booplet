@@ -438,10 +438,13 @@ impl AppState {
         // nothing, and under the test harness its constructor panics.
         state.file_picker = Box::new(attachment::SystemPicker::new());
         // Batch C: the real audio sink opens on the first play (never at
-        // startup) and the real video handoff is `xdg-open`. Both refuse the
-        // test harness; `app()` replaces them in headless tooling runs.
-        state.audio = crate::media_audio::AudioEngine::system();
-        state.external = Box::new(crate::media_video::SystemExternal::new());
+        // startup) and the real video handoff is `xdg-open`. Both refuse
+        // headless tooling runs and the test harness, so a `--snap`/`--trace`
+        // run keeps the fakes `with_backend` installed.
+        if !crate::settings::tooling_run() {
+            state.audio = crate::media_audio::AudioEngine::system();
+            state.external = Box::new(crate::media_video::SystemExternal::new());
+        }
         state
     }
 

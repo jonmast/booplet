@@ -18,11 +18,13 @@
 //! ## Video
 //!
 //! There is no decoder in this crate and the brief rules out GStreamer, so a
-//! clip shows its poster frame, its length and a Save action. After a save the
-//! viewer hands the *file* to Rune's `Player`; where Rune has a backend
-//! (macOS/Windows) the clip then plays in place, and where it does not (Linux)
-//! the panel says so and points at the saved file. See
-//! `docs/port/rune-port.md` (P6) for the exact limits.
+//! clip shows its poster frame, its length, a Save action and — when its bytes
+//! are here — **Open in player**. That handoff is a seam
+//! ([`crate::media_video::ExternalPlayer`]): the binary stages the clip in its
+//! temp folder and runs `xdg-open`; tests install a recorder that never starts a
+//! process. Where Rune has a media backend (macOS/Windows) the saved clip also
+//! plays in place through `rune::Player`. See `docs/port/rune-port.md` (P6) for
+//! the exact limits.
 
 use std::path::PathBuf;
 use std::sync::Arc;

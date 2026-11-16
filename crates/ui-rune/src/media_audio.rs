@@ -402,6 +402,8 @@ impl AudioSink for FakeSink {
 
 /// The guard the real sink shares with the picker seam: a test (or a headless
 /// scene) that somehow got one must fail before it can touch a device.
+#[cfg(target_os = "linux")]
+#[allow(clippy::panic)] // The one permitted panic: a seam guard, like the picker's.
 fn refuse_in_tests() {
     if crate::attachment::picker::tests_active() || crate::settings::tooling_run() {
         // The one permitted panic outside a test body: it is a test-setup bug,

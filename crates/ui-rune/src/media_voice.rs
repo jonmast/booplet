@@ -7,11 +7,13 @@
 //! (or is paused, or the chat switches) it asks for nothing, which is what keeps
 //! a resting window at zero frames.
 //!
-//! **Audible playback is a documented gap.** Rune's `Player` is macOS/Windows
-//! only (on Linux every clip reports `Failed`), the account is read-only so there
-//! is no media URL to hand it, and the port does not write attachment bytes to a
-//! temp file. The transport, the waveform and the position are real; the sound is
-//! not (GTK used GStreamer, which the brief forbids here).
+//! **Audible playback.** The transport is the clock; [`crate::media_audio`] is
+//! the sound. A press decodes the note (mock: the embedded Ogg/Opus fixture;
+//! live: an on-demand `Fetch::File` request) and starts it through the audio
+//! seam, which is a fake in every test and headless scene. Pause freezes the
+//! position and releases the UI frames; a chat switch stops and closes the one
+//! stream. macOS stays silent (Rune's `Player` owns video there and this batch
+//! does not link CoreAudio); Linux plays through cpal/ALSA.
 
 use beeper_lite_ui_model::model::Msg;
 use rune::{Color, El, TextStyle, col, el, row, text};

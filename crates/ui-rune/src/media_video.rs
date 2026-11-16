@@ -273,6 +273,7 @@ impl SystemExternal {
 }
 
 /// The same second line of defence as the picker and the audio sink.
+#[allow(clippy::panic)] // The one permitted panic: a seam guard, like the picker's.
 fn refuse_in_tests() {
     if crate::attachment::picker::tests_active() || crate::settings::tooling_run() {
         panic!(
