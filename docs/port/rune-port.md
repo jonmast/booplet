@@ -682,7 +682,8 @@ bundle. **Depends:** P7, P9.
 - **Gaps.** Nothing has been linked or run: Metal/wgpu, winit AppKit, menu installation, Keychain
   calls, Info.plist launch and the signature are unexercised until the user's smoke run, and
   `scripts/mac-app` has never run on a Mac. No provisioning/login on macOS yet (P4 is mock-only),
-  no notifications, auto-update, login item or universal binary; Intel and macOS 26 untested.
+  no notifications, auto-update, login item or universal binary; Intel and macOS 26 untested. The
+  cross-check is a local gate, not a CI job (P9 owns the workflow; the toolchain closure is 1.4 GB).
 
 ### P11 — Chat info, search, notifications
 **Owns:** `crates/ui-rune/src/view/info.rs` (new), `crates/ui-rune/src/view/search.rs` (new),

@@ -340,3 +340,6 @@ desktop.
   port's Rust paths and is only proven on Linux so far.
 * Universal binary, Intel Macs and macOS 26 Liquid Glass are untested. Minimum is
   11.0 per Rune's own `macos.11.0` build target.
+* The Darwin cross-check is a local gate only: no CI job runs it yet (the CI
+  workflow is P9's, and the `rust-overlay` toolchain closure is ~1.4 GB on a
+  stock runner). It also does not link, so it cannot catch an AppKit link error.
