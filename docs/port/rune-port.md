@@ -57,9 +57,12 @@ crates/ui-rune                  one owner, one view function, Rune
 - **Backend boundary:** `Backend` is a *source*. Sending is owned by `AppState` (local echo); the
   live adapter has no outgoing call. `take_events()` is the only channel from the Matrix thread.
 - **Live-send gate:** `crates/ui-rune/Cargo.toml` has `default = []`, `live = [...]`,
-  `live-send = ["live", "beeper-lite-core/live-send"]`. `AppState::can_compose` returns false for
+  `live-send = ["live", "beeper-lite-core/live-send", "beeper-lite-ui-model/live-send"]`.
+  `AppState::can_compose` returns false for
   a live backend unless `cfg!(feature = "live-send")` **and** the backend reports it can send.
-  The live adapter reports false (live sending is package P12). `scripts/check-readonly.sh` and
+  The live adapter reports false unless the `live-send` feature is compiled in (P12); even then
+  only text and replies are reachable, through the one typed module
+  `ui-model/src/live_send.rs`. `scripts/check-readonly.sh` and
   `scripts/qa/check-rune-pin.sh` enforce both halves of the gate.
 
 ### Responsive shell
@@ -652,6 +655,50 @@ tray/layer-shell overlay (optional), read-only badges. **Depends:** P1/P2.
 already gated. **Acceptance:** mock-server tests only; the user performs any live send personally.
 **Depends:** P8.
 
+**Status (P12, 2026-11-16): delivered and compiled, never run against the account.**
+- **The one outgoing module.** `crates/ui-model/src/live_send.rs` is the only file in the port
+  that may name `Timeline::send`/`send_reply`. Its typed surface is text and replies:
+  `send_text`, `send_reply`, `Request::{Text,Reply}` and `retry`; there is no edit, redaction,
+  receipt, typing, reaction or account-data function to call. `Outbox` keeps each local echo's
+  `SendHandle` by transaction id, bounded at 64.
+- **The gate, twice.** `AppState::can_compose` requires `cfg!(feature = "live-send")` **and**
+  `Backend::can_send`; the live adapter's `can_send`/`echoes_via_timeline` answer true only in a
+  `live-send` build; and `ui-rune::send_live::submit`/`retry` compile to `false` without the
+  feature, so a default build has no live send call site at all. `scripts/check-readonly.sh` now
+  asserts the module's existence, its single `cfg` gate, the off-by-default feature and the
+  absence of every forbidden API inside both new files.
+- **Echo and retry.** A live-send build does not make a second local echo: matrix-sdk-ui's
+  timeline owns the bubble, and the adapter registers the echo's own `SendHandle`
+  (`EventTimelineItem::local_echo_send_handle`) from the diff stream. `AppMsg::Retry` passes the
+  failed row's transaction id and content back; the adapter re-enables the queue and unwedges the
+  *same* queued event (same transaction id, content and reply relation), falling back to a fresh
+  queued send only if unwedge fails. The inbox row shows the pending clock meanwhile.
+- **Tick.** `Tick::Sending` is new: the mock's own echo starts there and walks
+  `◷ → ✓ → ✓✓ → ✓✓` over ~1.4 s; the live mapper maps `EventSendState::NotSentYet` and Beeper's
+  `PENDING` status to it, and `merge_tick` never walks a sent/delivered row backwards. The timeline
+  bubble and inbox row draw the clock; the retry control still starts at `! retry`.
+- **Refusals.** Live edits, local delete, attachments and staging remain refused with a toast;
+  the composer also honours `Chat::can_send_text`/`can_reply` and says so when a chat does not
+  accept the action. Text and reply only, by construction.
+- **Tests.** `crates/ui-model/tests/live_send.rs` (4, `MatrixMockServer` on loopback only): one
+  `m.text` with no relation and the echo's transaction id equal to the HTTP path id; the reply
+  `m.relates_to.m.in_reply_to` shape; a permanent 413 retried with the **same transaction id**;
+  empty/invalid bodies never reach the queue; plus in-module `Outbox`/body-gate unit tests.
+  `ui-rune::send_live`'s unit tests prove the double gate, the reply target hand-off, the live
+  retry and that a default build keeps a refused draft.
+- **Gates.** `cargo test -p beeper-lite-ui-model -p beeper-lite-rune` (my slices),
+  `cargo check -p beeper-lite-rune --features live` and `--features live,live-send`, and
+  `cargo check -p beeper-lite-app` pass; `scripts/check-readonly.sh` is green. Goldens and motion
+  lint are unchanged (no new scene: the clock appears inside the existing timeline/inbox rows).
+- **Gaps / for the user.** No agent may run a live-send build, so the real path is unexercised
+  against the account: the coordinator/user must do the first live send (see the report for the
+  exact steps). A failed send that is retried after the app restarted has no handle (the registry
+  is memory-only); the row can still be retried with the fallback re-queue only while the room
+  stays open. `crates/ui-model/Cargo.toml` gained two dev-dependencies
+  (`matrix-sdk/testing`, `matrix-sdk-test`) for the mock tests; the `Cargo.lock` edge is P9's to
+  keep. No new snapshot, so the pending clock is proved by tests and the existing states scene,
+  not by a fresh golden.
+
 ### Cross-cutting gates (every package)
 - `cargo test -p beeper-lite-ui-model -p beeper-lite-rune` green.
 - `scripts/check-readonly.sh` and `scripts/qa/check-rune-pin.sh` green.
@@ -678,9 +725,10 @@ already gated. **Acceptance:** mock-server tests only; the user performs any liv
   press work without it. P2 therefore opens a message's action bar with a click on the bubble
   (`on_press`) instead of a hover, which keeps text selection and inner buttons working. Worth a
   Rune issue: "a hover handler must not take presses or selection drags from its subtree".
-- **Live sending is not implemented** behind `live-send` (P12); the gate is in place and the live
-  adapter has no outgoing path, so even a `live-send` build cannot send today. This is deliberate:
-  the gate exists so the port cannot accidentally gain a send path.
+- **Live sending exists only behind `live-send`** (P12) and has never been run against the
+  account: a `live-send` build compiles one outgoing module (text and replies, with in-place
+  retry); every other build has no live send call site. The coordinator/user performs the first
+  live send personally; agents must not.
 - **Live timeline mapping is minimal** (text/media kind, reactions, reply stub, membership notices);
   P8 converges the GTK mapper. Live pagination re-sends a full page instead of applying diffs.
 - **No scrollbar widget**; wheel/fling + Page/Home/End exist. P2 builds the thumb.
