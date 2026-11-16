@@ -8,22 +8,29 @@
 //! typing notification, edit, redaction, reaction, room or account-data write.
 //!
 //! The typed surface is deliberately small — [`send_text`], [`send_reply`],
-//! [`retry`] and the [`Outbox`] that remembers the `SendHandle` behind a local
-//! echo. There is no code path for anything else, so "the live account can only
-//! send the text the user typed" is a property of the module, not a runtime
-//! check.
+//! [`send_attachment`], [`retry`] and the [`Outbox`] that remembers the
+//! `SendHandle` behind a local echo. There is no code path for anything else,
+//! so "the live account can only send the text and the one file the user chose"
+//! is a property of the module, not a runtime check.
+//!
+//! The attachment path fetches the homeserver's `m.upload.size` before the
+//! bytes leave the process: an over-budget file is refused locally, with no
+//! upload request, and the UI keeps the staged row.
 //!
 //! The echo itself is matrix-sdk-ui's: `send` appends a pending item to the
 //! open timeline, moves it to `Sent` when the homeserver returns an event id
 //! and to `SendingFailed` on a permanent error. `live.rs` already streams
 //! those items to the UI as `BackendEvent::TimelineChanges`, so the timeline
-//! shows `Sending → Sent → Failed` without a second copy of the message.
+//! shows `Sending → Sent → Failed` without a second copy of the message. The
+//! attachment is queued the same way (`use_send_queue`), so it has one local
+//! echo and one `SendHandle` to retry.
 //!
 //! Nothing here talks to a homeserver by itself; the tests use matrix-sdk's
 //! in-process mock homeserver (`MatrixMockServer`, wiremock), never an account.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::path::Path;
 
 use matrix_sdk::ruma::OwnedEventId;
 use matrix_sdk::ruma::events::room::message::{
@@ -31,7 +38,7 @@ use matrix_sdk::ruma::events::room::message::{
     TextMessageEventContent,
 };
 use matrix_sdk::send_queue::SendHandle;
-use matrix_sdk_ui::timeline::Timeline;
+use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource, Timeline};
 
 /// Matrix's body budget for one `m.room.message` (characters, not bytes). The
 /// composer already refuses past this; the transport refuses too, so a bug in
@@ -105,6 +112,87 @@ pub async fn send_reply(
         .map_err(|e| SendError::new(format!("reply: {e}")))
 }
 
+/// One file the user picked, dropped or pasted, ready for the queue.
+///
+/// Exactly one of `path`/`bytes` is set: a picked or dropped file is read at
+/// send time, a pasted PNG travels as bytes. The caption is the composer's
+/// draft; `txn` is the UI's transaction id so the local echo, the HTTP path id
+/// and the retry all name the same attempt.
+#[derive(Clone, Copy, Debug)]
+pub struct Upload<'a> {
+    pub name: &'a str,
+    pub mime: &'a str,
+    pub path: Option<&'a Path>,
+    pub bytes: Option<&'a [u8]>,
+    pub caption: Option<&'a str>,
+    pub in_reply_to: Option<&'a str>,
+    pub txn: &'a str,
+}
+
+impl Upload<'_> {
+    /// The bytes this upload would send, read from disk for a picked file.
+    fn data(&self) -> Result<Vec<u8>, SendError> {
+        match (self.path, self.bytes) {
+            (_, Some(bytes)) => Ok(bytes.to_vec()),
+            (Some(path), None) => {
+                std::fs::read(path).map_err(|e| SendError::new(format!("read attachment: {e}")))
+            }
+            (None, None) => Err(SendError::new("the attachment has no data")),
+        }
+    }
+}
+
+/// Send one attachment, with an optional caption, as the room's media event.
+///
+/// The size gate runs **before** the upload: the client asks the homeserver for
+/// its `m.upload.size` (the same value the UI staged against, cached by
+/// matrix-sdk) and refuses a larger file without posting any bytes. The event
+/// itself is queued (`use_send_queue`), so the timeline owns one local echo and
+/// `retry` can unwedge that exact event with the same transaction id.
+pub async fn send_attachment(timeline: &Timeline, upload: &Upload<'_>) -> Result<(), SendError> {
+    if let Some(caption) = upload.caption
+        && !caption.trim().is_empty()
+    {
+        check_body(caption)?;
+    }
+    let bytes = upload.data()?;
+    let limit = timeline
+        .room()
+        .client()
+        .load_or_fetch_max_upload_size()
+        .await
+        .map_err(|e| SendError::new(format!("media config: {e}")))?;
+    let request_size = matrix_sdk::ruma::UInt::new_wrapping(bytes.len() as u64);
+    if request_size > limit {
+        return Err(SendError::new(
+            "the file is larger than the server's upload limit",
+        ));
+    }
+    let mime = upload
+        .mime
+        .parse()
+        .map_err(|_| SendError::new("the attachment has an invalid MIME type"))?;
+    let mut config = AttachmentConfig::default();
+    if let Some(caption) = upload.caption.filter(|c| !c.trim().is_empty()) {
+        config.caption = Some(TextMessageEventContent::plain(caption.to_owned()));
+    }
+    if let Some(in_reply_to) = upload.in_reply_to {
+        let event_id = OwnedEventId::try_from(in_reply_to)
+            .map_err(|_| SendError::new("the reply target is not an event id"))?;
+        config.in_reply_to = Some(event_id);
+    }
+    config.txn_id = Some(upload.txn.into());
+    let source = AttachmentSource::Data {
+        bytes,
+        filename: upload.name.to_owned(),
+    };
+    timeline
+        .send_attachment(source, mime, config)
+        .use_send_queue()
+        .await
+        .map_err(|e| SendError::new(format!("attachment: {e}")))
+}
+
 /// The complete set of things the live account may send: text, or text as a
 /// reply. There is deliberately no edit, redaction, reaction, receipt, typing
 /// or account-data variant, so those remain unrepresentable in this module.
@@ -129,7 +217,9 @@ fn check_body(body: &str) -> Result<(), SendError> {
         return Err(SendError::new("refusing to send an empty message"));
     }
     if body.chars().count() > MAX_BODY_CHARS {
-        return Err(SendError::new("the message is over the 65 536 character limit"));
+        return Err(SendError::new(
+            "the message is over the 65 536 character limit",
+        ));
     }
     Ok(())
 }

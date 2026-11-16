@@ -18,9 +18,9 @@
 
 use std::time::Duration;
 
-use beeper_lite_ui_model::live_send::{retry, send_reply, send_text};
+use beeper_lite_ui_model::live_send::{Upload, retry, send_attachment, send_reply, send_text};
 use futures_util::StreamExt;
-use matrix_sdk::ruma::{event_id, room_id, user_id};
+use matrix_sdk::ruma::{event_id, mxc_uri, room_id, user_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
@@ -65,6 +65,18 @@ async fn send_requests(server: &MatrixMockServer) -> Vec<(String, Value)> {
         out.push((txn, body));
     }
     out
+}
+
+/// Whether any upload request was seen, at either media API version.
+async fn upload_requests(server: &MatrixMockServer) -> usize {
+    let requests = server.received_requests().await.expect("recorded requests");
+    requests
+        .iter()
+        .filter(|r| {
+            let path = r.url.path();
+            path.contains("/upload") && !path.contains("/keys")
+        })
+        .count()
 }
 
 async fn wait_for_sends(server: &MatrixMockServer, expected: usize) {
@@ -143,7 +155,10 @@ async fn plain_text_send_queues_one_event_and_its_echo_carries_the_txn_id() {
     send_text(&timeline, "hello live").await.expect("queue");
     let (txn, has_handle) = first_local_echo(&mut stream).await;
     assert!(!txn.is_empty(), "the local echo has a transaction id");
-    assert!(has_handle, "the echo exposes its send handle (the retry key)");
+    assert!(
+        has_handle,
+        "the echo exposes its send handle (the retry key)"
+    );
 
     wait_for_sends(&server, 1).await;
     let sends = send_requests(&server).await;
@@ -279,7 +294,202 @@ async fn an_empty_body_never_reaches_the_queue() {
     let timeline = room.timeline_builder().build().await.expect("timeline");
     assert!(send_text(&timeline, " \n ").await.is_err());
     assert!(send_reply(&timeline, "", "$original").await.is_err());
-    assert!(send_reply(&timeline, "hi", "not-an-event-id").await.is_err());
+    assert!(
+        send_reply(&timeline, "hi", "not-an-event-id")
+            .await
+            .is_err()
+    );
     // Nothing was queued, so the mock saw no send request at all.
     assert!(send_requests(&server).await.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Batch B: one attachment plus its caption
+// ---------------------------------------------------------------------------
+
+/// Both `m.upload.size` endpoints answer with `limit`, whichever one the
+/// client's supported-versions probe selects.
+async fn mock_upload_limit(server: &MatrixMockServer, limit: u64) {
+    server
+        .mock_authenticated_media_config()
+        .ok(matrix_sdk::ruma::UInt::new(limit).expect("limit fits"))
+        .mount()
+        .await;
+    #[allow(deprecated)]
+    server
+        .mock_media_config()
+        .ok(matrix_sdk::ruma::UInt::new(limit).expect("limit fits"))
+        .mount()
+        .await;
+}
+
+#[tokio::test]
+async fn an_attachment_uploads_once_with_its_caption_and_filename() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let (_items, mut stream) = timeline.subscribe().await;
+    mock_upload_limit(&server, 1024).await;
+    server
+        .mock_upload()
+        .ok(mxc_uri!("mxc://example.org/attachment"))
+        .expect(1)
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$attachment"))
+        .expect(1)
+        .mount()
+        .await;
+
+    send_attachment(
+        &timeline,
+        &Upload {
+            name: "notes.txt",
+            mime: "text/plain",
+            path: None,
+            bytes: Some(b"hello attachment"),
+            caption: Some("the caption"),
+            in_reply_to: None,
+            txn: "txn-attachment-1",
+        },
+    )
+    .await
+    .expect("queue the attachment");
+    let (txn, has_handle) = first_local_echo(&mut stream).await;
+    assert_eq!(txn, "txn-attachment-1", "the UI's txn is the echo's txn");
+    assert!(has_handle, "the echo exposes the retry handle");
+
+    wait_for_sends(&server, 1).await;
+    assert_eq!(upload_requests(&server).await, 1, "exactly one upload");
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 1);
+    let body = &sends[0].1;
+    assert_eq!(body["msgtype"], json!("m.file"), "body={body}");
+    assert_eq!(
+        body["body"],
+        json!("the caption"),
+        "the composer draft is the media event's body (its caption): {body}"
+    );
+    assert_eq!(body["filename"], json!("notes.txt"), "body={body}");
+    assert_no_receipts_or_typing(&server).await;
+}
+
+#[tokio::test]
+async fn a_too_large_file_is_refused_before_any_upload() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    mock_upload_limit(&server, 2).await;
+
+    let err = send_attachment(
+        &timeline,
+        &Upload {
+            name: "big.bin",
+            mime: "application/octet-stream",
+            path: None,
+            bytes: Some(b"more than two bytes"),
+            caption: Some("should not leave"),
+            in_reply_to: None,
+            txn: "txn-too-large",
+        },
+    )
+    .await
+    .expect_err("the 2-byte server refuses this file");
+    assert!(err.message().contains("upload limit"), "{err}");
+    assert_eq!(
+        upload_requests(&server).await,
+        0,
+        "nothing was uploaded: the size gate runs first"
+    );
+    assert!(send_requests(&server).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_upload_retries_the_same_transaction_id() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let (_items, mut stream) = timeline.subscribe().await;
+    mock_upload_limit(&server, 1024).await;
+    server
+        .mock_upload()
+        .ok(mxc_uri!("mxc://example.org/retry"))
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .error_too_large()
+        .up_to_n_times(1)
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$retried-attachment"))
+        .expect(1)
+        .mount()
+        .await;
+
+    send_attachment(
+        &timeline,
+        &Upload {
+            name: "photo.png",
+            mime: "image/png",
+            path: None,
+            bytes: Some(b"\x89PNG fake bytes for the path"),
+            caption: Some("retry me"),
+            in_reply_to: None,
+            txn: "txn-retry-attachment",
+        },
+    )
+    .await
+    .expect("queue the attachment");
+    let (txn, _) = first_local_echo(&mut stream).await;
+    assert_eq!(txn, "txn-retry-attachment");
+
+    // Wait for the failed echo, then unwedge the same queued event.
+    let failed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let diffs = stream.next().await?;
+            for diff in diffs {
+                if let VectorDiff::Set { value, .. } = diff
+                    && let Some(event) = value.as_event()
+                    && event.transaction_id().is_some_and(|id| id.as_str() == txn)
+                    && matches!(
+                        event.send_state(),
+                        Some(matrix_sdk_ui::timeline::EventSendState::SendingFailed { .. })
+                    )
+                {
+                    return Some(());
+                }
+            }
+        }
+    })
+    .await;
+    assert!(failed.is_ok_and(|r| r.is_some()), "failed echo timeout");
+
+    wait_for_sends(&server, 1).await;
+    // `Timeline::send_attachment` returns unit, so the handle comes from the
+    // echo's own item — the same place the live adapter's outbox reads it (P12).
+    let handle = timeline
+        .items()
+        .await
+        .iter()
+        .find_map(|item| item.as_event()?.local_echo_send_handle())
+        .expect("the failed echo exposes its send handle");
+    retry(&timeline, &handle).await.expect("unwedge");
+
+    wait_for_sends(&server, 2).await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 2, "one failed + one retried send");
+    assert_eq!(sends[1].1["body"], json!("retry me"));
+    assert_eq!(
+        sends[0].0, sends[1].0,
+        "a retry must reuse the transaction id"
+    );
+    assert_eq!(sends[0].0, "txn-retry-attachment");
+    assert_eq!(
+        upload_requests(&server).await,
+        1,
+        "the retry re-uses the uploaded media"
+    );
+    assert_no_receipts_or_typing(&server).await;
 }

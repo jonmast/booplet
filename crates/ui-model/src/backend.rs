@@ -30,6 +30,28 @@ pub struct MediaRequest {
     pub px: u32,
 }
 
+/// The upload budget a backend reports when it has no server value to quote.
+/// The UI stages against the same number (from `Backend::max_upload_size`).
+pub const DEFAULT_MAX_UPLOAD: u64 = 50 * 1024 * 1024;
+
+/// One attachment upload handed to a backend.
+///
+/// Plain data, like [`MediaRequest`]: the UI owns the staged file (a picked
+/// path or a pasted PNG's bytes), the caption and the transaction id, and the
+/// live adapter turns it into one queued media event. The mock never uploads.
+#[derive(Clone, Debug)]
+pub struct AttachmentRequest {
+    pub chat_id: String,
+    pub name: String,
+    pub mime: String,
+    pub path: Option<std::path::PathBuf>,
+    pub bytes: Option<Arc<[u8]>>,
+    pub caption: Option<String>,
+    pub reply_to: Option<String>,
+    /// The UI's transaction id, so the local echo and a retry name one attempt.
+    pub txn: String,
+}
+
 /// An incremental inbox change, so a sync does not rebuild 1,000 rows.
 #[derive(Clone, Debug)]
 pub enum ChatDiff {
@@ -102,6 +124,13 @@ pub enum BackendEvent {
     SendRejected {
         chat_id: String,
         body: String,
+    },
+    /// An attachment was refused before its local echo existed (P12/B): the UI
+    /// restores the staged row named by `txn` rather than losing the file.
+    /// Only a live-send build can emit this.
+    AttachmentRejected {
+        chat_id: String,
+        txn: String,
     },
 }
 
@@ -185,6 +214,29 @@ pub trait Backend {
         _body: &str,
         _reply_to: Option<&str>,
     ) -> bool {
+        false
+    }
+
+    /// The largest upload this account's server accepts, in bytes.
+    ///
+    /// The live adapter reports the homeserver's `m.upload.size` (mocked in
+    /// tests); a backend that does not say uses the documented 50 MiB default,
+    /// which is also what the UI stages against before reading the bytes.
+    fn max_upload_size(&self) -> u64 {
+        DEFAULT_MAX_UPLOAD
+    }
+
+    /// Queue one attachment with its caption. Only a `live-send` live backend
+    /// implements this; every other build refuses before reading the file.
+    /// `AttachmentRejected` is emitted when the queue refuses before an echo.
+    fn send_attachment(&self, _request: AttachmentRequest) -> bool {
+        false
+    }
+
+    /// Retry a failed upload's own local echo in place (same transaction id).
+    /// The attachment's bytes are already in the send queue, so no file is read
+    /// again and the caption/relation stay exactly as they were.
+    fn retry_attachment(&self, _chat_id: &str, _txn_id: &str) -> bool {
         false
     }
 

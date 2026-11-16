@@ -33,10 +33,10 @@ use beeper_lite_core::matrix::build_client;
 use beeper_lite_core::roomlist::{ClassicRoomList, RoomDiff, RoomListEvent, RoomRow};
 use beeper_lite_core::{Config, session};
 use futures_util::StreamExt;
+use matrix_sdk::RoomMemberships;
 use matrix_sdk::room::MessagesOptions;
 use matrix_sdk::ruma::api::Direction;
 use matrix_sdk::ruma::{OwnedRoomId, RoomId, UInt};
-use matrix_sdk::RoomMemberships;
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
     DateDividerMode, EventSendState, InReplyToDetails, MembershipChange, MsgLikeKind, Profile,
@@ -53,7 +53,9 @@ use crate::live_map::{
     self, EventInput, Kind, MapContext, Membership, ReactionInput, ReplyInput, SendState,
 };
 use crate::live_media::{self, Fetch};
-use crate::model::{Account, AccountState, Chat, Media, MediaSpec, Msg, Network, Tick, inbox_order};
+use crate::model::{
+    Account, AccountState, Chat, Media, MediaSpec, Msg, Network, Tick, inbox_order,
+};
 
 /// How many visible rows an opened chat should have before the initial
 /// pagination loop stops. A tall window shows roughly 20–30 bubbles.
@@ -247,13 +249,7 @@ impl LiveBackend {
     ///
     /// `body`/`reply_to` come from the row the user pressed: they are only used
     /// by the fallback, never by the in-place retry.
-    fn spawn_retry(
-        &self,
-        chat_id: &str,
-        txn_id: &str,
-        body: &str,
-        reply_to: Option<&str>,
-    ) -> bool {
+    fn spawn_retry(&self, chat_id: &str, txn_id: &str, body: &str, reply_to: Option<&str>) -> bool {
         let Some((timeline, handle)) = self.open.lock().ok().and_then(|mut slot| {
             let open = slot.as_mut()?;
             if open.room_id != chat_id {
@@ -283,6 +279,70 @@ impl LiveBackend {
                     trace(format_args!("send: retry resend failed: {e}"));
                     events.send(BackendEvent::Notice("Could not retry the message".into()));
                 }
+            }
+        });
+        true
+    }
+
+    /// Queue one attachment on the open room's timeline (P12/B).
+    ///
+    /// The bytes are read and the server's upload budget is checked inside
+    /// `live_send::send_attachment`; nothing leaves the process for a file the
+    /// server would refuse. The send queue appends the local echo, so the echo
+    /// (`Sending → Sent → Failed`) and its retry handle are the SDK's, exactly
+    /// as for text.
+    fn spawn_attachment(&self, request: crate::backend::AttachmentRequest) -> bool {
+        let Some((room_id, timeline)) = self.open_room() else {
+            return false;
+        };
+        if room_id != request.chat_id {
+            return false;
+        }
+        let chat_id = request.chat_id.clone();
+        let txn = request.txn.clone();
+        let events = self.events.clone();
+        self.rt.spawn(async move {
+            let upload = crate::live_send::Upload {
+                name: &request.name,
+                mime: &request.mime,
+                path: request.path.as_deref(),
+                bytes: request.bytes.as_deref(),
+                caption: request.caption.as_deref(),
+                in_reply_to: request.reply_to.as_deref(),
+                txn: &request.txn,
+            };
+            if let Err(e) = crate::live_send::send_attachment(&timeline, &upload).await {
+                // Fixed sentence to the UI; the detail goes to the trace, never
+                // into the timeline.
+                trace(format_args!("send: attachment refused: {e}"));
+                events.send(BackendEvent::AttachmentRejected { chat_id, txn });
+            }
+        });
+        true
+    }
+
+    /// Retry a failed upload's local echo in place. The queue holds the bytes and
+    /// the caption, so unwedging needs no file and keeps the transaction id.
+    fn spawn_retry_attachment(&self, chat_id: &str, txn_id: &str) -> bool {
+        let Some((timeline, handle)) = self.open.lock().ok().and_then(|mut slot| {
+            let open = slot.as_mut()?;
+            if open.room_id != chat_id {
+                return None;
+            }
+            let timeline = open.timeline.clone();
+            let handle = open.outgoing.take(txn_id)?;
+            Some((timeline, handle))
+        }) else {
+            return false;
+        };
+        let events = self.events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = crate::live_send::retry(&timeline, &handle).await {
+                trace(format_args!("send: attachment retry failed: {e}"));
+                let _ = handle.abort().await;
+                events.send(BackendEvent::Notice(
+                    "Could not retry the attachment".into(),
+                ));
             }
         });
         true
@@ -579,13 +639,7 @@ impl Backend for LiveBackend {
         }
     }
 
-    fn retry_send(
-        &self,
-        chat_id: &str,
-        txn_id: &str,
-        body: &str,
-        reply_to: Option<&str>,
-    ) -> bool {
+    fn retry_send(&self, chat_id: &str, txn_id: &str, body: &str, reply_to: Option<&str>) -> bool {
         #[cfg(feature = "live-send")]
         {
             self.spawn_retry(chat_id, txn_id, body, reply_to)
@@ -593,6 +647,30 @@ impl Backend for LiveBackend {
         #[cfg(not(feature = "live-send"))]
         {
             let _ = (chat_id, txn_id, body, reply_to);
+            false
+        }
+    }
+
+    fn send_attachment(&self, request: crate::backend::AttachmentRequest) -> bool {
+        #[cfg(feature = "live-send")]
+        {
+            self.spawn_attachment(request)
+        }
+        #[cfg(not(feature = "live-send"))]
+        {
+            let _ = request;
+            false
+        }
+    }
+
+    fn retry_attachment(&self, chat_id: &str, txn_id: &str) -> bool {
+        #[cfg(feature = "live-send")]
+        {
+            self.spawn_retry_attachment(chat_id, txn_id)
+        }
+        #[cfg(not(feature = "live-send"))]
+        {
+            let _ = (chat_id, txn_id);
             false
         }
     }
@@ -1009,7 +1087,8 @@ async fn run_timeline(
                     if !events.send(BackendEvent::TimelineReset {
                         chat_id: room_id.clone(),
                         rows: window.rows(),
-                    }) {                        return Ok(());
+                    }) {
+                        return Ok(());
                     }
                 }
                 Err(e) => trace(format_args!(
