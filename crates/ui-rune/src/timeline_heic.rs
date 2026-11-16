@@ -604,8 +604,11 @@ mod tests {
         };
         assert_eq!((rgba.width, rgba.height), (24, 16));
         assert_eq!(rgba.pixels.len(), 24 * 16 * 4);
-        // The fixture is a red-to-blue horizontal gradient: the left edge is
-        // red-dominant, the right edge blue-dominant, and nothing is transparent.
+        // The fixture is a vertical red-to-blue gradient (24×16, opaque): the top
+        // row is red-dominant and the bottom row blue-dominant, and each row is
+        // one colour across its width. This proves the HEVC decode runs and the
+        // plane is copied at the right stride. `ffmpeg` reads the same colours
+        // within a few values (its top row is (199,30,43)).
         let at = |x: usize, y: usize| {
             let i = (y * 24 + x) * 4;
             (
@@ -615,10 +618,15 @@ mod tests {
                 rgba.pixels[i + 3],
             )
         };
-        let left = at(0, 8);
-        let right = at(23, 8);
-        assert!(left.0 > 120 && left.0 > left.2, "left is red: {left:?}");
-        assert!(right.2 > 120 && right.2 > right.0, "right is blue: {right:?}");
-        assert_eq!(left.3, 255, "opaque");
+        let top = at(0, 0);
+        let bottom = at(23, 15);
+        assert_eq!(top.3, 255, "opaque: {top:?}");
+        assert_eq!(bottom.3, 255, "opaque: {bottom:?}");
+        assert!(top.0 > 150 && top.0 > top.2, "top is red: {top:?}");
+        assert!(
+            bottom.2 > 150 && bottom.2 > bottom.0,
+            "bottom is blue: {bottom:?}"
+        );
+        assert_eq!(at(0, 8), at(23, 8), "a row is one colour across its width");
     }
 }

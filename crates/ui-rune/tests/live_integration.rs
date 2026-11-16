@@ -409,10 +409,10 @@ fn a_heic_without_a_decoder_keeps_its_labelled_box_and_stops_asking() {
     let mut tx = Tx::default();
     state.poll(0.1, &mut tx);
     if cfg!(feature = "heic") {
-        assert!(
-            state.bubble_image(&row, 420.0).is_some(),
-            "with libheif the bubble gets RGBA pixels"
-        );
+        let image = state
+            .bubble_image(&row, 420.0)
+            .expect("with libheif the bubble gets RGBA pixels");
+        assert_eq!(image.wait(), Ok([24, 16]), "the fixture's own size");
     } else {
         assert!(
             state.bubble_image(&row, 420.0).is_none(),
