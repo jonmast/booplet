@@ -41,6 +41,18 @@ snap() {
   "$BIN" --snap "$OUT/$name" --theme "$THEME" "$@"
 }
 
+# The light palette has its own text-field goldens: its cards are white, so a
+# field that forgets `.color(sk.text)` is invisible there while every dark
+# golden stays green (QA round 1, P1-2). `tests/theme_inputs.rs` asserts the ink;
+# these stills are the human check on the composer, switcher, find bar, global
+# search and the wizard's form.
+light_snap() {
+  local name=$1; shift
+  "$BIN" --snap "$OUT/$name" --theme light "$@"
+}
+
+scripts/qa/check-text-input.sh
+
 # The responsive matrix: narrow (400), just below the breakpoint (700),
 # desktop (1000) and wide (1400), at 1x, 1.5x and 2x. WIDE_AT is 748
 # (rail 48 + sidebar 320 + chat 380), so 700 exercises the compact layout and
@@ -58,6 +70,14 @@ snap "scene-history.png" --size 1000x800 --scale 1.5 --at 0.2 --scene history
 snap "scene-typing.png" --size 400x800 --scale 1.5 --at 0.2 --scene typing
 snap "scene-lightbox.png" --size 1200x800 --scale 1.5 --at 0.6 --scene lightbox
 snap "scene-emoji.png" --size 900x760 --scale 2 --at 0.1 --scene lab
+
+# P1-2 — the light palette with typed text. Every one of these scenes has a
+# non-empty field, so an ink regression shows as a blank card, not a subtle tint.
+light_snap "scene-typing-light-400.png" --size 400x800 --scale 1.5 --at 0.2 --scene typing
+light_snap "scene-switcher-light-1000.png" --size 1000x800 --scale 2 --at 0.4 --scene switcher
+light_snap "scene-find-light-1000.png" --size 1000x800 --scale 1.5 --at 0.5 --scene find
+light_snap "scene-search-light-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene search
+light_snap "scene-accounts-invalid-light-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-invalid
 
 # P1 — the inbox. The rail is present at every width; the sidebar needs
 # `>= WIDE_AT`, so 400/700 exercise the rail's counts and unread dots and
