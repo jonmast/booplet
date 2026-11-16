@@ -439,11 +439,12 @@ writes to a live account.
   the chosen slot; slot 0 keeps the hand-tuned blue. A theme/accent change answers with
   `Tx::color_motion(settings::THEME_SPRING = CALM)`, so every colour crossfades and no rect moves
   (`tests/settings.rs` asserts both).
-- **Store.** `ui-settings.json` in the core data dir, schema 2: a corrupt file resets to defaults,
-  is kept as `ui-settings.json.corrupt` and raises a dismissible banner; a v1 file migrates and
-  drops the old window geometry; a newer store is never overwritten. The written key set is
-  asserted exactly — there is **no** width, sidebar width or layout mode in it (the 8fcbd17 rule).
-  Headless runs (`--snap`/`--strip`/`--trace`/`--script`) never read it.
+- **Store.** `ui-settings.json` in the core data dir, schema 3: a corrupt file resets to defaults,
+  is kept as `ui-settings.json.corrupt` and raises a dismissible banner; a v1 file migrates (and
+  drops the old window geometry), a v2 file gains P7's `recent` list in place; a newer store is
+  never overwritten. The written key set is asserted exactly — there is **no** width, sidebar width
+  or layout mode in it (the 8fcbd17 rule). Headless runs (`--snap`/`--strip`/`--trace`/`--script`)
+  never read it.
 - **Tests.** `tests/settings.rs` (18): Ctrl+, Escape with a draft in the composer, the Accounts
   section opening the surface above, every pane, the 400 pt chip nav, the palette crossfade, the
   accent reaching the shell, density, the persistence round trip, the v1 migration, corrupt and
