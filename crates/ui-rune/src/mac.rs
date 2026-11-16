@@ -156,7 +156,11 @@ pub fn run(spec: AppSpec<AppState>) {
             if let Some(menu) = entry.menu {
                 item = item.menu(menu);
             }
-            if let Ok(keys) = entry.keys.parse::<rune::Shortcut>() {
+            // The menu is macOS's, so resolve `mod` for macOS explicitly rather
+            // than trusting the running platform's detection. The test asserts
+            // every literal parses; a failure here would leave an item without
+            // its key equivalent, never break the app.
+            if let Ok(keys) = rune::Shortcut::parse_on(entry.keys, rune::KeyPlatform::Mac) {
                 item = item.key_equivalent(keys);
             }
             app = app.menu_item(item);
