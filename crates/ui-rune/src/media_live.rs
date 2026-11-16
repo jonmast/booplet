@@ -48,10 +48,8 @@ pub const MAX_INFLIGHT: usize = 6;
 /// Decoded textures kept (LRU). A 720 px bubble is ~2 MB decoded plus its mip
 /// chain, so this bounds the media memory at roughly 35 MB: a screenful of
 /// pictures and its neighbours stay resident, and a fast scroll through a media
-/// chat evicts the ones it left. (24 used to hold ~70 MB.) A release run after
-/// ten media-heavy chats peaked at 249 MB; the peak is dominated by the live
-/// session and the opened rooms' timeline data, not by this bound (8 measured
-/// the same within noise), so 12 keeps the warmer cache.
+/// chat evicts the ones it left. (24 used to hold ~70 MB, which pushed the live
+/// RSS budget on its own.)
 pub const MAX_TEXTURES: usize = 12;
 /// Media blobs planned per visible-window change (a gallery also counts).
 pub const MAX_WINDOW_SPECS: usize = 16;
@@ -263,7 +261,13 @@ impl MediaState {
     }
 
     /// Plan fetches for the visible rows `visible` of `chat_id`.
-    pub fn plan(&mut self, chat_id: &str, rows: &[Msg], visible: Range<usize>, max_w: f32) -> Plan {
+    pub fn plan(
+        &mut self,
+        chat_id: &str,
+        rows: &[Msg],
+        visible: Range<usize>,
+        max_w: f32,
+    ) -> Plan {
         let left_chat = chat_id != self.chat;
         // Keys the previous window still wanted: on a chat switch every one of
         // them is dropped, not just the ones outside the new range.
@@ -539,11 +543,7 @@ mod tests {
             420.0,
         );
         assert!(plan.left_chat);
-        assert_eq!(
-            plan.cancel,
-            vec![key.clone()],
-            "the old chat's fetch is dropped"
-        );
+        assert_eq!(plan.cancel, vec![key.clone()], "the old chat's fetch is dropped");
         assert_eq!(media.inflight_len(), 1, "room-b's own request");
         assert_eq!(media.textures_len(), 1, "the texture survives the switch");
     }

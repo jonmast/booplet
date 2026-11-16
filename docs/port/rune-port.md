@@ -759,8 +759,8 @@ window is in and tested in-process (no account is opened).
   avatars and link-card `og:image` paint decoded textures on the real account, requests are once
   per key, cancelled on switch and pumped in batches; a live Discord sticker turned out to be
   Lottie JSON (no decoder → labelled card); the `--features heic` path now decodes a fixture
-  through the nix shell's libheif; release RSS after 10 media-heavy chats is at the 250 MB budget
-  (248.8–250.0 MiB over two runs, no headroom) — `docs/qa/rune-live-media.md`.
+  through the nix shell's libheif; release RSS after 10 media-heavy chats is still unmeasured
+  (`docs/qa/rune-live-media.md`).
 
 ### P9 — Rune bump, vendoring and CI hardening
 **Owns:** `Cargo.toml`, `Cargo.lock`, `scripts/qa/check-rune-pin.sh`, `vendor/rune/` (new),

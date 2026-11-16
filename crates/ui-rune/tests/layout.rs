@@ -155,6 +155,19 @@ fn the_compact_page_survives_a_resize_across_the_breakpoint() {
 }
 
 #[test]
+fn compact_chat_keeps_the_timeline_keys() {
+    let mut rt = runtime(400.0, 800.0);
+    rt.state.composer.focused = false;
+    rt.invalidate();
+    settle(&mut rt, 4);
+    press(&mut rt, Key::ContextMenu, Mods::default());
+    assert!(
+        rt.state.menus.message.is_some(),
+        "the message menu opens from the compact chat; CompactChat is a page, not a modal"
+    );
+}
+
+#[test]
 fn wide_has_no_compact_page_and_escape_leaves_the_shell_alone() {
     let mut rt = runtime(1200.0, 800.0);
     assert!(rt.presented(CompactBackKey::raw().as_str()).is_none());

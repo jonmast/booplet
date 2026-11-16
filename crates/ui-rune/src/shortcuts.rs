@@ -660,7 +660,7 @@ fn applies(when: When, s: &AppState) -> bool {
         When::Anywhere => true,
         When::Switcher => s.switcher_open,
         When::Layer => layer_open(s),
-        When::Timeline => !s.composer.focused && !layer_open(s),
+        When::Timeline => !s.composer.focused && !blocking_layer(s),
         When::Field => false,
     }
 }

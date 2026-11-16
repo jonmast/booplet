@@ -151,7 +151,8 @@ pub fn is_heif(bytes: &[u8]) -> bool {
     // major_brand, minor_version, then compatible brands.
     let brands = payload.get(8..).unwrap_or_default();
     BRANDS.iter().any(|brand| {
-        payload.get(..4) == Some(&brand[..]) || brands.chunks_exact(4).any(|c| c == &brand[..])
+        payload.get(..4) == Some(&brand[..])
+            || brands.chunks_exact(4).any(|c| c == &brand[..])
     })
 }
 
@@ -492,13 +493,8 @@ mod sys {
                 return Err(DecodeError::TooLarge { width, height });
             }
             let mut image: *mut HeifImage = std::ptr::null_mut();
-            let decoded = heif_decode_image(
-                handle,
-                &mut image,
-                COLORSPACE_RGB,
-                CHROMA_RGBA,
-                std::ptr::null(),
-            );
+            let decoded =
+                heif_decode_image(handle, &mut image, COLORSPACE_RGB, CHROMA_RGBA, std::ptr::null());
             if decoded.code != OK || image.is_null() {
                 let why = message(&decoded);
                 heif_image_handle_release(handle);
@@ -528,9 +524,8 @@ mod sys {
             // aperture the container asks a viewer to show.
             let (out_w, out_h, pixels) = match super::aperture(bytes) {
                 Some(a) if a.width <= width && a.height <= height => {
-                    let mut cropped = Vec::with_capacity(
-                        (a.width as usize).saturating_mul(a.height as usize) * 4,
-                    );
+                    let mut cropped =
+                        Vec::with_capacity((a.width as usize).saturating_mul(a.height as usize) * 4);
                     for y in 0..a.height as usize {
                         let src = ((a.y as usize + y) * row) + a.x as usize * 4;
                         let end = src.saturating_add(a.width as usize * 4);

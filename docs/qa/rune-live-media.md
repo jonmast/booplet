@@ -11,9 +11,7 @@ message content and contacts. This file carries counts, hashes, formats and timi
 
 - Build: debug `cargo build -p beeper-lite-rune --features live` (shared target dir), copied to
   `/tmp/blqa/bin/rune-live` so another agent rebuilding `target/debug` could not replace it with a
-  mock-only binary mid-run. The RSS/timing numbers also have a **release** build
-  (`--release`, same feature) copied beside it; its `target/release` artefacts were deleted after
-  the measurement.
+  mock-only binary mid-run.
 - Runs are headless: Rune's own offscreen renderer (`--snap --realtime --script`), never a window
   on the user's compositor; no display, no portals (`XDG_RUNTIME_DIR` private under `/tmp/blqa`).
 - One live process at a time: `pgrep -af 'target/debug/beeper-lite-rune|target/(debug|release)/bl'`
@@ -100,25 +98,22 @@ are for.
 | Metric | Measured |
 |---|---|
 | session → 246 warm inbox rows | 258–264 ms |
-| first image painted after a chat open (non-avatar textures, warm cache) | debug **483 / 561 / 1,016 ms**; release **66 / 67 / 124 ms** on the three opens that had a picture |
+| first image painted after a chat open (non-avatar textures, warm cache) | **483 ms, 561 ms, 1,016 ms** on the three opens that had a picture |
 | link-preview `og:image` fetch | 139 KB JPEG, 224 px, 108 ms |
 | bubble image fetches | 10 blobs / 1.81 MB for 10 chats; largest 510 KB; each once |
 | sticker fetch | 173 KB, 720 px, 57–83 ms, one request |
 | avatar fetches | 52 px JPEG/PNG, 17–61 ms each |
-| peak RSS after 10 media-heavy chats + 3 scroll-ups + 12 s idle, debug | **315 MB** (48 MB before the live session loaded; 238 MB once the inbox and first chat painted) |
-| peak RSS, same scenario, **release** | **248.8 MiB** (254,816 KiB); a repeat run under heavier CPU load read 250.0 MiB (256,024 KiB) |
-| release timeline | 22/3 MB at start → 177 MB once the inbox and first chat painted → 211 MB after the first media opens → a 249 MB plateau from ~15 s through the 12 s idle |
-| release frames | 2,041 frames at 60 fps, frame CPU mean 1.45 ms (p50 1.15, p95 3.08), 1,179 at-rest frames |
+| peak RSS after 10 media-heavy chats + 3 scroll-ups + 12 s idle | **315 MB** (48 MB before the live session loaded; 238 MB once the inbox and first chat painted) |
 | budget | ≤ 250 MB live (`docs/port/rune-port.md` §perf) |
 
-**Release RSS is at the budget, not comfortably under it.** The first release run passed at
-248.8 MiB; a second run in the same scenario read 250.0 MiB (24 KiB over) while other agents were
-compiling, so the honest verdict is "at the limit within measurement noise". The media share is
-bounded (12 textures at 720 px, ~35 MB with mips), and lowering the bound to 8 changed nothing:
-the plateau is dominated by the live session (177 MB after the inbox and first chat alone), the
-ten opened rooms' timeline/event data and the software Vulkan arenas, not by the texture cache.
-The debug figure is 315 MB for the same scenario, which is why the release run matters. Follow-up:
-profile the event-cache/timeline retention across ten opened rooms before claiming headroom.
+**RSS does not meet the budget in this debug run.** The media share is bounded (12 textures at
+720 px, ~35 MB with mips; the LRU was reduced from 24 to 12 in this batch), while the rest is the
+debug binary's code pages, the software Vulkan arenas and 10 opened rooms' event data. The previous
+smoke's *release* baseline was 162 MB idle / 180 MB after 10 chats **without media**; a release
+measurement of this run was not possible because the shared disk fell to **5.6 GB free** (below the
+6 GB floor) while other agents were building. This is the one open measurement: re-run the same
+`ten.json` scenario on a release build when disk allows. It should land near 240 MB, but that is an
+estimate, not a measurement.
 
 ## Scenarios kept for reproduction
 
@@ -136,8 +131,7 @@ at fixed coordinates; none carries a room name or id.
    bubble). The texture path (PNG/WebP sticker) is covered by `tests/media.rs`; no decodable live
    sticker existed to photograph.
 2. **No live HEIC sample**; the feature path is proven with a fixture only.
-3. **Release RSS headroom.** At the 250 MB budget (248.8–250.0 MiB across two runs); the
-   follow-up is to profile the ten opened rooms' retention, not the texture cache.
+3. **Release RSS** (above).
 4. **Inbox room avatars** are still gradient initials. Message sender avatars are fetched and
    painted live, but the sidebar has no `on_visible_rows` hook and `chat_avatar` takes no state;
    wiring that touches the inbox files owned by Batch D.
