@@ -16,7 +16,10 @@ cd "$(dirname "$0")/../.."
 # Vulkan ICDs; without it the headless renderer finds no GPU adapter. Re-exec
 # there once, so callers do not have to remember `nix develop -c`.
 if [[ "${RUNE_SNAP_IN_SHELL:-0}" != "1" ]]; then
-  exec nix develop -c env RUNE_SNAP_IN_SHELL=1 RUNE_BIN="$PWD/target/debug/beeper-lite-rune" "$0" "$@"
+  # A pinned copy (RUNE_BIN=/tmp/…/rune-bin-<sha>) survives the re-exec; the
+  # default is this worktree's debug build.
+  exec nix develop -c env RUNE_SNAP_IN_SHELL=1 \
+    RUNE_BIN="${RUNE_BIN:-$PWD/target/debug/beeper-lite-rune}" "$0" "$@"
 fi
 
 # Freeze the mock clock: inbox relative times and day dividers otherwise change
