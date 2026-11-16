@@ -12,7 +12,7 @@ use beeper_lite_rune::view::inbox::rows;
 use beeper_lite_rune::{AppMsg, AppState, view};
 use beeper_lite_ui_model::backend::{BackendEvent, ChatDiff};
 use beeper_lite_ui_model::model::{Chat, InboxFilter, Network, Tick, inbox_order};
-use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
+use rune::{Env, Key, KeyEvent, Mods, PointerButton, Runtime, Tx};
 
 fn runtime(state: AppState) -> Runtime<AppState> {
     let mut rt = Runtime::new(state, view, (1200.0, 900.0), Env::new(true, 1.0));
@@ -629,6 +629,35 @@ fn fav_x(rt: &Runtime<AppState>, id: &str) -> Option<f32> {
 }
 
 #[test]
+fn middle_click_archives_the_row_under_the_pointer() {
+    // Probe 1's gesture: middle-click archives without opening the chat.
+    let mut rt = runtime(AppState::with_mock(20));
+    settle(&mut rt, 6);
+    let id = rt
+        .state
+        .visible_ids()
+        .get(4)
+        .cloned()
+        .expect("the fifth row");
+    let open_before = rt.state.selected.clone();
+    let r = rt
+        .presented(ChatRowKey::new(&id).as_str())
+        .expect("the row is on screen")
+        .0;
+    let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.pointer_move(x, y);
+    rt.button_down(x, y, PointerButton::Middle);
+    rt.button_up(x, y, PointerButton::Middle);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.chat(&id).map(|c| c.archived).unwrap_or(false),
+        "middle-click archives"
+    );
+    assert!(!rt.state.visible_ids().contains(&id));
+    assert_eq!(rt.state.selected, open_before, "and does not open the chat");
+}
+
+#[test]
 fn favourites_are_the_unarchived_pins_in_inbox_order() {
     let mut s = AppState::with_mock(40);
     let mut tx = Tx::default();
@@ -887,6 +916,21 @@ fn an_arriving_chat_slides_in_at_the_list_edge() {
             .find(|e| e.key.as_deref() == Some(ChatRowKey::new(&id).as_str()))
             .map(|e| (e.rect[1], e.opacity))
     };
+    // Every row on screen: none may jump while the arrival takes its place. The
+    // virtual list anchors the reader's row, so the rows below hold still; the
+    // entrance is the arriving row's own slide and fade.
+    let rows_on_screen = |rt: &Runtime<AppState>| -> Vec<(String, f32)> {
+        rt.elements()
+            .into_iter()
+            .filter_map(|e| {
+                let key = e.key?;
+                let id = key.strip_prefix("chat-row-")?;
+                rt.presented(&key).map(|p| (id.to_string(), p.0[1]))
+            })
+            .collect()
+    };
+    let mut last_rows = rows_on_screen(&rt);
+
     let (first_y, first_opacity) = pose(&rt).expect("mounted");
     let mut last_y = first_y;
     let mut rising = false;
@@ -907,6 +951,17 @@ fn an_arriving_chat_slides_in_at_the_list_edge() {
             }
             last_y = y;
         }
+        let rows = rows_on_screen(&rt);
+        for (key, y) in &rows {
+            if let Some((_, was)) = last_rows.iter().find(|(k, _)| k == key) {
+                assert!(
+                    (y - was).abs() <= 16.0,
+                    "{key} jumped {} pt on frame {frame}",
+                    y - was
+                );
+            }
+        }
+        last_rows = rows;
     }
     assert!(faded, "it fades in from the list's background");
     assert!(rising, "it slides up into its slot");
@@ -917,6 +972,7 @@ fn an_arriving_chat_slides_in_at_the_list_edge() {
         landed < first_y,
         "it travelled to its slot: {landed} from {first_y}"
     );
+
 }
 
 #[test]
