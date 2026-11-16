@@ -7,6 +7,10 @@ members = [
     "crates/ui-model",
     "crates/ui-rune",
 ]
+# Rune is vendored (package P9, vendor/rune/README.md). The vendored crates form their own
+# workspace (vendor/rune/Cargo.toml) and are pulled in by path below; excluding the tree keeps
+# them out of `cargo build/test --workspace`, which would otherwise build Rune's own test suite.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -58,10 +62,11 @@ getrandom = "0.3"
 libc = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
-# Rune: pre-release, no tags, no crates.io. Pin an exact `dev` rev; see
-# docs/decisions/ui-toolkit.md. Never `cargo update` this without the
-# snapshot/motion-lint gate in scripts/qa/rune-snap.sh.
-rune = { git = "https://github.com/anomalyco/rune", rev = "2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91", features = ["tooling"] }
+# Rune: pre-release, no tags, no crates.io. Vendored at the pinned `dev` rev
+# 2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91 (vendor/rune/REV); see
+# docs/decisions/ui-toolkit.md for the bump checklist. Never `cargo update`
+# this without the snapshot/motion-lint gate in scripts/qa/rune-snap.sh.
+rune = { path = "vendor/rune/crates/rune", features = ["tooling"] }
 
 [profile.dev]
 # Disk is the tightest constraint (PLAN.md). No full debuginfo, no incremental.
@@ -72,13 +77,15 @@ incremental = false
 # Dependencies don't need line tables: smaller target dir, faster linking.
 debug = false
 
-# Rune's own patched dependencies. An app that builds Rune must mirror these
-# five entries at *the same rev*, from the workspace root only
-# (crates/rune/README.md, "Depending on Rune"). scripts/qa/check-rune-pin.sh
-# asserts that the `rune` dependency and all five patches resolve to one rev.
+# Rune's own patched dependencies, vendored beside it (vendor/rune/vendor). Rune's upstream
+# workspace patches the same crates; a `[patch]` only applies from the workspace being built, so
+# these five entries must be repeated here, from the workspace root only
+# (crates/rune/README.md, "Depending on Rune"). `tiny-skia-path` needs no entry: rune names it as
+# a path dependency of its own. scripts/qa/check-rune-pin.sh asserts these paths exist, match the
+# vendored versions and are the only source of those crates.
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91" }
-accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91" }
+winit = { path = "vendor/rune/vendor/winit" }
+parley_engine = { path = "vendor/rune/vendor/parley_engine" }
+wgpu-hal = { path = "vendor/rune/vendor/wgpu-hal" }
+accesskit_windows = { path = "vendor/rune/vendor/accesskit_windows" }
+accesskit_macos = { path = "vendor/rune/vendor/accesskit_macos" }
