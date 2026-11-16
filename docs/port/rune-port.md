@@ -27,13 +27,17 @@ crates/ui-model                 plain view models + fixtures + backend adapters
       │
 crates/ui-rune                  one owner, one view function, Rune
    app.rs        AppState + AppMsg + update(): the single owner
-   input.rs      on_key (Ctrl+K, Escape layering, Ctrl+Up/Down, Page/Home/End) + frame poll
+   input.rs      on_key (delegates to `shortcuts`) + frame poll
+   shortcuts.rs  the one shortcut table: rows, Escape's layer stack, dispatch, help rows
    keys.rs       typed key newtypes (RowKey/ScrollKey/MatchedKey/…)
    anim.rs       spring/fade/slide/presence/matched math, pure and unit-tested
    motion.rs     named transitions for call sites (1–2 lines each)
    theme.rs      palette/type scale
    photos.rs     procedural mock photos (real Pixels through the GPU path)
    util.rs       clock/day/preview formatting
+   info_panel.rs chat info's breakpoint, people and shared-media model (P11)
+   search_state.rs / search_hits.rs  the find bar and global search state + ranges (P11)
+   notify.rs     the notification policy and the desktop seam (P11)
    media_viewer.rs  the lightbox's state (gallery, zoom/pan, save, video player)
    media_cache.rs   the viewer's texture LRU (bounded by entries *and* bytes)
    media_voice.rs   the voice-note transport + waveform (frame-clock clock)
