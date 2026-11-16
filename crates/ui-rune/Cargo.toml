@@ -43,3 +43,15 @@ chrono.workspace = true
 # workspace graph through `beeper-lite-ui-model`, so this adds no new package.
 serde.workspace = true
 serde_json.workspace = true
+# Voice notes (Batch C): pure-Rust decode, no C library and no GStreamer.
+# Opus comes through `opuscule` (an Opus decoder in Rust); symphonia covers the
+# Ogg/Vorbis, MP3, AAC-in-MP4 and WAV a bridge may send. Both are already in
+# Cargo.lock through Rune's optional macOS `ogg-audio` feature.
+symphonia.workspace = true
+opuscule.workspace = true
+
+# Output is Linux-only and behind `media_audio::AudioSink`: tests, fixtures and
+# headless scenes install the fake sink, so the dependency never opens a device
+# there. Target-gating keeps the macOS cross-check free of alsa-sys.
+[target.'cfg(target_os = "linux")'.dependencies]
+cpal = "0.18"

@@ -82,6 +82,9 @@ pub enum MediaMsg {
     VideoToggle,
     /// Seek the clip.
     VideoSeek(f32),
+    /// Save the clip to the handoff folder and open it in the desktop's video
+    /// player (Linux: `xdg-open` through `media_video::ExternalPlayer`).
+    OpenExternal,
 }
 
 /// One picture in the viewer's gallery.
@@ -349,22 +352,38 @@ impl Viewer {
         self.player = None;
     }
 
+    /// Whether a full encoded blob is held for Save and the external handoff.
+    pub fn has_blob(&self) -> bool {
+        self.blob.is_some()
+    }
+
+    /// The encoded bytes and extension for the current item: a live blob
+    /// verbatim, or a mock photo encoded as PNG.
+    fn export_bytes(&self) -> Result<(Vec<u8>, &'static str), String> {
+        let Some(item) = self.current() else {
+            return Err("Nothing to save".into());
+        };
+        if let Some((_, blob)) = &self.blob {
+            let ext = media_save::extension(item.spec.as_ref().and_then(|s| s.mimetype.as_deref()));
+            return Ok((blob.to_vec(), ext));
+        }
+        if let Some(index) = item.photo {
+            let (w, h, rgba) = photos::save_rgba(index);
+            return media_save::encode_png(w, h, &rgba)
+                .map(|png| (png, "png"))
+                .map_err(|why| format!("Could not prepare the photo: {why}"));
+        }
+        Err("The bytes have not arrived yet".into())
+    }
+
     /// Save the current item, returning the toast text.
     fn save(&mut self, dir: Option<PathBuf>) -> String {
         let Some(item) = self.current().cloned() else {
             return "Nothing to save".into();
         };
-        let (bytes, ext) = if let Some((_, blob)) = &self.blob {
-            let ext = media_save::extension(item.spec.as_ref().and_then(|s| s.mimetype.as_deref()));
-            (blob.to_vec(), ext)
-        } else if let Some(index) = item.photo {
-            let (w, h, rgba) = photos::save_rgba(index);
-            match media_save::encode_png(w, h, &rgba) {
-                Ok(png) => (png, "png"),
-                Err(why) => return format!("Could not prepare the photo: {why}"),
-            }
-        } else {
-            return "The bytes have not arrived yet".into();
+        let (bytes, ext) = match self.export_bytes() {
+            Ok(export) => export,
+            Err(why) => return why,
         };
         let Some(dir) = dir else {
             return "Saving is off in this build".into();
@@ -391,6 +410,21 @@ impl Viewer {
             }
             Err(why) => format!("Could not save: {why}"),
         }
+    }
+
+    /// Write the current clip to `dir` for the external player. Unlike Save this
+    /// is the app's private handoff folder, so the panel does not call the file
+    /// "Saved" (the player may read it while it runs).
+    pub fn handoff(&mut self, dir: Option<&std::path::Path>) -> Result<PathBuf, String> {
+        let Some(item) = self.current().cloned() else {
+            return Err("Nothing to open".into());
+        };
+        let Some(dir) = dir else {
+            return Err("Opening clips is off in this build".into());
+        };
+        let (bytes, ext) = self.export_bytes()?;
+        let name = media_save::file_name("clip", &item.id, ext);
+        media_save::save(dir, &name, &bytes).map_err(|why| format!("Could not prepare the clip: {why}"))
     }
 }
 
@@ -428,6 +462,46 @@ fn begin(s: &mut AppState, tx: &mut rune::Tx) {
     }
     tx.focus(LightboxKey::raw().as_str(), false);
     tx.animated();
+}
+
+/// The ceiling for one voice note's bytes. Matrix voice notes are a few MB;
+/// a bridged attachment claiming to be a note but 100 MB is refused rather than
+/// downloaded into the UI process.
+pub const MAX_AUDIO_BYTES: u64 = 16 * 1024 * 1024;
+
+fn timeline_msg<'a>(timeline: &'a [Msg], id: &str) -> Option<&'a Msg> {
+    timeline.iter().find(|msg| msg.id == id)
+}
+
+/// The bridge's own duration for a note, when it sent one.
+fn spec_duration(s: &AppState, id: &str) -> Option<u64> {
+    timeline_msg(&s.timeline, id)
+        .and_then(|msg| msg.media_spec.as_ref())
+        .and_then(|spec| spec.duration_ms)
+}
+
+/// The transport's length: the bridge's number, else the decoded clip's, else
+/// the old twelve-second placeholder (a mock row with no decoded bytes).
+fn voice_duration(s: &AppState, id: &str, fallback: u64) -> u64 {
+    spec_duration(s, id)
+        .or_else(|| s.audio.duration_ms(id))
+        .unwrap_or(fallback)
+}
+
+/// A live note's bytes arrived (and decoded): start the transport with the
+/// sound, not before it. `id` is the message the pending fetch belonged to.
+pub fn voice_loaded(s: &mut AppState, id: &str, tx: &mut rune::Tx) {
+    match s.audio.finish(id) {
+        Ok(decoded) => {
+            let duration = spec_duration(s, id).unwrap_or(decoded);
+            s.voice.begin(id, duration);
+            if let Err(why) = s.audio.start(id, 0) {
+                s.toast(why);
+            }
+            tx.animated();
+        }
+        Err(why) => s.toast(why),
+    }
 }
 
 /// Apply one viewer message. The single entry point `AppMsg::Media` calls, so
@@ -493,14 +567,52 @@ pub fn apply(s: &mut AppState, msg: MediaMsg, tx: &mut rune::Tx) {
             tx.animated();
         }
         MediaMsg::VoiceToggle(id) => {
-            let duration = s
-                .timeline
-                .iter()
-                .find(|m| m.id == id)
-                .and_then(|m| m.media_spec.as_ref())
-                .and_then(|spec| spec.duration_ms)
-                .unwrap_or(12_000);
-            s.voice.toggle(&id, duration);
+            let duration = voice_duration(s, &id, 12_000);
+            if s.audio.has_clip(&id) {
+                s.voice.toggle(&id, duration);
+                let position = s.voice.position_ms(s.clock()).max(0.0) as u64;
+                if s.voice.is_playing() {
+                    if let Err(why) = s.audio.start(&id, position) {
+                        s.toast(why);
+                    }
+                } else {
+                    s.audio.pause();
+                }
+                tx.animated();
+                return;
+            }
+            if s.backend.is_live() {
+                // Ask for the bytes once; the transport starts when they arrive
+                // (`MediaLoaded` -> `audio.loaded`).
+                let Some(spec) = timeline_msg(&s.timeline, &id).and_then(|m| m.media_spec.clone())
+                else {
+                    s.toast("This voice note has no file".into());
+                    return;
+                };
+                if spec.size.is_some_and(|bytes| bytes > MAX_AUDIO_BYTES) {
+                    s.toast("That voice note is too large to play here".into());
+                    return;
+                }
+                if let Some(key) = s.audio.want(&id, &spec) {
+                    let backend = std::rc::Rc::clone(&s.backend);
+                    backend.request_media(MediaRequest { key, spec, px: 0 });
+                }
+                tx.animated();
+                return;
+            }
+            // Mock rows carry no bytes; the mock's note is the embedded fixture.
+            match s.audio.load_mock(&id) {
+                Ok(decoded) => {
+                    let duration = spec_duration(s, &id).unwrap_or(decoded);
+                    s.voice.toggle(&id, duration);
+                    if s.voice.is_playing()
+                        && let Err(why) = s.audio.start(&id, 0)
+                    {
+                        s.toast(why);
+                    }
+                }
+                Err(why) => s.toast(why),
+            }
             tx.animated();
         }
         MediaMsg::VoiceSeek { id, fraction } => {
@@ -514,6 +626,7 @@ pub fn apply(s: &mut AppState, msg: MediaMsg, tx: &mut rune::Tx) {
                 s.update(AppMsg::Media(MediaMsg::VoiceToggle(id)), tx);
             }
             s.voice.seek(fraction);
+            s.audio.seek(s.voice.position_ms(s.clock()).max(0.0) as u64);
             tx.animated();
         }
         MediaMsg::VideoToggle => {
@@ -533,6 +646,30 @@ pub fn apply(s: &mut AppState, msg: MediaMsg, tx: &mut rune::Tx) {
                 player.seek(f64::from(fraction.clamp(0.0, 1.0)) * duration);
                 tx.animated();
             }
+        }
+        MediaMsg::OpenExternal => {
+            let path = match s.viewer.saved.clone() {
+                Some(path) => path,
+                None => {
+                    let dir = s.media_handoff_dir.clone();
+                    match s.viewer.handoff(dir.as_deref()) {
+                        Ok(path) => path,
+                        Err(why) => {
+                            s.toast(why);
+                            return;
+                        }
+                    }
+                }
+            };
+            let shown = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "the clip".into());
+            match s.external.open(&path) {
+                Ok(()) => s.toast(format!("Opening {shown} in your video player")),
+                Err(why) => s.toast(why),
+            }
+            tx.animated();
         }
     }
 }

@@ -49,7 +49,7 @@ pub struct VoicePlay {
 
 impl VoicePlay {
     pub fn is_playing(&self) -> bool {
-        self.started.is_some() || self.pending
+        (self.started.is_some() || self.pending) && !self.paused_at_next_tick
     }
 
     /// Whether `id` is the note this transport belongs to.
@@ -69,6 +69,22 @@ impl VoicePlay {
             self.played_ms = 0.0;
             self.ended = false;
         }
+        self.started = None;
+        self.pending = true;
+    }
+
+    /// Play a note from the top, whether or not it was already selected. Used
+    /// when its bytes arrive after the press: the transport starts with the
+    /// sound, not before it.
+    pub fn begin(&mut self, id: &str, duration_ms: u64) {
+        if self.is_current(id) && self.is_playing() {
+            return;
+        }
+        self.id = Some(id.to_string());
+        self.duration_ms = duration_ms.max(1);
+        self.played_ms = 0.0;
+        self.ended = false;
+        self.paused_at_next_tick = false;
         self.started = None;
         self.pending = true;
     }

@@ -297,6 +297,14 @@ pub struct AppState {
     pub viewer: crate::media_viewer::Viewer,
     /// The voice note that is playing (at most one) and its frame-clock position.
     pub voice: crate::media_voice::VoicePlay,
+    /// The decoded note's output (Batch C). The fake sink in tests, fixtures and
+    /// headless scenes; the cpal/ALSA sink in the binary, opened on first play.
+    pub audio: crate::media_audio::AudioEngine,
+    /// The video handoff seam: `xdg-open` in the binary, a recorder in tests.
+    pub external: Box<dyn crate::media_video::ExternalPlayer>,
+    /// Where "Open in player" stages a clip. `None` in fixtures and tests; the
+    /// binary resolves a private temp folder (never the user's Downloads).
+    pub media_handoff_dir: Option<std::path::PathBuf>,
     /// Where Save writes. `None` in fixtures and tests (a golden must not write to
     /// the developer's Downloads); the binary resolves the real folder.
     pub media_save_dir: Option<std::path::PathBuf>,
@@ -429,6 +437,11 @@ impl AppState {
         // dialog only when the user presses Attach; constructing it launches
         // nothing, and under the test harness its constructor panics.
         state.file_picker = Box::new(attachment::SystemPicker::new());
+        // Batch C: the real audio sink opens on the first play (never at
+        // startup) and the real video handoff is `xdg-open`. Both refuse the
+        // test harness; `app()` replaces them in headless tooling runs.
+        state.audio = crate::media_audio::AudioEngine::system();
+        state.external = Box::new(crate::media_video::SystemExternal::new());
         state
     }
 
@@ -440,8 +453,11 @@ impl AppState {
         let mut state = AppState::new();
         if crate::settings::tooling_run() {
             // Headless QA (`--snap`/`--trace`/`--strip`) is not a person: it
-            // stages fixture files, never a portal.
+            // stages fixture files, never a portal, and it never opens an audio
+            // device or a system player.
             state.file_picker = Box::new(attachment::FakePicker::default());
+            state.audio = crate::media_audio::AudioEngine::fake();
+            state.external = Box::new(crate::media_video::FakeExternal::default());
         }
         if !crate::settings::tooling_run()
             && let Ok(config) = beeper_lite_core::config::Config::from_env()
@@ -455,6 +471,9 @@ impl AppState {
         // The binary may write downloads (a lightbox Save); fixtures and tests
         // never do, so a golden cannot touch the developer's folder.
         state.media_save_dir = crate::media_save::default_dir();
+        if !crate::settings::tooling_run() {
+            state.media_handoff_dir = crate::media_save::handoff_dir();
+        }
         state
     }
 
@@ -573,6 +592,9 @@ impl AppState {
             lightbox: None,
             viewer: crate::media_viewer::Viewer::new(),
             voice: crate::media_voice::VoicePlay::default(),
+            audio: crate::media_audio::AudioEngine::fake(),
+            external: Box::new(crate::media_video::FakeExternal::default()),
+            media_handoff_dir: None,
             media_save_dir: None,
             picker: crate::emoji::Picker::default(),
             completion: crate::emoji::Completion::default(),
@@ -864,6 +886,12 @@ impl AppState {
             AppMsg::StreamTick => self.stream_tick(),
             AppMsg::Backend(event) => self.backend_event(event, tx),
             AppMsg::MediaLoaded { key, bytes } => {
+                // A voice note is not a texture: hand the blob to the audio
+                // engine before the image path can call it an invalid picture.
+                if let Some(id) = self.audio.loaded(&key, &bytes) {
+                    crate::media_viewer::voice_loaded(self, &id, tx);
+                    return;
+                }
                 let viewer = self.viewer.loaded(&key, &bytes);
                 let painted = self.media.loaded(&key, &bytes);
                 if painted || viewer {
@@ -891,6 +919,15 @@ impl AppState {
                 }
             }
             AppMsg::MediaFailed { key } => {
+                if self.audio.failed(&key) {
+                    let why = self
+                        .audio
+                        .last_error
+                        .clone()
+                        .unwrap_or_else(|| "Could not load that voice note".into());
+                    self.toast(why);
+                    return;
+                }
                 self.media.failed(&key);
                 // A failure is also a slot: ask for the next picture in the
                 // window instead of leaving it queued behind a dead request.
@@ -1151,6 +1188,7 @@ impl AppState {
             // voice note from it stops when its chat goes away.
             crate::media_viewer::close(self, tx);
             self.voice.stop();
+            self.audio.stop();
             self.at_top = false;
             self.show_latest = false;
             // The outgoing chat's media is no longer visible: abort its fetches
@@ -2189,9 +2227,18 @@ impl AppState {
         if let Some(id) = self.voice.id.clone() {
             if self.timeline.iter().all(|m| m.id != id) {
                 self.voice.stop();
+                self.audio.stop();
                 changed = true;
             } else if self.voice.tick(t, tx) {
                 changed = true;
+                if self.voice.is_playing() {
+                    // The frame clock drives the waveform; pushing it into the
+                    // sink corrects any drift in the audio callback.
+                    self.audio
+                        .tick(self.voice.position_ms(t).max(0.0) as u64);
+                } else if self.voice.ended {
+                    self.audio.stop();
+                }
             }
         }
         // A reply jump's ring fades out on its own.

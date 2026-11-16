@@ -2,26 +2,34 @@
 //!
 //! The brief rules out GStreamer and this crate has no video decoder, so a clip's
 //! *pixels* come from the poster the bridge sent (the same texture the bubble
-//! shows). Two things can still happen with the moving picture:
+//! shows). Nothing here extracts a frame from the clip: that would need a video
+//! decoder, and the bridge's thumbnail/blurhash is the cheap poster this port
+//! already has.
+//!
+//! Two things can still happen with the moving picture:
 //!
 //! * **A saved clip plays in place** where Rune has a media backend (macOS,
 //!   Windows): [`crate::media_viewer`] hands the saved file to `rune::Player`,
 //!   and this module draws it with `El::video` plus a transport bound to the
 //!   player's own clock.
-//! * **Everywhere else** (Linux today — Rune's player reports `Failed` and the
-//!   brief forbids an alternative) the panel says so in one line and offers
-//!   Save, which writes the file next to the user's other downloads so it can be
-//!   opened in their own player. That is the "open externally" half: the port
-//!   never launches a process and never opens a portal from a test.
+//! * **Everywhere else** (Linux: Rune's player reports `Failed` and Batch C rules
+//!   out a decoder) the panel offers Save and **Open in player**. The handoff is
+//!   behind [`ExternalPlayer`]: [`SystemExternal`] runs `xdg-open` on a saved
+//!   copy in the user's temp folder, while tests and headless scenes install
+//!   [`FakeExternal`], which records the path and never spawns anything. The real
+//!   implementation panics under the test harness, exactly like the file picker.
 //!
 //! The panel is also where a video's length lives, so a clip reads as a clip even
 //! with no decoder.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use beeper_lite_ui_model::model::Media;
 use rune::{Color, El, TextStyle, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
-use crate::keys::{MediaPanelSaveKey, MediaSeekKey, MediaVideoPlayKey};
+use crate::keys::{MediaOpenKey, MediaPanelSaveKey, MediaSeekKey, MediaVideoPlayKey};
 use crate::media_viewer::{Item, MediaMsg};
 use crate::theme::Skin;
 
@@ -126,22 +134,24 @@ pub fn fallback(s: &AppState, item: &Item, _sk: &Skin) -> El {
         )
         .child(
             text(
-                "No GStreamer and no decoder in this port. Save the clip and open it in your \
-                 video player — on macOS and Windows it plays here instead.",
+                "Save the clip and open it in your video player — on macOS and Windows it plays \
+                 here instead.",
             )
             .font(TextStyle::new(11.0, 400.0))
             .color(Color::WHITE.alpha(0.72))
             .wrap()
             .max_w(420.0),
         );
+    let mut actions = row().gap(8.0).items_center();
     if let Some(name) = saved {
         card = card.child(
             text(format!("Saved {name}"))
                 .font(TextStyle::new(11.0, 500.0))
                 .color(Color::WHITE.alpha(0.9)),
         );
+        actions = actions.child(open_button("Open in player"));
     } else if item.has_bytes() {
-        card = card.child(
+        actions = actions.child(
             el().key(MediaPanelSaveKey::raw().as_str())
                 .h(26.0)
                 .px(12.0)
@@ -159,13 +169,136 @@ pub fn fallback(s: &AppState, item: &Item, _sk: &Skin) -> El {
                         .color(Color::WHITE),
                 ),
         );
+        // The handoff needs the clip's bytes: a mock video has a procedural
+        // poster, not an MP4, so it offers Save only.
+        if s.viewer.has_blob() {
+            actions = actions.child(open_button("Open in player"));
+        }
     }
-    card
+    card.child(actions)
+}
+
+/// The handoff button. One label for the card and the saved row.
+fn open_button(label: &'static str) -> El {
+    el().key(MediaOpenKey::raw().as_str())
+        .h(26.0)
+        .px(12.0)
+        .radius(13.0)
+        .fill(Color::WHITE.alpha(0.9))
+        .center()
+        .press_scale(0.96)
+        .label("Open the clip in the system video player")
+        .on_press_tx(|s: &mut AppState, tx: &mut rune::Tx| {
+            s.update(AppMsg::Media(MediaMsg::OpenExternal), tx)
+        })
+        .child(
+            text(label)
+                .font(TextStyle::new(11.5, 600.0))
+                .color(Color::BLACK.alpha(0.82)),
+        )
 }
 
 /// Whether the lightbox should draw the player instead of the poster.
 pub fn plays_here(s: &AppState) -> bool {
     s.viewer.player_ready()
+}
+
+// ---------------------------------------------------------------------------
+// The external-player seam
+// ---------------------------------------------------------------------------
+
+/// Hand a saved clip to the desktop's own video player.
+///
+/// The lightbox writes the bytes to a file first (Downloads when the user chose
+/// Save, otherwise the app's temp handoff folder) and passes the path here. No
+/// test may run [`SystemExternal`]; [`FakeExternal`] only records the path.
+pub trait ExternalPlayer {
+    fn label(&self) -> &'static str;
+    fn open(&self, path: &Path) -> Result<(), String>;
+}
+
+/// The recording fake: no process, no window, no portal.
+#[derive(Default)]
+pub struct FakeExternal {
+    opened: Arc<Mutex<Vec<PathBuf>>>,
+    /// Make `open` fail, to prove the toast path.
+    pub fail: bool,
+}
+
+impl FakeExternal {
+    /// A fake plus the shared list of paths it was asked to open.
+    pub fn recording() -> (FakeExternal, Arc<Mutex<Vec<PathBuf>>>) {
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        (
+            FakeExternal {
+                opened: Arc::clone(&opened),
+                fail: false,
+            },
+            opened,
+        )
+    }
+
+    pub fn opened(&self) -> Arc<Mutex<Vec<PathBuf>>> {
+        Arc::clone(&self.opened)
+    }
+}
+
+impl ExternalPlayer for FakeExternal {
+    fn label(&self) -> &'static str {
+        "fake external player"
+    }
+
+    fn open(&self, path: &Path) -> Result<(), String> {
+        if self.fail {
+            return Err("the fake player refused".into());
+        }
+        if let Ok(mut opened) = self.opened.lock() {
+            opened.push(path.to_path_buf());
+        }
+        Ok(())
+    }
+}
+
+/// The real handoff: `xdg-open` with the saved file. `xdg-open` returns once the
+/// desktop has launched (or chosen) the player, so the UI thread is not left
+/// waiting on the film.
+pub struct SystemExternal;
+
+impl SystemExternal {
+    /// The binary's handoff. Panics under the test harness by design.
+    pub fn new() -> SystemExternal {
+        refuse_in_tests();
+        SystemExternal
+    }
+}
+
+/// The same second line of defence as the picker and the audio sink.
+fn refuse_in_tests() {
+    if crate::attachment::picker::tests_active() || crate::settings::tooling_run() {
+        panic!(
+            "SystemExternal must never be constructed or run in tests or headless \
+             runs; install media_video::FakeExternal instead"
+        );
+    }
+}
+
+impl ExternalPlayer for SystemExternal {
+    fn label(&self) -> &'static str {
+        "xdg-open"
+    }
+
+    fn open(&self, path: &Path) -> Result<(), String> {
+        refuse_in_tests();
+        let status = std::process::Command::new("xdg-open")
+            .arg(path)
+            .status()
+            .map_err(|e| format!("Could not start xdg-open: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err("xdg-open could not open the clip".into())
+        }
+    }
 }
 
 /// A video item's label line (`Video · 0:42`); empty for a still, whose header
@@ -205,5 +338,27 @@ mod tests {
         let mut sticker = item();
         sticker.kind = Media::Sticker;
         assert_eq!(subtitle(&sticker), "", "a still's line is its sender");
+    }
+
+    #[test]
+    fn the_fake_external_player_records_a_path_and_can_refuse() {
+        let (fake, opened) = FakeExternal::recording();
+        fake.open(Path::new("/tmp/beeper-clip.mp4")).expect("recorded");
+        assert_eq!(
+            opened.lock().map(|p| p.clone()).unwrap_or_default(),
+            vec![PathBuf::from("/tmp/beeper-clip.mp4")]
+        );
+        let refusing = FakeExternal {
+            fail: true,
+            ..FakeExternal::default()
+        };
+        assert!(refusing.open(Path::new("/tmp/x.mp4")).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "SystemExternal must never be constructed")]
+    fn the_real_external_player_refuses_the_test_harness() {
+        crate::attachment::picker::note_test_harness();
+        let _ = SystemExternal::new();
     }
 }

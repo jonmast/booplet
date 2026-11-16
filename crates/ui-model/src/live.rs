@@ -827,8 +827,15 @@ impl Backend for LiveBackend {
         let fetched = key.clone();
         let kind = spec.kind;
         let avatar = spec.avatar;
+        // A voice note is played, not painted: ask for the original file. Every
+        // other kind is a picture the bubble draws, so a thumbnail is enough.
+        let mode = if kind == Media::Voice {
+            Fetch::File
+        } else {
+            Fetch::Thumbnail
+        };
         let handle = self.rt.spawn(async move {
-            let result = live_media::fetch(&client, &spec, px, Fetch::Thumbnail).await;
+            let result = live_media::fetch(&client, &spec, px, mode).await;
             // The fetch is no longer in flight: drop our own entry before the UI
             // hears about it. Without this a key that was delivered, evicted from
             // the texture LRU and asked for again was silently ignored for the

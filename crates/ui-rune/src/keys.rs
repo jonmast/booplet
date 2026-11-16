@@ -747,6 +747,11 @@ keyed!(
     "media-video-play"
 );
 keyed!(
+    /// The video panel's "Open in player" handoff.
+    MediaOpenKey,
+    "media-open"
+);
+keyed!(
     /// The video transport's seek bar.
     MediaSeekKey,
     "media-seek"

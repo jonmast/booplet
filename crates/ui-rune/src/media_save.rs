@@ -139,6 +139,15 @@ pub fn default_dir() -> Option<PathBuf> {
     Some(downloads)
 }
 
+/// The private folder "Open in player" stages a clip in. It is deliberately not
+/// Downloads: the external player may hold the file while it runs, and the user
+/// did not ask for a download. `None` if the temp folder cannot be created.
+pub fn handoff_dir() -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join("beeper-lite-clips");
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
+}
+
 // ---------------------------------------------------------------------------
 // PNG (uncompressed deflate)
 // ---------------------------------------------------------------------------

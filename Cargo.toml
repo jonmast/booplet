@@ -62,6 +62,15 @@ getrandom = "0.3"
 libc = "0.2"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
+# Media playback (Rune port, P1/Batch C). Decoding is pure Rust: symphonia reads
+# Ogg/Vorbis, MP3, AAC-in-MP4 and WAV; opuscule decodes Opus (which symphonia
+# does not). Rune's own macOS `ogg-audio` feature uses the same two crates.
+# Output is cpal on Linux only (ALSA, including PipeWire's ALSA plugin); the
+# dependency is target-gated so the aarch64-apple-darwin cross-check never
+# builds alsa-sys.
+symphonia = { version = "0.5.5", default-features = false, features = ["ogg", "vorbis", "mp3", "aac", "isomp4", "mkv", "wav"] }
+opuscule = "0.2.2"
+
 # Rune: pre-release, no tags, no crates.io. Vendored at the pinned `dev` rev
 # 2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91 (vendor/rune/REV); see
 # docs/decisions/ui-toolkit.md for the bump checklist. Never `cargo update`

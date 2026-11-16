@@ -34,6 +34,7 @@ pub mod info_scenes;
 pub mod input;
 pub mod keys;
 pub mod mac;
+pub mod media_audio;
 pub mod media_cache;
 pub mod media_heic;
 pub mod media_live;

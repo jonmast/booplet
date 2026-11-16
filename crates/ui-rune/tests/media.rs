@@ -14,9 +14,12 @@ use std::sync::{Arc, Mutex};
 
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::keys::{
-    MatchedPhotoKey, MediaFilmKey, MediaFitKey, MediaKey, MediaNextKey, MediaPrevKey, MediaSaveKey,
-    MediaThumbKey, MediaTitleKey, MediaZoomLabelKey, TimelineKey, VoicePlayKey, VoiceTimeKey,
+    MatchedPhotoKey, MediaFilmKey, MediaFitKey, MediaKey, MediaNextKey, MediaOpenKey, MediaPrevKey,
+    MediaSaveKey, MediaThumbKey, MediaTitleKey, MediaZoomLabelKey, TimelineKey, VoicePlayKey,
+    VoiceTimeKey,
 };
+use beeper_lite_rune::media_audio::FakeLog;
+use beeper_lite_rune::media_video::FakeExternal;
 use beeper_lite_rune::media_viewer::{MediaMsg, VIEW_PX};
 use beeper_lite_rune::timeline_fixtures as fx;
 use beeper_lite_ui_model::backend::{Backend, MediaRequest};
@@ -490,6 +493,271 @@ fn a_voice_note_plays_pauses_and_rests() {
     settle(&mut rt, 4);
     assert!(rt.wake_deadline().is_none(), "an ended note rests");
     assert!(moving(&rt).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Voice audio (Batch C)
+// ---------------------------------------------------------------------------
+
+fn fixture_bytes(name: &str) -> Vec<u8> {
+    std::fs::read(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name),
+    )
+    .expect("an audio fixture")
+}
+
+fn audio_log(rt: &Runtime<AppState>) -> Arc<Mutex<FakeLog>> {
+    rt.state.audio.fake_log().expect("the fixture's fake sink")
+}
+
+fn voice_msg(id: &str, at: i64) -> Msg {
+    let mut msg = Msg::new(id, "Maya", "", false, at);
+    msg.media = Media::Voice;
+    let mut spec = MediaSpec::avatar("mxc://mock/voice");
+    spec.avatar = false;
+    spec.kind = Media::Voice;
+    spec.mimetype = Some("audio/ogg".into());
+    spec.duration_ms = Some(12_400);
+    msg.media_spec = Some(spec);
+    msg
+}
+
+#[test]
+fn a_voice_note_decodes_its_clip_and_the_fake_sink_tracks_the_transport() {
+    let mut rt = media((1000.0, 1400.0));
+    settle(&mut rt, 8);
+    let log = audio_log(&rt);
+    viewer(&mut rt, MediaMsg::VoiceToggle("media-6".into()));
+
+    {
+        let seen = log.lock().expect("fake log");
+        assert_eq!(seen.opened.len(), 1, "one stream for one note");
+        assert_eq!(seen.opened[0].0, "media-6");
+        assert!(
+            (seen.opened[0].1 as i64 - 12_400).abs() < 100,
+            "the decoded fixture's duration, not the bridge's placeholder: {}",
+            seen.opened[0].1
+        );
+        assert_eq!(seen.plays, 1);
+        assert!(seen.open);
+    }
+
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let position = log.lock().expect("fake log").position_ms;
+    assert!(position > 300, "the sink's position advanced: {position}");
+    assert!(rt.state.voice.is_playing());
+    assert!(
+        position <= rt.state.voice.position_ms(rt.state.clock()).max(0.0) as u64 + 50,
+        "the frame clock leads the sink by at most one frame"
+    );
+
+    // Pause: the sink is paused, the position freezes and no frame is asked for.
+    viewer(&mut rt, MediaMsg::VoiceToggle("media-6".into()));
+    settle(&mut rt, 2);
+    let frozen = log.lock().expect("fake log").position_ms;
+    assert_eq!(log.lock().expect("fake log").pauses, 1);
+    assert!(rt.wake_deadline().is_none(), "a paused note rests");
+    settle(&mut rt, 30);
+    assert_eq!(
+        log.lock().expect("fake log").position_ms,
+        frozen,
+        "no audio position changes while paused"
+    );
+
+    // Seeking while paused starts at the new point.
+    viewer(
+        &mut rt,
+        MediaMsg::VoiceSeek {
+            id: "media-6".into(),
+            fraction: 0.5,
+        },
+    );
+    let seeks = log.lock().expect("fake log").seeks.clone();
+    assert!(
+        seeks.iter().any(|ms| (6_200i64 - *ms as i64).abs() < 60),
+        "the seek landed at half the note: {seeks:?}"
+    );
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(log.lock().expect("fake log").position_ms > 6_200);
+}
+
+#[test]
+fn one_audio_stream_at_a_time_and_a_chat_switch_releases_it() {
+    let mut rows = fx::media(NOW);
+    rows.push(voice_msg("voice-extra", NOW));
+    let mut rt = runtime(rows, (1000.0, 1400.0));
+    settle(&mut rt, 6);
+    let log = audio_log(&rt);
+
+    viewer(&mut rt, MediaMsg::VoiceToggle("media-6".into()));
+    settle(&mut rt, 4);
+    viewer(&mut rt, MediaMsg::VoiceToggle("voice-extra".into()));
+    settle(&mut rt, 4);
+    {
+        let seen = log.lock().expect("fake log");
+        let ids: Vec<&str> = seen.opened.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(ids, vec!["media-6", "voice-extra"], "{seen:?}");
+        assert_eq!(seen.plays, 2);
+    }
+    assert!(rt.state.voice.is_current("voice-extra"));
+    assert!(!rt.state.audio.has_clip("media-6"), "the old clip dropped");
+
+    // A chat switch stops the sound and releases the stream.
+    let other = rt
+        .state
+        .chats
+        .iter()
+        .find(|chat| chat.id != rt.state.selected)
+        .map(|chat| chat.id.clone())
+        .expect("a second chat");
+    apply(&mut rt, AppMsg::Select(other));
+    settle(&mut rt, 3);
+    assert!(rt.state.voice.id.is_none(), "the transport stopped");
+    assert!(!rt.state.audio.is_open(), "the sink closed");
+    let seen = log.lock().expect("fake log");
+    assert!(seen.closes >= 1, "{seen:?}");
+    assert!(!seen.open);
+}
+
+#[test]
+fn a_live_voice_note_asks_for_the_file_then_starts_when_it_arrives() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(Mutex::new(Vec::new()));
+    let chat = Chat::empty("room-a", "room-a", Network::Other);
+    let backend = ScriptBackend {
+        chats: vec![chat],
+        requests: Arc::clone(&requests),
+        cancels: Arc::clone(&cancels),
+    };
+    let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+    state.composer.focused = false;
+    let mut msg = Msg::new("$voice", "Ada", "", false, 1_750_000_000);
+    msg.media = Media::Voice;
+    let mut spec = MediaSpec::avatar("mxc://beeper.com/note");
+    spec.avatar = false;
+    spec.kind = Media::Voice;
+    spec.mimetype = Some("audio/ogg".into());
+    spec.duration_ms = Some(12_400);
+    spec.size = Some(59_010);
+    msg.media_spec = Some(spec);
+    state.timeline = vec![msg];
+    let mut rt = Runtime::new(
+        state,
+        beeper_lite_rune::view::view,
+        (1000.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    rt.on_key = Some(beeper_lite_rune::input::on_key);
+    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    let log = audio_log(&rt);
+
+    viewer(&mut rt, MediaMsg::VoiceToggle("$voice".into()));
+    let asked: Vec<MediaRequest> = requests
+        .lock()
+        .map(|r| r.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.key.starts_with("audio:"))
+        .collect();
+    assert_eq!(asked.len(), 1, "one file fetch: {asked:?}");
+    assert_eq!(asked[0].px, 0, "a file is not a thumbnail");
+    assert!(
+        !rt.state.voice.is_playing(),
+        "the transport waits for the bytes"
+    );
+    assert!(log.lock().expect("fake log").opened.is_empty());
+
+    apply(
+        &mut rt,
+        AppMsg::MediaLoaded {
+            key: asked[0].key.clone(),
+            bytes: Arc::from(fixture_bytes("voice-opus.ogg")),
+        },
+    );
+    settle(&mut rt, 4);
+    assert!(rt.state.voice.is_playing(), "the note started on arrival");
+    let seen = log.lock().expect("fake log");
+    assert_eq!(seen.opened.len(), 1);
+    assert_eq!(seen.opened[0].0, "$voice");
+    assert!((seen.opened[0].1 as i64 - 12_400).abs() < 100);
+}
+
+// ---------------------------------------------------------------------------
+// Video handoff (Batch C)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn open_in_player_writes_the_clip_and_calls_the_external_seam() {
+    let mut rt = media((1000.0, 800.0));
+    settle(&mut rt, 8);
+    open(&mut rt, "media-5");
+    settle(&mut rt, 6);
+    let key = rt
+        .state
+        .viewer
+        .want
+        .clone()
+        .expect("the viewer asked for the clip");
+    let clip = fixture_bytes("clip.mp4");
+    apply(
+        &mut rt,
+        AppMsg::MediaLoaded {
+            key,
+            bytes: Arc::from(clip.clone()),
+        },
+    );
+    settle(&mut rt, 4);
+    assert!(rt.state.viewer.has_blob(), "the clip's bytes are held");
+
+    let dir = temp_dir("handoff");
+    rt.state.media_handoff_dir = Some(dir.clone());
+    let (fake, opened) = FakeExternal::recording();
+    rt.state.external = Box::new(fake);
+
+    assert!(
+        click_key(&mut rt, MediaOpenKey::raw().as_str()),
+        "the Open in player button is mounted"
+    );
+    settle(&mut rt, 4);
+    let paths = opened.lock().map(|p| p.clone()).unwrap_or_default();
+    assert_eq!(paths.len(), 1, "the fake player was asked once");
+    assert_eq!(paths[0].parent(), Some(dir.as_path()));
+    assert_eq!(
+        std::fs::read(&paths[0]).ok(),
+        Some(clip),
+        "the staged file is the clip verbatim"
+    );
+    let toast = rt
+        .state
+        .toasts
+        .last()
+        .map(|t| t.text.clone())
+        .unwrap_or_default();
+    assert!(toast.contains("Opening"), "{toast}");
+}
+
+#[test]
+fn opening_a_clip_without_a_handoff_folder_is_refused() {
+    let mut rt = media((1000.0, 800.0));
+    settle(&mut rt, 8);
+    open(&mut rt, "media-5");
+    settle(&mut rt, 6);
+    viewer(&mut rt, MediaMsg::OpenExternal);
+    let toast = rt
+        .state
+        .toasts
+        .last()
+        .map(|t| t.text.clone())
+        .unwrap_or_default();
+    assert!(toast.contains("Opening clips is off"), "{toast}");
 }
 
 // ---------------------------------------------------------------------------

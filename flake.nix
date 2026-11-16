@@ -101,6 +101,10 @@
             gst_all_1.gstreamer
             gst_all_1.gst-plugins-base
             gst_all_1.gst-plugins-good
+            # Rune's voice notes (Batch C) decode in Rust and write through
+            # cpal's ALSA host. The devshell needs alsa.pc to build alsa-sys;
+            # runtime ALSA is PipeWire's plugin on this host.
+            alsa-lib
   
             git
           ];
