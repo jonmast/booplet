@@ -677,7 +677,7 @@ bundle. **Depends:** P7, P9.
   breakpoint, last-chat/relaunch, settings, read-only Keychain login when a session exists).
 - **Cross-check (this host).** `cargo check -p beeper-lite-rune --target aarch64-apple-darwin`
   passes (1m54s), `--features live` passes (14 matrix-sdk crates for Darwin), `--features heic`
-  passes (check does not link). The shell needed no change; ~464 MB of cross artefacts. `heic`
+  passes (check does not link). No shell packages were added; ~464 MB of cross artefacts. `heic`
   stays off for the bundle: linking needs a Homebrew libheif dylib macOS does not ship.
 - **Gaps.** Nothing has been linked or run: Metal/wgpu, winit AppKit, menu installation, Keychain
   calls, Info.plist launch and the signature are unexercised until the user's smoke run, and

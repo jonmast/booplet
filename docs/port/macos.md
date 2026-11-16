@@ -194,9 +194,9 @@ nix develop .#macos-check -c \
 #    Finished `dev` profile ... (exit 0; check does not link libheif)
 ```
 
-Cross-target artefacts: ~464 MB in `target/aarch64-apple-darwin`. The shell was
-not changed: it already carries the official Rust 1.99.1 toolchain with the
-Darwin std and the Zig C wrappers for `aws-lc-sys`/`blake3`. `cargo check` does
+Cross-target artefacts: ~464 MB in `target/aarch64-apple-darwin`. No new shell
+packages were needed: it already carries the official Rust 1.99.1 toolchain with
+the Darwin std and the Zig C wrappers for `aws-lc-sys`/`blake3`. `cargo check` does
 not link, so it cannot catch a missing framework, a wrong `@rpath`, an Info.plist
 mistake or an AppKit runtime problem — everything below still needs the Mac.
 
