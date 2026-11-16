@@ -34,10 +34,17 @@ crates/ui-rune                  one owner, one view function, Rune
    theme.rs      palette/type scale
    photos.rs     procedural mock photos (real Pixels through the GPU path)
    util.rs       clock/day/preview formatting
+   media_viewer.rs  the lightbox's state (gallery, zoom/pan, save, video player)
+   media_cache.rs   the viewer's texture LRU (bounded by entries *and* bytes)
+   media_voice.rs   the voice-note transport + waveform (frame-clock clock)
+   media_sticker.rs sticker rendering (texture / emoji / labelled card)
+   media_video.rs   poster frame, transport and the saved-file fallback
+   media_heic.rs    the HEIF consumer (`timeline_heic` decode → Rune RGBA)
+   media_save.rs    Save to Downloads + the port's own PNG encoder
    view/         mod.rs (responsive shell + toasts), inbox.rs, timeline.rs,
                  composer.rs, switcher.rs, lightbox.rs, widgets.rs
    main.rs       AppSpec, scenes; no logic beyond wiring
-   tests/        composer.rs, layout.rs, keys.rs, timeline.rs (in-process Runtime)
+   tests/        composer.rs, layout.rs, keys.rs, timeline.rs, media.rs (in-process Runtime)
 ```
 
 ### State model (the "if it compiles, it works" part)
@@ -462,6 +469,84 @@ texture cache in entries and bytes.
 asserted via `presented_pose`; snapshots; idle frames zero after close. **Depends:** P2 media
 bubbles; P8 for live media fetch.
 
+**Status (P6, 2026-11-16): delivered against the mock; video is a poster + saved-file fallback.**
+- **State.** `media_viewer::Viewer` owns the gallery (`Item`s: id, kind, aspect, mock photo, spec),
+  the index, zoom/pan, the full-size textures, the current blob and the saved path;
+  `AppState.lightbox` stays *the current item's id*, so P2's bubble slot and P7's Escape table read
+  one value. Every gesture is one `AppMsg::Media(MediaMsg)`, handled by one `apply`. Opening
+  resolves the conversation's pictures/clips/stickers in timeline order and starts at the clicked
+  one; the arrows/`‹`/`›`/filmstrip/Home/End walk it, wrapping like Beeper's viewer.
+- **Geometry.** The picture keeps `MatchedPhotoKey(message id)` in the bubble and in the overlay, so
+  `El::matched` flies it out and back; a gallery cell now claims the matched id too (`Flight::Cell`)
+  while keeping its `MediaKey`, so opening a grid picture flies from *that* cell. Zoom is
+  `El::scale` about the picture's centre and pan is `El::offset`, clamped to the zoomed overflow in
+  the view: the stage, arrows and caption never move, and the stage clips (`clip_rounded(0)`) so a
+  2× portrait cannot paint over the header. `tests/media.rs` reads the drawn rect and
+  `presented_pose` (scale, moving) rather than the goals.
+- **Textures.** `media_cache::TextureCache` is a small LRU bounded by entries (6) *and* bytes (48 MB,
+  sized from the attachment's own dimensions), not by a count alone; the viewer requests its own
+  `view:`-prefixed blob at 1280 px (so a bubble's soft texture is never stretched), clears the cache
+  on close and cancels the request. `photos::detail` generates the mock's full-size copy into the
+  same cache, so a photo session is accounted for end to end.
+- **Keys.** The overlay is a focusable modal and takes Escape (close), ←/→/↑/↓/Home/End and
+  `+`/`-`/`0` itself. Escape closes exactly the topmost layer: with the shortcut sheet above the
+  lightbox, the first press closes the sheet and the second the lightbox (asserted).
+- **Voice.** `media_voice::VoicePlay` is a frame-clock transport (play/pause/seek, position) with a
+  seekable 25-bar waveform; `poll` asks for a 16 ms frame only while a note plays and stops asking
+  at the end, on pause or on a chat switch. **Sound is a documented gap** (see below).
+- **Stickers.** One rendering path for four states: a decoded texture, the mock photo, a Unicode
+  emoji at poster size, and a labelled card (`STICKER` + caption) for anything undrawable; all four
+  are pressable and open the lightbox. A sticker still waiting for its bytes keeps its box and chip
+  (P2's "never an empty bubble" rule).
+- **HEIC.** `media_heic::still` is the consumer `timeline_heic` did not have: a HEIF blob is decoded
+  through libheif when `--features heic` is on and handed to Rune as RGBA; without it the lightbox
+  shows the reserved, blurhash-tinted box with the `HEIC` chip and one line saying which build can
+  read it. The default gate covers the container probe and the honest "no decoder" answer; the
+  decode itself still needs the feature + system libheif.
+- **Save.** ⤓ (or the clip card's `Save…`) writes into the user's Downloads folder through
+  `media_save`: a live blob verbatim in its own format, a mock photo encoded as PNG by the port's
+  own uncompressed-deflate encoder (no new crate). Names are `beeper-<kind>-<id>.<ext>` and never
+  overwrite (`-1`, `-2`); no portal, no dialog, and `AppState::media_save_dir` is `None` in fixtures
+  and tests, so a golden cannot write to the developer's folder. The binary resolves the folder in
+  `AppState::app()`.
+- **Video.** A clip has no decoder in this tree and the brief rules out GStreamer, so the lightbox
+  shows the poster frame (the bridge's texture, the mock photo, or the clip's blurhash), its length
+  and a card that says so with a `Save…` action. After saving, the file is handed to Rune's
+  `rune::Player`; on macOS/Windows, where Rune has a media backend, the lightbox draws the clip with
+  a transport bound to the player's own clock; on Linux the player reports `Failed` and the poster
+  and the saved path stay. There is no `file:`-scheme open (Rune's `open_url` refuses it), so
+  "open externally" means the saved file plus the user's own player.
+- **Tests.** `tests/media.rs` (13): press a gallery tile → the picture flies (matched pose moving,
+  lands bigger and centred) and Escape flies it back to its cell; arrows/buttons/Home/End/filmstrip
+  walk and wrap; Escape layering with the sheet above; zoom/pan move the picture but not the stage
+  and `0` restores fit; close empties the cache (bytes 0) and leaves no frame pending; a voice note
+  plays, pauses, seeks to its end and rests; Save writes a real PNG into a temp folder and a second
+  Save does not overwrite it; saving is refused without a folder; a HEIC blob produces the note; a
+  sticker is never blank and opens; a clip shows the fallback; and on a scripted live backend the
+  viewer asks once at 1280 px, caches at the attachment's real size and releases on close. Unit tests
+  in `media_cache` (5), `media_save` (6), `media_voice` (4), `media_viewer` (3), `media_scenes` (3),
+  `media_sticker` (2), `media_heic` (2), `media_video` (1), `photos` (1) and the lightbox's fit box.
+- **Evidence.** `docs/qa/rune/scene-media-{photo-1200,photo-400,gallery-1000,zoom-1200,
+  video-1000,voice-1000,stickers-1000,heic-1000,sticker-full-1000}.png` and the regenerated
+  foundation `scene-lightbox.png`;
+  `scripts/qa/rune-media-motion.json` (tap a tile, →, zoom, drag, Escape) drives
+  `media-motion-strip.png` (gitignored) and `media-motion.jsonl`: lint 432 frames, 31 animations,
+  longest 917 ms, 17 idle frames, 0 off-window, 0 left animating.
+- **Gaps.** (1) **No video or voice *sound* on Linux**: Rune's `Player` has no Linux backend and the
+  port adds no decoder, so a voice note's transport and waveform are real but silent, and a clip
+  plays only after a save on macOS/Windows. (2) A live blob is only painted when Rune can decode it
+  (JPEG/PNG/WebP/GIF) or it is HEIC with `--features heic`; there is no animated-sticker playback
+  and no video poster extraction from the clip itself. (3) The `matched` flight runs for a single
+  image and for gallery cells; a sticker and an emoji sticker fly too, but a *video*'s poster has no
+  bubble-side counterpart when the bubble drew a play badge over it (the flight starts from the
+  bubble's rect, not from the badge). (4) `presented_pose` cannot sample a return flight (the
+  destination has no inherited scratch while it is drawn by the flight), so `tests/media.rs` reads
+  the drawn element list for the way back. (5) Zoom is buttons/keys only: a plain element has no
+  wheel handler in Rune, so trackpad pinch and wheel zoom are not wired. (6) The filmstrip shows a
+  window of thumbnails with a `+N` chip on a narrow window instead of scrolling. (7) The gallery is
+  the loaded page, not the whole room (older pages arrive via P2's pagination). (8) Save has no
+  progress UI for a large blob (it is one synchronous write) and no "reveal in folder".
+
 ### P7 — Keyboard shortcuts and macOS Cmd mapping
 **Owns:** `crates/ui-rune/src/input.rs`, `crates/ui-rune/src/shortcuts.rs` (new),
 `crates/ui-rune/tests/keys_shortcuts.rs` (new).
@@ -474,46 +559,60 @@ Ctrl+K switcher, Ctrl+Up/Down cycle, Ctrl+Tab/Alt+Up/Down recent/unread, Page/Ho
 **Acceptance:** a table-driven test that presses every chord and asserts the resulting `AppMsg` or
 scroll request, plus that composer chords are not stolen. **Depends:** P1/P3 for the actions.
 
-**Status (P7, 2026-11-15): delivered.**
+**Status (P7, 2026-11-16): delivered; the gaps listed on 15 Nov are closed.**
 - **One table.** `crates/ui-rune/src/shortcuts.rs` (`ROWS`) is the only place a chord is written.
   `input.rs` is now `shortcuts::dispatch` plus the boot poll, and the help sheet renders the same
   rows, so a rebinding cannot leave the sheet advertising a dead key. Chords are Rune
   `Keybind`/`Chord` literals (`mod+k`), which resolve per platform: `Ctrl+K` on Linux, `⌘K` on
   macOS, `⌃⇥` for `ctrl+tab`, `⌥↓` for `alt+down`. Each row also carries a `When` scope
   (anywhere / switcher / layer / timeline / field) and a sheet group.
-- **Bindings.** ⌘/Ctrl+K and ⌘/Ctrl+F (switcher; the search row P11 will take over), ⌘/ (this
-  sheet), ⌘↑/↓ cycle the current filter, ⌃⇥/⌃⇧⇥ walk a 24-entry MRU list (`AppMsg::CycleRecent`,
-  recorded on every switch), ⌥↑/↓ step through unread chats (`AppMsg::CycleUnread`; it toasts
+- **Bindings.** ⌘/Ctrl+K is the switcher **only**; ⌘/Ctrl+F opens P11's in-chat find bar and
+  ⌘⇧/Ctrl+Shift+F the global search layer (all three are separate rows, so the sheet advertises
+  each). Plus ⌘/ (this sheet), ⌘↑/↓ cycle the current filter, ⌃⇥/⌃⇧⇥ walk the 24-entry MRU list
+  (`AppMsg::CycleRecent`), ⌥↑/↓ step through unread chats (`AppMsg::CycleUnread`; it toasts
   "No unread chats" instead of doing nothing), ⌘1…⌘9 open the Nth chat of the filter, Page/Home/End
-  the timeline, ⌘, the accounts surface, ⌘W close and ⌘Q quit through `Tx::close_window`/`quit`.
-- **Escape layering, one layer per press.** Wizard sheet → accounts surface → shortcut sheet →
-  lightbox → switcher → the composer's attached surfaces (emoji picker, attachment menu,
-  `:shortcode:` list, reply/edit). The four modals dismiss through Rune's modal path; the table is
-  the fallback that also closes P3's attached surfaces when focus is elsewhere (the picker used to
-  linger when the inbox list had focus).
+  the timeline, ⌘, the settings/accounts surface, ⌘W close and ⌘Q quit through
+  `Tx::close_window`/`quit`.
+- **Escape is one stack, one layer per press.** `shortcuts::layers(&state)` returns every open layer
+  in paint order, bottom to top: composer reply/edit, `:shortcode:` completion, attachments menu,
+  emoji picker, find bar, chat info, global search, switcher, lightbox (P6), settings, accounts/wizard,
+  shortcut sheet. `top_layer` is the only answer to "what does Escape close": `close_layer` matches
+  that value, so the key cannot close something painted underneath and every panel added later
+  (Settings, P11's find bar and info surface, P6's lightbox) is in the table instead of a special
+  case in its own field. The stack is public, so a package with an overlay asserts its place there
+  rather than growing a second list; Escape works from the inbox list and from an unfocused composer
+  (the P3 probe's gap), and one press pops exactly one entry — tested with sheet-over-info, sheet-over
+  wizard, sheet-over-switcher, find-over-shell and info-over-shell.
 - **The composer keeps its chords.** Its chords are table rows with `When::Field`, which resolve to
   "not mine", and `composer::input_key` calls `shortcuts::on_input_key` first: ⌘↑/↓ and ⌥↑/↓ reach
   the app from the field, while ⌘Z/A/C/V, Shift+Enter, Tab and typing stay in the draft (asserted
   on the real `Runtime`, by text and timeline length).
+- **MRU is a preference now.** The 24-entry switcher history persists in the port's own versioned
+  settings store (`ui-settings.json`, `STORE_VERSION = 3`, new `recent` array), **not** GTK's
+  `ui-state.json`: `Settings::remember_recent` writes it atomically on every switch, a v2 file
+  migrates in place (notice `Migrated { from: 2 }`), and `AppState::restore_recent` drops ids the
+  account no longer has and puts the launch chat first. `last_chat` still uses `ui-state.json`,
+  because both UIs share that file by design. `tests/keys_shortcuts.rs` restarts a state from the
+  same path and asserts the walk resumes; `tests/settings.rs` asserts the schema's key set and the
+  v2→v3 migration.
 - **The sheet.** `help.rs`: two columns at ≥824 pt, one below; as tall as the table it renders;
   `motion::help_sheet()` (26 pt rise, 0.97 scale, fade) in and the same transition reversed out.
   Evidence: `scene-shortcuts-{1000,400}.png`; `scripts/qa/rune-shortcuts-motion.json` (open, close,
   open, close) drives `shortcuts-motion-{sheet.png,jsonl}` — lint: 54 animations, longest 917 ms,
   61 idle frames, 0 off-window, 0 left animating.
-- **Tests.** `tests/keys_shortcuts.rs` (17): every chord of every row dispatched on
+- **Tests.** `tests/keys_shortcuts.rs` (21): every chord of every row dispatched on
   `KeyPlatform::Linux` **and** `KeyPlatform::Mac` with the platform's spelling; every chord then
-  pressed through a real `Runtime` (state, scroll offset or shell request); the wrong platform's
-  command modifier does not match (⌃K ≠ ⌘K, ⌘⇥ belongs to the system); the composer's chords are
-  untouched; Escape closes one layer per press, including sheet-over-wizard and sheet-over-switcher.
+  pressed through a real `Runtime` (state, scroll offset or shell request); ⌘F ≠ switcher and
+  ⌘⇧F ≠ find; the wrong platform's command modifier does not match (⌃K ≠ ⌘K, ⌘⇥ belongs to the
+  system); the composer's chords are untouched; the layer stack is bottom-to-top and Escape pops
+  one per press from wherever focus is; the MRU survives a restart. In-module tests parse the table.
 - **Divergence:** GTK used Ctrl+1…6 for networks; this follows the brief (⌘1…⌘9 = Nth chat).
   **Gaps:** a real macOS key event cannot be produced on this Linux host (Rune resolves `Mods` from
   the build's keyboard), so the macOS half is proved by chord resolution, labels and
   `action_for_on(…, Mac)` — the physical ⌘ press is P10's Mac smoke run. ⌘W/⌘Q are asserted at the
-  `Tx`/`shell_request` level, not against a real window. The MRU list is memory-only. ⌘F still
-  opens the chat switcher until P11's in-chat search takes that row. Escape's table does not know
-  about P5's settings layer or P11's find bar/info surface: Settings dismisses through its modal and
-  the find bar through its own field, so those two work, but they are not in `close_layer` — add
-  them there when P7 owns a rebinding pass (the info panel's dock is not a layer at all).
+  `Tx`/`shell_request` level, not against a real window. The persisted MRU is a flat id list keyed
+  to one account's inbox; a stored id that survives a switch between accounts is dropped by
+  `restore_recent` on the next launch, not during the session.
 
 ### P8 — Live media and rich timeline mapping
 **Owns:** `crates/ui-model/src/live.rs`, `crates/ui-model/src/live_media.rs` (new),
@@ -694,7 +793,7 @@ bundle. **Depends:** P7, P9.
 live), in-chat search with hit navigation, global search results, notification/toast policy and a
 tray/layer-shell overlay (optional), read-only badges. **Depends:** P1/P2.
 
-**Status (P11, 2026-11-15): delivered against the mock; one layout test is ignored.**
+**Status (P11, 2026-11-16): delivered; the listed gaps are closed and the layout test runs.**
 - **Chat info.** `info_panel.rs` owns the breakpoint (`INFO_WIDE_AT = WIDE_AT + 300`), the
   participant list (`PEOPLE_SHOWN = 14`, then `+ N other members`) and the shared-media grid
   (`MEDIA_SHOWN = 18`, images/clips/stickers only). `view/info.rs` mounts **one** element: a
@@ -702,36 +801,58 @@ tray/layer-shell overlay (optional), read-only badges. **Depends:** P1/P2.
   composer narrow instead of sliding under it), a full-window sheet below the breakpoint. The way
   in is a small `i` under the chat header (it yields that corner to the find bar); the header's ✕
   or a back button closes it. Mute/Pin/Archive go through the same `AppMsg`s as the inbox row, so
-  a live backend refuses with the inbox's own toast and a read-only badge is drawn.
+  a live backend refuses with the inbox's own toast and a read-only badge is drawn. A sheet wider
+  than 560 pt centres its content in that column instead of stretching action rows across the
+  window, and the shared-media grid grows from 3 to up to 6 columns to fill it.
 - **Find in conversation.** `search_hits.rs` builds byte-exact, case-insensitive ranges
   (char-boundary safe) and keys hits by message id, so a page prepend updates the count without
   moving the reader. `search_state.rs` holds the query, the hit list, the current hit and the
   count; `view/search.rs` draws the bar under the chat header with a keyed `TextHighlight` on the
   current hit (its rect is read from the element list, not `presented` — a highlight is not a
   layout box). Enter/⇧Enter walk the hits, “All chats” switches to the global layer, Escape closes
-  it from its own field. Jumping centres the row and rings it (`AppMsg::Search(Jump)`).
+  it from its own field *and* from P7's layer table. Jumping centres the row and rings it
+  (`AppMsg::Search(Jump)`). ⌘/Ctrl+F is its chord (P7), and the bar's width/left come from the
+  frame's own width, so 400 pt does not place it with a sidebar that is not mounted.
 - **Global search.** A modal over the window (Rune's modal dismissal closes it), scope chips
   All/Chats/Messages, chats from `search_hits::chats` and messages from the mock index plus the
   open chat's loaded timeline. Never built on a live backend: a live build's message results come
-  only from the real open timeline, so the layer cannot fabricate text.
+  only from the real open timeline, so the layer cannot fabricate text. ⌘⇧/Ctrl+Shift+F opens it
+  (P7); the card is centred by a column, not a row (`el()` is horizontal, where `items_center`
+  only centres vertically — the 1000 pt still showed it pinned to the leading edge).
 - **Notifications.** `notify.rs` is the policy: one place decides toast vs nothing (muted chat,
   the open chat, a mention, the sound/banner defaults from P5's settings) and records the
   `Decision`; `Desktop` is a no-op seam (a test installs a recorder), nothing posts by default.
   The same call site feeds the toast and the row's unread badge, and a launch/whole page does not
-  toast.
-- **Tests.** `tests/info.rs` (12, 1 ignored), `tests/search.rs` (14), `tests/notify.rs` (7), plus
-  unit tests in `info_panel.rs`, `search_hits.rs`, `search_state.rs` and `notify.rs`.
-- **Ignored.** `info::crossing_the_breakpoint_animates_the_panel_instead_of_swapping_it` —
-  `#[ignore = "WIP: the panel snaps between dock and sheet (absolute layout is not sprung)"]`.
-  The panel is one element in both shapes, but its rect is an absolute offset, so a resize snaps
-  instead of gliding; making it travel needs a layout change, not a test fix.
-- **Gaps:** no snapshot scenes in `scripts/qa/rune-snap.sh` — `main.rs` registers
-  `info/find/search/notify` scenes but no goldens are rendered for them yet; Escape is handled by
-  the bar/field and the modal, not by P7's table (`shortcuts::layer_open` does not include
-  `search`/`info_open`); there is no chord of its own (⌘F is still the switcher, and the global
-  layer is reached from the find bar); mute/pin/archive are mock-only; the participants list is
-  the chat's cached `member_names` (no live member paging) and the info media grid is the loaded
-  page, not the whole room.
+  toast. The shell's toast stack is now a bottom-pinned *column* sized to its contents: the old
+  full-height box pinned by its bottom sat above the window, so no toast could be seen (the P11
+  stills are the first frames that show one).
+- **Breakpoint motion.** The panel is one element in both shapes and its rect is the panel's
+  layout spring (`tok::motion::REFLOW`), but `poll` samples the root's laid-out width one frame
+  after a resize (`AppState::drawn_width` via `El::on_layout_tx`) and moves the panel's target on
+  that next, animated commit. A resize frame is a relayout, which Rune lands instantly; deferring
+  by one frame is what lets the dock↔sheet change travel and widen instead of swapping. The
+  entrance is `motion::info_panel()` (18 pt from the trailing edge + fade) so it never starts
+  outside the window and the motion lint stays clean. `tests/info.rs`'s
+  `crossing_the_breakpoint_animates_the_panel_instead_of_swapping_it` is **un-ignored and passes**:
+  it reads the drawn rect on 60 frames each way, asserts intermediate x *and* width, no
+  single-frame teleport, and the final dock/sheet geometry.
+- **Evidence.** Goldens `docs/qa/rune/scene-{info-1200,info-400,info-group-1000,find-1000,
+  find-400,search-1000,search-400,notify-1000,notify-400}.png`, rendered by
+  `scripts/qa/rune-snap.sh` at narrow and wide widths (1200 docks, 1000/400 are sheets). The
+  snapshots were inspected and fixed two real defects (the find bar/info toggle using the previous
+  frame's `s.wide()` at 400, and the off-window toast stack). `scripts/qa/rune-info-motion.json`
+  (tap the toggle, jump the window 700 pt narrower, Escape) drives the gitignored
+  `info-motion-strip.png`/`info-motion.jsonl`: lint 288 frames, 274 animations, longest 933 ms,
+  29 idle frames, 0 off-window, 0 left animating.
+- **Tests.** `tests/info.rs` (12, **0 ignored**), `tests/search.rs` (14), `tests/notify.rs` (8,
+  including one that drives the `notify` scene and asserts the toast is on the frame), plus unit
+  tests in `info_panel.rs`, `search_hits.rs`, `search_state.rs` and `notify.rs`. P7's
+  `tests/keys_shortcuts.rs` covers both search chords and Escape from an unfocused composer.
+- **Gaps:** mute/pin/archive are mock-only (the live gate refuses with a toast); the participants
+  list is the chat's cached `member_names` (no live member paging) and the info media grid is the
+  loaded page, not the whole room; global message search on live only sees the open timeline; the
+  toast is in-app only (`Desktop` is still a no-op seam by design), and a toast over a scrolling
+  timeline paints above the rows, not inside the conversation's clip.
 
 ### P12 — Live sending (explicitly gated, never run by agents)
 **Owns:** `crates/ui-model/src/live_send.rs` (new, behind `live-send`),
