@@ -21,13 +21,39 @@ use crate::theme::Skin;
 const CARD_MAX_W: f32 = 760.0;
 const ROW_H: f32 = 32.0;
 const COL_GAP: f32 = 22.0;
+const PAD: f32 = 12.0;
+/// A section heading plus the 2 pt under it.
+const SECTION_HEAD: f32 = 15.0;
+const SECTION_GAP: f32 = 14.0;
+const HEADER_H: f32 = 46.0;
+const FOOTER_H: f32 = 26.0;
 
-pub fn sheet(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
+pub fn sheet(_s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
     let platform = rune::KeyPlatform::current();
     let groups = shortcuts::help_rows(platform);
     let columns = if w >= CARD_MAX_W + 64.0 { 2 } else { 1 };
     let card_w = (w - 32.0).min(CARD_MAX_W).max(280.0);
-    let card_h = (h - 48.0).min(660.0).max(320.0);
+    let split = split(&groups, columns);
+    // The card is as tall as the table it renders, so a two-column sheet does not
+    // leave a hollow half. One column (a 400 pt window) is taller than the window:
+    // the body scrolls instead, with the edge fade marking the cut.
+    let tallest = split
+        .iter()
+        .map(|column| {
+            let sections = column.len() as f32;
+            column
+                .iter()
+                // Each section column has a 2 pt gap between its heading and every
+                // row, so the rows cost `ROW_H + 2`, not `ROW_H`.
+                .map(|(_, rows)| SECTION_HEAD + rows.len() as f32 * (ROW_H + 2.0))
+                .sum::<f32>()
+                + SECTION_GAP * (sections - 1.0).max(0.0)
+        })
+        .fold(0.0_f32, f32::max);
+    // +10 pt of slack: the last row must sit inside the card, not under the footer's
+    // edge (a scroll view that is 2 pt short still clips its last line).
+    let needed = PAD * 2.0 + HEADER_H + 1.0 + FOOTER_H + tallest + 10.0;
+    let card_h = (h - 48.0).min(needed).max(320.0);
     let inner_w = card_w - 24.0;
 
     let mut body = row()
@@ -36,8 +62,8 @@ pub fn sheet(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .min_h(0.0)
         .gap(COL_GAP)
         .items_start();
-    for column in split(&groups, columns) {
-        let mut stack = col().grow(1.0).min_w(0.0).gap(14.0);
+    for column in split {
+        let mut stack = col().grow(1.0).min_w(0.0).gap(SECTION_GAP);
         for (group, rows) in column {
             stack = stack.child(section(&group, &rows, sk, inner_w));
         }
@@ -49,7 +75,7 @@ pub fn sheet(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec { stick_bottom: false })
-        .scroll_edge_fade(12.0)
+        .scroll_edge_fade(20.0)
         .child(body);
 
     let card = col()
@@ -58,8 +84,8 @@ pub fn sheet(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .h(card_h)
         .max_h(card_h)
         .min_h(0.0)
-        .px(12.0)
-        .py(12.0)
+        .px(PAD)
+        .py(PAD)
         .radius(18.0)
         .fill(sk.card)
         .border(1.0, sk.border)
@@ -90,7 +116,7 @@ fn header(sk: &Skin, platform: rune::KeyPlatform) -> El {
     };
     row()
         .w_full()
-        .h(46.0)
+        .h(HEADER_H)
         .px(4.0)
         .pb(8.0)
         .items_center()
@@ -226,7 +252,7 @@ fn footer(sk: &Skin, platform: rune::KeyPlatform) -> El {
     };
     row()
         .w_full()
-        .h(26.0)
+        .h(FOOTER_H)
         .pt(8.0)
         .px(4.0)
         .items_center()
