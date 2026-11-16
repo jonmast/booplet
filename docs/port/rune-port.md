@@ -590,6 +590,59 @@ build, render the reference matrix, diff PNGs and trace geometry, review the cha
 **Acceptance:** `cargo build --locked` from a clean cache; strict snapshot job green; GTK still
 builds. **Depends:** none; do before the first upstream bump.
 
+**Status (P9, 2026-11-15): delivered — vendored, offline, gated; CI written but not yet run.**
+- **Vendored tree.** `vendor/rune` is a byte-for-byte copy of `anomalyco/rune@2c4cf4d9` (29 MB,
+  1,614 files): the four workspace crates this port needs (`rune`, `rune-motion`, `rune-staging`,
+  `rune-taffy`) plus `procwatch` (an optional `frame-profile` path dependency whose manifest Cargo
+  must read), the six crates Rune patches (`winit` 0.30.13, `parley_engine` 0.12.0, `wgpu-hal`
+  30.0.1, `accesskit_windows` 0.35.2, `accesskit_macos` 0.27.2, `tiny-skia-path` 0.11.4) and their
+  upstream `.patch` files as provenance. No source line is edited; `diff -r` against the cargo git
+  checkout at that rev shows no changed file.
+- **Wiring.** Root `rune = { path = "vendor/rune/crates/rune", features = ["tooling"] }` and five
+  `[patch.crates-io]` paths (the sixth, `tiny-skia-path`, is a path dependency of Rune's own
+  manifest, so a global patch would also hit resvg's copy — it deliberately is not patched).
+  `[workspace] exclude = ["vendor"]` keeps the vendored crates out of `--workspace` builds;
+  `vendor/rune/Cargo.toml` is the minimal inner workspace they need for `edition`/`license`/
+  `[lints]` inheritance. `Cargo.lock`'s diff at the switch was **source lines only** — no version
+  moved, which is the mechanical form of "behaviour-neutral", and the rev stays recorded in
+  `vendor/rune/REV`, `Cargo.toml` and the ADR.
+- **Integrity + pin gate.** `scripts/qa/check-rune-pin.sh` now verifies the vendoring instead of a
+  git rev: `REV` is 40 hex and appears in the ADR and `Cargo.toml`; no manifest names the Rune
+  remote; each vendored crate exists at exactly the version `Cargo.lock` resolved from its path
+  (no registry/git source, no duplicate); every file matches `vendor/rune/SHA256SUMS` and no
+  unlisted file was dropped in (both tamper modes tested by hand); the six provenance patches are
+  present; the inner workspace lists every copied crate; the `live-send` half is unchanged.
+  Runtime: 0.2 s.
+- **Offline build.** `cargo build --locked --offline -p beeper-lite-rune` succeeds from the
+  vendored sources. Proven independently with a temporary `CARGO_HOME` containing only a symlink
+  to the crates.io cache and **no** `git/` at all, after touching `vendor/rune/crates/rune/src/
+  lib.rs`: it recompiled `rune` from the vendor path and finished (2m44s). The temp home was
+  deleted.
+- **CI.** `.github/workflows/ui-rune.yml` (actionlint clean): `gates` (pin + read-only),
+  `build` (`cargo fetch`, then `--locked --offline`, then asserts no `~/.cargo/git/checkouts/rune-*`
+  was created and the lock names no Rune remote), `tests` (ui-model + ui-rune), `snapshots`
+  (`RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh`: matrix, strips, traces, motion lint, emoji
+  colour/lint, strict golden compare; Mesa lavapipe ICD for a runner with no GPU stack), `gtk`
+  (`cargo check -p beeper-lite-app`). Everything runs through `nix develop`; the file's header
+  lists the system deps each job relies on. Runs headless: no compositor, no display.
+- **Bump checklist.** The ADR now has "Bumping Rune" (recorded rev → changelog review → re-copy +
+  `REV` + sums → lock re-resolve and its diff read → build/tests → reference matrix strict with
+  every changed PNG reviewed → trace-geometry/run-count diff → read-only + GTK + pin gates →
+  sliced commits → rollback), plus a bump log.
+- **Acceptance evidence (run here).** At the vendoring commit, `RUNE_SNAP_STRICT=1
+  scripts/qa/rune-snap.sh` rendered all 80 goldens with **zero** git changes and every lint green
+  (motion: 1–61 animations per run, longest 1150 ms (bounded QR pulse), 0 off-window, 0 left
+  animating; emoji: anchor 8 pt, width 630 pt); `cargo check -p beeper-lite-app` green;
+  `cargo build --locked --offline` green.
+- **Gaps.** The workflow has not been run on GitHub: `nix develop` on a stock runner and the
+  `nixpkgs#mesa` lavapipe ICD path are unexercised (they are the two things to watch on its first
+  run). "Offline" means no network *for Rune* and no git checkout: the crates.io cache is still
+  needed (CI warms it with one `cargo fetch`), because vendoring all of Matrix/GTK is the
+  ≫1 GB option the ADR rejects. `cargo metadata --offline` fails on `console_error_panic_hook`
+  (a wasm-only dep with no cached manifest) — pre-existing, and `cargo build --offline` is
+  unaffected. The goldens in the shared working tree at the time of writing are a render of P6's
+  in-progress lightbox/media code, not of this package.
+
 ### P10 — macOS packaging
 **Owns:** `crates/ui-rune/src/mac.rs` (new), `scripts/mac-app` (new), `flake.nix` (macos-check
 shell additions), `docs/port/macos.md`.
