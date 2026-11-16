@@ -143,11 +143,27 @@ Gates run on the final tree:
 ## Goldens
 
 The avatar/chip restructure changes the timeline's pixels (the avatar moves up
-one chip row; the chips keep their old rhythm). 53 committed stills/motion
-strips were re-rendered from a **pinned copy** of the built debug binary
-(`RUNE_BIN` pointing at the copy, `RUNE_SNAP_NO_BUILD=1`), and `rune-motion-lint` is OK
-(432 frames, 31 animations, longest 917 ms, 0 off-window, 0 left animating).
-Files whose diff was encoding-only (0 differing pixels) were left at HEAD.
+one chip row; the chips keep their old rhythm). A local render from a **pinned
+copy** of the built debug binary (`RUNE_BIN` pointing at the copy,
+`RUNE_SNAP_NO_BUILD=1`) put the change at 50 stills and 3 motion sheets, with
+`rune-motion-lint` OK (432 frames, 31 animations, longest 917 ms, 0 off-window,
+0 left animating). Those images are **not committed here**: the final golden
+pass re-renders everything at the merged HEAD from a pinned binary, and
+committing them now would collide with that pass (and with QA2's inbox-avatar
+stills). Scenes this fix changes:
+
+- every scene built on `timeline_fixtures::reactions`: `timeline-reactions`,
+  `context-menu`, `context-menu-mine`, `reaction-picker`,
+  `reaction-picker-mine`, `reactors`, `typing`, `typing-indicator`,
+  `typing-light`, `source`;
+- the default mock conversation (the same chat with one reacted bubble):
+  `wide-{400,700,1000,1400}-{1.5x,2x}`, `inbox-{unread,zero,hover,archive,
+  pinned,disconnected,favourites,network}`, `history`, `attach-*`, `emoji-*`,
+  `find`, `info`, `notify`, `compact-chat`;
+- the `timeline-motion`, `timeline-menu-motion` strips.
+
+`scene-timeline-replies`, `scene-timeline-media` and the other timeline
+close-ups without a reacted first bubble are pixel-identical.
 
 ## Follow-ups
 
@@ -160,3 +176,33 @@ Files whose diff was encoding-only (0 differing pixels) were left at HEAD.
   10 s probe (27 visible rows, no further `fill paginated` line before exit).
   This is older-history pagination, not the reported newest-tail defect; it was
   left alone and is worth a separate probe with a longer run.
+- `LiveBackend::avatar_mxc` is now the one-line live override QA round 2 needs
+  for the inbox avatar pipeline (`Backend::avatar_mxc` was added as a default
+  `None`, so mock rows are unchanged). QA2's branch adds the same trait method;
+  the merge is a one-hunk duplicate.
+
+### Live RSS plateau (QA round 2, P1) — diagnosis only
+
+The reported numbers (release, 255.6 MiB after ten paced opens, 260.0 at 12,
+228.6 idle, flat over the last 5 s) do not look like a timeline leak in
+`live.rs`:
+
+- one timeline is retained at a time (`open: Option<OpenTimeline>`), a new
+  publish drops the old `Arc<Timeline>` and its cancel sender, and the old
+  `run_timeline` exits and drops its stream, so old rooms are not kept by this
+  adapter;
+- matrix-sdk's event cache auto-shrinks a room to its last chunk when the last
+  subscriber drops, and this adapter never calls `forget_room` (the 0.19 path
+  that leaves a broken state entry);
+- the delta from idle (≈27 MiB) is almost exactly the decoded-texture LRU:
+  `media_live::MAX_TEXTURES = 12` textures at `BUBBLE_PX = 720` RGBA
+  (12 × 720 × 720 × 4 ≈ 24.8 MiB), plus a few MiB of per-room cache objects.
+
+Proposed bound for a dedicated pass (not done here: it needs a release
+measurement, and a release build would cost most of the remaining disk): give
+`MediaState::textures` a **byte budget** (e.g. 24 MiB) instead of a fixed count,
+evicting by decoded size, or drop `MAX_TEXTURES` to 8 for the timeline planner
+while the inbox-avatar set keeps its own small bound. Either should recover
+~8 MiB and put the ten-chat plateau under 250 MiB without touching timeline
+retention. The measurement harness already exists in QA2
+(`measure-inbox.sh`/`rss-sample.sh`).

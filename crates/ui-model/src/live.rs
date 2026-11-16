@@ -788,13 +788,15 @@ impl Backend for LiveBackend {
         }
     }
 
-    fn request_avatar(&self, chat_id: &str, px: u32) {
-        let mxc = self
-            .avatars
+    fn avatar_mxc(&self, chat_id: &str) -> Option<String> {
+        self.avatars
             .lock()
             .ok()
-            .and_then(|map| map.get(chat_id).cloned());
-        let Some(mxc) = mxc else {
+            .and_then(|map| map.get(chat_id).cloned())
+    }
+
+    fn request_avatar(&self, chat_id: &str, px: u32) {
+        let Some(mxc) = self.avatar_mxc(chat_id) else {
             return;
         };
         self.request_media(MediaRequest {

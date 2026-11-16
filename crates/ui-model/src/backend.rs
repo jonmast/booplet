@@ -268,6 +268,17 @@ pub trait Backend {
     /// Lazily fetch an avatar; the UI calls this when a row is first mounted.
     fn request_avatar(&self, _chat_id: &str, _px: u32) {}
 
+    /// The room avatar (`mxc://…`) the backend knows for `chat_id`, if any.
+    ///
+    /// The plain [`Chat`] shape carries a seed for the procedural gradient, not
+    /// the room's media URI. The live adapter's room list keeps the URI, so the
+    /// inbox avatar planner can compute the same texture key
+    /// ([`MediaSpec::cache_key`]) its fetch will answer with. A backend whose
+    /// rows are mock/procedural returns `None`.
+    fn avatar_mxc(&self, _chat_id: &str) -> Option<String> {
+        None
+    }
+
     /// Ask for one media blob. The result arrives as
     /// [`BackendEvent::Media`] (or [`BackendEvent::MediaFailed`]) carrying the
     /// request's key. The default does nothing: the mock paints its own
