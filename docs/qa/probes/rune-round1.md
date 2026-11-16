@@ -23,7 +23,7 @@ landed by other work packages; the rest are the QA1 batch (`c789d79`, `081e0c8`,
 |---|---|---|
 | P1-1 `live` feature does not compile | P1 | `a407aa8` *ui-model: live build compiles again* |
 | P1-2 light text inputs are white on white | P1 | `c789d79`: every field goes through `view::widgets::text_input(.., sk)`, `tests/theme_inputs.rs` asserts the ink, `scripts/qa/check-text-input.sh` lints bare calls, and five light goldens carry typed text |
-| P1-3 92 of 108 goldens stale | P1 | `fd94531` (re-rendered at `c826123`); the full set is re-rendered again in `qa: goldens re-rendered at 315dd65` |
+| P1-3 92 of 108 goldens stale | P1 | `fd94531` (re-rendered at `c826123`); the full set is re-rendered again in `cad1d59` *qa: goldens re-rendered at 8cae6e1* |
 | P2-1 read ticks invisible on own bubbles | P2 | `081e0c8`: white `Read` tick on own bubbles (>=3:1 across the accent gradient in both palettes), with a contrast test |
 | P2-2 `faint` text below WCAG AA | P2 | `081e0c8`: `faint` is a solid, measured tier; `theme::tests` asserts primary/secondary/faint >=4.5:1 on bg, rail, sidebar and card in both palettes |
 | P2-3 rail "99+" overflows the 48 pt rail | P2 | `315dd65`: the pill is right-pinned to its icon (unique keys per space/network); `tests/inbox.rs` asserts both three-digit pills stay inside the rail |
