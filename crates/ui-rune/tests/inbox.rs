@@ -51,9 +51,29 @@ fn click_key(rt: &mut Runtime<AppState>, key: &str) {
         .0;
     let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_move(x, y);
+    // Paint only, but a hover-revealed control enters the hit list on the frame
+    // that draws it: the press needs that frame before the pointer goes down.
+    rt.frame(1.0 / 60.0);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
     rt.frame(1.0 / 60.0);
+}
+
+/// A still pointer over an element, with the frame that paints its hover.
+fn hover_key(rt: &mut Runtime<AppState>, key: &str) {
+    let r = rt
+        .presented(key)
+        .unwrap_or_else(|| panic!("{key} is not on screen"))
+        .0;
+    rt.pointer_move(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.frame(1.0 / 60.0);
+}
+
+fn opacity(rt: &Runtime<AppState>, key: &str) -> f32 {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .map_or(-1.0, |e| e.opacity)
 }
 
 fn chat(id: &str, name: &str, net: Network, ts: i64) -> Chat {
@@ -436,6 +456,48 @@ fn an_empty_filter_shows_its_own_empty_state() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn hover_is_paint_only_and_the_action_pill_rests_hidden() {
+    // QA round 2 (P2-1): a pointer crossing rows must not commit the view. The
+    // pill is always mounted and `group_opacity` reveals it, so the assertion is
+    // the painted opacity and the runtime's commit counter, not `AppState`.
+    let mut rt = runtime(AppState::with_mock(20));
+    settle(&mut rt, 10);
+    let ids = rt.state.visible_ids();
+    let id = ids.get(4).cloned().expect("the fifth row is above the fold");
+    let pin = RowActionKey::new(format!("{id}-pin"));
+    assert_eq!(opacity(&rt, pin.as_str()), 0.0, "the pill rests hidden");
+
+    let before = rt.stats.commits;
+    hover_key(&mut rt, ChatRowKey::new(&id).as_str());
+    assert_eq!(
+        rt.stats.commits, before,
+        "hovering a row must not commit the view"
+    );
+    assert_eq!(opacity(&rt, pin.as_str()), 1.0, "hover reveals the pill");
+
+    // Crossing to the next row is the same paint-only path in both directions.
+    let next = ids.get(5).cloned().expect("the sixth row is above the fold");
+    let next_pin = RowActionKey::new(format!("{next}-pin"));
+    let before = rt.stats.commits;
+    hover_key(&mut rt, ChatRowKey::new(&next).as_str());
+    // The old row's pill fades out (0.1 s) while the new one lands instantly;
+    // both are paint steps on the same frames.
+    for _ in 0..8 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        rt.stats.commits, before,
+        "crossing rows must not commit the view"
+    );
+    assert_eq!(opacity(&rt, next_pin.as_str()), 1.0);
+    assert!(
+        opacity(&rt, pin.as_str()) <= 0.01,
+        "the old row rests again: {}",
+        opacity(&rt, pin.as_str())
+    );
+}
+
+#[test]
 fn hover_actions_act_on_their_row_and_do_not_select_it() {
     let mut rt = runtime(AppState::with_mock(20));
     settle(&mut rt, 6);
@@ -447,11 +509,10 @@ fn hover_actions_act_on_their_row_and_do_not_select_it() {
     let selected_before = rt.state.selected.clone();
     assert_ne!(id, selected_before);
 
-    rt.update(|s, _| s.hovered_row = Some(id.clone()));
-    rt.frame(1.0 / 60.0);
+    hover_key(&mut rt, ChatRowKey::new(&id).as_str());
     for action in ["archive", "pin", "mute", "unread"] {
         let key = RowActionKey::new(format!("{id}-{action}"));
-        assert!(has_key(&rt, key.as_str()), "hover mounts {action}");
+        assert_eq!(opacity(&rt, key.as_str()), 1.0, "hover reveals {action}");
     }
 
     click_key(&mut rt, RowActionKey::new(format!("{id}-pin")).as_str());
@@ -464,11 +525,14 @@ fn hover_actions_act_on_their_row_and_do_not_select_it() {
         "pressing an action must not also press the row"
     );
 
-    // Mark unread keeps the row; archive removes it from the Inbox.
+    // Mark unread keeps the row; archive removes it from the Inbox. Pin moved
+    // the row (its pin order springs), so let that settle before aiming again.
+    settle(&mut rt, 40);
     click_key(&mut rt, RowActionKey::new(format!("{id}-unread")).as_str());
     assert!(rt.state.chat(&id).map(|c| c.unread >= 1).unwrap_or(false));
     assert!(rt.state.visible_ids().contains(&id));
 
+    settle(&mut rt, 10);
     click_key(&mut rt, RowActionKey::new(format!("{id}-archive")).as_str());
     assert!(rt.state.chat(&id).map(|c| c.archived).unwrap_or(false));
     assert!(
@@ -716,7 +780,7 @@ fn favourites_are_the_unarchived_pins_in_inbox_order() {
 
 #[test]
 fn favourites_hide_in_the_archive_and_under_a_network() {
-    let mut s = AppState::with_mock(40);
+    let s = AppState::with_mock(40);
     let first = favourite_chats(&s)
         .first()
         .map(|c| c.id.clone())

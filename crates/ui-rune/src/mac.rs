@@ -198,10 +198,22 @@ pub fn run(spec: AppSpec<AppState>) {
             }
             app = app.menu_item(item);
         }
+        app = ready_warm_up(app);
         app.run();
     }
     #[cfg(not(target_os = "macos"))]
-    rune::run(spec);
+    ready_warm_up(rune::App::new(spec)).run();
+}
+
+/// Register the deferred startup work for the first frame Rune reports ready.
+///
+/// Rune's `on_ready` hands out a `WindowHandle`, which cannot mutate state; the
+/// documented pattern is to capture `App::handle()` first and queue an update
+/// from the callback. The update runs on the UI thread and commits the next
+/// frame, after the first one has drawn (QA round 2, P2-4).
+fn ready_warm_up(app: rune::App<AppState>) -> rune::App<AppState> {
+    let handle = app.handle();
+    app.on_ready(move |_| handle.update(|s: &mut AppState, tx| s.warm_start(tx)))
 }
 
 #[cfg(test)]

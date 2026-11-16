@@ -21,9 +21,13 @@ pub fn on_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn poll(s: &mut AppState, t: f64, tx: &mut Tx) -> bool {
     if !s.booted {
         s.update(AppMsg::Boot, tx);
-        // The composer starts focused; the first frame should not have to be
-        // clicked before typing works.
-        tx.focus(ComposerKey::raw().as_str(), false);
+        // The composer starts focused only when it can send. A read-only live
+        // account must not open on a caret over the "Read-only account"
+        // placeholder (QA round 2, P3-2); the field keeps its model focus off,
+        // so nothing draws the caret.
+        if s.can_compose() {
+            tx.focus(ComposerKey::raw().as_str(), false);
+        }
     }
     s.poll(t, tx)
 }

@@ -78,6 +78,9 @@ pub fn sidebar(s: &AppState, sk: &Skin, full: bool) -> El {
                 .growth(GrowthSpec::default())
                 .w_full()
                 .virtual_rows_version(version)
+                // Live room avatars: one fetch per visible row, cancelled when
+                // it scrolls away. Paint-only, like the timeline's media window.
+                .on_visible_rows(|s: &mut AppState, visible| s.inbox_media_window(visible))
                 .virtual_rows(
                     order.len(),
                     ROW_H,

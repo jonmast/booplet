@@ -86,6 +86,21 @@ fn the_compact_inbox_page_mounts_the_same_keys() {
 }
 
 #[test]
+fn the_composer_and_upload_keys_keep_their_wire_strings() {
+    // QA round 2 (P3-1): these were the six stringly keys Batch B/E added. The
+    // newtype is the compile-time half; this pins the strings so a rename is a
+    // visible diff, not a silently unresolved key.
+    use beeper_lite_rune::keys::{
+        ComposerDropHintKey, StagedSizeKey, StagedThumbKey, UploadRingDotKey, UploadRingKey,
+    };
+    assert_eq!(ComposerDropHintKey::raw().as_str(), "composer-drop-hint");
+    assert_eq!(StagedThumbKey::raw().as_str(), "staged-thumb");
+    assert_eq!(StagedSizeKey::raw().as_str(), "staged-size");
+    assert_eq!(UploadRingKey::raw().as_str(), "upload-ring");
+    assert_eq!(UploadRingDotKey::new("3").as_str(), "upload-ring-dot-3");
+}
+
+#[test]
 fn every_inbox_row_key_is_its_chat_id() {
     let rt = runtime(1200.0);
     // The virtual list only mounts a window, so check the rows that are built.

@@ -3,8 +3,9 @@
 //!
 //! Every test here installs [`beeper_lite_rune::attachment::FakePicker`] (the
 //! `AppState` constructors do by default). No test can construct the real
-//! picker: its constructor and its `pick` both panic under the harness (see
-//! `attachment/picker.rs`), and the in-process driver never spawns a process.
+//! picker: its constructor asserts under the harness and `pick` returns before
+//! any subprocess (see `attachment/picker.rs`), and the in-process driver never
+//! spawns a process.
 //!
 //! What is proved:
 //! * the menu opens the picker seam and stages a real fixture (name, size);
@@ -23,7 +24,9 @@ use std::sync::Arc;
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::attachment::{FakePicker, PickedFile};
 use beeper_lite_rune::compose_mode::AttachKind;
-use beeper_lite_rune::keys::{AttachMenuKey, ComposerKey, StagedChipKey};
+use beeper_lite_rune::keys::{
+    AttachMenuKey, ComposerDropHintKey, StagedChipKey, StagedSizeKey, StagedThumbKey,
+};
 use beeper_lite_rune::view;
 use beeper_lite_ui_model::model::{Media, Tick};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -84,11 +87,11 @@ fn the_menu_stages_a_real_fixture_with_its_name_and_size() {
         "the staged row is visible above the input"
     );
     assert!(
-        rt.presented("staged-thumb").is_some(),
+        rt.presented(StagedThumbKey::raw().as_str()).is_some(),
         "the image's thumbnail tile is the row's leading element"
     );
     assert!(
-        rt.presented("staged-size").is_some(),
+        rt.presented(StagedSizeKey::raw().as_str()).is_some(),
         "the row says the kind and the size"
     );
     assert!(
@@ -171,6 +174,24 @@ fn a_dropped_file_stages_and_a_second_drop_replaces_it() {
         rt.state.staged.as_ref().map(|s| s.kind),
         Some(AttachKind::Photo)
     );
+}
+
+#[test]
+fn the_drop_hint_uses_its_typed_key_while_a_file_is_over_the_composer() {
+    let mut rt = runtime();
+    let key = ComposerDropHintKey::raw();
+    assert!(
+        rt.presented(key.as_str()).is_none(),
+        "the hint is not mounted at rest"
+    );
+    update(&mut rt, AppMsg::DropHover(true));
+    assert!(
+        rt.presented(key.as_str()).is_some(),
+        "a drag over the composer mounts the drop hint"
+    );
+    update(&mut rt, AppMsg::DropHover(false));
+    for i in 0..40 { rt.frame(1.0 / 60.0); if i%5==0 { eprintln!("f{i} presented={:?}", rt.presented(key.as_str())); } }
+    assert!(rt.presented(key.as_str()).is_none());
 }
 
 #[test]

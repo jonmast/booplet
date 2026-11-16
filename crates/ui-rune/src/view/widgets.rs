@@ -6,7 +6,8 @@
 use beeper_lite_ui_model::model::{Chat, Network};
 use rune::{Color, El, TextEdit, TextStyle, col, el, row, text, tok};
 
-use crate::theme::{Skin, avatar_color, avatar_top, initials};
+use crate::app::AppState;
+use crate::theme::{Skin, avatar_color, avatar_top, badge_ink, initials};
 
 /// The port's text field. Rune's `text_input` draws white ink by default, which
 /// is invisible on the light palette's white cards; taking the skin here means a
@@ -33,29 +34,34 @@ pub fn badge_text(net: Network, base: f32, color: Color) -> El {
         .color(color)
 }
 
-pub fn avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -> El {
-    let badge = el()
+fn network_badge(size: f32, net: Network, sk: &Skin) -> El {
+    el()
         .absolute(size - 15.0, size - 15.0)
         .size(15.0, 15.0)
         .radius(7.5)
         .fill(tok::accent(net.accent_slot(), sk.dark))
         .border(2.0, sk.sidebar)
         .center()
-        .child(badge_text(net, 8.5, Color::WHITE).a11y_hidden());
+        .child(badge_text(net, 8.5, badge_ink()).a11y_hidden())
+}
+
+fn initials_disc(seed: u64, name: &str, size: f32, sk: &Skin) -> El {
     el().size(size, size)
+        .radius(size / 2.0)
+        .gradient(avatar_top(seed, sk.dark), avatar_color(seed, sk.dark))
+        .center()
         .child(
-            el().size(size, size)
-                .radius(size / 2.0)
-                .gradient(avatar_top(seed, sk.dark), avatar_color(seed, sk.dark))
-                .center()
-                .child(
-                    text(initials(name))
-                        .font(TextStyle::new(size * 0.34, 600.0))
-                        .color(Color::WHITE)
-                        .a11y_hidden(),
-                ),
+            text(initials(name))
+                .font(TextStyle::new(size * 0.34, 600.0))
+                .color(Color::WHITE)
+                .a11y_hidden(),
         )
-        .child(badge)
+}
+
+pub fn avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -> El {
+    el().size(size, size)
+        .child(initials_disc(seed, name, size, sk))
+        .child(network_badge(size, net, sk))
 }
 
 /// The 2×2 composite avatar Beeper uses for groups.
@@ -88,15 +94,7 @@ pub fn group_avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -
             row().gap(3.0).justify_between().child(dot(1)).child(dot(2)),
             row().gap(3.0).justify_between().child(dot(3)).child(dot(4)),
         ]))
-        .child(
-            el().absolute(size - 15.0, size - 15.0)
-                .size(15.0, 15.0)
-                .radius(7.5)
-                .fill(tok::accent(net.accent_slot(), sk.dark))
-                .border(2.0, sk.sidebar)
-                .center()
-                .child(badge_text(net, 8.5, Color::WHITE).a11y_hidden()),
-        )
+        .child(network_badge(size, net, sk))
 }
 
 pub fn chat_avatar(chat: &Chat, size: f32, sk: &Skin) -> El {
@@ -104,6 +102,36 @@ pub fn chat_avatar(chat: &Chat, size: f32, sk: &Skin) -> El {
         avatar(chat.avatar_seed, &chat.name, size, chat.network, sk)
     } else {
         group_avatar(chat.avatar_seed, &chat.name, size, chat.network, sk)
+    }
+}
+
+/// A room's fetched photo clipped to the avatar circle, with its network badge.
+///
+/// The image fades in over the row (`motion::overlay_fade`): a texture that
+/// arrives after the row is already on screen must not pop.
+fn photo_avatar(chat: &Chat, size: f32, image: &rune::Image, sk: &Skin) -> El {
+    el().key(crate::keys::ChatAvatarKey::new(&chat.id).as_str())
+        .size(size, size)
+        .transition(crate::motion::overlay_fade())
+        .child(
+            el().size(size, size)
+                .radius(size / 2.0)
+                .clip_rounded(size / 2.0)
+                .child(
+                    el().size(size, size)
+                        .pixels_fit(image.pixels(), rune::SurfaceFit::Fill),
+                ),
+        )
+        .child(network_badge(size, chat.network, sk))
+}
+
+/// The state-aware row avatar: the live room's photo once it has arrived, else
+/// the gradient initials. The inbox and favourites use this; sender avatars keep
+/// [`avatar`] (their mxc comes from the message, not the room list).
+pub fn chat_avatar_for(s: &AppState, chat: &Chat, size: f32, sk: &Skin) -> El {
+    match s.chat_avatar_image(&chat.id) {
+        Some(image) => photo_avatar(chat, size, image, sk),
+        None => chat_avatar(chat, size, sk),
     }
 }
 
@@ -286,6 +314,6 @@ pub fn network_dot(net: Network, sk: &Skin) -> El {
         .radius(10.0)
         .fill(tok::accent(net.accent_slot(), sk.dark).alpha(0.9))
         .center()
-        .child(badge_text(net, 9.0, Color::WHITE).a11y_hidden())
+        .child(badge_text(net, 9.0, badge_ink()).a11y_hidden())
         .label(net.label())
 }

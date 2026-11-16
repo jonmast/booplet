@@ -860,4 +860,17 @@ fn a_read_only_backend_opens_without_a_caret() {
     rt.poll = Some(beeper_lite_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
+    // P3-2: the boot poll used to focus the field unconditionally, so the
+    // element (not just the model) reported focus and Rune drew a caret over
+    // the placeholder. Both halves are checked.
+    let composer = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(beeper_lite_rune::keys::ComposerKey::raw().as_str()))
+        .expect("the composer is mounted");
+    assert!(!composer.focused, "the read-only field must not take focus");
+    assert!(
+        composer.caret.is_none(),
+        "the read-only field must not draw a caret"
+    );
 }

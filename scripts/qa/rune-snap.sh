@@ -52,6 +52,7 @@ light_snap() {
 }
 
 scripts/qa/check-text-input.sh
+scripts/qa/check-element-keys.sh
 
 # The responsive matrix: narrow (400), just below the breakpoint (700),
 # desktop (1000) and wide (1400), at 1x, 1.5x and 2x. WIDE_AT is 748
@@ -88,7 +89,11 @@ snap "scene-inbox-unread-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene 
 snap "scene-inbox-pinned-1400.png" --size 1400x800 --scale 1.5 --at 0.4 --scene inbox-pinned
 snap "scene-inbox-archive-1000.png" --size 1000x800 --scale 1.5 --at 0.3 --scene inbox-archive
 snap "scene-inbox-zero-1000.png" --size 1000x800 --scale 1.5 --at 0.3 --scene inbox-zero
-snap "scene-inbox-hover-1000.png" --size 1000x800 --scale 2 --at 0.4 --scene inbox-hover
+# Hover is paint-only (Rune `hover_group` + `group_opacity`), so no scene can
+# set it: the still moves the pointer over the second row with a script, which
+# is the same path a real pointer takes and commits no view pass (P2-1).
+snap "scene-inbox-hover-1000.png" --size 1000x800 --scale 2 --at 0.4 \
+  --script scripts/qa/rune-inbox-hover.json
 snap "scene-inbox-disconnected-1000.png" --size 1000x800 --scale 1.5 --at 0.2 --scene inbox-disconnected
 # D1 — the favourites grid: nine unarchived pins across two lines, with an
 # unread, a mention, a muted chat and the open chat's ring. At 400 the shell is

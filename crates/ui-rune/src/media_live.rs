@@ -201,6 +201,9 @@ pub struct MediaState {
     decoder: Option<ImageCache>,
     /// The keys the current window wants, so a plan can cancel what left it.
     wanted: HashSet<String>,
+    /// The inbox's visible-avatar keys. Separate from `wanted`: the sidebar and
+    /// the timeline plan independently and must not cancel each other.
+    inbox_wanted: HashSet<String>,
     chat: String,
     window: Option<Range<usize>>,
     /// The bubble width budget of the last plan, so a delivery can re-plan the
@@ -222,6 +225,7 @@ impl MediaState {
             textures: BoundedCache::new(MAX_TEXTURES),
             decoder: None,
             wanted: HashSet::new(),
+            inbox_wanted: HashSet::new(),
             chat: String::new(),
             window: None,
             max_w: 0.0,
@@ -328,6 +332,52 @@ impl MediaState {
             start,
             cancel,
             left_chat,
+        }
+    }
+
+    /// Plan the inbox's visible room avatars at `px`.
+    ///
+    /// `rows` is `(chat id, mxc)` for the rows the sidebar reports visible, in
+    /// display order. It shares the request ledger and the texture LRU with the
+    /// timeline (so one in-flight cap and one byte bound cover both), but keeps
+    /// its own wanted set: scrolling the chat must not cancel the sidebar's
+    /// fetches and vice versa. The avatar key comes from the URI the backend
+    /// reports (`Backend::avatar_mxc`), which is the same key the fetch answers
+    /// with, so the row can paint it the moment it lands.
+    pub fn plan_inbox_avatars(&mut self, rows: &[(String, String)], px: u32) -> Plan {
+        let wanted: HashSet<String> = rows
+            .iter()
+            .map(|(_, mxc)| MediaSpec::avatar(mxc.clone()).cache_key(px))
+            .collect();
+        let mut cancel = Vec::new();
+        for key in self.inbox_wanted.difference(&wanted) {
+            if self.requests.is_inflight(key) {
+                cancel.push(key.clone());
+            }
+        }
+        for key in &cancel {
+            self.requests.done(key);
+        }
+
+        let mut start = Vec::new();
+        for (_, mxc) in rows {
+            if self.requests.inflight_len() >= MAX_INFLIGHT {
+                break;
+            }
+            let spec = MediaSpec::avatar(mxc.clone());
+            let key = spec.cache_key(px);
+            if self.textures.contains(&key) || self.requests.is_failed(&key) {
+                continue;
+            }
+            if self.requests.want(&spec, px).is_some() {
+                start.push(MediaRequest { key, spec, px });
+            }
+        }
+        self.inbox_wanted = wanted;
+        Plan {
+            start,
+            cancel,
+            left_chat: false,
         }
     }
 
