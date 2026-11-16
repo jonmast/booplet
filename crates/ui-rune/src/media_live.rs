@@ -349,12 +349,15 @@ impl MediaState {
             .iter()
             .map(|(_, mxc)| MediaSpec::avatar(mxc.clone()).cache_key(px))
             .collect();
-        let mut cancel = Vec::new();
-        for key in self.inbox_wanted.difference(&wanted) {
-            if self.requests.is_inflight(key) {
-                cancel.push(key.clone());
-            }
-        }
+        let mut cancel: Vec<String> = self
+            .inbox_wanted
+            .difference(&wanted)
+            .filter(|key| self.requests.is_inflight(key))
+            .cloned()
+            .collect();
+        // A set difference has no order; sort so cancels, traces and tests are
+        // deterministic run to run.
+        cancel.sort();
         for key in &cancel {
             self.requests.done(key);
         }
