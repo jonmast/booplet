@@ -116,8 +116,17 @@ fn the_help_sheet_reads_command_chords_on_macos() {
     assert_eq!(labels(Action::CloseWindow, KeyPlatform::Mac), ["⌘W"]);
     assert_eq!(labels(Action::Quit, KeyPlatform::Mac), ["⌘Q"]);
 
-    // ⌘F is bound (the switcher row today, P11's find row next): whichever
-    // action owns it, it must be Cmd on macOS and Ctrl on Linux.
+    // ⌘F is P11's in-chat find (the switcher keeps ⌘K), and ⌘⇧F is global
+    // search: whichever action owns them, they must be Cmd on macOS and Ctrl on
+    // Linux.
+    assert!(
+        labels(Action::FindInChat, KeyPlatform::Mac).contains(&"⌘F".to_string()),
+        "⌘F is find-in-conversation"
+    );
+    assert!(
+        labels(Action::GlobalSearch, KeyPlatform::Mac).contains(&"⇧⌘F".to_string()),
+        "⌘⇧F is the global search layer"
+    );
     let chord_named = |spec: &str, platform: KeyPlatform| {
         shortcuts::bindings_all()
             .iter()
