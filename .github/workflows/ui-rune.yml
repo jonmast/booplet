@@ -34,7 +34,7 @@ name: ui-rune
 
 on:
   push:
-    branches: [main, ui/rune]
+    branches: [main, ui/rune, ci/release]
     paths:
       - "crates/**"
       - "vendor/rune/**"

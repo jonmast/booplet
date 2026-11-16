@@ -3,7 +3,8 @@
 # Triggers:
 #   * a `v*` tag push (the normal path), and
 #   * `workflow_dispatch` with an explicit tag name (for re-running a release
-#     from a branch without moving the tag).
+#     from a branch without moving the tag). Set `publish: false` to build and
+#     upload the artifacts without creating a tag or a draft release.
 #
 # Jobs:
 #   prepare   validates the tag and derives the version used in asset names.
@@ -31,6 +32,11 @@ on:
         description: "Tag to release (must start with v, e.g. v0.1.0)"
         required: true
         type: string
+      publish:
+        description: "Create the draft release (and the tag if it does not exist). Set false to only build and upload artifacts."
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: read
@@ -149,6 +155,9 @@ jobs:
   release:
     name: draft release
     needs: [prepare, linux, macos]
+    # `inputs.publish` is null on a tag push, so only an explicit `false`
+    # from workflow_dispatch skips this job.
+    if: ${{ inputs.publish != false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
