@@ -31,18 +31,22 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
         .items_center()
         .gap(10.0);
     if !wide {
-        // Compact: the only way back to the inbox is the switcher, so the
-        // header's leading control opens it (Ctrl+K does the same).
+        // Compact: the inbox is the page underneath, so the leading control is
+        // the way back to it (Escape and Alt+Left do the same). The switcher is
+        // still the trailing search button and Ctrl+K.
         h = h.child(
             el()
+                .key(crate::keys::CompactBackKey::raw().as_str())
                 .size(30.0, 30.0)
                 .radius(15.0)
                 .center()
                 .hover(sk.hover)
                 .press_scale(0.92)
-                .label("Chats")
+                .label("Back to chats")
                 .child(icon_back(sk.dim))
-                .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(crate::app::AppMsg::OpenSwitcher, tx)),
+                .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                    s.update(crate::app::AppMsg::CompactBack, tx)
+                }),
         );
     }
     h = h

@@ -1,0 +1,7 @@
+{
+  "events": [
+    { "t": 0.40, "type": "tap", "key": "compact-back" },
+    { "t": 1.20, "type": "tap", "key": "chat-row-chat-0000" },
+    { "t": 2.00, "type": "tap", "key": "compact-back" }
+  ]
+}

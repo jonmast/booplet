@@ -66,11 +66,22 @@ keyed!(
     /// The inbox scroll viewport.
     ChatListKey,
     "chat-list"
-);
-keyed!(
+);keyed!(
     /// The growth stack inside the inbox viewport.
     ChatRowsKey,
     "chat-rows"
+);
+keyed!(
+    /// The compact layout's page host (`inbox` or `chat`); the page's key
+    /// changes when the reader moves between them, so the new one enters and the
+    /// old one exits through the page transition.
+    CompactPageKey,
+    "compact-page-"
+);
+keyed!(
+    /// The compact chat header's back button.
+    CompactBackKey,
+    "compact-back"
 );
 keyed!(
     /// One inbox row; the id is the chat id.
@@ -820,5 +831,7 @@ mod tests {
         assert_eq!(SidebarKey::raw().as_str(), "sidebar");
         assert_eq!(ChatRowKey::new("chat-0001").as_str(), "chat-row-chat-0001");
         assert_eq!(String::from(ComposerKey::raw()), "composer");
+        assert_eq!(CompactPageKey::new("chat").as_str(), "compact-page-chat");
+        assert_eq!(CompactBackKey::raw().as_str(), "compact-back");
     }
 }

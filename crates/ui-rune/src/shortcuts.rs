@@ -665,6 +665,13 @@ fn applies(when: When, s: &AppState) -> bool {
     }
 }
 
+/// Whether a layer above the compact page owns the keyboard. The compact chat
+/// page is itself a layer (Escape/Alt+Left pop it), but it must not swallow the
+/// app's global chords: archive, cycle and focus all work while reading a chat.
+fn blocking_layer(s: &AppState) -> bool {
+    top_layer(s).is_some_and(|layer| layer != Layer::CompactChat)
+}
+
 /// The action `e` asks for in `s`, resolved with `platform`'s modifier conventions
 /// (the running platform in the app; both in the tests).
 ///
@@ -676,7 +683,7 @@ pub fn action_for_on(e: &KeyEvent, s: &AppState, platform: KeyPlatform) -> Optio
             continue;
         }
         // While a layer owns the keyboard, ⌘↑/⌘↓ must not switch the chat behind it.
-        if layer_open(s)
+        if blocking_layer(s)
             && matches!(
                 binding.row.action,
                 Action::Cycle(_)

@@ -22,7 +22,8 @@ use rune::{Cx, El, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppState, SIDEBAR_MIN, WIDE_AT};
 use crate::info_panel;
-use crate::keys::{LabKey, RootKey, SidebarKey};
+use crate::keys::{CompactPageKey, LabKey, RootKey, SidebarKey};
+use crate::motion;
 use crate::theme::Skin;
 
 pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
@@ -56,14 +57,6 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .min_h(0.0)
         .child(inbox::rail(s, &sk))
         .child(el().w(1.0).h_full().fill(sk.border));
-    if wide {
-        // Presence: crossing `WIDE_AT` slides the sidebar in from the leading
-        // edge and springs the conversation's edge open; crossing back
-        // withdraws it.
-        body = body
-            .child(inbox::sidebar(s, &sk))
-            .child(el().w(1.0).h_full().fill(sk.border));
-    }
 
     let chat = col()
         .key(crate::keys::ConversationKey::raw())
@@ -76,7 +69,42 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .child(timeline::conversation(s, &sk, wide, max_bubble))
         .child(el().h(1.0).w_full().fill(sk.border))
         .child(composer::composer(s, &sk, wide, w));
-    body = body.child(chat);
+
+    if wide {
+        // Presence: crossing `WIDE_AT` slides the sidebar in from the leading
+        // edge and springs the conversation's edge open; crossing back
+        // withdraws it.
+        body = body
+            .child(inbox::sidebar(s, &sk, false))
+            .child(el().w(1.0).h_full().fill(sk.border))
+            .child(chat);
+    } else {
+        // The compact layout is a two-page stack, not a squeezed split: the
+        // inbox is the root page and the open chat covers it. Both pages are
+        // pinned into one host so the outgoing page overlays the incoming one
+        // through the push instead of splitting the width while it exits.
+        let page = if s.compact_showing_chat() {
+            el()
+                .key(CompactPageKey::new("chat").as_str())
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .transition(motion::compact_page_forward())
+                .child(chat)
+        } else {
+            el()
+                .key(CompactPageKey::new("inbox").as_str())
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .transition(motion::compact_page_back())
+                .child(inbox::sidebar(s, &sk, true))
+        };
+        body = body.child(
+            el()
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .min_h(0.0)
+                .child(page),
+        );
+    }
     // Chat info docks at the trailing edge (P11). The column is reserved here so
     // docking *narrows* the chat — the composer and the timeline scrollbar stay
     // inside the window instead of sliding under the panel. It reserves nothing as

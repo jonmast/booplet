@@ -125,6 +125,13 @@ fn scene_inbox_zero(s: &mut AppState) {
     ));
 }
 
+/// E — the compact shell's inbox root page. The chat covers it at a narrow
+/// width; this scene is the list underneath (Back, Escape, Alt+Left and Ctrl+0
+/// all land here).
+fn scene_inbox_compact(s: &mut AppState) {
+    s.compact_list_viewed = true;
+}
+
 fn scene_inbox_hover(s: &mut AppState) {
     // The hover actions are state, so a still frame can show them.
     let id = s
@@ -314,6 +321,7 @@ fn main() {
             ("inbox-hover", scene_inbox_hover),
             ("inbox-disconnected", scene_inbox_disconnected),
             ("inbox-favourites", scene_inbox_favourites),
+            ("inbox-compact", scene_inbox_compact),
             ("accounts", beeper_lite_rune::wizard_scenes::accounts),
             (
                 "accounts-attention",

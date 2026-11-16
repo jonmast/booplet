@@ -30,6 +30,25 @@ pub fn presence_sidebar() -> Transition {
         .springs(tok::motion::pair::REFLOW)
 }
 
+/// The compact layout's chat page: slides a short way in from the trailing edge
+/// while the inbox page leaves through the leading one, so opening a chat reads
+/// as a push. The travel is 24 pt, not the pane's full width, for the same
+/// reason [`info_panel`]'s is: a full-width entrance would start outside the
+/// window and the trace lint (rightly) rejects that.
+pub fn compact_page_forward() -> Transition {
+    Transition::offset(24.0, 0.0)
+        .combined(Transition::opacity())
+        .springs(tok::motion::pair::REFLOW)
+}
+
+/// The compact layout's inbox page: the mirror of [`compact_page_forward`], so
+/// Back reads as undoing the push rather than as another page arriving.
+pub fn compact_page_back() -> Transition {
+    Transition::offset(-24.0, 0.0)
+        .combined(Transition::opacity())
+        .springs(tok::motion::pair::REFLOW)
+}
+
 /// A modal card (Ctrl+K): drops from above and grows out of its own centre.
 pub fn switcher_card() -> Transition {
     Transition::offset(0.0, -16.0)
@@ -158,8 +177,7 @@ pub fn info_panel() -> Transition {
 
 /// The find bar: it belongs under the chat header, so it drops from it rather
 /// than appearing in the middle of the conversation.
-pub fn find_bar() -> Transition {
-    Transition::offset(0.0, -12.0)
+pub fn find_bar() -> Transition {    Transition::offset(0.0, -12.0)
         .combined(Transition::opacity())
         .springs(tok::motion::pair::POP)
 }

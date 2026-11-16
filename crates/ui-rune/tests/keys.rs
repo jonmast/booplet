@@ -54,6 +54,34 @@ fn compact_keys_resolve_without_the_sidebar() {
 }
 
 #[test]
+fn the_compact_inbox_page_mounts_the_same_keys() {
+    let mut rt = runtime(400.0);
+    // Let `poll` sample the drawn width (one frame behind the first layout).
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.state.quiet(beeper_lite_rune::AppMsg::CompactBack);
+    rt.invalidate();
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    for key in [
+        SidebarKey::raw().as_str().to_string(),
+        beeper_lite_rune::keys::ChatListKey::raw().as_str().to_string(),
+        beeper_lite_rune::keys::ChatRowsKey::raw().as_str().to_string(),
+        beeper_lite_rune::keys::CompactPageKey::new("inbox")
+            .as_str()
+            .to_string(),
+    ] {
+        assert!(
+            rt.presented(key.as_str()).is_some(),
+            "compact inbox key {key} has no element"
+        );
+    }
+    assert!(rt.presented(ComposerKey::raw().as_str()).is_none());
+}
+
+#[test]
 fn every_inbox_row_key_is_its_chat_id() {
     let rt = runtime(1200.0);
     // The virtual list only mounts a window, so check the rows that are built.

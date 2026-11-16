@@ -1078,6 +1078,11 @@ impl AppState {
             return false;
         }
         self.cursor = Some(id.to_string());
+        // Opening a chat in the compact layout covers the inbox with it; this is
+        // the page stack's push. A wide window ignores the flag. It must happen
+        // even when the chosen id is already open: the reader clicked it from
+        // the list that is covering it.
+        self.compact_list_viewed = false;
         if self.selected != id {
             // Keep the outgoing draft.
             let old = std::mem::take(&mut self.composer.text);
@@ -1085,9 +1090,6 @@ impl AppState {
                 self.drafts.insert(self.selected.clone(), old);
             }
             self.selected = id.to_string();
-            // Opening a chat in the compact layout covers the inbox with it;
-            // this is the page stack's push. A wide window ignores the flag.
-            self.compact_list_viewed = false;
             self.pages = 0;
             self.loading_older = false;
             // Popovers belong to the chat they were opened in.

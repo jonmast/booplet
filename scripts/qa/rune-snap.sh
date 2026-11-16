@@ -77,6 +77,10 @@ snap "scene-inbox-disconnected-1000.png" --size 1000x800 --scale 1.5 --at 0.2 --
 snap "scene-inbox-favourites-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene inbox-favourites
 snap "scene-inbox-favourites-1400.png" --size 1400x800 --scale 1.5 --at 0.4 --scene inbox-favourites
 snap "scene-inbox-favourites-400.png" --size 400x800 --scale 1.5 --at 0.4 --scene inbox-favourites
+# E — the compact shell's two pages at 400: the inbox root page and the chat
+# covering it (the fixture opens on a chat, exactly as a wide window does).
+snap "scene-compact-inbox-400.png" --size 400x800 --scale 1.5 --at 0.4 --scene inbox-compact
+snap "scene-compact-chat-400.png" --size 400x800 --scale 1.5 --at 0.4 --scene wide
 
 # P3 — the composer's emoji picker and `:shortcode`. The stills show the panel attached to
 # the composer (same width, 8 pt above its top edge), a filtered grid with the draft intact,
@@ -118,6 +122,13 @@ python3 scripts/qa/rune-motion-lint.py "$OUT/inbox-motion.jsonl" --width 1000 --
 "$BIN" --script scripts/qa/rune-favourites-motion.json --size 1000x800 --scale 1 \
   --theme "$THEME" --trace "$OUT/favourites-motion.jsonl" --duration 2.8
 python3 scripts/qa/rune-motion-lint.py "$OUT/favourites-motion.jsonl" --width 1000 --height 800
+
+# E — the compact layout's page stack at 400: Back to the inbox, open a chat,
+# Back again. The lint checks the push's travel stays inside the window and the
+# app rests afterwards.
+"$BIN" --script scripts/qa/rune-compact-motion.json --size 400x800 --scale 1 \
+  --theme "$THEME" --trace "$OUT/compact-motion.jsonl" --duration 3.2
+python3 scripts/qa/rune-motion-lint.py "$OUT/compact-motion.jsonl" --width 400 --height 800
 
 # The emoji picker's attachment: the script taps the emoji button at 0.3 s (a scene-mounted
 # picker lands in the first commit, which Rune cuts rather than springs) and closes it with
