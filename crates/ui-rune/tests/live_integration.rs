@@ -12,6 +12,7 @@
 //!   queued event is what makes it draw again;
 //! * launch opens the chat the last session ended on (`ui-state.json`).
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -149,23 +150,94 @@ fn only_visible_rows_are_requested_once_and_within_the_cap() {
 }
 
 #[test]
-fn a_row_leaving_the_window_is_cancelled_and_asked_for_again_later() {
+fn a_row_from_the_prefetch_margin_paints_with_zero_placeholder_frames() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(Mutex::new(Vec::new()));
+    let (_tx, rx) = channel();
+    let mut state = state_with(requests.clone(), cancels, Some(rx));
+    state.attach_waker(Arc::new(|| {}));
+    let rows: Vec<Msg> = (0..40)
+        .map(|i| image(&format!("$p{i}"), &format!("mxc://beeper.com/p{i}")))
+        .collect();
+    state.timeline = rows.clone();
+
+    // One screenful (four full-width pictures). The backend is scripted: a
+    // request is delivered only when this loop chooses to, and each delivery
+    // pumps the next batch, exactly as `AppState::MediaLoaded` does for the
+    // live backend.
+    let visible = 20..24;
+    state.media_window(visible.clone(), 420.0);
+    let mut delivered = HashSet::new();
+    loop {
+        let next = requests
+            .lock()
+            .map(|r| {
+                r.iter()
+                    .find(|r| !delivered.contains(&r.key))
+                    .map(|r| r.key.clone())
+            })
+            .unwrap_or(None);
+        let Some(key) = next else { break };
+        let mut tx = Tx::default();
+        state.update(
+            AppMsg::MediaLoaded {
+                key: key.clone(),
+                bytes: Arc::from(PNG_1X1),
+            },
+            &mut tx,
+        );
+        delivered.insert(key);
+        assert!(delivered.len() < 64, "the fetch plan did not settle");
+    }
+
+    // Scroll up to the far edge of the margin the planner looked ahead into.
+    // The row must already paint its texture on the first frame (a placeholder
+    // frame here is one row-render with no texture at the moment it becomes
+    // visible).
+    let before = requests.lock().map(|r| r.len()).unwrap_or(0);
+    state.media_window(16..20, 420.0);
+    let placeholder_frames = (16..20)
+        .filter(|i| state.bubble_image(&rows[*i], 420.0).is_none())
+        .count();
+    assert_eq!(
+        placeholder_frames, 0,
+        "a visible row waited for its texture: {} placeholder row-frame(s)",
+        placeholder_frames
+    );
+    let arrived: Vec<String> = requests
+        .lock()
+        .map(|r| r.iter().skip(before).map(|r| r.key.clone()).collect())
+        .unwrap_or_default();
+    assert!(
+        (16..20).all(|i| !arrived.iter().any(|k| k.contains(&format!("/p{i}:")))),
+        "no fetch was issued for the rows that scrolled into view: {arrived:?}"
+    );
+    assert!(
+        delivered.len() > visible.len(),
+        "the margin was fetched before it was visible ({} delivered for {} visible)",
+        delivered.len(),
+        visible.len()
+    );
+}
+
+#[test]
+fn a_row_leaving_the_extended_window_is_cancelled_and_asked_for_again_later() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let cancels = Arc::new(Mutex::new(Vec::new()));
     let mut state = state_with(requests.clone(), cancels.clone(), None);
-    state.timeline = vec![
-        image("$a", "mxc://beeper.com/a"),
-        image("$b", "mxc://beeper.com/b"),
-        text("$c"),
-        image("$d", "mxc://beeper.com/d"),
-    ];
+    // A long enough timeline that two windows do not share a look-ahead margin;
+    // with the old visible-only planner this was four rows.
+    state.timeline = (0..12)
+        .map(|i| image(&format!("$i{i}"), &format!("mxc://beeper.com/{i}")))
+        .collect();
 
     state.media_window(0..2, 420.0);
     let first = requests.lock().map(|r| r.clone()).unwrap_or_default();
-    assert_eq!(first.len(), 2);
+    assert_eq!(first.len(), 4, "visible rows 0..2 plus the margin 2..4");
 
-    // Scroll down: rows 0..2 leave the viewport.
-    state.media_window(2..4, 420.0);
+    // Scroll down by more than the margin: rows 0..2 are now outside even the
+    // extended window, so their fetches are aborted, not just forgotten.
+    state.media_window(8..10, 420.0);
     let dropped = cancels.lock().map(|c| c.clone()).unwrap_or_default();
     for request in &first {
         assert!(
@@ -174,14 +246,73 @@ fn a_row_leaving_the_window_is_cancelled_and_asked_for_again_later() {
             request.key
         );
     }
+    let second = requests.lock().map(|r| r.clone()).unwrap_or_default();
+    assert_eq!(
+        second.len() - first.len(),
+        6,
+        "the new window (8,9) and its margin (6,7,10,11)"
+    );
 
-    // Scrolling back asks again (the key is no longer in flight).
+    // Scrolling back asks again (the keys are no longer in flight).
     state.media_window(0..2, 420.0);
     let again = requests.lock().map(|r| r.len()).unwrap_or(0);
     assert_eq!(
-        again, 5,
-        "the two old rows were asked for again, on top of row d"
+        again,
+        second.len() + 4,
+        "the four rows of the old window and its margin are asked for again"
     );
+}
+
+#[test]
+fn a_late_bubble_texture_fades_in_over_its_placeholder() {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(Mutex::new(Vec::new()));
+    let (tx, rx) = channel();
+    let mut state = state_with(requests.clone(), cancels, Some(rx));
+    state.attach_waker(Arc::new(|| {}));
+    state.timeline = vec![image("$a", "mxc://beeper.com/a")];
+    let mut rt = Runtime::new(
+        state,
+        beeper_lite_rune::view::view,
+        (1000.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    rt.on_key = Some(beeper_lite_rune::input::on_key);
+    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    let key = requests
+        .lock()
+        .map(|r| r.first().map(|r| r.key.clone()))
+        .unwrap_or(None)
+        .expect("the bubble's picture was requested");
+
+    let _ = tx.send(BackendEvent::Media {
+        key,
+        bytes: Arc::from(PNG_1X1),
+    });
+    rt.frame(2.0 / 60.0);
+    let element = beeper_lite_rune::keys::BubbleImageKey::new("$a");
+    let fade = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(element.as_str()))
+        .expect("the decoded texture mounts inside the bubble");
+    assert!(
+        fade.revealing || fade.moving || fade.opacity < 1.0,
+        "a late bubble texture fades in rather than popping: opacity {}",
+        fade.opacity
+    );
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    let landed = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(element.as_str()))
+        .expect("the texture stays mounted");
+    assert!(!landed.revealing, "the fade lands");
+    assert!((landed.opacity - 1.0).abs() < 0.01);
 }
 
 #[test]

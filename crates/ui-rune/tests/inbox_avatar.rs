@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::inbox_row::ROW_AVATAR_PT;
 use beeper_lite_rune::keys::ChatAvatarKey;
-use beeper_lite_rune::media_live::{MAX_INFLIGHT, MAX_TEXTURES, REQUEST_SCALE, avatar_px};
+use beeper_lite_rune::media_live::{MAX_INFLIGHT, MEDIA_BYTES, REQUEST_SCALE, avatar_px};
 use beeper_lite_rune::view;
 use beeper_lite_ui_model::backend::{Backend, MediaRequest};
 use beeper_lite_ui_model::model::{Chat, MediaSpec, Msg, Network};
@@ -110,8 +110,7 @@ fn runtime(count: usize) -> (Runtime<AppState>, Arc<Mutex<Recorded>>) {
 }
 
 fn avatar_key(chat_id: &str) -> String {
-    MediaSpec::avatar(mxc(chat_id))
-        .cache_key(avatar_px(ROW_AVATAR_PT, REQUEST_SCALE))
+    MediaSpec::avatar(mxc(chat_id)).cache_key(avatar_px(ROW_AVATAR_PT, REQUEST_SCALE))
 }
 
 fn requests(recorded: &Arc<Mutex<Recorded>>) -> Vec<MediaRequest> {
@@ -137,13 +136,25 @@ fn png_bytes() -> Arc<[u8]> {
 }
 
 fn deliver(rt: &mut Runtime<AppState>, key: &str, bytes: Arc<[u8]>) {
-    rt.update(|s, tx| s.update(AppMsg::MediaLoaded { key: key.to_owned(), bytes }, tx));
+    rt.update(|s, tx| {
+        s.update(
+            AppMsg::MediaLoaded {
+                key: key.to_owned(),
+                bytes,
+            },
+            tx,
+        )
+    });
     rt.frame(1.0 / 60.0);
 }
 
 /// Deliver every still-undelivered request, including the batches each
 /// delivery opens up. Returns the number delivered by this call.
-fn drain(rt: &mut Runtime<AppState>, recorded: &Arc<Mutex<Recorded>>, done: &mut HashSet<String>) -> usize {
+fn drain(
+    rt: &mut Runtime<AppState>,
+    recorded: &Arc<Mutex<Recorded>>,
+    done: &mut HashSet<String>,
+) -> usize {
     let mut delivered = 0;
     loop {
         let next = requests(recorded)
@@ -197,15 +208,29 @@ fn every_visible_row_asks_for_its_room_avatar_once() {
     let mut distinct: Vec<String> = all.iter().map(|r| r.key.clone()).collect();
     distinct.sort();
     distinct.dedup();
+    // The plan covers the visible rows plus one look-ahead viewport on each
+    // side (nearest-first). Before the margin existed only `window.len()` rows
+    // were ever asked for, so the first scroll into the next screenful waited.
+    let height = window.len();
+    let lo = window.start.saturating_sub(height);
+    let hi = (window.end + height).min(rt.state.chats.len());
     assert_eq!(
         distinct.len(),
-        window.len(),
-        "one request per visible row (got {})",
+        hi - lo,
+        "the visible rows and their one-viewport margin (got {})",
         distinct.len()
     );
     assert!(
-        (0..window.len()).all(|i| distinct.iter().any(|k| k == &avatar_key(&format!("room-{i}")))),
+        (window.start..window.end).all(|i| distinct
+            .iter()
+            .any(|k| k == &avatar_key(&format!("room-{i}")))),
         "every visible row's URI was fetched"
+    );
+    assert!(
+        (lo..hi).filter(|i| !window.contains(i)).all(|i| distinct
+            .iter()
+            .any(|k| k == &avatar_key(&format!("room-{i}")))),
+        "the margin was fetched too"
     );
 }
 
@@ -218,21 +243,44 @@ fn a_row_scrolling_away_cancels_its_fetch() {
     let (backend, recorded) = backend(30);
     let mut state = AppState::with_backend_for_test(backend, None);
     // Deterministic disjoint windows rather than the list's own first frame.
+    // Visible rows 0..2 first, then the one-viewport margin (rows 2..4).
     assert!(!state.inbox_media_window(0..2));
     let first: Vec<String> = requests(&recorded).iter().map(|r| r.key.clone()).collect();
-    assert_eq!(first.len(), 2, "two visible rows, two requests");
+    assert_eq!(first.len(), 4, "two visible rows and two in the margin");
     assert_eq!(first[0], avatar_key("room-0"));
     assert_eq!(first[1], avatar_key("room-1"));
+    assert_eq!(first[2], avatar_key("room-2"), "margin is nearest-first");
+    assert_eq!(first[3], avatar_key("room-3"));
 
+    // Jump to a window whose extended area (18..24) shares nothing with the
+    // old one, so every old key is cancelled. Before look-ahead this window
+    // showed 0..2 and 20..22 as disjoint; the extended windows are what the
+    // planner now cancels against.
     assert!(!state.inbox_media_window(20..22));
     let dropped = cancels(&recorded);
-    assert_eq!(dropped, first, "both scrolled-out fetches are cancelled");
+    assert_eq!(
+        dropped, first,
+        "every key outside the new margin is cancelled"
+    );
     let after: Vec<String> = requests(&recorded)
         .iter()
         .skip(first.len())
         .map(|r| r.key.clone())
         .collect();
-    assert_eq!(after, vec![avatar_key("room-20"), avatar_key("room-21")]);
+    assert_eq!(
+        after,
+        vec![
+            avatar_key("room-20"),
+            avatar_key("room-21"),
+            // The jump moved down the list, so the scroll-direction bias fetches
+            // the side being headed toward first: 22,19 then 23,18.
+            avatar_key("room-22"),
+            avatar_key("room-19"),
+            avatar_key("room-23"),
+            avatar_key("room-18"),
+        ],
+        "visible rows first, then the margin nearest-first on each side"
+    );
 }
 
 #[test]
@@ -266,7 +314,7 @@ fn the_avatar_paints_with_a_fade_once_it_arrives() {
 }
 
 #[test]
-fn the_avatar_textures_stay_in_the_shared_bounded_lru() {
+fn the_avatar_textures_stay_in_the_shared_byte_budget() {
     let (mut rt, recorded) = runtime(30);
     let mut done = HashSet::new();
     for (start, end) in [(0, 8), (8, 16), (16, 24)] {
@@ -274,14 +322,16 @@ fn the_avatar_textures_stay_in_the_shared_bounded_lru() {
         drain(&mut rt, &recorded, &mut done);
     }
     assert!(
-        done.len() > MAX_TEXTURES,
-        "delivered {} textures, more than the bound",
+        done.len() > 12,
+        "delivered {} textures, more than the old entry bound",
         done.len()
     );
+    // The shared cache is bounded by decoded bytes, not by an entry count:
+    // many small avatars may stay resident, but never more than MEDIA_BYTES.
     assert!(
-        rt.state.media_textures_len() <= MAX_TEXTURES,
-        "the shared LRU bounds avatars too: {} > {}",
-        rt.state.media_textures_len(),
-        MAX_TEXTURES
+        rt.state.media_textures_bytes() <= MEDIA_BYTES,
+        "the shared budget bounds avatars too: {} > {}",
+        rt.state.media_textures_bytes(),
+        MEDIA_BYTES
     );
 }

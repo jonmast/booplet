@@ -5,22 +5,26 @@
 //! module decides *what* to ask for, at which pixel size, and remembers which
 //! keys are already in flight or have failed so a virtualised row does not
 //! issue the same request on every frame. The decoded texture cache is
-//! `beeper_lite_ui_model::cache::BoundedCache`, keyed by
-//! [`MediaSpec::cache_key`].
+//! `beeper_lite_ui_model::cache::WeightedCache`, keyed by
+//! [`MediaSpec::cache_key`] and bounded by decoded bytes.
 //!
 //! Only the rows the timeline viewport reports as visible are planned, newest
-//! first, at most [`MAX_INFLIGHT`] fetches at a time; a key that leaves the
-//! window is cancelled, and leaving the chat cancels everything. That keeps a
-//! long chat's images from being fetched for rows nobody has scrolled to.
+//! first, plus a look-ahead margin of about one viewport on each side, at most
+//! [`MAX_INFLIGHT`] fetches at a time. Visible rows are always planned (and
+//! started) first: a prefetch that is in the way is cancelled to make room for
+//! a row the reader can see. A key that leaves the extended window is
+//! cancelled, and leaving the chat cancels everything. That keeps a long chat's
+//! images from being fetched for rows nobody has scrolled to while making a
+//! scroll into the next screenful paint from a resident texture.
 //!
 //! Mock rows carry a [`MediaSpec`] too, so the view can follow one code path;
 //! only live rows need the backend round-trip.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use beeper_lite_ui_model::backend::MediaRequest;
-use beeper_lite_ui_model::cache::BoundedCache;
+use beeper_lite_ui_model::cache::WeightedCache;
 use beeper_lite_ui_model::model::{MediaSpec, Msg};
 use rune::{Image, ImageCache};
 
@@ -42,19 +46,29 @@ pub const AVATAR_PT: f32 = 36.0;
 /// The timeline draws a sender's avatar at this size.
 pub const SENDER_AVATAR_PT: f32 = 26.0;
 /// How many fetches may be in flight at once. The visible window usually holds
-/// one to three images; the cap is what bounds a fast scroll through a media
-/// chat.
-pub const MAX_INFLIGHT: usize = 6;
-/// Decoded textures kept (LRU). A 720 px bubble is ~2 MB decoded plus its mip
-/// chain, so this bounds the media memory at roughly 35 MB: a screenful of
-/// pictures and its neighbours stay resident, and a fast scroll through a media
-/// chat evicts the ones it left. (24 used to hold ~70 MB.) A release run after
-/// ten media-heavy chats peaked at 249 MB; the peak is dominated by the live
-/// session and the opened rooms' timeline data, not by this bound (8 measured
-/// the same within noise), so 12 keeps the warmer cache.
-pub const MAX_TEXTURES: usize = 12;
-/// Media blobs planned per visible-window change (a gallery also counts).
-pub const MAX_WINDOW_SPECS: usize = 16;
+/// one to three images; a screenful plus the look-ahead margin needs a little
+/// more headroom than the old six so the margin can actually arrive before the
+/// reader scrolls into it. Visible rows are planned before prefetches, and a
+/// prefetch is cancelled when a visible row needs its slot.
+pub const MAX_INFLIGHT: usize = 10;
+/// Decoded bytes the timeline and inbox textures may keep (32 MiB).
+///
+/// This replaces the old twelve-entry LRU. A 720 px bubble is ~2–7 MB decoded
+/// with its mip chain; a 40 pt room avatar is ~35 kB. Counting entries let a
+/// screenful of avatars evict every bubble one-for-one, so scrolling back
+/// refetched pictures the reader had just seen. The byte budget keeps a
+/// screenful of bubbles plus the look-ahead margin resident, and small images
+/// cost their real (small) weight. Worst case: 32 MiB of decoded texture
+/// (the old bound was 12 × up to 6.9 MB ≈ 83 MiB).
+pub const MEDIA_BYTES: usize = 32 * 1024 * 1024;
+/// A safety cap on the number of entries. The byte budget is the binding limit;
+/// this only keeps a pathological flood of one-pixel textures from growing the
+/// map unboundedly.
+pub const MAX_TEXTURE_ENTRIES: usize = 512;
+/// Media blobs planned per visible-window change (visible rows first, then the
+/// margin). A viewport of a dozen rows can carry an image, a link card and a
+/// sender avatar each, and the margin doubles that.
+pub const MAX_WINDOW_SPECS: usize = 64;
 /// Device pixels per layout point to request.
 ///
 /// A virtual row's builder only sees `&AppState` (Rune hands `scale` to the
@@ -63,6 +77,42 @@ pub const MAX_WINDOW_SPECS: usize = 16;
 /// cleanly at 1× with Rune's mip chain; the cap in [`bubble_px`] keeps the
 /// cost bounded.
 pub const REQUEST_SCALE: f32 = 2.0;
+
+/// Decoded bytes a texture of `px × (px · aspect)` costs, mip chain included.
+///
+/// Rune keeps the full mip pyramid: every level after the first is a quarter of
+/// the previous, so the chain adds about a third to the top level. The estimate
+/// is deliberately from the *requested* size: at delivery the worker may not
+/// have decoded yet, and the request size is what the budget has to cover.
+pub fn texture_bytes(px: u32, aspect: f32, avatar: bool) -> usize {
+    let width = px.max(1) as f64;
+    let height = if avatar {
+        width
+    } else {
+        width * f64::from(aspect.clamp(0.2, 2.5))
+    };
+    let top = (width * height).round() as usize * 4;
+    top + top / 3
+}
+
+/// Decoded bytes a `width × height` RGBA8 texture costs, mip chain included.
+fn rgba_bytes(width: u32, height: u32) -> usize {
+    let top = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_mul(4);
+    top + top / 3
+}
+
+/// The byte weight of a cache key with no planned size (a delivery from a plan
+/// that has since been replaced): the key ends in `:<px>`.
+fn key_bytes(key: &str) -> usize {
+    let px = key
+        .rsplit(':')
+        .next()
+        .and_then(|px| px.parse::<u32>().ok())
+        .unwrap_or(256);
+    texture_bytes(px, 0.75, key.starts_with("avatar:"))
+}
 
 /// Pixels to request for a bubble picture. The arguments are kept because
 /// call sites already have them, but the answer is one shared size: see
@@ -134,6 +184,19 @@ impl MediaRequests {
         self.inflight.len()
     }
 
+    /// An in-flight key that is not in `protected`, in a deterministic order.
+    /// The planner cancels one of these when a visible row needs its slot: a
+    /// prefetch must never make the reader wait.
+    pub fn pick_prefetch(&self, protected: &HashSet<String>) -> Option<String> {
+        let mut candidates: Vec<&String> = self
+            .inflight
+            .iter()
+            .filter(|key| !protected.contains(*key))
+            .collect();
+        candidates.sort();
+        candidates.first().map(|key| (*key).clone())
+    }
+
     /// A room switch starts fresh: a temporary network failure must not poison
     /// the key for the next open.
     pub fn clear(&mut self) {
@@ -152,6 +215,97 @@ pub struct Plan {
     /// The window belongs to a different chat than the last plan: the app
     /// cancels every outstanding fetch before starting these.
     pub left_chat: bool,
+}
+
+/// Which side of the visible window the reader is heading toward. Only the
+/// look-ahead margin uses it: when both sides have rows, the side being
+/// scrolled toward is planned first.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Bias {
+    /// Toward lower row indices (older messages / rows above).
+    Older,
+    /// Toward higher row indices (newer messages / rows below).
+    Newer,
+}
+
+fn bias_after(previous: Option<usize>, current_start: usize, bias: Bias) -> Bias {
+    match previous {
+        Some(previous) if current_start < previous => Bias::Older,
+        Some(previous) if current_start > previous => Bias::Newer,
+        _ => bias,
+    }
+}
+
+/// Row indices in the look-ahead margin, nearest to the window first. The two
+/// sides are interleaved by distance; `bias` breaks the tie on each ring.
+fn margin_order(visible: &Range<usize>, len: usize, bias: Bias) -> Vec<usize> {
+    let step = visible.len().max(1);
+    let mut out = Vec::with_capacity(step * 2);
+    for d in 1..=step {
+        let older = visible.start.checked_sub(d);
+        let newer = visible.end.checked_add(d - 1).filter(|i| *i < len);
+        let sides = match bias {
+            Bias::Older => [older, newer],
+            Bias::Newer => [newer, older],
+        };
+        out.extend(sides.into_iter().flatten());
+    }
+    out
+}
+
+/// A spec to fetch, with the size it will be painted at and the byte weight its
+/// texture will cost.
+type Planned = (String, MediaSpec, u32);
+
+/// Add one row's specs while the plan has room. `sizes` records the decoded-byte
+/// estimate under the cache key so delivery can charge the byte budget.
+fn plan_row(
+    rows: &[Msg],
+    index: usize,
+    max_w: f32,
+    ordered: &mut Vec<Planned>,
+    wanted: &mut HashSet<String>,
+    sizes: &mut HashMap<String, usize>,
+) {
+    if ordered.len() >= MAX_WINDOW_SPECS {
+        return;
+    }
+    let Some(msg) = rows.get(index) else { return };
+    for (spec, px) in specs_of(msg, max_w) {
+        if ordered.len() >= MAX_WINDOW_SPECS {
+            break;
+        }
+        let key = spec.cache_key(px);
+        if wanted.insert(key.clone()) {
+            sizes.insert(key.clone(), texture_bytes(px, spec.aspect, spec.avatar));
+            ordered.push((key, spec, px));
+        }
+    }
+}
+
+fn plan_avatar_row(
+    rows: &[(String, String)],
+    index: usize,
+    px: u32,
+    ordered: &mut Vec<Planned>,
+    wanted: &mut HashSet<String>,
+    sizes: &mut HashMap<String, usize>,
+) {
+    if ordered.len() >= MAX_WINDOW_SPECS {
+        return;
+    }
+    let Some((_, mxc)) = rows.get(index) else {
+        return;
+    };
+    if mxc.is_empty() {
+        return;
+    }
+    let spec = MediaSpec::avatar(mxc.clone());
+    let key = spec.cache_key(px);
+    if wanted.insert(key.clone()) {
+        sizes.insert(key.clone(), texture_bytes(px, 1.0, true));
+        ordered.push((key, spec, px));
+    }
 }
 
 /// Whether a spec is a picture a bubble can paint. A voice note and a file card
@@ -195,17 +349,29 @@ fn specs_of(msg: &Msg, max_w: f32) -> Vec<(MediaSpec, u32)> {
 /// The loaded textures and the requests behind them. One per app.
 pub struct MediaState {
     requests: MediaRequests,
-    textures: BoundedCache<Image>,
+    textures: WeightedCache<Image>,
     /// Rune's content-addressed decoder. `None` until `AppSpec::setup` hands it
     /// the app's waker (a test can attach one with a no-op waker).
     decoder: Option<ImageCache>,
-    /// The keys the current window wants, so a plan can cancel what left it.
+    /// The keys the current extended window wants, so a plan can cancel what
+    /// left it. The extended window is the visible rows plus the look-ahead
+    /// margin; a key inside it is never cancelled.
     wanted: HashSet<String>,
-    /// The inbox's visible-avatar keys. Separate from `wanted`: the sidebar and
+    /// The inbox's extended avatar keys. Separate from `wanted`: the sidebar and
     /// the timeline plan independently and must not cancel each other.
     inbox_wanted: HashSet<String>,
+    /// Decoded-byte weights for keys a plan has asked for, so delivery can
+    /// charge the byte budget (Rune's worker may not have decoded yet). Pruned
+    /// to the current wanted sets on every plan.
+    sizes: HashMap<String, usize>,
     chat: String,
     window: Option<Range<usize>>,
+    /// The previous visible window (timeline), for the scroll-direction bias.
+    last_visible: Option<Range<usize>>,
+    prefer: Bias,
+    /// The inbox's previous window start and bias (it scrolls independently).
+    inbox_last: Option<usize>,
+    inbox_prefer: Bias,
     /// The bubble width budget of the last plan, so a delivery can re-plan the
     /// same window (the in-flight cap means a full screen's requests finish in
     /// batches; without a re-plan the second batch was never asked for).
@@ -222,12 +388,17 @@ impl MediaState {
     pub fn new() -> MediaState {
         MediaState {
             requests: MediaRequests::new(),
-            textures: BoundedCache::new(MAX_TEXTURES),
+            textures: WeightedCache::new(MAX_TEXTURE_ENTRIES, MEDIA_BYTES),
             decoder: None,
             wanted: HashSet::new(),
             inbox_wanted: HashSet::new(),
+            sizes: HashMap::new(),
             chat: String::new(),
             window: None,
+            last_visible: None,
+            prefer: Bias::Older,
+            inbox_last: None,
+            inbox_prefer: Bias::Older,
             max_w: 0.0,
         }
     }
@@ -246,6 +417,12 @@ impl MediaState {
         self.textures.len()
     }
 
+    /// Decoded bytes the shared texture cache holds (the budget is
+    /// [`MEDIA_BYTES`]).
+    pub fn textures_bytes(&self) -> usize {
+        self.textures.bytes()
+    }
+
     pub fn inflight_len(&self) -> usize {
         self.requests.inflight_len()
     }
@@ -261,12 +438,19 @@ impl MediaState {
     }
 
     /// The decoded handle for `key`, without touching the LRU order (the view
-    /// asks on every frame the row draws).
+    /// asks on every frame the row draws). The plan touches the visible keys
+    /// in one batch instead, so a prefetch burst cannot evict them.
     pub fn image(&self, key: &str) -> Option<&Image> {
         self.textures.peek(key)
     }
 
     /// Plan fetches for the visible rows `visible` of `chat_id`.
+    ///
+    /// Order is what guarantees the reader never waits: every visible row is
+    /// planned first (bottom-up, newest first), then a nearest-first look-ahead
+    /// margin of about one viewport on each side, biased toward the direction
+    /// of travel. If the in-flight cap is full of prefetches when a visible row
+    /// needs a slot, a prefetch is cancelled to make room.
     pub fn plan(&mut self, chat_id: &str, rows: &[Msg], visible: Range<usize>, max_w: f32) -> Plan {
         let left_chat = chat_id != self.chat;
         // Keys the previous window still wanted: on a chat switch every one of
@@ -277,57 +461,71 @@ impl MediaState {
             self.chat = chat_id.to_string();
             self.requests.clear();
             self.wanted.clear();
+            self.last_visible = None;
+            self.prefer = Bias::Older;
         }
         let visible = visible.start.min(rows.len())..visible.end.min(rows.len());
-        // Bottom-up: the newest rows are what the reader is looking at, so their
-        // images land first when the window holds more than the in-flight cap.
-        let mut wanted_order: Vec<(String, MediaSpec, u32)> = Vec::new();
+        let prefer = bias_after(
+            self.last_visible.as_ref().map(|r| r.start),
+            visible.start,
+            self.prefer,
+        );
+
+        let mut ordered: Vec<Planned> = Vec::new();
         let mut wanted: HashSet<String> = HashSet::new();
+        let mut sizes: HashMap<String, usize> = HashMap::new();
+        // 1. Visible rows, bottom-up: the newest rows are what the reader is
+        // looking at, so their images land first when the window holds more
+        // than the in-flight cap.
         for index in visible.clone().rev() {
-            let Some(msg) = rows.get(index) else { continue };
-            for (spec, px) in specs_of(msg, max_w) {
-                if wanted.len() >= MAX_WINDOW_SPECS {
-                    break;
-                }
-                let key = spec.cache_key(px);
-                if wanted.insert(key.clone()) {
-                    wanted_order.push((key, spec, px));
-                }
-            }
-            if wanted.len() >= MAX_WINDOW_SPECS {
-                break;
-            }
+            plan_row(rows, index, max_w, &mut ordered, &mut wanted, &mut sizes);
+        }
+        let visible_keys: HashSet<String> = ordered.iter().map(|(key, ..)| key.clone()).collect();
+        // 2. Look-ahead: about one viewport each way, nearest-first.
+        for index in margin_order(&visible, rows.len(), prefer) {
+            plan_row(rows, index, max_w, &mut ordered, &mut wanted, &mut sizes);
         }
 
-        // Keys that left the window while still in flight are cancelled; the
-        // backend drops the request and the key can be asked for again when the
-        // row scrolls back. (A chat switch already cancelled every old key.)
+        // Record the weights before any delivery can land, then keep only the
+        // keys still in this plan or the inbox's (a delivery may arrive after
+        // the next plan; `key_bytes` is the fallback there).
+        self.sizes.extend(sizes);
+        self.sizes
+            .retain(|key, _| wanted.contains(key) || self.inbox_wanted.contains(key));
+
+        // Keys that left the extended window while still in flight are
+        // cancelled; the backend drops the request and the key can be asked for
+        // again when the row scrolls back. (A chat switch already cancelled
+        // every old key.)
+        let mut cancelled: HashSet<String> = HashSet::new();
         if !left_chat {
             for key in self.wanted.difference(&wanted) {
-                if self.requests.is_inflight(key) {
+                if self.requests.is_inflight(key) && cancelled.insert(key.clone()) {
                     cancel.push(key.clone());
                 }
             }
         }
-        for key in &cancel {
+        for key in &cancelled {
             self.requests.done(key);
         }
 
-        let mut start = Vec::new();
-        for (key, spec, px) in wanted_order {
-            if self.requests.inflight_len() >= MAX_INFLIGHT {
-                break;
-            }
-            if self.textures.contains(&key) || self.requests.is_failed(&key) {
-                continue;
-            }
-            if self.requests.want(&spec, px).is_some() {
-                start.push(MediaRequest { key, spec, px });
-            }
+        // Keep the extended window warm in the LRU in order of distance:
+        // farthest margin first, then the nearest rows, then the visible rows
+        // last. A delivery burst cannot push out what the reader is about to
+        // see, and when the byte budget is tight the far edge of the margin is
+        // what goes first.
+        for (key, _, _) in ordered.iter().rev() {
+            self.textures.touch(key);
         }
+        let start = self.start_planned(ordered, &visible_keys, &mut cancel, &mut cancelled);
+
         self.wanted = wanted;
-        self.window = Some(visible);
+        self.window = Some(visible.clone());
+        self.last_visible = Some(visible);
+        self.prefer = prefer;
         self.max_w = max_w;
+        cancel.sort();
+        cancel.dedup();
         Plan {
             start,
             cancel,
@@ -335,48 +533,104 @@ impl MediaState {
         }
     }
 
-    /// Plan the inbox's visible room avatars at `px`.
-    ///
-    /// `rows` is `(chat id, mxc)` for the rows the sidebar reports visible, in
-    /// display order. It shares the request ledger and the texture LRU with the
-    /// timeline (so one in-flight cap and one byte bound cover both), but keeps
-    /// its own wanted set: scrolling the chat must not cancel the sidebar's
-    /// fetches and vice versa. The avatar key comes from the URI the backend
-    /// reports (`Backend::avatar_mxc`), which is the same key the fetch answers
-    /// with, so the row can paint it the moment it lands.
-    pub fn plan_inbox_avatars(&mut self, rows: &[(String, String)], px: u32) -> Plan {
-        let wanted: HashSet<String> = rows
-            .iter()
-            .map(|(_, mxc)| MediaSpec::avatar(mxc.clone()).cache_key(px))
-            .collect();
-        let mut cancel: Vec<String> = self
-            .inbox_wanted
-            .difference(&wanted)
-            .filter(|key| self.requests.is_inflight(key))
-            .cloned()
-            .collect();
-        // A set difference has no order; sort so cancels, traces and tests are
-        // deterministic run to run.
-        cancel.sort();
-        for key in &cancel {
-            self.requests.done(key);
-        }
-
+    /// Start the planned specs in order, keeping a slot for every visible row.
+    /// A prefetch occupying the last slot is cancelled when a visible row needs
+    /// it, so visibility always wins.
+    fn start_planned(
+        &mut self,
+        ordered: Vec<Planned>,
+        visible_keys: &HashSet<String>,
+        cancel: &mut Vec<String>,
+        cancelled: &mut HashSet<String>,
+    ) -> Vec<MediaRequest> {
         let mut start = Vec::new();
-        for (_, mxc) in rows {
-            if self.requests.inflight_len() >= MAX_INFLIGHT {
-                break;
-            }
-            let spec = MediaSpec::avatar(mxc.clone());
-            let key = spec.cache_key(px);
+        for (key, spec, px) in ordered {
             if self.textures.contains(&key) || self.requests.is_failed(&key) {
                 continue;
+            }
+            // Already in flight (a visible row that was in the old margin, or a
+            // prefetch that is still wanted): it needs no slot and must not make
+            // the planner cancel anything.
+            if self.requests.is_inflight(&key) {
+                continue;
+            }
+            if self.requests.inflight_len() >= MAX_INFLIGHT {
+                if !visible_keys.contains(&key) {
+                    break;
+                }
+                let Some(victim) = self.requests.pick_prefetch(visible_keys) else {
+                    break;
+                };
+                self.requests.done(&victim);
+                if cancelled.insert(victim.clone()) {
+                    cancel.push(victim);
+                }
             }
             if self.requests.want(&spec, px).is_some() {
                 start.push(MediaRequest { key, spec, px });
             }
         }
+        start
+    }
+
+    /// Plan the inbox's room avatars at `px`.
+    ///
+    /// `rows` is `(chat id, mxc)` in display order for the whole sidebar (an
+    /// empty mxc is a chat with no photo). `visible` is the rows the sidebar
+    /// reports; the planner adds about one viewport of margin on each side,
+    /// visible rows first. It shares the request ledger and the texture cache
+    /// with the timeline (so one in-flight cap and one byte budget cover both),
+    /// but keeps its own wanted set: scrolling the chat must not cancel the
+    /// sidebar's fetches and vice versa. The avatar key comes from the URI the
+    /// backend reports (`Backend::avatar_mxc`), which is the same key the fetch
+    /// answers with, so the row can paint it the moment it lands.
+    pub fn plan_inbox_avatars(
+        &mut self,
+        rows: &[(String, String)],
+        visible: Range<usize>,
+        px: u32,
+    ) -> Plan {
+        let len = rows.len();
+        let visible = visible.start.min(len)..visible.end.min(len);
+        let prefer = bias_after(self.inbox_last, visible.start, self.inbox_prefer);
+
+        let mut ordered: Vec<Planned> = Vec::new();
+        let mut wanted: HashSet<String> = HashSet::new();
+        let mut sizes: HashMap<String, usize> = HashMap::new();
+        // The sidebar is top-down: the first visible row is the top one.
+        for index in visible.clone() {
+            plan_avatar_row(rows, index, px, &mut ordered, &mut wanted, &mut sizes);
+        }
+        let visible_keys: HashSet<String> = ordered.iter().map(|(key, ..)| key.clone()).collect();
+        for index in margin_order(&visible, len, prefer) {
+            plan_avatar_row(rows, index, px, &mut ordered, &mut wanted, &mut sizes);
+        }
+
+        self.sizes.extend(sizes);
+        self.sizes
+            .retain(|key, _| wanted.contains(key) || self.wanted.contains(key));
+
+        let mut cancel: Vec<String> = Vec::new();
+        let mut cancelled: HashSet<String> = HashSet::new();
+        for key in self.inbox_wanted.difference(&wanted) {
+            if self.requests.is_inflight(key) && cancelled.insert(key.clone()) {
+                cancel.push(key.clone());
+            }
+        }
+        for key in &cancelled {
+            self.requests.done(key);
+        }
+
+        for (key, _, _) in ordered.iter().rev() {
+            self.textures.touch(key);
+        }
+        let start = self.start_planned(ordered, &visible_keys, &mut cancel, &mut cancelled);
+
         self.inbox_wanted = wanted;
+        self.inbox_last = Some(visible.start);
+        self.inbox_prefer = prefer;
+        cancel.sort();
+        cancel.dedup();
         Plan {
             start,
             cancel,
@@ -394,6 +648,13 @@ impl MediaState {
     /// failed (the reserved box keeps its `HEIC` chip and the row stops asking).
     pub fn loaded(&mut self, key: &str, bytes: &[u8]) -> bool {
         self.requests.done(key);
+        // A `view:` key belongs to the lightbox's full-size cache
+        // (`media_cache::TextureCache`, bounded separately). Putting a 12 MP
+        // still in the bubble cache as well spent the timeline's whole byte
+        // budget on a picture the bubbles cannot draw.
+        if key.starts_with("view:") {
+            return false;
+        }
         let still = crate::media_heic::still(bytes);
         if matches!(
             still,
@@ -411,33 +672,46 @@ impl MediaState {
             // bookkeeping still resolves, so the next frame does not ask again.
             return false;
         };
-        let image = match still {
+        let planned = self.sizes.remove(key);
+        let (image, weight) = match still {
             Some(crate::media_heic::Still::Pixels {
                 width,
                 height,
                 rgba,
-            }) => decoder.rgba(width, height, rgba),
-            _ => decoder.load(bytes),
+            }) => {
+                // A HEIC is decoded at its container size: libheif has no
+                // scale-to-fit, so the real dimensions are the only honest
+                // weight.
+                let weight = rgba_bytes(width, height).min(MEDIA_BYTES);
+                (decoder.rgba(width, height, rgba), weight)
+            }
+            _ => (
+                decoder.load(bytes),
+                planned.unwrap_or_else(|| key_bytes(key)),
+            ),
         };
-        self.textures.insert(key.to_owned(), image);
-        true
+        self.textures.insert(key.to_owned(), image, weight)
     }
 
     /// A fetch failed: remember it so the row does not re-request every frame.
     pub fn failed(&mut self, key: &str) {
+        self.sizes.remove(key);
         self.requests.failed(key);
         self.textures.mark_failed(key.to_owned());
     }
 
     /// Leaving the chat: cancel the bookkeeping (the app aborts the backend
-    /// tasks). Textures stay in the LRU: going back to a chat must not refetch
+    /// tasks). Textures stay in the cache: going back to a chat must not refetch
     /// an image that is still resident.
     pub fn leave(&mut self) -> Vec<String> {
         let keys: Vec<String> = self.wanted.iter().cloned().collect();
         self.requests.clear();
         self.wanted.clear();
         self.window = None;
+        self.last_visible = None;
+        self.prefer = Bias::Older;
         self.chat.clear();
+        self.sizes.retain(|key, _| self.inbox_wanted.contains(key));
         keys
     }
 }
@@ -458,8 +732,13 @@ mod tests {
         let mut spec = MediaSpec::avatar(mxc);
         spec.avatar = false;
         spec.kind = Media::Image;
+        spec.aspect = 0.75;
         msg.media_spec = Some(spec);
         msg
+    }
+
+    fn text_msg(id: &str) -> Msg {
+        Msg::new(id, "Ada", "hello", false, 1_700_000_000)
     }
 
     #[test]
@@ -530,7 +809,7 @@ mod tests {
     }
 
     #[test]
-    fn only_visible_rows_are_planned_and_the_cap_bounds_them() {
+    fn visible_rows_fill_the_cap_before_the_margin() {
         let rows: Vec<Msg> = (0..40)
             .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
             .collect();
@@ -540,37 +819,229 @@ mod tests {
         // in the window is new.
         assert!(plan.left_chat);
         assert!(plan.cancel.is_empty());
-        assert_eq!(plan.start.len() as u32, MAX_INFLIGHT as u32);
+        assert_eq!(plan.start.len(), MAX_INFLIGHT);
         assert!(
             plan.start
                 .iter()
                 .all(|r| r.key.contains("mxc://beeper.com/")),
             "requests carry the spec they belong to"
         );
-        // Bottom-up: the first request is the last visible row.
+        // Bottom-up: the first request is the last visible row. All ten slots
+        // belong to visible rows; the margin is planned but waits for a slot.
+        let visible: Vec<String> = (8..20)
+            .map(|i| format!("media:mxc://beeper.com/{i}:{BUBBLE_PX}"))
+            .collect();
+        assert!(
+            plan.start.iter().all(|r| visible.contains(&r.key)),
+            "a prefetch displaced a visible row: {:?}",
+            plan.start.iter().map(|r| &r.key).collect::<Vec<_>>()
+        );
         assert!(plan.start[0].key.contains("beeper.com/19"));
-        assert!(plan.start.iter().all(|r| !r.key.contains("/0:")));
         assert_eq!(media.inflight_len(), MAX_INFLIGHT);
     }
 
     #[test]
-    fn a_row_leaving_the_window_cancels_its_fetch() {
+    fn a_prefetch_margin_is_planned_after_the_visible_rows() {
+        let rows: Vec<Msg> = (0..40)
+            .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
+            .collect();
+        let mut media = MediaState::new();
+        let plan = media.plan("room", &rows, 10..12, 420.0);
+        let keys: Vec<&str> = plan.start.iter().map(|r| r.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "media:mxc://beeper.com/11:720",
+                "media:mxc://beeper.com/10:720",
+                // nearest-first look-ahead: older side first (the default bias
+                // when there is no previous window), then the newer side
+                "media:mxc://beeper.com/9:720",
+                "media:mxc://beeper.com/12:720",
+                "media:mxc://beeper.com/8:720",
+                "media:mxc://beeper.com/13:720",
+            ],
+            "visible rows first, then one viewport each way"
+        );
+    }
+
+    #[test]
+    fn visible_requests_displace_prefetches_when_the_cap_is_full() {
+        // The visible screen is text; the whole in-flight cap is prefetch images
+        // for the next screen. A jump puts images on screen: their requests must
+        // cancel prefetches rather than queue behind them.
+        let mut rows: Vec<Msg> = (0..10).map(|i| text_msg(&format!("t{i}"))).collect();
+        rows.extend(
+            (10..40).map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}"))),
+        );
+        let mut media = MediaState::new();
+        let first = media.plan("room", &rows, 0..10, 420.0);
+        assert_eq!(first.start.len(), MAX_INFLIGHT, "all prefetch");
+        assert!(first.start.iter().all(|r| r.key.contains("/1")));
+
+        let plan = media.plan("room", &rows, 14..24, 420.0);
+        let started: Vec<&str> = plan.start.iter().map(|r| r.key.as_str()).collect();
+        for i in 20..24 {
+            let key = format!("media:mxc://beeper.com/{i}:720");
+            assert!(
+                started.contains(&key.as_str()),
+                "visible row {i} did not start: {started:?}"
+            );
+        }
+        assert!(
+            plan.cancel.len() >= 4,
+            "prefetches were cancelled to make room: {:?}",
+            plan.cancel
+        );
+        assert!(
+            plan.cancel.iter().all(|k| {
+                let row: usize = k
+                    .rsplit(':')
+                    .nth(1)
+                    .and_then(|s| s.rsplit('/').next())
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(usize::MAX);
+                !(14..24).contains(&row)
+            }),
+            "no visible row's fetch was cancelled: {:?}",
+            plan.cancel
+        );
+    }
+
+    #[test]
+    fn only_keys_outside_the_extended_window_are_cancelled() {
+        let rows: Vec<Msg> = (0..20)
+            .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
+            .collect();
+        let mut media = MediaState::new();
+        let first = media.plan("room", &rows, 6..10, 420.0);
+        let first_keys: HashSet<String> = first.start.iter().map(|r| r.key.clone()).collect();
+        // A one-row scroll: the extended windows overlap almost completely, so
+        // nothing that is still near the viewport may be cancelled.
+        let second = media.plan("room", &rows, 7..11, 420.0);
+        assert!(
+            second.cancel.is_empty(),
+            "a neighbouring prefetch was cancelled: {:?}",
+            second.cancel
+        );
+        assert_eq!(media.inflight_len(), first_keys.len());
+        assert!(
+            second.start.is_empty(),
+            "every key of the new window is already in flight: {:?}",
+            second.start
+        );
+    }
+
+    #[test]
+    fn a_row_leaving_the_extended_window_cancels_its_fetch() {
         let rows: Vec<Msg> = (0..10)
             .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
             .collect();
         let mut media = MediaState::new();
         let first = media.plan("room", &rows, 0..4, 420.0);
-        let first_keys: HashSet<String> = first.start.iter().map(|r| r.key.clone()).collect();
-        assert_eq!(first_keys.len(), 4);
+        // Visible 0..4 plus a 4-row margin below: rows 0..8 are in flight.
+        assert_eq!(first.start.len(), 8);
         let second = media.plan("room", &rows, 6..9, 420.0);
         assert!(!second.left_chat);
+        // The new extended window is 3..9: rows 0,1,2 left it, rows 3..8 stay.
         assert_eq!(
-            second.cancel.len(),
-            4,
-            "every key of the old window is dropped"
+            second.cancel,
+            vec![
+                "media:mxc://beeper.com/0:720".to_string(),
+                "media:mxc://beeper.com/1:720".to_string(),
+                "media:mxc://beeper.com/2:720".to_string(),
+            ],
+            "only the rows outside the extended window are dropped"
         );
-        assert!(second.cancel.iter().all(|k| first_keys.contains(k)));
-        assert_eq!(media.inflight_len(), 3, "only the new window is in flight");
+        assert_eq!(media.inflight_len(), 7, "rows 3..9 are still in flight");
+    }
+
+    #[test]
+    fn the_byte_budget_bounds_a_media_chat() {
+        let rows: Vec<Msg> = (0..20)
+            .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
+            .collect();
+        let mut media = MediaState::new();
+        media.attach_decoder(ImageCache::new(std::sync::Arc::new(|| {})));
+        let mut keys = Vec::new();
+        // Pump the plan the way `AppState::MediaLoaded` does: a delivery frees a
+        // slot for the next picture.
+        for _ in 0..5 {
+            let plan = media.plan("room", &rows, 0..20, 420.0);
+            if plan.start.is_empty() {
+                break;
+            }
+            for request in plan.start {
+                keys.push(request.key.clone());
+                assert!(media.loaded(&request.key, b"not-an-image-until-decoded"));
+            }
+        }
+        assert!(keys.len() >= 15, "delivered {} pictures", keys.len());
+        assert!(
+            media.textures_bytes() <= MEDIA_BYTES,
+            "kept {} bytes over a {} byte budget",
+            media.textures_bytes(),
+            MEDIA_BYTES
+        );
+        assert!(
+            media.textures_len() < keys.len(),
+            "20 × 2 MB bubbles are more than the budget: {} resident",
+            media.textures_len()
+        );
+    }
+
+    #[test]
+    fn small_avatars_do_not_evict_bubbles_one_for_one() {
+        let mut media = MediaState::new();
+        media.attach_decoder(ImageCache::new(std::sync::Arc::new(|| {})));
+        let rows: Vec<Msg> = (0..12)
+            .map(|i| image_msg(&format!("b{i}"), &format!("mxc://beeper.com/b{i}")))
+            .collect();
+        let mut bubbles = Vec::new();
+        for _ in 0..2 {
+            for request in media.plan("room", &rows, 0..12, 420.0).start {
+                bubbles.push(request.key.clone());
+                assert!(media.loaded(&request.key, b"bubble"));
+            }
+        }
+        assert_eq!(bubbles.len(), 12, "all twelve bubbles resident");
+
+        // A screenful of room avatars arrives. The old count LRU (12) evicted
+        // one bubble per avatar; the byte budget has room for all of them.
+        let avatars: Vec<(String, String)> = (0..10)
+            .map(|i| (format!("room-{i}"), format!("mxc://beeper.com/a{i}")))
+            .collect();
+        let plan = media.plan_inbox_avatars(&avatars, 0..10, 80);
+        assert_eq!(plan.start.len(), 10);
+        for request in plan.start {
+            assert!(media.loaded(&request.key, b"avatar"));
+        }
+        for key in &bubbles {
+            assert!(
+                media.image(key).is_some(),
+                "a 35 kB avatar evicted a 2 MB bubble: {key}"
+            );
+        }
+        assert!(media.textures_bytes() <= MEDIA_BYTES);
+        assert_eq!(media.textures_len(), 22, "12 bubbles + 10 avatars");
+    }
+
+    #[test]
+    fn the_lightbox_full_size_texture_stays_out_of_the_bubble_cache() {
+        let mut media = MediaState::new();
+        media.attach_decoder(ImageCache::new(std::sync::Arc::new(|| {})));
+        // The viewer insert also reaches this hook; its key is the viewer's and
+        // its texture is already in the viewer's own byte-bounded cache.
+        assert!(!media.loaded("view:media:mxc://beeper.com/a:1280", b"still"));
+        assert_eq!(media.textures_len(), 0);
+        assert_eq!(media.textures_bytes(), 0);
+    }
+
+    #[test]
+    fn a_texture_weight_includes_the_mip_chain() {
+        // 720 × 540 RGBA is 1.49 MB; the mip pyramid adds about a third.
+        let top = 720 * 540 * 4;
+        assert_eq!(texture_bytes(720, 0.75, false), top + top / 3);
+        assert_eq!(texture_bytes(80, 1.0, true), 80 * 80 * 4 + 80 * 80 * 4 / 3);
     }
 
     #[test]

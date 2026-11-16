@@ -126,7 +126,13 @@ pub(crate) fn picture(
     max_w: f32,
 ) -> El {
     if let Some(image) = s.bubble_image(msg, max_w) {
+        // Keyed so the texture is a *new* element over the placeholder: it
+        // mounts with an opacity spring instead of replacing pixels in place
+        // (a late live picture must fade in, not pop). The bubble already
+        // reserves the photo's aspect, so the fade never moves the layout.
         return el()
+            .key(crate::keys::BubbleImageKey::new(&msg.id).as_str())
+            .transition(crate::motion::overlay_fade())
             .w(w)
             .h(h)
             .radius(radius)
