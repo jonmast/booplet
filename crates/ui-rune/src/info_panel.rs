@@ -42,16 +42,16 @@ pub fn docked(w: f32) -> bool {
     w >= INFO_WIDE_AT
 }
 
-/// Where the conversation column starts: the rail, its 1 pt rule, and the
-/// sidebar with its rule when the shell is wide. Both of P11's floating surfaces
-/// (the find bar and the info toggle) hang inside the conversation, so they need
-/// the same origin.
+/// Where the conversation column starts: 0 in the compact layout, or after the
+/// sidebar and its 1 pt rule when the shell is wide. Both of P11's floating
+/// surfaces (the find bar and the info toggle) hang inside the conversation, so
+/// they need the same origin. (The Rune port has no icon rail; GTK added 48 pt
+/// here.)
 pub fn chat_left(wide: bool) -> f32 {
-    let base = crate::app::RAIL_W + 1.0;
     if wide {
-        base + crate::app::SIDEBAR_W + 1.0
+        crate::app::SIDEBAR_W + 1.0
     } else {
-        base
+        0.0
     }
 }
 
@@ -61,8 +61,8 @@ pub fn header_h(wide: bool) -> f32 {
     if wide { 62.0 } else { 58.0 }
 }
 
-/// The conversation's width for `w`, once the rail, the sidebar and a docked
-/// info panel are out of the way.
+/// The conversation's width for `w`, once the sidebar and a docked info panel
+/// are out of the way.
 pub fn chat_width(w: f32, wide: bool, info_open: bool) -> f32 {
     (w - chat_left(wide) - dock(w, info_open)).max(240.0)
 }

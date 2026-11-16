@@ -86,6 +86,48 @@ fn the_toggle_is_the_way_in_and_the_close_button_is_the_way_out() {
 }
 
 #[test]
+fn the_compact_inbox_page_has_no_chat_info_button() {
+    // QA round 3, P2-4: the root-mounted toggle painted over the inbox search
+    // field at 400 and pressing it opened info for the off-screen chat. The
+    // button is chat chrome now, so it exists only while the chat page is the
+    // visible one.
+    let mut rt = runtime(AppState::fixture(), 400.0, 800.0);
+    assert!(
+        rect(&rt, InfoToggleKey::raw().as_str()).is_some(),
+        "the compact chat page carries its own info button"
+    );
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 40);
+    assert!(
+        !rt.state.compact_showing_chat(),
+        "the inbox is the page now"
+    );
+    assert!(
+        rect(&rt, InfoToggleKey::raw().as_str()).is_none(),
+        "no info button while the inbox page is up"
+    );
+    // The point the old button occupied is the inbox search card's: a press
+    // there searches (the switcher opens) and never opens chat info.
+    rt.pointer_move(374.0, 80.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(374.0, 80.0);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(374.0, 80.0);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.info_open,
+        "the off-screen chat's info never opens"
+    );
+    assert!(
+        rt.state.switcher_open,
+        "the press landed on the inbox search control"
+    );
+}
+
+#[test]
 fn wide_docks_a_300_point_column_and_narrow_covers_the_window() {
     let mut docking = AppState::fixture();
     docking.info_open = true;

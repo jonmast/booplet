@@ -44,13 +44,14 @@ const GRID_ROWS: f32 = 6.0;
 /// Home/End step: more cells than the grid ever holds, so the clamp lands on the end.
 const JUMP: i32 = 1_000;
 
-/// The composer's width, which the picker matches. The rail, the sidebar and their two
-/// hairline dividers are fixed, so the chat column is what is left of the window.
+/// The composer's width, which the picker matches. The sidebar and its hairline
+/// divider are fixed, so the chat column is what is left of the window. (There is
+/// no icon rail in this port, so the compact column is the full width.)
 pub fn panel_width(w: f32) -> f32 {
     let chat = if w >= crate::app::WIDE_AT {
-        w - crate::app::RAIL_W - 1.0 - crate::app::SIDEBAR_W - 1.0
+        w - crate::app::SIDEBAR_W - 1.0
     } else {
-        w - crate::app::RAIL_W - 1.0
+        w
     };
     chat.min((w - 16.0).max(240.0)).max(240.0)
 }

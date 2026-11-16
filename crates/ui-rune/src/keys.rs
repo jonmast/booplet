@@ -53,11 +53,6 @@ keyed!(
     "root"
 );
 keyed!(
-    /// The inbox rail.
-    RailKey,
-    "rail"
-);
-keyed!(
     /// The chat sidebar (`presence` slides it in and out).
     SidebarKey,
     "sidebar"
@@ -171,14 +166,26 @@ keyed!(
     "inbox-chip-"
 );
 keyed!(
-    /// One rail space (inbox, archive); the id is the space name.
-    RailSpaceKey,
-    "rail-space-"
+    /// The inbox header's search control (the rail's search went here when the
+    /// rail was removed).
+    InboxSearchKey,
+    "inbox-search"
 );
 keyed!(
-    /// One rail network filter; the id is `Network::id()`.
-    RailNetKey,
-    "rail-net-"
+    /// The inbox header's new-chat control.
+    InboxNewChatKey,
+    "inbox-new-chat"
+);
+keyed!(
+    /// The inbox header's settings gear (the rail's gear went here).
+    InboxSettingsKey,
+    "inbox-settings"
+);
+keyed!(
+    /// The inbox header's unread badge: the unread total for the current filter
+    /// (the rail's Inbox/Archive badge totals, contextualised).
+    InboxUnreadKey,
+    "inbox-unread"
 );
 keyed!(
     /// The inbox's empty state.

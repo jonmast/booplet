@@ -1,7 +1,8 @@
-//! The inbox: the icon rail and the chat sidebar.
+//! The inbox: the chat sidebar and its chrome.
 //!
-//! The rail and the chrome live in `inbox_chrome`; one row lives in
-//! `inbox_row`. This module is the pane's layout and its keyboard model.
+//! The chrome lives in `inbox_chrome`; one row lives in `inbox_row`. This module
+//! is the pane's layout and its keyboard model. There is no icon rail: the
+//! filters are the chip cluster above the list.
 //!
 //! The sidebar is a presence element: it mounts at `width >= WIDE_AT` and
 //! leaves through `motion::presence_sidebar()`. There is deliberately **no
@@ -25,8 +26,6 @@ use crate::inbox_row::{ROW_H, chat_row, list_key};
 use crate::keys::{ChatListKey, ChatRowKey, ChatRowsKey, SidebarKey};
 use crate::motion;
 use crate::theme::Skin;
-
-pub use crate::inbox_chrome::rail;
 
 /// Rows passing the current filter, in inbox order. The keyboard cursor walks
 /// this same list, so it can never point at a row the pane is not showing.
@@ -114,8 +113,8 @@ pub fn sidebar(s: &AppState, sk: &Skin, full: bool) -> El {
         .min_h(0.0)
         .fill(sk.sidebar);
     pane = if full {
-        // The compact root page: it takes everything the rail leaves, instead
-        // of the wide shell's fixed 320 pt pane.
+        // The compact root page: it takes the whole window, instead of the
+        // wide shell's fixed 320 pt pane.
         pane.grow(1.0)
             .min_w(0.0)
             .transition(motion::compact_page_back())
@@ -131,19 +130,9 @@ pub fn sidebar(s: &AppState, sk: &Skin, full: bool) -> El {
                 .px(12.0)
                 .child(crate::inbox_chrome::search_row(s, sk)),
         )
-        .child(el().h(8.0))
+        .child(el().h(7.0))
         .child(crate::inbox_chrome::filter_chips(s, sk))
-        .child(el().h(5.0))
-        .child(
-            // Network chips are an Inbox breakdown; the Archive has no
-            // per-network space of its own in this port.
-            if s.filter == beeper_lite_ui_model::model::InboxFilter::Archived {
-                el()
-            } else {
-                crate::inbox_chrome::network_chips(s, sk)
-            },
-        )
-        .child(el().h(6.0))
+        .child(el().h(7.0))
         // Favourites sit above the list, under the chips (GTK's order). The
         // strip hides itself in the Archive and under a per-network filter,
         // exactly as GTK's `rebuild_favorites` does.

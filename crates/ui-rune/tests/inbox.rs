@@ -7,7 +7,10 @@
 //! rows land where Beeper's order says they should.
 
 use beeper_lite_rune::inbox_chrome::{FAV_MAX, FavKey, favourite_chats};
-use beeper_lite_rune::keys::{ChatListKey, ChatRowKey, RailNetKey, RowActionKey};
+use beeper_lite_rune::keys::{
+    ChatListKey, ChatRowKey, InboxChipKey, InboxNewChatKey, InboxSearchKey, InboxSettingsKey,
+    InboxUnreadKey, RowActionKey,
+};
 use beeper_lite_rune::shortcuts::{self, Action};
 use beeper_lite_rune::view::inbox::rows;
 use beeper_lite_rune::{AppMsg, AppState, view};
@@ -1190,9 +1193,9 @@ fn the_favourites_grid_reflows_with_the_pane_and_caps_at_nine() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn every_network_has_its_own_rail_dot_and_glyph() {
+fn every_network_has_its_own_chip_and_badge() {
     let mut s = AppState::with_mock(40);
-    // Every bridge the live mapper knows is in the rail, not only the ones a
+    // Every bridge the live mapper knows is a chip, not only the ones a
     // particular fixture happens to contain.
     for net in Network::ALL {
         let mut c = Chat::empty(format!("badge-{}", net.id()), "Badge", net);
@@ -1201,56 +1204,112 @@ fn every_network_has_its_own_rail_dot_and_glyph() {
     }
     let rt = runtime(s);
     for net in Network::ALL {
-        let key = RailNetKey::new(net.id());
+        let key = InboxChipKey::new(net.id());
         assert!(
             rt.presented(key.as_str()).is_some(),
-            "{net:?} has a rail dot"
+            "{net:?} has a network chip"
         );
         let labels = texts_under(&rt, key.as_str());
         assert!(
             labels.iter().any(|t| t == net.badge()),
-            "{net:?}'s dot draws {:?}, saw {labels:?}",
+            "{net:?}'s chip draws {:?}, saw {labels:?}",
             net.badge()
+        );
+        assert!(
+            labels.iter().any(|t| t == net.label()),
+            "{net:?}'s chip names the network, saw {labels:?}"
         );
     }
 }
 
 #[test]
-fn a_three_digit_rail_badge_stays_inside_the_48_pt_rail() {
-    // QA round 1, P2-3: "99+" overflowed the rail by ~4 pt. The 1000-chat
-    // fixture has a network with >99 unread; this reproduces it deterministically.
+fn a_three_digit_network_count_stays_inside_its_chip() {
+    // QA round 1, P2-3: "99+" overflowed the 48 pt rail by ~4 pt. The rail is
+    // gone, so the same count now lives in the chip: the text is the capped
+    // "99+" and the chip stays inside the 320 pt pane.
     let mut s = AppState::with_mock(120);
     for c in &mut s.chats {
         c.network = Network::WhatsApp;
         c.unread = 1;
     }
     let rt = runtime(s);
-    let rail_w = beeper_lite_rune::app::RAIL_W;
-    let elements = rt.elements();
-    let mut checked = 0;
-    for e in &elements {
-        let key = e.key.as_deref().unwrap_or_default();
-        if key.starts_with("unread-count-rail-space-inbox-")
-            || key.starts_with("unread-count-rail-net-whatsapp-")
-        {
-            checked += 1;
-            let right = e.rect[0] + e.rect[2];
-            assert!(
-                e.rect[0] >= 0.0 && right <= rail_w + 0.01,
-                "{key} spans {:.1}..{:.1}, outside the {rail_w} pt rail",
-                e.rect[0],
-                right
-            );
-            let label = texts_under(&rt, key);
-            assert!(
-                label.iter().any(|t| t == "99+"),
-                "{key} is the three-character pill, saw {label:?}"
-            );
-        }
+    let key = InboxChipKey::new(Network::WhatsApp.id());
+    let [x, _, w, _] = rt
+        .presented(key.as_str())
+        .expect("the WhatsApp chip is on screen")
+        .0;
+    let [sx, _, sw, _] = rt.presented("sidebar").expect("the wide sidebar").0;
+    assert!(
+        x >= sx && x + w <= sx + sw + 0.01,
+        "the chip spans {x:.1}..{:.1}, outside the {sw} pt pane",
+        x + w
+    );
+    let labels = texts_under(&rt, key.as_str());
+    assert!(
+        labels.iter().any(|t| t == "99+"),
+        "the chip caps the count, saw {labels:?}"
+    );
+}
+
+#[test]
+fn the_header_badge_carries_the_inbox_unread_total() {
+    // The rail's Inbox badge is gone with the rail; the header's unread badge is
+    // the same total on the default All view (`unread_in` over the current
+    // filter, which for All is `space_unread(chats, false)`), and the archive
+    // total when the Archive is showing.
+    let mut s = AppState::with_mock(40);
+    for (i, c) in s.chats.iter_mut().enumerate() {
+        c.archived = i % 3 == 0;
+        c.unread = 1;
     }
-    assert_eq!(
-        checked, 2,
-        "the inbox space pill and the WhatsApp network pill are both mounted"
+    let inbox = beeper_lite_rune::inbox_chrome::space_unread(&s.chats, false);
+    let archive = beeper_lite_rune::inbox_chrome::space_unread(&s.chats, true);
+    assert!(inbox > 0 && archive > 0, "the fixture has both spaces");
+    let rt = runtime(s);
+    let texts = texts_under(&rt, InboxUnreadKey::raw().as_str());
+    assert!(
+        texts.iter().any(|t| t == &inbox.to_string()),
+        "the header shows the inbox total {inbox}, saw {texts:?}"
+    );
+
+    let mut s = AppState::with_mock(40);
+    for (i, c) in s.chats.iter_mut().enumerate() {
+        c.archived = i % 3 == 0;
+        c.unread = 1;
+    }
+    s.filter = InboxFilter::Archived;
+    let rt = runtime(s);
+    let texts = texts_under(&rt, InboxUnreadKey::raw().as_str());
+    assert!(
+        texts.iter().any(|t| t == &archive.to_string()),
+        "in the Archive the header shows its own total {archive}, saw {texts:?}"
+    );
+}
+
+#[test]
+fn the_inbox_header_carries_search_new_chat_and_settings_and_no_rail() {
+    let rt = runtime(AppState::fixture());
+    for key in [
+        InboxSearchKey::raw().as_str(),
+        InboxNewChatKey::raw().as_str(),
+        InboxSettingsKey::raw().as_str(),
+    ] {
+        assert!(rt.presented(key).is_some(), "{key} is a header entry point");
+    }
+    assert!(
+        rt.presented("rail").is_none(),
+        "the icon rail is not part of this port"
+    );
+}
+
+#[test]
+fn the_header_gear_opens_settings_like_the_chord() {
+    let mut rt = runtime(AppState::fixture());
+    click_key(&mut rt, InboxSettingsKey::raw().as_str());
+    settle(&mut rt, 30);
+    assert!(
+        rt.state.settings.open,
+        "the gear is the pointer form of Ctrl+,"
     );
 }
 

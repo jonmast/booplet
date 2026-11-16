@@ -41,19 +41,24 @@ pub const HEAD_H: f32 = 52.0;
 /// The way in: a small round `i` at the conversation's top trailing corner, just
 /// under the chat header.
 ///
-/// The header itself belongs to P2 (`view/timeline.rs`), and adding a button
-/// there would mean editing a package's file while it is in flight. So the
-/// affordance is mounted by this package, at the position a header control would
-/// take, and it disappears while the find bar occupies that corner (opening one
-/// closes the other). P7 can also give it a chord: `AppMsg::Info(InfoMsg::Toggle)`.
+/// It is mounted **inside** the conversation column (`view::view`) rather than on
+/// the root, so it belongs to that page: in the compact two-page stack it is not
+/// mounted while the inbox is the visible page. The root-mounted version painted
+/// over the inbox search field and opened info for the off-screen chat (QA round
+/// 3, P2-4). The header itself belongs to P2 (`view/timeline.rs`), and adding a
+/// button there would mean editing a package's file while it is in flight, so the
+/// affordance sits at the position a header control would take. It disappears
+/// while the find bar occupies that corner (opening one closes the other). P7 can
+/// also give it a chord: `AppMsg::Info(InfoMsg::Toggle)`.
+///
+/// `w` is the window width. The x is relative to the conversation column this
+/// element is a child of, so the button travels with the page instead of with the
+/// window.
 pub fn toggle_button(s: &AppState, sk: &Skin, w: f32) -> El {
-    // The mounted shell decides whether the sidebar is there; `s.wide()` is the
-    // previous frame's width and would place the button past the window on a
-    // narrow frame right after a resize.
     let wide = w >= crate::app::WIDE_AT;
-    let right = info_panel::chat_left(wide) + info_panel::chat_width(w, wide, s.info_open);
+    let chat_w = info_panel::chat_width(w, wide, s.info_open);
     el().key(crate::keys::InfoToggleKey::raw())
-        .absolute(right - 40.0, info_panel::header_h(wide) + 8.0)
+        .absolute(chat_w - 40.0, info_panel::header_h(wide) + 8.0)
         .size(28.0, 28.0)
         .radius(14.0)
         .center()
