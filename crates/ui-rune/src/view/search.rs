@@ -47,7 +47,9 @@ pub const SEARCH_ROWS: usize = 14;
 
 /// The in-chat find bar. Nothing is mounted while it is closed.
 pub fn find_bar(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
-    let wide = s.wide();
+    // The shell's actual shape this frame (not the previous frame's width the
+    // panel animation reads), so the bar sits inside a compact chat too.
+    let wide = w >= crate::app::WIDE_AT;
     let left = info_panel::chat_left(wide);
     let chat_w = info_panel::chat_width(w, wide, s.info_open);
     let bar_w = (chat_w - 24.0).min(FIND_MAX_W).max(220.0);
@@ -493,13 +495,21 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .h_full()
         .fill(Color::BLACK.alpha(if sk.dark { 0.42 } else { 0.20 }))
         .backdrop_blur(10.0)
-        .items_center()
-        .pt(top)
         .transition(motion::overlay_fade())
         .modal(true, |s: &mut AppState| {
             s.quiet(AppMsg::Search(SearchMsg::Close))
         })
-        .child(card)
+        // A column, so `items_center` centres the card across the window (the
+        // outer `el()` is a row, where the same call would centre vertically and
+        // leave the card at the leading edge).
+        .child(
+            col()
+                .w_full()
+                .h_full()
+                .pt(top)
+                .items_center()
+                .child(card),
+        )
 }
 
 fn group_header(sk: &Skin, title: &str) -> El {

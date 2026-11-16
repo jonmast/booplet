@@ -269,8 +269,18 @@ pub struct AppState {
     pub flash: Option<String>,
     flash_until: f64,
     pub live_error: Option<String>,
+    /// The window width of the last drawn frame, one frame behind the viewport
+    /// (P11). `info_panel` reads it so a breakpoint change lands on the commit
+    /// *after* the resize, where Rune's layout spring can carry the panel
+    /// between dock and sheet instead of the resize's instant relayout.
     pub width: f32,
     pub height: f32,
+    /// Where the last frame drew the root, written by the root's
+    /// `El::on_drawn_layout_tx`. [`AppState::width`] is sampled from it in `poll`.
+    pub drawn_width: f32,
+    /// Whether `poll` has seen a drawn frame yet. Before it has, a view uses the
+    /// immediate viewport width (the correct geometry for the first frame).
+    pub frame_known: bool,
     /// Messages sent from this UI, per chat, so switching away and back keeps
     /// the local echo until a real backend supplies it.
     sent: HashMap<String, Vec<Msg>>,
@@ -467,6 +477,8 @@ impl AppState {
             live_error: None,
             width: WIDE_AT,
             height: 900.0,
+            drawn_width: 0.0,
+            frame_known: false,
             sent: HashMap::new(),
             drafts: HashMap::new(),
             last_frame: 0.0,
@@ -1751,6 +1763,22 @@ impl AppState {
         {
             self.actions_msg = None;
             changed = true;
+        }
+        // P11: the root's drawn width, one frame behind. The breakpoint decision
+        // for chat info reads this (not the immediate viewport), so the *next*
+        // commit carries the panel between dock and sheet on Rune's layout spring
+        // instead of the resize frame, which Rune lays out instantly.
+        let drawn_w = self.drawn_width;
+        if drawn_w > 0.0 && (drawn_w - self.width).abs() > 0.5 {
+            let knew = self.frame_known;
+            self.width = drawn_w;
+            self.frame_known = true;
+            changed = true;
+            if knew {
+                // An input did not cause this commit, so say the motion is meant:
+                // without it the breakpoint would land at once like a poll's.
+                tx.animated();
+            }
         }
         // The find bar's hit list follows the timeline (a page prepended above it,
         // a message arriving below, a chat switch) without every mutation site

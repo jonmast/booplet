@@ -17,7 +17,7 @@ pub mod widgets;
 pub mod wizard;
 pub mod wizard_login;
 
-use rune::{Cx, El, TextStyle, col, el, row, text};
+use rune::{Cx, El, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppState, SIDEBAR_MIN, WIDE_AT};
 use crate::info_panel;
@@ -144,7 +144,10 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         root = root.child(crate::help::sheet(s, &sk, w, h));
     }
     if !s.toasts.is_empty() {
-        let mut stack = col().gap(6.0).items_center();
+        // A full-width column pinned 84 pt above the bottom, centred: the toast's
+        // own height, not a full-window box (an `h_full` box pinned by its bottom
+        // sat above the window and drew nothing).
+        let mut stack = col().w_full().gap(6.0).items_center();
         for toast in &s.toasts {
             stack = stack.child(
                 el()
@@ -163,19 +166,31 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                     ),
             );
         }
-        root = root.child(
-            el()
-                .absolute(0.0, 0.0)
-                .w_full()
-                .h_full()
-                .pin(None, None, None, Some(84.0))
-                .child(stack),
-        );
+        root = root.child(stack.pin(None, None, None, Some(84.0)));
     }
     // The sidebar key is registered through this no-op child so the key exists
     // even in compact mode; `tests/keys.rs` asserts every view key resolves.
     let _ = SidebarKey::raw();
-    root
+    // The root's drawn width feeds P11's one-frame-deferred breakpoint (see
+    // `AppState::width`). This only records a value; `poll` decides whether the
+    // change is a breakpoint worth springing.
+    remember_frame_width(root)
+}
+
+/// Record the window width the frame actually drew at, for P11's breakpoint
+/// animation. The write is state, but no commit: `poll` compares it on the next
+/// frame and asks for the animated commit (`Tx::animated`) the resize itself
+/// cannot be (Rune lays a resize out instantly).
+fn remember_frame_width(root: El) -> El {
+    // `on_layout` reports the laid-out rect, once after the first layout and then
+    // whenever the element moves or resizes — exactly a window resize, whichever
+    // frame caused it. Recording the value as state is a change, so the view runs
+    // again; `poll` turns the *next* frame's difference into an animated commit.
+    root.on_layout_tx(|s: &mut AppState, rect: [f32; 4], _tx: &mut Tx| {
+        if rect[2] > 0.0 {
+            s.drawn_width = rect[2];
+        }
+    })
 }
 
 /// The emoji lab: 48 px isolation for every case the brief cares about, then the
@@ -260,4 +275,9 @@ fn emoji_lab(sk: &Skin, w: f32, h: f32, s: &AppState) -> El {
                 .font(TextStyle::new(11.0, 400.0))
                 .color(sk.faint),
         )
+        .on_layout_tx(|s: &mut AppState, rect: [f32; 4], _tx: &mut Tx| {
+            if rect[2] > 0.0 {
+                s.drawn_width = rect[2];
+            }
+        })
 }

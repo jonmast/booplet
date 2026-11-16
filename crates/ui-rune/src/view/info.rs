@@ -47,7 +47,10 @@ pub const HEAD_H: f32 = 52.0;
 /// take, and it disappears while the find bar occupies that corner (opening one
 /// closes the other). P7 can also give it a chord: `AppMsg::Info(InfoMsg::Toggle)`.
 pub fn toggle_button(s: &AppState, sk: &Skin, w: f32) -> El {
-    let wide = s.wide();
+    // The mounted shell decides whether the sidebar is there; `s.wide()` is the
+    // previous frame's width and would place the button past the window on a
+    // narrow frame right after a resize.
+    let wide = w >= crate::app::WIDE_AT;
     let right = info_panel::chat_left(wide) + info_panel::chat_width(w, wide, s.info_open);
     el()
         .key(crate::keys::InfoToggleKey::raw())
@@ -79,11 +82,16 @@ pub fn toggle_button(s: &AppState, sk: &Skin, w: f32) -> El {
 }
 
 pub fn surface(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
-    let docked = info_panel::docked(w);
+    // The window *this* frame, for the height, but the last drawn width for the
+    // panel's rect: see `info_panel::frame_width`. That one-frame deferral is what
+    // lets the rect spring between dock and sheet instead of landing on the
+    // resize frame, which Rune lays out instantly.
+    let panel_w = info_panel::frame_width(s, w);
+    let docked = info_panel::docked(panel_w);
     let (x, pw) = if docked {
-        (w - info_panel::INFO_W, info_panel::INFO_W)
+        (panel_w - info_panel::INFO_W, info_panel::INFO_W)
     } else {
-        (0.0, w)
+        (0.0, panel_w)
     };
     let mut panel = col()
         .key(InfoPanelKey::raw())
@@ -179,7 +187,12 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
                 .color(sk.faint),
         );
     };
-    let pad = 14.0;
+    // A docked panel is 300 pt and uses all of it. A sheet can be much wider;
+    // a 520 pt column centred in it keeps rows readable and stops the action
+    // switches from sitting a window away from their labels.
+    let content = pw.min(560.0);
+    let pad = ((pw - content) * 0.5).max(14.0);
+    let inner = (pw - pad * 2.0).max(0.0);
     let mut stack = col().w_full().gap(14.0);
 
     // -- profile ---------------------------------------------------------
@@ -336,8 +349,13 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
             "Photos and videos from this chat appear here.",
         ));
     } else {
-        let tile = ((pw - pad * 2.0 - 12.0) / 3.0).floor().clamp(56.0, 110.0);
-        for chunk in media.tiles.chunks(3) {
+        // Fill the column: three across in the dock, up to six on a wide sheet.
+        let cols = ((inner / 96.0).floor() as usize).clamp(3, 6);
+        let cols_f = cols as f32;
+        let tile = ((inner - 6.0 * (cols_f - 1.0)) / cols_f)
+            .floor()
+            .clamp(56.0, 110.0);
+        for chunk in media.tiles.chunks(cols) {
             let mut line = row().w_full().gap(6.0);
             for item in chunk {
                 line = line.child(tile_of(s, sk, item, tile));

@@ -126,13 +126,17 @@ pub fn history() -> Transition {
     Transition::none()
 }
 
-/// The chat info surface: in from the window's trailing edge by its own width,
-/// fading as it comes. Symmetric, so closing withdraws it the same way instead of
-/// cutting. The docked panel and the narrow sheet share it — crossing the
-/// breakpoint keeps the same element, so the dock *grows* into the sheet on the
-/// panel's own layout spring rather than cross-fading two different surfaces.
+/// The chat info surface: a short slide from its own edge plus a fade, so it
+/// reads as a panel arriving rather than blinking on. Symmetric, so closing
+/// withdraws it the same way instead of cutting. The docked panel and the narrow
+/// sheet share this transition, and the dock↔sheet travel itself is the panel's
+/// *layout* spring (`REFLOW`) in `view::info`: crossing the breakpoint keeps one
+/// element mounted and springs its rect, rather than cross-fading two surfaces.
+/// The travel is deliberately small (18 pt): the panel is anchored to the window's
+/// trailing edge, and a full-width entrance would start outside the window, which
+/// the motion lint (rightly) rejects.
 pub fn info_panel() -> Transition {
-    Transition::move_edge(Edge::Trailing)
+    Transition::offset(-18.0, 0.0)
         .combined(Transition::opacity())
         .springs(tok::motion::pair::REFLOW)
 }

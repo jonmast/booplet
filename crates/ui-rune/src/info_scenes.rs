@@ -17,10 +17,16 @@ fn open(s: &mut AppState) {
 
 /// The docked surface for the curated first chat: a photo-rich DM, muted and
 /// pinned so both switches show their non-default state.
+///
+/// The state is set directly rather than through `AppMsg::Mute`/`Pin`: those
+/// toasts, and a still of the panel is evidence of the panel, not of two toast
+/// pills over its shared-media grid (`scene-notify` is the toast's evidence).
 pub fn docked(s: &mut AppState) {
     let id = s.selected.clone();
-    s.quiet(AppMsg::Pin(id.clone()));
-    s.quiet(AppMsg::Mute(id));
+    if let Some(chat) = s.chats.iter_mut().find(|c| c.id == id) {
+        chat.pinned = true;
+        chat.muted = true;
+    }
     open(s);
 }
 

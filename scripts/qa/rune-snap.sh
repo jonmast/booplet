@@ -211,6 +211,28 @@ snap "scene-shortcuts-400.png" --size 400x800 --scale 2 --at 0.6 --scene shortcu
   --theme "$THEME" --trace "$OUT/shortcuts-motion.jsonl" --duration 5.6
 python3 scripts/qa/rune-motion-lint.py "$OUT/shortcuts-motion.jsonl" --width 1000 --height 800
 
+# P11 — chat info, the find bar, global search and the notification toast. Each
+# surface at a desktop width and at 400 (the sheet/reflow case); the info panel's
+# breakpoint is `INFO_WIDE_AT = WIDE_AT + 300`, so 1200 docks and 400 is a sheet.
+snap "scene-info-1200.png" --size 1200x800 --scale 1.5 --at 0.6 --scene info
+snap "scene-info-400.png" --size 400x800 --scale 2 --at 0.6 --scene info
+snap "scene-info-group-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene info-group
+snap "scene-find-1000.png" --size 1000x800 --scale 1.5 --at 0.5 --scene find
+snap "scene-find-400.png" --size 400x800 --scale 2 --at 0.5 --scene find
+snap "scene-search-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene search
+snap "scene-search-400.png" --size 400x800 --scale 2 --at 0.4 --scene search
+snap "scene-notify-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene notify
+snap "scene-notify-400.png" --size 400x800 --scale 2 --at 0.4 --scene notify
+
+# The info panel's breakpoint: tap the way in (docked, 1200), drag the window
+# narrow with a hand (the panel must travel/widen into a sheet on its layout
+# spring, not swap), then Escape it away. The trace lint is the budget half:
+# in-window, ≤1.2 s, nothing animating at the tail.
+"$BIN" --script scripts/qa/rune-info-motion.json --size 1200x800 --scale 1 \
+  --theme "$THEME" --strip "$OUT/info-motion-strip.png" --every 4 --cols 8 --duration 4.8
+"$BIN" --script scripts/qa/rune-info-motion.json --size 1200x800 --scale 1 \
+  --theme "$THEME" --trace "$OUT/info-motion.jsonl" --duration 4.8
+python3 scripts/qa/rune-motion-lint.py "$OUT/info-motion.jsonl" --width 1200 --height 800
 if [[ "${RUNE_SNAP_STRICT:-0}" == "1" ]]; then
   if ! git diff --exit-code --stat -- "$OUT" >/dev/null; then
     echo "rune-snap: snapshots changed; review them and commit $OUT" >&2

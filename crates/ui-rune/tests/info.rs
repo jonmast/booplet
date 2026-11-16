@@ -134,7 +134,6 @@ fn docking_narrows_the_conversation_instead_of_covering_it() {
 }
 
 #[test]
-#[ignore = "WIP: the panel snaps between dock and sheet (absolute layout is not sprung)"]
 fn crossing_the_breakpoint_animates_the_panel_instead_of_swapping_it() {
     let mut state = AppState::fixture();
     state.info_open = true;

@@ -215,8 +215,27 @@ fn the_desktop_seam_is_opt_in_and_records_what_it_is_given() {
 }
 
 #[test]
-fn the_stream_feeds_the_policy_and_the_toast_expires() {
-    let mut rt = runtime(AppState::fixture());
+fn the_notify_scene_puts_a_dm_toast_on_screen() {
+    // The binary's own scene, over the 1,000-chat mock: a reviewer's still has
+    // to show the toast the policy chose, or the scene proves nothing.
+    let mut state = AppState::with_mock(1000);
+    beeper_lite_rune::search_scenes::notify(&mut state);
+    assert_eq!(
+        state.last_decision.map(|d| d.reason),
+        Some(Reason::DirectMessage),
+        "the scene picks a DM that is not on screen"
+    );
+    assert!(!state.toasts.is_empty(), "the toast is queued");
+    let rt = runtime(state);
+    assert!(
+        rt.state.toasts.iter().any(|t| t.text.contains("the boiler is fixed")),
+        "and the shell still has it on the frame: {:?}",
+        rt.state.toasts
+    );
+}
+
+#[test]
+fn the_stream_feeds_the_policy_and_the_toast_expires() {    let mut rt = runtime(AppState::fixture());
     let reasons: Vec<Reason> = (0..8)
         .map(|_| {
             rt.update(|s, tx| s.update(AppMsg::StreamTick, tx));

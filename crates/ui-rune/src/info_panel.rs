@@ -81,6 +81,20 @@ pub fn dock(w: f32, open: bool) -> f32 {
     }
 }
 
+/// The window width the panel itself is drawn for. `poll` publishes the root's
+/// drawn width one frame after a resize ([`AppState::width`]); using that here
+/// keeps the resize frame (which Rune lays out instantly) on the old geometry and
+/// puts the dock↔sheet change on the next commit, where the panel's `REFLOW`
+/// layout spring carries it. Before the first drawn frame there is nothing to
+/// defer to, so the immediate viewport is the right answer.
+pub fn frame_width(s: &AppState, w: f32) -> f32 {
+    if s.frame_known && s.width > 0.0 {
+        s.width
+    } else {
+        w
+    }
+}
+
 /// How many participants the panel lists before folding the rest into a count.
 pub const PEOPLE_SHOWN: usize = 14;
 /// How many shared-media tiles the grid draws.
