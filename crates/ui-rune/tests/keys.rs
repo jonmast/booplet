@@ -32,6 +32,7 @@ fn the_common_keys_resolve() {
         // bottom), so its message and body keys must resolve too.
         beeper_lite_rune::keys::MessageRowKey::new("cur-7").into(),
         beeper_lite_rune::keys::MessageBodyKey::new("cur-7").into(),
+        beeper_lite_rune::keys::MessageBubbleKey::new("cur-7").into(),
     ];
     for key in keys {
         assert!(
