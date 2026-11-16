@@ -66,19 +66,24 @@ bin `beeper-lite-rune`. GTK (`crates/app`) remains the daily driver and must kee
 parity; nothing is removed from it.
 
 **Pin:** Rune rev `2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91` (`dev`, 2026-11-15 03:51 UTC), the
-rev the bake-off was measured and gate-tested on. All five `[patch.crates-io]` entries
-(`winit`, `parley_engine`, `wgpu-hal`, `accesskit_windows`, `accesskit_macos`) must point at the
-same rev, from the workspace root only. `Cargo.lock` is committed.
-The pin is asserted by `scripts/qa/check-rune-pin.sh`.
+rev the bake-off was measured and gate-tested on. Since P9 the rev is recorded in
+`vendor/rune/REV` (and here), and the workspace reaches Rune by path: `rune = { path =
+"vendor/rune/crates/rune" }` plus five `[patch.crates-io]` paths (`winit`, `parley_engine`,
+`wgpu-hal`, `accesskit_windows`, `accesskit_macos`; `tiny-skia-path` is a path dependency of
+Rune's own manifest) from the workspace root only. `Cargo.lock` is committed and resolves all ten
+Rune packages from those paths. The pin and the vendored tree are asserted by
+`scripts/qa/check-rune-pin.sh`.
 
 **Vendoring:** measured source is 27 MB of Rune crates + 6.8 MB of patched third-party crates
 (the 143 MB `.git` is not needed). That is cheap in bytes but not in build-graph risk: a path
 vendor replaces the five `[patch.crates-io]` entries for the *whole workspace*, including the GTK
 app and `crates/core`, and Rune is not on crates.io, so `cargo vendor` is all-or-nothing and would
-pull the entire Matrix/GTK tree (≫ 1 GB). Decision: pin the rev + lockfile now, keep the local
-checkout as the offline copy, and add the vendoring step to the first upstream bump work package
-(P9) with the snapshot matrix as its regression gate. A bump is a tested event, never a
-`cargo update`.
+pull the entire Matrix/GTK tree (≫ 1 GB). P9 therefore vendors the 34 MB **Rune tree only** into
+`vendor/rune` (no `cargo vendor`, no other dependency is touched; the GTK tree sees the patch
+entries but depends on none of the patched crates), verifies it byte-for-byte against
+`vendor/rune/SHA256SUMS`, and keeps the snapshot matrix as the regression gate. None of the five
+patched crates is in `crates/app`'s tree. A bump is a tested event, never a `cargo update`; the
+checklist is the last section of this document.
 
 ## Consequences
 
@@ -167,8 +172,127 @@ Negative / accepted:
 
 ## Follow-ups
 
-- P9 (bump/vendor) owns the vendored fork, the CI rev assertion and the first upgrade.
+- P9 (bump/vendor) owns the vendored fork, the CI rev assertion and the first upgrade. **Delivered
+  (2026-11-15):** `vendor/rune` + path deps, `scripts/qa/check-rune-pin.sh` verifying the tree,
+  `.github/workflows/ui-rune.yml`; the first upstream bump is still open — use "Bumping Rune"
+  below.
 - P10 (macOS) owns Cmd mapping, `rune-mac` menus and `.app` bundling; unbuilt until the user's Mac.
 - Add the Rune pin, the headless snapshot matrix and the motion lint to `scripts/check-readonly.sh`'s
   CI companions so a default build cannot send (the `live-send` feature gate is unchanged and
   `scripts/check-readonly.sh` now also scans `crates/ui-rune`).
+
+## Bumping Rune
+
+Rune is identified by a 40-hex rev, has no versions and no releases. A bump is a reviewed event
+with a pixel-level gate, never `cargo update`: the committed golden matrix, the motion traces and
+the vendored-source checksums decide whether a change is a fix, a regression or an intended
+behaviour change.
+
+**0. Baseline, before touching anything.** On a clean `ui/rune` the gates must be green so a later
+red is attributable:
+
+```sh
+CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c \
+  cargo test --locked -p beeper-lite-ui-model -p beeper-lite-rune
+RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh     # goldens must be byte-identical
+scripts/check-readonly.sh && scripts/qa/check-rune-pin.sh
+```
+
+The motion traces (`docs/qa/rune/*.jsonl`) and strips are regenerated and gitignored; copy
+`docs/qa/rune/motion.jsonl`, `timeline-motion.jsonl`, `emoji-motion.jsonl` and the per-scene traces
+to a scratch dir if you want a textual geometry diff after the bump (the lint asserts the
+invariants, the diff shows what moved).
+
+**1. Pick the rev and read its changelog first.** Record it nowhere yet. Upstream's
+`CHANGELOG.md` + `changelog/` entries and `git log --oneline <old>..<new>` are the review; skim the
+subsystems the port leans on — `runtime/motion` (springs, presence, `matched`), `runtime/virtual*`
+and `scroll_anchor`, `text` (shaping, selection, IME), `input`/`Keybind`, `render`/`gpu`/
+`platform/winit`, `tooling` (`--snap`/`--trace`/`--strip`/`--script`). Write down the API breaks
+and grep the port for each name (`rg 'Spring|presented|virtual_rows|selection_group' crates/`).
+
+**2. Fetch, then copy the tree byte-for-byte** (never edit a vendored line; adapt the app or file
+upstream):
+
+```sh
+cargo fetch                        # creates ~/.cargo/git/checkouts/rune-*/<new rev>
+REV=<new rev>; SRC=~/.cargo/git/checkouts/rune-*/$REV
+rsync -a --delete "$SRC/crates/rune" "$SRC/crates/rune-motion" "$SRC/crates/rune-staging" \
+  "$SRC/crates/rune-taffy" "$SRC/crates/procwatch" vendor/rune/crates/
+rsync -a --delete "$SRC/vendor/accesskit_macos" "$SRC/vendor/accesskit_windows" \
+  "$SRC/vendor/parley_engine" "$SRC/vendor/tiny-skia-path" "$SRC/vendor/wgpu-hal" \
+  "$SRC/vendor/winit" vendor/rune/vendor/
+cp "$SRC"/vendor/*.patch vendor/rune/vendor/
+printf '%s\n' "$REV" > vendor/rune/REV
+cd vendor/rune && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
+```
+
+Then update the rev in `Cargo.toml`'s Rune comment and in the Pin paragraph above (the gate fails
+if either is stale), and — only if upstream changed them — the members/exclude lists in
+`vendor/rune/Cargo.toml`, the patched-crate paths in `Cargo.toml`, and the expected names in
+`scripts/qa/check-rune-pin.sh` (`RUNECRATES`, `PATCHED`). A new patched crate also needs its
+`[patch.crates-io]` entry: the patch table only applies from the workspace being built.
+
+**3. Re-resolve the lock with a build, not an update.** The six vendored crates may have new
+versions; `cargo build` adopts them. Read `git diff Cargo.lock`: only the Rune entries and what
+they legitimately pull may move — an unrelated crate upgrading means the resolution was wider than
+the bump, so stop and redo it with `cargo update -p <only-the-named-package>`. The Rune entries
+must keep no `source = "git+…/rune"` line (they are paths).
+
+**4. Build and test.**
+
+```sh
+CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c \
+  cargo build --locked --offline -p beeper-lite-rune
+CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c \
+  cargo test --locked -p beeper-lite-ui-model -p beeper-lite-rune
+```
+
+Compile breaks are fixed in the port (separate commits), never in `vendor/rune`. If upstream's
+build needs a crate we do not have, add it in `Cargo.toml` and let the lock resolve; if it needs a
+patch entry, mirror it from upstream's root manifest.
+
+**5. Render the reference matrix and diff every frame.**
+
+```sh
+RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh
+```
+
+Strict fails if any PNG under `docs/qa/rune/` changed. That is the point: `git diff --stat
+docs/qa/rune/` then review each changed image (read it at 1:1, not the thumbnail) and decide
+whether the difference belongs to the bump or to a package's pending work. **Do not** regenerate
+with `RUNE_SNAP_STRICT=0` and commit the result: that is exactly how three identical composer PNGs
+shipped during the bake-off. The same run re-renders and lints the motion traces and the emoji
+colour gate (`scripts/qa/rune-emoji-colour.py` reads `scene-emoji.png`, so a font/shaping
+regression in the bump is a red build).
+
+**6. Diff the trace geometry, not only the stills.** Compare the copied pre-bump traces with the
+new ones: per frame, the `e` rows (`id`, `x`,`y`,`w`,`h`, `opacity`, `radius`, `flags`) carry
+element geometry, and the lint's summary reports the run count, the longest run (budget 1.2 s),
+off-window rects and the number of idle frames at the tail. A bump that changes spring maths or
+layout will move numbers here even when the final still is identical — read the diff, decide
+whether the new curve is acceptable, and only then accept the new traces (they are not committed;
+the lint is the regression gate). Anything non-finite, off-window, over budget or still animating
+at rest is a regression, not a baseline.
+
+**7. Re-run the surrounding gates.** `scripts/check-readonly.sh` (the patch entries are
+workspace-wide), `cargo check --locked --offline -p beeper-lite-app` (GTK must keep building), and
+`scripts/qa/check-rune-pin.sh` (REV, sums, lock sources, members). CI
+(`.github/workflows/ui-rune.yml`) runs the same commands on push.
+
+**8. Commit in reviewable slices,** keeping each step buildable:
+
+1. `vendor: Rune <new rev>` — the copied tree, `REV`, `SHA256SUMS`, the provenance `.patch` files;
+2. `build: … (P9)` — `Cargo.toml`, `Cargo.lock`, `scripts/qa/check-rune-pin.sh`, this document;
+3. the port's adaptations, one per area, each with its test and snapshot;
+4. the regenerated goldens, with the image-diff verdict in the message ("only the composer's 1 px
+   baseline moved; all 47 other frames identical" — a real statement, not "snapshots").
+
+**9. Rollback** is a revert of 1–2 together (the tree, the sums and the lock move as one); the
+previous rev is reproducible because the sums pin every file. Never `cargo update` back.
+
+**Bump log**
+
+| Date | Rev | Change | Gate |
+|---|---|---|---|
+| 2026-11-15 | `2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91` | Initial vendoring (P9); no upstream change, sources copied from the pin the bake-off used | build/tests green, `RUNE_SNAP_STRICT=1` byte-identical, GTK check green |
+
