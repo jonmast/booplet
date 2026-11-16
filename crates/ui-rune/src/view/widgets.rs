@@ -8,6 +8,23 @@ use rune::{Color, El, TextStyle, col, el, row, text, tok};
 
 use crate::theme::{Skin, avatar_color, avatar_top, initials};
 
+/// The point size a network badge's glyph gets at `base`, shrunk for the
+/// two- and three-letter forms so SMS/WA/SIG/TG/DC fit a 15 pt avatar badge.
+pub fn badge_pt(net: Network, base: f32) -> f32 {
+    match net.badge().chars().count() {
+        0 | 1 => base,
+        2 => base * 0.86,
+        _ => base * 0.72,
+    }
+}
+
+/// A network's glyph, set at [`badge_pt`]'s size for the badge it sits in.
+pub fn badge_text(net: Network, base: f32, color: Color) -> El {
+    text(net.badge())
+        .font(TextStyle::new(badge_pt(net, base), 700.0))
+        .color(color)
+}
+
 pub fn avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -> El {
     let badge = el()
         .absolute(size - 15.0, size - 15.0)
@@ -16,12 +33,7 @@ pub fn avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -> El {
         .fill(tok::accent(net.accent_slot(), sk.dark))
         .border(2.0, sk.sidebar)
         .center()
-        .child(
-            text(net.badge())
-                .font(TextStyle::new(8.5, 700.0))
-                .color(Color::WHITE)
-                .a11y_hidden(),
-        );
+        .child(badge_text(net, 8.5, Color::WHITE).a11y_hidden());
     el().size(size, size)
         .child(
             el().size(size, size)
@@ -83,12 +95,7 @@ pub fn group_avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -
                 .fill(tok::accent(net.accent_slot(), sk.dark))
                 .border(2.0, sk.sidebar)
                 .center()
-                .child(
-                    text(net.badge())
-                        .font(TextStyle::new(8.5, 700.0))
-                        .color(Color::WHITE)
-                        .a11y_hidden(),
-                ),
+                .child(badge_text(net, 8.5, Color::WHITE).a11y_hidden()),
         )
 }
 
@@ -254,11 +261,6 @@ pub fn network_dot(net: Network, sk: &Skin) -> El {
         .radius(10.0)
         .fill(tok::accent(net.accent_slot(), sk.dark).alpha(0.9))
         .center()
-        .child(
-            text(net.badge())
-                .font(TextStyle::new(9.0, 700.0))
-                .color(Color::WHITE)
-                .a11y_hidden(),
-        )
+        .child(badge_text(net, 9.0, Color::WHITE).a11y_hidden())
         .label(net.label())
 }

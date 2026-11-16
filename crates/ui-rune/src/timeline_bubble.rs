@@ -600,9 +600,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
                                 .border(2.0, sk.bg)
                                 .center()
                                 .child(
-                                    text(net.badge())
-                                        .font(TextStyle::new(8.5, 700.0))
-                                        .color(Color::WHITE)
+                                    crate::view::widgets::badge_text(net, 8.5, Color::WHITE)
                                         .a11y_hidden(),
                                 ),
                         ),

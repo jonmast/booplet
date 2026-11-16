@@ -1133,6 +1133,33 @@ fn the_favourites_grid_reflows_with_the_pane_and_caps_at_nine() {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn every_network_has_its_own_rail_dot_and_glyph() {
+    use beeper_lite_rune::keys::RailNetKey;
+    let mut s = AppState::with_mock(40);
+    // Every bridge the live mapper knows is in the rail, not only the ones a
+    // particular fixture happens to contain.
+    for net in Network::ALL {
+        let mut c = Chat::empty(format!("badge-{}", net.id()), "Badge", net);
+        c.ts = 1;
+        s.chats.push(c);
+    }
+    let rt = runtime(s);
+    for net in Network::ALL {
+        let key = RailNetKey::new(net.id());
+        assert!(
+            rt.presented(key.as_str()).is_some(),
+            "{net:?} has a rail dot"
+        );
+        let labels = texts_under(&rt, key.as_str());
+        assert!(
+            labels.iter().any(|t| t == net.badge()),
+            "{net:?}'s dot draws {:?}, saw {labels:?}",
+            net.badge()
+        );
+    }
+}
+
+#[test]
 fn inbox_order_is_total_and_stable() {
     let a = chat("a", "A", Network::Sms, 5);
     let b = chat("b", "B", Network::Sms, 5);

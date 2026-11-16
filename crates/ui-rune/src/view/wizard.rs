@@ -674,7 +674,14 @@ fn network_badge(net: Network, label: &str, sk: &Skin, size: f32) -> El {
         .center()
         .child(
             text(badge)
-                .font(TextStyle::new(size * 0.42, 750.0))
+                .font(TextStyle::new(
+                    if net.badge() == "·" {
+                        size * 0.42
+                    } else {
+                        crate::view::widgets::badge_pt(net, size * 0.42)
+                    },
+                    750.0,
+                ))
                 .color(Color::WHITE)
                 .a11y_hidden(),
         )

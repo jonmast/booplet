@@ -12,7 +12,7 @@ use crate::app::{AppMsg, AppState};
 use crate::keys::{InboxChipKey, InboxEmptyKey, RailNetKey, RailSpaceKey, UnreadCountKey};
 use crate::motion;
 use crate::theme::Skin;
-use crate::view::widgets::{avatar, chat_avatar, filter_chip, icon_plus, icon_search, network_dot};
+use crate::view::widgets::{avatar, badge_text, chat_avatar, filter_chip, icon_plus, icon_search, network_dot};
 
 // ---------------------------------------------------------------------------
 // Counts
@@ -502,11 +502,11 @@ pub fn network_chips(s: &AppState, sk: &Skin) -> El {
             .press_scale(0.95)
             .label(format!("{} chats", net.label()))
             .motion(tok::motion::POP)
-            .child(
-                text(net.badge())
-                    .font(TextStyle::new(9.0, 700.0))
-                    .color(tok::accent(net.accent_slot(), sk.dark)),
-            )
+            .child(badge_text(
+                net,
+                9.5,
+                tok::accent(net.accent_slot(), sk.dark),
+            ))
             .child(
                 text(net.label())
                     .font(TextStyle::new(10.5, if active { 600.0 } else { 500.0 }))

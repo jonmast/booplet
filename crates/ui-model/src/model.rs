@@ -44,15 +44,20 @@ impl Network {
         }
     }
 
-    /// The one-letter glyph drawn in the avatar badge.
+    /// The short glyph drawn in the avatar badge and the rail's network dot.
+    ///
+    /// Every network gets its own string: SMS and Signal both used to read "S",
+    /// which made the rail's dots indistinguishable at a glance. Two- and
+    /// three-letter forms are set a little smaller by the UI
+    /// (`view::widgets::badge_pt`), so they still fit the 15 pt avatar badge.
     pub fn badge(self) -> &'static str {
         match self {
             Network::IMessage => "i",
-            Network::Sms => "S",
-            Network::WhatsApp => "W",
-            Network::Signal => "S",
-            Network::Telegram => "T",
-            Network::Discord => "D",
+            Network::Sms => "SMS",
+            Network::WhatsApp => "WA",
+            Network::Signal => "SIG",
+            Network::Telegram => "TG",
+            Network::Discord => "DC",
             Network::Other => "·",
         }
     }
@@ -660,6 +665,23 @@ mod tests {
         assert_eq!(Network::from_bridge_id("gmessages"), Network::Sms);
         assert_eq!(Network::from_bridge_id("imessage"), Network::IMessage);
         assert_eq!(Network::from_bridge_id("slack"), Network::Other);
+    }
+
+    #[test]
+    fn every_network_has_a_distinct_badge_and_colour_slot() {
+        // `ALL` is the mock's set; `Other` is what the live mapper falls back to
+        // for a bridge it does not know. Both paths must be distinguishable.
+        let mut networks = Network::ALL.to_vec();
+        networks.push(Network::Other);
+        let mut badges = std::collections::HashSet::new();
+        let mut slots = std::collections::HashSet::new();
+        for net in networks {
+            assert!(!net.badge().trim().is_empty(), "{net:?} has a badge");
+            assert!(badges.insert(net.badge()), "{net:?} reuses {:?}", net.badge());
+            assert!(slots.insert(net.accent_slot()), "{net:?} reuses a colour slot");
+        }
+        // The two that used to collide: SMS and Signal.
+        assert_ne!(Network::Sms.badge(), Network::Signal.badge());
     }
 
     #[test]
