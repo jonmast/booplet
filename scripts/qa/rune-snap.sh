@@ -158,7 +158,7 @@ python3 scripts/qa/rune-motion-lint.py "$OUT/emoji-motion.jsonl" --width 1000 --
 # timeline animate its off-screen rows, which the lint reports as off-window.)
 "$BIN" --script scripts/qa/rune-attach-motion.json --size 1000x800 --scale 1 \
   --theme "$THEME" --strip "$OUT/attach-motion-strip.png" --every 5 --cols 6 \
-  --crop 560,520,1000,260 --duration 2.0
+  --crop 560,520,440,280 --duration 2.0
 "$BIN" --script scripts/qa/rune-attach-motion.json --size 1000x800 --scale 1 \
   --theme "$THEME" --trace "$OUT/attach-motion.jsonl" --duration 2.0
 python3 scripts/qa/rune-motion-lint.py "$OUT/attach-motion.jsonl" --width 1000 --height 800
@@ -282,7 +282,7 @@ python3 scripts/qa/rune-motion-lint.py "$OUT/typing-motion.jsonl" --width 1000 -
 # closes it twice: the lint checks the entrance and the reverse exit stay in-window,
 # under 1.2 s, and that the window is at rest afterwards.
 snap "scene-shortcuts-1000.png" --size 1000x800 --scale 1.5 --at 0.6 --scene shortcuts
-snap "scene-shortcuts-400.png" --size 400x800 --scale 2 --at 0.6 --scene shortcuts
+snap "scene-shortcuts-400.png" --size 400x800 --scale 1.5 --at 0.6 --scene shortcuts
 "$BIN" --script scripts/qa/rune-shortcuts-motion.json --size 1000x800 --scale 1 \
   --theme "$THEME" --strip "$OUT/shortcuts-motion-sheet.png" --every 4 --cols 8 --duration 5.6
 "$BIN" --script scripts/qa/rune-shortcuts-motion.json --size 1000x800 --scale 1 \
