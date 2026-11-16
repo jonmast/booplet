@@ -155,7 +155,7 @@ jobs:
           path: ~/.cargo/registry
           key: cargo-registry-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-registry-
-      - name: cargo clippy --all-targets (crate denies: unwrap/expect/panic)
+      - name: "cargo clippy --all-targets (crate denies: unwrap/expect/panic)"
         run: |
           nix develop -c cargo fetch --locked
           nix develop -c cargo clippy --locked --offline -p beeper-lite-rune --all-targets
