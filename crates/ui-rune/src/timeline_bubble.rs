@@ -235,6 +235,9 @@ fn tick_color(tick: Tick, dim: Color, sk: &Skin) -> Color {
 fn tick_glyph(tick: Tick) -> &'static str {
     match tick {
         Tick::None => "",
+        // Pending: a clock, not a check. The send is in flight (the homeserver
+        // has not acknowledged it yet).
+        Tick::Sending => "◷",
         Tick::Sent => "✓",
         Tick::Delivered => "✓✓",
         Tick::Read => "✓✓",
@@ -457,7 +460,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
                 inner = inner.child(timeline_media::single(s, msg, sk, max_w, mine));
             }
             Media::Voice => {
-                inner = inner.child(timeline_media::voice(msg, sk, mine));
+                inner = inner.child(timeline_media::voice(s, msg, sk, mine));
             }
             Media::File => {
                 inner = inner.child(timeline_media::file(msg, sk, mine));

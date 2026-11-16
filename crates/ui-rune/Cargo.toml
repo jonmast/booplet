@@ -23,7 +23,7 @@ live = ["beeper-lite-ui-model/live"]
 # Outgoing messages. The account is READ-ONLY by policy; this feature exists so
 # the GTK feature semantics carry over exactly. It must never be enabled by
 # default and no agent may run it against the live account.
-live-send = ["live", "beeper-lite-core/live-send"]
+live-send = ["live", "beeper-lite-core/live-send", "beeper-lite-ui-model/live-send"]
 # HEIC/HEIF stills (the iPhone's default photo format), decoded through the
 # system libheif — the same C library the GTK app needs. Off by default: it is
 # the only dependency in this crate that links a C library, so mock builds,

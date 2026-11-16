@@ -527,7 +527,13 @@ fn a_failed_send_offers_a_retry_that_walks_the_ticks_again() {
     assert_eq!(failed(&rt), Some(Tick::Failed));
     assert!(click_key(&mut rt, TicksKey::new("state-8").as_str()));
     settle(&mut rt, 4);
-    assert_eq!(failed(&rt), Some(Tick::Sent), "the retry restarts the walk");
+    assert_eq!(
+        failed(&rt),
+        Some(Tick::Sending),
+        "the retry restarts at the pending clock"
+    );
+    settle(&mut rt, 20);
+    assert_eq!(failed(&rt), Some(Tick::Sent), "then the sent check");
     settle(&mut rt, 40);
     assert_eq!(failed(&rt), Some(Tick::Delivered));
     settle(&mut rt, 60);

@@ -1128,6 +1128,17 @@ impl AppState {
     }
 
     fn send(&mut self, tx: &mut Tx) {
+        self.send_with_reply(None, tx);
+    }
+
+    /// The composer's send path: text, optionally with a reply quote.
+    ///
+    /// On a live-send build the Matrix timeline owns the local echo (P12), so
+    /// the UI only hands the text over and updates the inbox row; the row's
+    /// bubble arrives through the timeline's own diffs as `Sending → Sent →
+    /// Failed`. The mock has no timeline thread, so it appends the echo here and
+    /// walks the same tick states on its frame clock.
+    fn send_with_reply(&mut self, reply: Option<ReplyRef>, tx: &mut Tx) {
         let body = self.composer.text.trim().to_string();
         if body.is_empty() {
             return;
@@ -1137,13 +1148,23 @@ impl AppState {
             return;
         }
         let chat_id = self.selected.clone();
-        let Some(chat_name) = self.selected_chat().map(|c| c.name.clone()) else {
+        let Some(chat) = self.selected_chat() else {
             return;
         };
-        let chat_type = self
-            .selected_chat()
-            .map(|c| c.chat_type())
-            .unwrap_or(beeper_lite_core::classify::ChatType::Dm);
+        let chat_type = chat.chat_type();
+        let (can_text, can_reply) = (chat.can_send_text, chat.can_reply);
+        if !can_text {
+            self.toast("This chat does not accept text messages".into());
+            return;
+        }
+        if reply.is_some() && !can_reply {
+            self.toast("Replies are not supported in this chat".into());
+            return;
+        }
+        if self.backend.is_live() {
+            self.send_live(chat_id, body, reply, chat_type, tx);
+            return;
+        }
         let now = mock::now_secs();
         let seq = self.sent.get(&chat_id).map(|v| v.len()).unwrap_or(0);
         let mut msg = Msg::new(
@@ -1154,13 +1175,16 @@ impl AppState {
             now,
         );
         msg.fresh = true;
-        msg.tick = Tick::Sent;
-        // Reply to the last received message, as Beeper's swipe-to-reply would.
-        if let Some(last) = self
-            .timeline
-            .iter()
-            .rev()
-            .find(|m| !m.notice && !m.mine)
+        msg.tick = Tick::Sending;
+        msg.reply = reply;
+        // The mock demonstrates Beeper's swipe-to-reply on a plain send; the live
+        // path never invents a relation (a plain live send carries none).
+        if msg.reply.is_none()
+            && let Some(last) = self
+                .timeline
+                .iter()
+                .rev()
+                .find(|m| !m.notice && !m.mine)
         {
             msg.reply = Some(ReplyRef {
                 sender: last.sender.clone(),
@@ -1180,12 +1204,43 @@ impl AppState {
             chat.ts = now;
             chat.unread = 0;
             chat.draft = false;
-            chat.tick = Tick::Sent;
+            chat.tick = Tick::Sending;
         }
-        // The mock memory already has the echo; live-send is not implemented
-        // in the port yet (package P12), and the live backend's `send` is false.
+        // `send_live` is the only live caller; this branch is the mock, which
+        // accepts synchronously and keeps its own echo.
         let _ = self.backend.send(&chat_id, &body);
-        let _ = chat_name;
+        self.composer.clear();
+        self.composer.focused = true;
+        self.toasts.retain(|t| !t.text.is_empty());
+        tx.scroll_to_bottom(TimelineKey::raw().as_str());
+    }
+
+    /// The live half of [`Self::send_with_reply`]: the SDK makes the echo, so
+    /// there is nothing to append. The call site is compiled out unless the
+    /// off-by-default `live-send` feature is on (see [`crate::send_live`]).
+    fn send_live(
+        &mut self,
+        chat_id: String,
+        body: String,
+        reply: Option<ReplyRef>,
+        chat_type: beeper_lite_core::classify::ChatType,
+        tx: &mut Tx,
+    ) {
+        let reply_to = reply.as_ref().and_then(|r| r.event_id.as_deref());
+        if !crate::send_live::submit(&*self.backend, &chat_id, &body, reply_to) {
+            self.toast("This build cannot send".into());
+            return;
+        }
+        let now = mock::now_secs();
+        let preview = crate::util::one_line(&preview_line(&body, None, true, chat_type), 120);
+        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            chat.preview = preview;
+            chat.ts = now;
+            chat.unread = 0;
+            chat.draft = false;
+            chat.tick = Tick::Sending;
+        }
+        self.now = now;
         self.composer.clear();
         self.composer.focused = true;
         self.toasts.retain(|t| !t.text.is_empty());
@@ -1200,6 +1255,7 @@ impl AppState {
     /// no live texture.
     pub fn attach_waker(&mut self, waker: rune::Waker) {
         self.media.attach_decoder(rune::ImageCache::new(waker.clone()));
+        self.viewer.attach_waker(waker.clone());
         self.backend.set_waker(waker);
     }
 
@@ -1350,19 +1406,46 @@ impl AppState {
         }
     }
 
-    /// Retry a failed send: the row walks ✓ → ✓✓ → blue ✓✓ again.
+    /// Retry a failed send: the row walks ◷ → ✓ → ✓✓ → blue ✓✓ again.
+    ///
+    /// On a live-send build the failed bubble is the SDK's local echo, keyed by
+    /// its transaction id; the backend re-queues that exact event (same txn id)
+    /// and the timeline reports the new state. The mock restarts its own walk.
     fn retry(&mut self, msg_id: &str) {
-        if self.backend.is_live() {
-            return;
-        }
-        let Some(msg) = self.timeline.iter_mut().find(|m| m.id == msg_id) else {
+        let Some(msg) = self.timeline.iter().find(|m| m.id == msg_id) else {
             return;
         };
         if msg.tick != Tick::Failed {
             return;
         }
-        msg.tick = Tick::Sent;
-        self.tick = Some((msg_id.to_string(), -1.0));
+        if self.backend.is_live() {
+            let chat_id = self.selected.clone();
+            let (body, reply_to) = match self.timeline.iter().find(|m| m.id == msg_id) {
+                Some(msg) => (
+                    msg.body.clone(),
+                    msg.reply.as_ref().and_then(|r| r.event_id.clone()),
+                ),
+                None => return,
+            };
+            if !crate::send_live::retry(
+                &*self.backend,
+                &chat_id,
+                msg_id,
+                &body,
+                reply_to.as_deref(),
+            ) {
+                return;
+            }
+            if let Some(msg) = self.timeline.iter_mut().find(|m| m.id == msg_id) {
+                msg.tick = Tick::Sending;
+            }
+            self.tick = None;
+            return;
+        }
+        if let Some(msg) = self.timeline.iter_mut().find(|m| m.id == msg_id) {
+            msg.tick = Tick::Sending;
+            self.tick = Some((msg_id.to_string(), -1.0));
+        }
     }
 
     fn stream_tick(&mut self) {
@@ -1664,8 +1747,9 @@ impl AppState {
             }
         }
 
-        // The delivery tick walks ✓ → ✓✓ → blue ✓✓ over ~1.4 s, each stage a
-        // new keyed glyph that springs in.
+        // The delivery tick walks ◷ → ✓ → ✓✓ → blue ✓✓ over ~1.4 s, each stage a
+        // new keyed glyph that springs in (P12 added the pending clock, which the
+        // live timeline also reports for an unacknowledged echo).
         if let Some((id, started)) = self.tick.clone() {
             if started < 0.0 {
                 self.tick = Some((id.clone(), t));
@@ -1673,10 +1757,12 @@ impl AppState {
                 let elapsed = t - started;
                 let want = if elapsed > 1.35 {
                     Tick::Read
-                } else if elapsed > 0.40 {
+                } else if elapsed > 0.75 {
                     Tick::Delivered
-                } else {
+                } else if elapsed > 0.30 {
                     Tick::Sent
+                } else {
+                    Tick::Sending
                 };
                 if let Some(msg) = self.timeline.iter_mut().find(|m| m.id == id) {
                     if msg.tick.stage() < want.stage() {
@@ -1868,6 +1954,12 @@ impl AppState {
             self.toast("This build cannot edit".into());
             return;
         }
+        if self.backend.is_live() {
+            // P12 sends text and replies only; an edit is a server write this
+            // build does not compile.
+            self.toast("Editing is not available on the live account".into());
+            return;
+        }
         let Some(msg) = self.timeline.iter().find(|m| m.id == id) else {
             return;
         };
@@ -1926,6 +2018,12 @@ impl AppState {
             return;
         }
         if mode.is_edit() {
+            if self.backend.is_live() {
+                // Live edits are forbidden (P12 sends text and replies only).
+                self.mode = Some(mode);
+                self.toast("Editing is not available on the live account".into());
+                return;
+            }
             let Some(msg_id) = (match &mode {
                 crate::compose_mode::Mode::Edit { msg_id, .. } => Some(msg_id.clone()),
                 _ => None,
@@ -1948,13 +2046,7 @@ impl AppState {
             self.queue_attachment(staged, reply, tx);
             return;
         }
-        let before = self.timeline.len();
-        self.send(tx);
-        if self.timeline.len() > before
-            && let (Some(reply), Some(msg)) = (reply, self.timeline.last_mut())
-        {
-            msg.reply = Some(reply);
-        }
+        self.send_with_reply(reply, tx);
     }
 
     // -- attachments (mock only: no dialog, no upload) -----------------------
@@ -1965,6 +2057,12 @@ impl AppState {
         self.attach_menu = false;
         if self.mode.is_some() {
             self.toast("Finish the edit or reply first".into());
+            return;
+        }
+        if self.backend.is_live() {
+            // Text and replies only on the live account (P12): there is no
+            // upload path, so staging would be a promise this build cannot keep.
+            self.toast("Attachments are not available on the live account".into());
             return;
         }
         if !self.can_compose() {
@@ -1993,6 +2091,11 @@ impl AppState {
         reply: Option<ReplyRef>,
         tx: &mut Tx,
     ) {
+        if self.backend.is_live() {
+            self.staged = Some(staged);
+            self.toast("Attachments are not available on the live account".into());
+            return;
+        }
         if !self.can_compose() {
             self.staged = Some(staged);
             self.toast("This build cannot send".into());
@@ -2019,7 +2122,7 @@ impl AppState {
             now,
         );
         msg.fresh = true;
-        msg.tick = Tick::Sent;
+        msg.tick = Tick::Sending;
         msg.media = staged.kind.media();
         msg.photo = staged.photo;
         msg.reply = reply;
@@ -2040,7 +2143,7 @@ impl AppState {
             row.ts = now;
             row.unread = 0;
             row.draft = false;
-            row.tick = Tick::Sent;
+            row.tick = Tick::Sending;
         }
         let _ = chat_name;
         self.composer.clear();

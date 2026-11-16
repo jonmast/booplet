@@ -39,6 +39,7 @@ pub mod photos;
 pub mod search_hits;
 pub mod search_scenes;
 pub mod search_state;
+pub mod send_live;
 pub mod settings;
 pub mod settings_scenes;
 pub mod shortcuts;

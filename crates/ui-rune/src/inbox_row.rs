@@ -318,6 +318,7 @@ fn pill(label: String, count: u32, mention: bool, fill: Color) -> El {
 fn tick_glyph(chat: &Chat, sk: &Skin) -> Option<El> {
     let (glyph, color) = match chat.tick {
         Tick::None => return None,
+        Tick::Sending => ("◷", sk.faint),
         Tick::Sent => ("✓", sk.faint),
         Tick::Delivered => ("✓✓", sk.dim),
         // Black checks on the light theme, white on the dark one — Beeper
