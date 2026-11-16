@@ -73,6 +73,17 @@ pub enum AppMsg {
     HoverRow(Option<String>),
     /// Archive/unarchive a chat by id. Mock only: the live account is read-only.
     Archive(String),
+    /// Archive/unarchive the open chat (Ctrl/⌘+E). Same gate as [`AppMsg::Archive`].
+    ArchiveCurrent,
+    /// Show the Archive space, or return to the Inbox when it is already shown
+    /// (Ctrl/⌘+;).
+    ToggleArchiveSpace,
+    /// Focus the inbox list from anywhere (Ctrl/⌘+0); in the compact layout it
+    /// also brings the inbox page back over the chat.
+    FocusInbox,
+    /// Leave the compact chat page for the inbox list (the header's back button,
+    /// Escape and Alt+Left). A no-op at a wide width.
+    CompactBack,
     /// Pin/unpin a chat by id.
     Pin(String),
     /// Mute/unmute a chat by id.
@@ -242,6 +253,12 @@ pub struct AppState {
     pub switcher_open: bool,
     pub switcher_active: usize,
     pub filter: InboxFilter,
+    /// In the compact layout the inbox is the root page and a chat covers it.
+    /// True once the reader goes back to the list, so the page survives a resize
+    /// across the breakpoint without becoming a second layout mode: the width
+    /// still decides *which* layouts exist, this only remembers the reader's
+    /// place inside the narrow one.
+    pub compact_list_viewed: bool,
     /// Keyboard cursor in the inbox (a chat id), independent of the open chat.
     pub cursor: Option<String>,
     /// The row under the pointer; its hover actions are mounted while it is set.
@@ -508,6 +525,7 @@ impl AppState {
             switcher_open: false,
             switcher_active: 0,
             filter: InboxFilter::All,
+            compact_list_viewed: false,
             cursor: None,
             hovered_row: None,
             fresh_rows: std::collections::HashSet::new(),
@@ -577,6 +595,18 @@ impl AppState {
 
     pub fn wide(&self) -> bool {
         self.width >= WIDE_AT
+    }
+
+    /// The narrow layout's current page: the open chat covers the inbox, unless
+    /// the reader went back to the list (or no chat is open).
+    pub fn compact_showing_chat(&self) -> bool {
+        !self.selected.is_empty() && !self.compact_list_viewed
+    }
+
+    /// Whether Escape/Alt+Left/the back button has a page to return to. At a wide
+    /// width the sidebar and chat are both on screen, so there is no page stack.
+    pub fn compact_back_available(&self) -> bool {
+        !self.wide() && self.compact_showing_chat()
     }
 
     pub fn selected_chat(&self) -> Option<&Chat> {
@@ -694,7 +724,51 @@ impl AppState {
                 }
             }
             AppMsg::HoverRow(id) => self.hovered_row = id,
-            AppMsg::Archive(id) => self.archive_chat(&id, tx),
+            AppMsg::Archive(id) => self.archive_chat(&id, tx, false),
+            AppMsg::ArchiveCurrent => {
+                let id = self.selected.clone();
+                if !id.is_empty() {
+                    // The open chat stays open (and selected) so a second
+                    // Ctrl+E unarchives it: this chord toggles the chat in front
+                    // of the reader, unlike a row's archive which keeps a row
+                    // selected for the list's cursor.
+                    self.archive_chat(&id, tx, true);
+                }
+            }
+            AppMsg::ToggleArchiveSpace => {
+                // The rail's two spaces; a per-network filter is an Inbox
+                // breakdown, so Ctrl+; always lands on one of the two spaces.
+                let next = if self.filter == InboxFilter::Archived {
+                    InboxFilter::All
+                } else {
+                    InboxFilter::Archived
+                };
+                self.filter = next;
+                if self
+                    .cursor
+                    .as_deref()
+                    .is_some_and(|id| self.visible_ids().iter().all(|v| v != id))
+                {
+                    self.cursor = None;
+                }
+                self.ensure_visible(tx);
+            }
+            AppMsg::FocusInbox => {
+                // Narrow: bring the inbox root back over the chat first; the
+                // list is focusable, so the next ↑/↓ walks it and Enter opens.
+                if !self.wide() {
+                    self.compact_list_viewed = true;
+                }
+                self.composer.focused = false;
+                tx.focus_when_shown(crate::keys::ChatListKey::raw().as_str(), false);
+            }
+            AppMsg::CompactBack => {
+                if !self.wide() {
+                    self.compact_list_viewed = true;
+                    self.composer.focused = false;
+                    tx.focus_when_shown(crate::keys::ChatListKey::raw().as_str(), false);
+                }
+            }
             AppMsg::Pin(id) => self.pin_chat(&id),
             AppMsg::Mute(id) => self.mute_chat(&id),
             AppMsg::MarkUnread(id) => self.mark_unread(&id),
@@ -1011,6 +1085,9 @@ impl AppState {
                 self.drafts.insert(self.selected.clone(), old);
             }
             self.selected = id.to_string();
+            // Opening a chat in the compact layout covers the inbox with it;
+            // this is the page stack's push. A wide window ignores the flag.
+            self.compact_list_viewed = false;
             self.pages = 0;
             self.loading_older = false;
             // Popovers belong to the chat they were opened in.
@@ -1223,7 +1300,7 @@ impl AppState {
         true
     }
 
-    fn archive_chat(&mut self, id: &str, tx: &mut Tx) {
+    fn archive_chat(&mut self, id: &str, tx: &mut Tx, keep_open: bool) {
         if !self.inbox_writable() {
             return;
         }
@@ -1246,7 +1323,9 @@ impl AppState {
             self.chats[pos].mention = false;
         }
         self.chats.sort_by(inbox_order);
-        self.ensure_visible(tx);
+        if !keep_open {
+            self.ensure_visible(tx);
+        }
         self.toast(if archived {
             format!("Archived {name}")
         } else {

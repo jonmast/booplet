@@ -7,12 +7,14 @@
 //! rows land where Beeper's order says they should.
 
 use beeper_lite_rune::inbox_chrome::{FAV_MAX, FavKey, favourite_chats};
-use beeper_lite_rune::keys::{ChatRowKey, RowActionKey};
+use beeper_lite_rune::keys::{ChatListKey, ChatRowKey, RailNetKey, RowActionKey};
+use beeper_lite_rune::shortcuts::{self, Action};
 use beeper_lite_rune::view::inbox::rows;
 use beeper_lite_rune::{AppMsg, AppState, view};
-use beeper_lite_ui_model::backend::{BackendEvent, ChatDiff};
+use beeper_lite_ui_model::backend::{Backend, BackendEvent, ChatDiff};
 use beeper_lite_ui_model::model::{Chat, InboxFilter, Network, Tick, inbox_order};
 use rune::{Env, Key, KeyEvent, Mods, PointerButton, Runtime, Tx};
+use std::rc::Rc;
 
 fn runtime(state: AppState) -> Runtime<AppState> {
     let mut rt = Runtime::new(state, view, (1200.0, 900.0), Env::new(true, 1.0));
@@ -1134,7 +1136,6 @@ fn the_favourites_grid_reflows_with_the_pane_and_caps_at_nine() {
 
 #[test]
 fn every_network_has_its_own_rail_dot_and_glyph() {
-    use beeper_lite_rune::keys::RailNetKey;
     let mut s = AppState::with_mock(40);
     // Every bridge the live mapper knows is in the rail, not only the ones a
     // particular fixture happens to contain.
@@ -1191,4 +1192,93 @@ fn inbox_order_is_total_and_stable() {
     assert_eq!(inbox_order(&a, &b), std::cmp::Ordering::Less);
     assert_eq!(inbox_order(&b, &a), std::cmp::Ordering::Greater);
     assert_eq!(inbox_order(&a, &a), std::cmp::Ordering::Equal);
+}
+
+// ---------------------------------------------------------------------------
+// E — the archive / inbox chords
+// ---------------------------------------------------------------------------
+
+struct Live {
+    chats: Vec<Chat>,
+}
+
+impl Backend for Live {
+    fn label(&self) -> &str {
+        "live"
+    }
+    fn is_live(&self) -> bool {
+        true
+    }
+    fn can_send(&self) -> bool {
+        false
+    }
+    fn chats(&self) -> Vec<Chat> {
+        self.chats.clone()
+    }
+    fn open_chat(&self, _id: &str) -> Vec<beeper_lite_ui_model::model::Msg> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn archive_current_toggles_the_open_chat_and_ctrl_semicolon_switches_space() {
+    let mut s = AppState::fixture();
+    let mut tx = Tx::default();
+    let id = s.selected.clone();
+    assert!(shortcuts::apply(&mut s, Action::ArchiveCurrent, &mut tx));
+    assert!(
+        s.chat(&id).is_some_and(|c| c.archived),
+        "Ctrl+E archives the open chat"
+    );
+    assert!(shortcuts::apply(&mut s, Action::ArchiveCurrent, &mut tx));
+    assert!(
+        s.chat(&id).is_some_and(|c| !c.archived),
+        "the second press moves it back"
+    );
+
+    assert!(shortcuts::apply(&mut s, Action::ToggleArchiveSpace, &mut tx));
+    assert_eq!(s.filter, InboxFilter::Archived);
+    assert!(shortcuts::apply(&mut s, Action::ToggleArchiveSpace, &mut tx));
+    assert_eq!(s.filter, InboxFilter::All);
+}
+
+#[test]
+fn archiving_the_open_chat_on_live_is_refused_with_a_toast() {
+    let mut live = Chat::empty("room", "Maya", Network::WhatsApp);
+    live.ts = 10;
+    let mut s = AppState::with_backend_for_test(Rc::new(Live { chats: vec![live] }), None);
+    s.selected = "room".into();
+    let mut tx = Tx::default();
+    assert!(
+        shortcuts::apply(&mut s, Action::ArchiveCurrent, &mut tx),
+        "the chord is claimed so it cannot drift to the field"
+    );
+    assert!(
+        s.chat("room").is_some_and(|c| !c.archived),
+        "the read-only row cache was not mutated"
+    );
+    assert!(
+        s.toasts
+            .iter()
+            .any(|t| t.text.contains("Read-only account")),
+        "the refusal is loud: {:?}",
+        s.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn ctrl_zero_focuses_the_inbox_list_from_anywhere() {
+    let mut rt = runtime(AppState::fixture());
+    rt.state.composer.focused = true;
+    rt.update(|s, tx| {
+        assert!(shortcuts::apply(s, Action::FocusInbox, tx));
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements().into_iter().any(|e| {
+            e.key.as_deref() == Some(ChatListKey::raw().as_str()) && e.focused
+        }),
+        "the list owns the keyboard: ↑/↓ now walk chats"
+    );
+    assert!(!rt.state.composer.focused, "the composer gave up the caret");
 }

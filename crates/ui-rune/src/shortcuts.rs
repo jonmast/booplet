@@ -64,6 +64,14 @@ pub enum Action {
     Unread(i32),
     /// Open the Nth chat of the current filter (⌘1…⌘9, 1-based).
     ChatAt(usize),
+    /// Archive/unarchive the open chat (⌘E / Ctrl+E).
+    ArchiveCurrent,
+    /// Show the Archive space, or return to the Inbox (⌘; / Ctrl+;).
+    ToggleArchiveSpace,
+    /// Focus the inbox list from anywhere (⌘0 / Ctrl+0).
+    FocusInbox,
+    /// Leave the compact chat page for the inbox (Alt+Left, Escape).
+    CompactBack,
     /// The accounts surface, where settings live.
     Settings,
     CloseWindow,
@@ -266,6 +274,38 @@ pub static ROWS: &[Shortcut] = &[
         "Previous unread",
         "Older unread",
     ),
+    row(
+        Action::FocusInbox,
+        "mod+0",
+        Group::Navigate,
+        When::Anywhere,
+        "Focus the inbox",
+        "↑/↓ walk chats and Enter opens one; in the compact layout it also returns to the list",
+    ),
+    row(
+        Action::ArchiveCurrent,
+        "mod+e",
+        Group::Lists,
+        When::Anywhere,
+        "Archive the open chat",
+        "Press again to move it back to the Inbox; read-only accounts refuse with a toast",
+    ),
+    row(
+        Action::ToggleArchiveSpace,
+        "mod+semicolon",
+        Group::Lists,
+        When::Anywhere,
+        "Archive space",
+        "Show the Archive, or return to the Inbox",
+    ),
+    row(
+        Action::CompactBack,
+        "alt+left",
+        Group::Lists,
+        When::Anywhere,
+        "Back to the inbox",
+        "In the compact layout; Escape does the same",
+    ),
     // ⌘1…⌘9 / Ctrl+1…9: the help sheet folds these nine rows into one.
     row(
         Action::ChatAt(1),
@@ -273,7 +313,7 @@ pub static ROWS: &[Shortcut] = &[
         Group::Navigate,
         When::Anywhere,
         "Jump to a chat",
-        "The Nth chat in the current filter",
+        "The Nth chat in the current filter (networks have their own chips, not chords)",
     ),
     row(
         Action::ChatAt(2),
@@ -482,6 +522,10 @@ pub fn bindings_all() -> &'static [Binding] {
 /// makes Escape work from anywhere else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Layer {
+    /// The compact layout's chat page covering the inbox (Alt+Left/Escape go
+    /// back). Bottom of the stack: a sheet or the composer's reply bar closes
+    /// first, exactly as it would over the wide shell.
+    CompactChat,
     /// Reply/edit mode (the composer's bar).
     ComposerMode,
     /// The `:shortcode:` completion popup.
@@ -520,6 +564,7 @@ impl Layer {
     /// The layer's name, for tests and trace readers.
     pub fn name(self) -> &'static str {
         match self {
+            Layer::CompactChat => "compact chat",
             Layer::ComposerMode => "reply/edit",
             Layer::Completion => "shortcode completion",
             Layer::AttachMenu => "attachments menu",
@@ -546,6 +591,9 @@ impl Layer {
 pub fn layers(s: &AppState) -> Vec<Layer> {
     let mut open = Vec::new();
     // Bottom to top, matching `view::view`'s mount order.
+    if s.compact_back_available() {
+        open.push(Layer::CompactChat);
+    }
     if s.mode.is_some() {
         open.push(Layer::ComposerMode);
     }
@@ -631,7 +679,14 @@ pub fn action_for_on(e: &KeyEvent, s: &AppState, platform: KeyPlatform) -> Optio
         if layer_open(s)
             && matches!(
                 binding.row.action,
-                Action::Cycle(_) | Action::Recent(_) | Action::Unread(_) | Action::ChatAt(_)
+                Action::Cycle(_)
+                    | Action::Recent(_)
+                    | Action::Unread(_)
+                    | Action::ChatAt(_)
+                    | Action::ArchiveCurrent
+                    | Action::ToggleArchiveSpace
+                    | Action::FocusInbox
+                    | Action::CompactBack
             )
         {
             continue;
@@ -725,6 +780,28 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
                 None => false,
             }
         }
+        Action::ArchiveCurrent => {
+            if s.selected_chat().is_none() {
+                return false;
+            }
+            s.update(AppMsg::ArchiveCurrent, tx);
+            true
+        }
+        Action::ToggleArchiveSpace => {
+            s.update(AppMsg::ToggleArchiveSpace, tx);
+            true
+        }
+        Action::FocusInbox => {
+            s.update(AppMsg::FocusInbox, tx);
+            true
+        }
+        Action::CompactBack => {
+            if !s.compact_back_available() {
+                return false;
+            }
+            s.update(AppMsg::CompactBack, tx);
+            true
+        }
         Action::Settings => {
             // The settings surface owns the account list now; P4's accounts
             // surface is its Accounts section (one screen deeper). Ctrl+, goes
@@ -792,6 +869,10 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
 fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
     match top_layer(s) {
         None => false,
+        Some(Layer::CompactChat) => {
+            s.update(AppMsg::CompactBack, tx);
+            true
+        }
         Some(Layer::ComposerMode) => {
             s.update(AppMsg::CancelMode, tx);
             true

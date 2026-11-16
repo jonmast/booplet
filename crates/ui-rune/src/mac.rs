@@ -113,6 +113,27 @@ pub static MENU: &[MenuEntry] = &[
         run: menu_switch,
     },
     MenuEntry {
+        title: "Archive Chat",
+        keys: "mod+e",
+        action: Action::ArchiveCurrent,
+        menu: Some("Chat"),
+        run: menu_archive,
+    },
+    MenuEntry {
+        title: "Show Archive",
+        keys: "mod+semicolon",
+        action: Action::ToggleArchiveSpace,
+        menu: Some("Chat"),
+        run: menu_archive_space,
+    },
+    MenuEntry {
+        title: "Focus Inbox",
+        keys: "mod+0",
+        action: Action::FocusInbox,
+        menu: Some("Chat"),
+        run: menu_focus_inbox,
+    },
+    MenuEntry {
         title: "Keyboard Shortcuts",
         keys: "mod+/",
         action: Action::Help,
@@ -130,6 +151,18 @@ pub static MENU: &[MenuEntry] = &[
 
 fn menu_switch(s: &mut AppState, tx: &mut Tx) {
     let _ = shortcuts::apply(s, Action::Switch, tx);
+}
+
+fn menu_archive(s: &mut AppState, tx: &mut Tx) {
+    let _ = shortcuts::apply(s, Action::ArchiveCurrent, tx);
+}
+
+fn menu_archive_space(s: &mut AppState, tx: &mut Tx) {
+    let _ = shortcuts::apply(s, Action::ToggleArchiveSpace, tx);
+}
+
+fn menu_focus_inbox(s: &mut AppState, tx: &mut Tx) {
+    let _ = shortcuts::apply(s, Action::FocusInbox, tx);
 }
 
 fn menu_help(s: &mut AppState, tx: &mut Tx) {

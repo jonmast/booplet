@@ -246,6 +246,33 @@ fn assert_action(
                 None => assert!(!claimed, "{what}: there is no chat {n}"),
             }
         }
+        Action::ArchiveCurrent => {
+            assert!(claimed, "{what}: archive current is claimed");
+            assert!(
+                after
+                    .chats
+                    .iter()
+                    .find(|c| c.id == after.selected)
+                    .is_some_and(|c| c.archived),
+                "{what}: the open chat moved to the Archive"
+            );
+        }
+        Action::ToggleArchiveSpace => {
+            assert!(claimed, "{what}: the archive space is claimed");
+            assert_eq!(
+                after.filter,
+                beeper_lite_ui_model::model::InboxFilter::Archived,
+                "{what}: the Archive space is shown"
+            );
+        }
+        Action::FocusInbox => {
+            assert!(claimed, "{what}: focusing the inbox is claimed");
+            assert!(!after.composer.focused, "{what}: the composer gave up focus");
+        }
+        Action::CompactBack => {
+            // A wide window has both panes: there is no page to go back to.
+            assert!(!claimed, "{what}: no compact page at this width");
+        }
         Action::CloseLayer => {
             assert!(claimed, "{what}: a layer was open");
             assert!(!after.help, "{what}: Escape closed the sheet");
@@ -334,6 +361,32 @@ fn every_chord_presses_through_the_runtime() {
                     if let Some(id) = before_ids.get(n.saturating_sub(1)) {
                         assert_eq!(&rt.state.selected, id, "{what}: chat {n}");
                     }
+                }
+                Action::ArchiveCurrent => {
+                    assert!(
+                        rt.state
+                            .chats
+                            .iter()
+                            .find(|c| c.id == rt.state.selected)
+                            .is_some_and(|c| c.archived),
+                        "{what}: the open chat moved to the Archive"
+                    );
+                }
+                Action::ToggleArchiveSpace => {
+                    assert_eq!(
+                        rt.state.filter,
+                        beeper_lite_ui_model::model::InboxFilter::Archived,
+                        "{what}: the Archive space"
+                    );
+                }
+                Action::FocusInbox => {
+                    assert!(!rt.state.composer.focused, "{what}: the list takes focus");
+                }
+                Action::CompactBack => {
+                    assert!(
+                        !rt.state.compact_list_viewed,
+                        "{what}: a wide window has no page to leave"
+                    );
                 }
                 Action::CloseLayer => {
                     assert!(!rt.state.help, "{what}: the sheet closed");
@@ -485,6 +538,15 @@ fn the_help_sheet_reads_the_table_in_each_platforms_spelling() {
     assert_eq!(keys(&mac, "Previous recent chat"), vec!["⌃⇧⇥"]);
     assert_eq!(keys(&linux, "Next unread"), vec!["Alt+↓"]);
     assert_eq!(keys(&mac, "Next unread"), vec!["⌥↓"]);
+    // E — the archive chords and the inbox focus, in the sheet's own spelling.
+    assert_eq!(keys(&linux, "Archive the open chat"), vec!["Ctrl+E"]);
+    assert_eq!(keys(&mac, "Archive the open chat"), vec!["⌘E"]);
+    assert_eq!(keys(&linux, "Archive space"), vec!["Ctrl+;"]);
+    assert_eq!(keys(&mac, "Archive space"), vec!["⌘;"]);
+    assert_eq!(keys(&linux, "Focus the inbox"), vec!["Ctrl+0"]);
+    assert_eq!(keys(&mac, "Focus the inbox"), vec!["⌘0"]);
+    assert_eq!(keys(&linux, "Back to the inbox"), vec!["Alt+←"]);
+    assert_eq!(keys(&mac, "Back to the inbox"), vec!["⌥←"]);
     assert_eq!(keys(&linux, "Jump to a chat"), vec!["Ctrl+1…Ctrl+9"]);
     assert_eq!(keys(&mac, "Jump to a chat"), vec!["⌘1…⌘9"]);
     // The field's chords are on the sheet even though the app never claims them.
