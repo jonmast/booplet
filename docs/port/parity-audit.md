@@ -240,7 +240,7 @@ worktree/ownership and leaves the shared gates green (`cargo test`, read-only, p
    failed HEIC decode keeps the labelled box instead of an empty texture; a link card paints its
    `og:image`; a decode error is not painted as a blank picture; voice/file blobs are no longer
    prefetched for cards that draw none; a failed thumbnail does not pull an original over 12 MB.
-   Results and the open gaps (Lottie stickers, inbox room avatars, release RSS) are in
+   Results and the open gaps (Lottie stickers, inbox room avatars, RSS headroom) are in
    `docs/qa/rune-live-media.md`.
 2. **Batch B — attachments and the live send gate (P0).**
    Files: `crates/ui-rune/src/view/composer.rs`, `compose_mode.rs`,
