@@ -101,7 +101,7 @@ at (16, 8) across resizes and full screen. The view reserves exactly that band:
 * `view::view` asks `Cx::chrome_insets()`, which the window fills with the real
   leading inset and titlebar height. It mounts `mac::titlebar_band` (28 pt, theme
   background, hairline divider, `.window_drag()`) above the shell and lays the
-  shell body at `h - insets.height`. The rail and chat start below the buttons
+  shell body at `h - insets.height`. The inbox and chat start below the buttons
   instead of sliding under them; the whole band drags the window, and double-
   clicking it follows the System Settings titlebar action (Rune owns both).
 * In full screen the insets become 0, so the band disappears and the shell uses
@@ -109,7 +109,7 @@ at (16, 8) across resizes and full screen. The view reserves exactly that band:
 * On Linux the insets are 0 (native frame), so `body_height(h, 0) == h` and no
   band is mounted. That is why every golden is unchanged; it also means **the
   band has no Linux snapshot**. `tests/macos.rs` proves the arithmetic and, on a
-  real runtime, sets a 28 pt inset and asserts the rail starts below it; the
+  real runtime, sets a 28 pt inset and asserts the inbox starts below it; the
   visual check is smoke step 2.
 
 ## Building the bundle on a Mac
@@ -264,7 +264,7 @@ data this port gets on AppKit.
    ad-hoc `codesign --verify` passes. `open dist/beeper-lite.app` shows one window
    (about 1340×900, minimum 360×480), the Dock icon, and no log noise in Console
    for `beeper-lite-rune`.
-2. **Titlebar.** The traffic lights sit in the 28 pt band, clear of the rail and
+2. **Titlebar.** The traffic lights sit in the 28 pt band, clear of the inbox and
    the chat; dragging the band moves the window; double-clicking it zooms (per
    System Settings). Resize to 360 pt wide and back. Full screen (⌃⌘F) removes
    the band and gives the content the full height; leaving it restores the band.

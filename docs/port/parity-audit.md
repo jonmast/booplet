@@ -14,6 +14,7 @@
   - `mock-only` — works against the mock/fixtures; refused or unreachable on a live account.
   - `unverified-live` — code exists and is mock/fixture-tested, but has not been exercised against
     the real account (or real hardware, for macOS).
+  - `removed` — a GTK feature this port deliberately drops (the divergence is documented).
 - **Priority vocabulary** — `P0` blocks switching the daily driver, `P1` should be there on day
   one, `P2` nice-to-have/polish. A `P0` row that is already `done` is a gate that must stay green,
   not an outstanding task.
@@ -38,14 +39,16 @@ ignored. The audit below follows code, not those stale notes.
 | missing | 15 |
 | mock-only | 3 |
 | unverified-live | 3 |
-| **total** | **81** |
+| removed | 1 |
+| **total** | **82** |
 
 ## Shell, layout and platform
 
 | Feature | GTK location | Rune status | Evidence | Priority |
 |---|---|---|---|---|
-| Responsive shell; breakpoint > sidebar min + chat min (the 701 px lesson) | `ui/compact.rs`, `ui/mod.rs` (GtkStack) | done | `WIDE_AT = 368 + 380 = 748`; `tests/layout.rs` crosses both ways and re-enters wide; below it the shell is a two-page stack (inbox root, chat covers it with a 24 pt push); back button + Escape/Alt+Left return, Ctrl+0 returns and focuses the list, and the page survives resizing; `scene-compact-{inbox,chat}-400.png`; `compact-motion.jsonl` lints clean | P0 |
-| Rail spaces (Inbox/Archive) with unread counts | `ui/spacebar.rs` | done | `inbox_chrome.rs` `rail_*`; `scene-inbox-archive-1000.png` | P1 |
+| Responsive shell; breakpoint > sidebar min + chat min (the 701 px lesson) | `ui/compact.rs`, `ui/mod.rs` (GtkStack) | done | `WIDE_AT = 320 + 380 = 700` (the rail is gone, so the sidebar min is the 320 pt pane alone); `tests/layout.rs` crosses both ways and re-enters wide; below it the shell is a two-page stack (inbox root, chat covers it with a 24 pt push); back button + Escape/Alt+Left return, Ctrl+0 returns and focuses the list, and the page survives resizing; `scene-compact-{inbox,chat}-400.png`; `compact-motion.jsonl` lints clean | P0 |
+| Icon rail (logo, Inbox/Archive, six networks, search, gear, account avatar) | `ui/spacebar.rs` | removed (deliberate divergence) | The rail duplicated the filter chips and cost the list ~150 pt. Spaces → `Archived` chip, networks → network chips (counts + disconnected dot), search/new-chat/settings → the inbox header (`InboxSearchKey`/`InboxNewChatKey`/`InboxSettingsKey`), avatar + title/count were already in the header; no `rail` node in any view, asserted by `tests/{keys,layout}.rs`; `rune-port.md` "Responsive shell" | P1 |
+| Inbox/Archive spaces with unread counts | `ui/spacebar.rs` | done | The header's unread badge (`InboxUnreadKey`) counts the current view: the inbox total on All (the rail's Inbox badge), the archive total in the Archive; `tests/inbox.rs::the_header_badge_carries_the_inbox_unread_total`; `scene-inbox-archive-1000.png` | P1 |
 | Compact pin / separate side-window mode (Ctrl+Shift+M) | `ui/compact.rs` (whole module) | missing (deliberate) | Rune derives layout from width only; `view/mod.rs:4` documents "no compact pin"; no persisted mode | P2 |
 | Window size/position restore | `ui/compact.rs` `SavedUi`, `saved_window_size` | missing | `settings.rs` asserts the store has **no** geometry keys | P2 |
 | Theme light/dark, accent slots, density, palette crossfade | `ui/mod.rs` CSS + `ui/compact.rs` switches | done | `tests/settings.rs`; `scene-settings-{appearance,accent,light,compact}-*` | P1 |
@@ -56,8 +59,8 @@ ignored. The audit below follows code, not those stale notes.
 
 | Feature | GTK location | Rune status | Evidence | Priority |
 |---|---|---|---|---|
-| Per-network filters, unread counts, disconnected marking | `ui/spacebar.rs`, `ui/inbox.rs` | done | `inbox_chrome.rs`; network chips + rail dots; `scene-inbox-{network,disconnected}` | P1 |
-| Filter chips All/Unread/DMs/Groups (GTK) — Rune adds Pinned/Archived | `ui/inbox.rs:622` | done | `inbox_chrome::filter_chips`; `scene-inbox-{unread,pinned,archive}` | P1 |
+| Per-network filters, unread counts, disconnected marking | `ui/spacebar.rs`, `ui/inbox.rs` | done | `inbox_chrome.rs`; the network chips carry the counts and a red dot for a disconnected/logged-out account (the rail's `×`); `scene-inbox-{network,disconnected}` | P1 |
+| Filter chips All/Unread/DMs/Groups (GTK) — Rune adds Pinned/Archived, in one wrapped cluster | `ui/inbox.rs:622` | done | `inbox_chrome::filter_chips`: six state chips + the network chips in one wrap row, compact 22–24 pt chips (3 lines at the 320 pt pane instead of the rail's four rows + spacers; state chips carry no counts so the row cannot re-wrap); `scene-inbox-{unread,pinned,archive}` | P1 |
 | Pinned-first, newest-real-message ordering | `state.rs` (`refresh_order`) | done | shared `ui_model::model::inbox_order`; `tests/inbox.rs`; live smoke 32/32 rows matched `bl` | P0 |
 | Favourites avatar strip (favourite or pinned, max 9) | `ui/inbox.rs` `rebuild_favorites` | done | `inbox_chrome::favourites`: nine unarchived pins, wrap grid (5 cells at the 320 pt pane, columns follow the pane), open chat's ring, unread dot, muted quiet name, click/Enter opens, ←/→ walk, enter_pop on add; `tests/inbox.rs` (3); `scene-inbox-favourites-{400,1000,1400}` | P2 |
 | Previews: `You:`, DM/group/`Someone:`, drafts, mention/muted/unread badges, pin/mute glyphs, no timestamp for empty chats | `ui/inbox.rs` `bind`, `util.rs` | done | `inbox_row.rs`; `preview_line` from core; the mention badge is its own amber squircle (`theme::mention_fill`, 6.27:1 light / 5.12:1 dark, asserted) rather than the unread pill's accent circle; `scene-inbox-hover` | P1 |
@@ -154,7 +157,7 @@ ignored. The audit below follows code, not those stale notes.
 | Archive current (Ctrl+E) and toggle Archive space (Ctrl+;) | `ui/mod.rs:787,808` | done | `Action::ArchiveCurrent` / `ToggleArchiveSpace` in `ROWS`; the open chat stays open so the second press unarchives, a live backend refuses with the row-action toast; `tests/inbox.rs`, `tests/keys_shortcuts.rs`; `scene-shortcuts-*` | P2 |
 | Network filter chords Ctrl+1…6 | `ui/mod.rs:882` | diverged (decided) | ⌘/Ctrl+1…9 stay "the Nth chat of the current filter"; networks are chips/no chords, per the port brief. The help sheet says so | P3 |
 | Message selection Ctrl+Shift+↑/↓, reply-to-last Ctrl+Shift+R | `ui/chat.rs:3601`, `ui/mod.rs` | missing | no actions in the table; selection is pointer/selection-only | P3 |
-| Compact toggle, rail collapse (Ctrl+S), theme toggle, inbox focus (Ctrl+0) | `ui/mod.rs` | partial | Ctrl+0 (`Action::FocusInbox`) focuses the inbox list from anywhere and brings the compact inbox page back; compact pin, rail collapse and theme toggle are still settings/pointer only | P3 |
+| Compact toggle, rail collapse (Ctrl+S), theme toggle, inbox focus (Ctrl+0) | `ui/mod.rs` | partial | Ctrl+0 (`Action::FocusInbox`) focuses the inbox list from anywhere and brings the compact inbox page back; rail collapse is n/a (no rail); compact pin and theme toggle are still settings/pointer only | P3 |
 
 ## Live backend and performance
 
