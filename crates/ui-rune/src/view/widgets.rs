@@ -4,9 +4,17 @@
 //! these are the pieces every package (inbox, timeline, switcher) needs.
 
 use beeper_lite_ui_model::model::{Chat, Network};
-use rune::{Color, El, TextStyle, col, el, row, text, tok};
+use rune::{Color, El, TextEdit, TextStyle, col, el, row, text, tok};
 
 use crate::theme::{Skin, avatar_color, avatar_top, initials};
+
+/// The port's text field. Rune's `text_input` draws white ink by default, which
+/// is invisible on the light palette's white cards; taking the skin here means a
+/// new field cannot forget `.color(sk.text)`. `scripts/qa/check-text-input.sh`
+/// rejects a bare `text_input(` outside this module.
+pub fn text_input(edit: &TextEdit, style: TextStyle, sk: &Skin) -> El {
+    rune::text_input(edit, style).color(sk.text)
+}
 
 /// The point size a network badge's glyph gets at `base`, shrunk for the
 /// two- and three-letter forms so SMS/WA/SIG/TG/DC fit a 15 pt avatar badge.

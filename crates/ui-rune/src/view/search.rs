@@ -21,7 +21,7 @@
 //! until then, and a jump names the message it landed on (ring + count) so the
 //! eye can find it.
 
-use rune::{Color, El, TextHighlight, TextStyle, Tx, col, el, row, text, text_input};
+use rune::{Color, El, TextHighlight, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
 use crate::info_panel;
@@ -34,7 +34,7 @@ use crate::motion;
 use crate::search_hits::Hit;
 use crate::search_state::{Row, Scope, SearchMsg};
 use crate::theme::Skin;
-use crate::view::widgets::{chat_avatar, icon_search};
+use crate::view::widgets::{self, chat_avatar, icon_search};
 
 /// The find card's widest form. Narrower chats get the chat's width minus the
 /// margins, so it never hangs over the inbox.
@@ -68,7 +68,7 @@ pub fn find_bar(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .items_center()
         .child(icon_search(sk.dim))
         .child(
-            text_input(&s.search.query, TextStyle::new(12.5, 400.0))
+            widgets::text_input(&s.search.query, TextStyle::new(12.5, 400.0), sk)
                 .key(FindInputKey::raw())
                 .single_line()
                 .grow(1.0)
@@ -299,7 +299,7 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .items_center()
         .child(icon_search(sk.dim))
         .child(
-            text_input(&s.search.query, TextStyle::new(14.5, 400.0))
+            widgets::text_input(&s.search.query, TextStyle::new(14.5, 400.0), sk)
                 .key(SearchInputKey::raw())
                 .single_line()
                 .grow(1.0)

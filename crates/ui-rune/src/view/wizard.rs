@@ -14,7 +14,7 @@
 //! one frame a second only while it is actually waiting.
 
 use beeper_lite_ui_model::model::Network;
-use rune::{Color, El, SurfaceFit, TextStyle, Tx, col, el, row, text, text_input};
+use rune::{Color, El, SurfaceFit, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
 use crate::keys::{
@@ -24,6 +24,7 @@ use crate::keys::{
 use crate::motion;
 use crate::theme::Skin;
 use crate::view::accounts::{dot, icon_button, icon_chevron, icon_close, quiet_button};
+use crate::view::widgets;
 use crate::wizard::{AddStage, Dir, Field, SheetKind, WizardMsg};
 use crate::wizard_flows::{self as flows, Display, StepSpec};
 
@@ -575,7 +576,7 @@ pub(super) fn field_view(
 ) -> El {
     let spec = field.spec;
     let invalid = issue.is_some();
-    let mut input = text_input(&field.edit, TextStyle::new(13.0, 400.0))
+    let mut input = widgets::text_input(&field.edit, TextStyle::new(13.0, 400.0), sk)
         .key(WizardFieldKey::new(spec.id))
         .w_full()
         .single_line()

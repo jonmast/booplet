@@ -4,13 +4,13 @@
 //! `on_key` checks the lightbox first, then the switcher), and the composer
 //! keeps its draft while it is open.
 
-use rune::{Color, El, TextStyle, Tx, col, el, row, text, text_input};
+use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
 use crate::keys::{SwitcherInputKey, SwitcherKey, SwitcherRowKey};
 use crate::motion;
 use crate::theme::Skin;
-use crate::view::widgets::{chat_avatar, icon_search};
+use crate::view::widgets::{self, chat_avatar, icon_search};
 
 pub fn switcher(s: &AppState, sk: &Skin) -> El {
     let matches = s.matches();
@@ -86,7 +86,7 @@ pub fn switcher(s: &AppState, sk: &Skin) -> El {
         );
     }
 
-    let field = text_input(&s.switcher, TextStyle::new(15.0, 400.0))
+    let field = widgets::text_input(&s.switcher, TextStyle::new(15.0, 400.0), sk)
         .key(SwitcherInputKey::raw())
         .w_full()
         .single_line()
