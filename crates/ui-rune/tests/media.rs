@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::keys::{
-    MatchedPhotoKey, MediaFilmKey, MediaFitKey, MediaKey, MediaNextKey, MediaOpenKey, MediaPrevKey,
+    MatchedPhotoKey, MediaFilmKey, MediaKey, MediaNextKey, MediaOpenKey, MediaPrevKey,
     MediaSaveKey, MediaThumbKey, MediaTitleKey, MediaZoomLabelKey, TimelineKey, VoicePlayKey,
     VoiceTimeKey,
 };

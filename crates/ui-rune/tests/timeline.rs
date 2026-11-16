@@ -8,7 +8,7 @@
 //! it.
 
 use beeper_lite_rune::app::PAGE;
-use beeper_lite_rune::keys::{MessageRowKey, TimelineKey};
+use beeper_lite_rune::keys::TimelineKey;
 use beeper_lite_rune::{AppState, view};
 use rune::{Env, Runtime};
 
@@ -80,7 +80,7 @@ fn reaching_the_top_loads_a_page_and_holds_the_reader() {
 
 #[test]
 fn page_up_down_and_home_end_are_bound() {
-    use beeper_lite_rune::keys::{MessageRowKey, TimelineKey};
+    use beeper_lite_rune::keys::TimelineKey;
     use rune::{Key, KeyEvent, Mods};
 
     let mut rt = Runtime::new(
