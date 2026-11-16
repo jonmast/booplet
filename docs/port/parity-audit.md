@@ -284,7 +284,7 @@ worktree/ownership and leaves the shared gates green (`cargo test`, read-only, p
      attachment path does not expose per-byte progress to us (gap).
    - **Tests.** `ui-model/tests/live_send.rs` +3 mock-server tests (upload once and caption is the
      media event's body; a too-large file is refused with **zero** upload requests; a 413 retries
-     with the same transaction id and one upload); `ui-rune/tests/composer_attach.rs` (12:
+     with the same transaction id and one upload); `ui-rune/tests/composer_attach.rs` (11:
      fixture staging, cancel, remove/Escape layering, drop, paste, over-budget refusal, caption
      shape, ring advance/unmount); `send_live` tests prove the hand-off gate and its plain-data
      fields; `attachment/picker.rs` unit tests include the panic guard.

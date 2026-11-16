@@ -389,7 +389,7 @@ attachments are still open.
   Submit refuses there with the existing toast. On a `live-send` build Submit uploads one
   attachment + caption through `live_send::send_attachment`; the mock sends a local media row.
   The local echo starts `Tick::Sending` and draws a progress ring beside its clock.
-- **Attachment tests/evidence:** `tests/composer_attach.rs` (12), the picker seam's own unit
+- **Attachment tests/evidence:** `tests/composer_attach.rs` (11), the picker seam's own unit
   tests (including the guard), `scene-attach-photo-{400,1000}` and
   `scene-attach-file-{400,1000}`, and `scripts/qa/rune-attach-motion.json` (insert spring, lint
   clean). See `parity-audit.md` Batch B for the live path and its gaps.
