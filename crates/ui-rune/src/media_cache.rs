@@ -22,9 +22,7 @@ pub const VIEW_BYTES: usize = 48 * 1024 * 1024;
 
 /// Decoded RGBA8 bytes a texture of `w × h` costs.
 pub fn estimate(w: u32, h: u32) -> usize {
-    (w as usize)
-        .saturating_mul(h as usize)
-        .saturating_mul(4)
+    (w as usize).saturating_mul(h as usize).saturating_mul(4)
 }
 
 /// A least-recently-used set of decoded textures with an entry *and* a byte cap.
@@ -141,7 +139,7 @@ impl TextureCache {
         self.order.clear();
         self.bytes.clear();
         self.total = 0;
-  }
+    }
 
     fn trim(&mut self) {
         while self.map.len() > self.max_entries || self.total > self.max_bytes {
@@ -209,7 +207,10 @@ mod tests {
             "400 kB > 10 kB"
         );
         assert!(!cache.contains("huge"));
-        assert!(cache.contains("ok"), "the refusal did not evict what was there");
+        assert!(
+            cache.contains("ok"),
+            "the refusal did not evict what was there"
+        );
     }
 
     #[test]

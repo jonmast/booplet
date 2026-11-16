@@ -58,8 +58,7 @@ pub fn group_avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -
     let cell = (size - 3.0) / 2.0;
     let tint = |k: u64| avatar_color(seed.wrapping_add(k * 977), sk.dark);
     let dot = |k: u64| {
-        el()
-            .size(cell, cell)
+        el().size(cell, cell)
             .radius(cell / 2.0)
             .fill(tint(k))
             .center()
@@ -77,19 +76,12 @@ pub fn group_avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -
             )
     };
     el().size(size, size)
+        .child(col().size(size, size).gap(3.0).justify_between().children([
+            row().gap(3.0).justify_between().child(dot(1)).child(dot(2)),
+            row().gap(3.0).justify_between().child(dot(3)).child(dot(4)),
+        ]))
         .child(
-            col()
-                .size(size, size)
-                .gap(3.0)
-                .justify_between()
-                .children([
-                    row().gap(3.0).justify_between().child(dot(1)).child(dot(2)),
-                    row().gap(3.0).justify_between().child(dot(3)).child(dot(4)),
-                ]),
-        )
-        .child(
-            el()
-                .absolute(size - 15.0, size - 15.0)
+            el().absolute(size - 15.0, size - 15.0)
                 .size(15.0, 15.0)
                 .radius(7.5)
                 .fill(tok::accent(net.accent_slot(), sk.dark))
@@ -117,9 +109,12 @@ pub fn unread_pill(n: u32, muted: bool, mention: bool, sk: &Skin) -> El {
     } else {
         sk.accent
     };
-    let label = if n > 99 { "99+".to_string() } else { n.to_string() };
-    el()
-        .h(18.0)
+    let label = if n > 99 {
+        "99+".to_string()
+    } else {
+        n.to_string()
+    };
+    el().h(18.0)
         .min_w(18.0)
         .px(5.0)
         // Mentions are squircles; unread counts are round.
@@ -127,8 +122,7 @@ pub fn unread_pill(n: u32, muted: bool, mention: bool, sk: &Skin) -> El {
         .fill(fill)
         .center()
         .child(
-            el()
-                .key(format!("n{n}-{muted}-{mention}"))
+            el().key(format!("n{n}-{muted}-{mention}"))
                 .transition(crate::motion::pop_in(0.55))
                 .motion(tok::motion::POP)
                 .child(
@@ -146,18 +140,15 @@ pub fn unread_pill(n: u32, muted: bool, mention: bool, sk: &Skin) -> El {
 }
 
 pub fn icon_search(color: Color) -> El {
-    el()
-        .size(14.0, 14.0)
+    el().size(14.0, 14.0)
         .child(
-            el()
-                .absolute(0.0, 0.0)
+            el().absolute(0.0, 0.0)
                 .size(10.0, 10.0)
                 .radius(5.0)
                 .border(1.6, color),
         )
         .child(
-            el()
-                .absolute(8.6, 8.6)
+            el().absolute(8.6, 8.6)
                 .size(5.4, 1.6)
                 .radius(0.8)
                 .fill(color)
@@ -166,18 +157,15 @@ pub fn icon_search(color: Color) -> El {
 }
 
 pub fn icon_chat(color: Color) -> El {
-    el()
-        .size(15.0, 14.0)
+    el().size(15.0, 14.0)
         .child(
-            el()
-                .absolute(0.0, 0.5)
+            el().absolute(0.0, 0.5)
                 .size(15.0, 10.5)
                 .radius(3.5)
                 .border(1.6, color),
         )
         .child(
-            el()
-                .absolute(3.6, 10.4)
+            el().absolute(3.6, 10.4)
                 .size(4.6, 4.6)
                 .radius(1.0)
                 .fill(color)
@@ -186,34 +174,54 @@ pub fn icon_chat(color: Color) -> El {
 }
 
 pub fn icon_plus(color: Color) -> El {
-    el()
-        .size(14.0, 14.0)
-        .child(el().absolute(0.0, 6.2).size(14.0, 1.6).radius(0.8).fill(color))
-        .child(el().absolute(6.2, 0.0).size(1.6, 14.0).radius(0.8).fill(color))
+    el().size(14.0, 14.0)
+        .child(
+            el().absolute(0.0, 6.2)
+                .size(14.0, 1.6)
+                .radius(0.8)
+                .fill(color),
+        )
+        .child(
+            el().absolute(6.2, 0.0)
+                .size(1.6, 14.0)
+                .radius(0.8)
+                .fill(color),
+        )
 }
 
 pub fn icon_gear(color: Color) -> El {
-    el()
-        .size(14.0, 14.0)
-        .child(el().absolute(0.0, 0.0).size(14.0, 14.0).radius(7.0).border(2.0, color))
-        .child(el().absolute(5.0, 5.0).size(4.0, 4.0).radius(2.0).fill(color))
+    el().size(14.0, 14.0)
+        .child(
+            el().absolute(0.0, 0.0)
+                .size(14.0, 14.0)
+                .radius(7.0)
+                .border(2.0, color),
+        )
+        .child(
+            el().absolute(5.0, 5.0)
+                .size(4.0, 4.0)
+                .radius(2.0)
+                .fill(color),
+        )
 }
 
 pub fn icon_back(color: Color) -> El {
-    el()
-        .size(15.0, 14.0)
-        .child(el().absolute(0.0, 6.2).size(14.0, 1.6).radius(0.8).fill(color))
+    el().size(15.0, 14.0)
         .child(
-            el()
-                .absolute(0.0, 3.0)
+            el().absolute(0.0, 6.2)
+                .size(14.0, 1.6)
+                .radius(0.8)
+                .fill(color),
+        )
+        .child(
+            el().absolute(0.0, 3.0)
                 .size(7.0, 1.6)
                 .radius(0.8)
                 .fill(color)
                 .rotate(0.78),
         )
         .child(
-            el()
-                .absolute(0.0, 9.4)
+            el().absolute(0.0, 9.4)
                 .size(7.0, 1.6)
                 .radius(0.8)
                 .fill(color)
@@ -222,8 +230,7 @@ pub fn icon_back(color: Color) -> El {
 }
 
 pub fn rail_button(icon: El, active: bool, sk: &Skin) -> El {
-    el()
-        .size(34.0, 34.0)
+    el().size(34.0, 34.0)
         .radius(10.0)
         .center()
         .fill(if active { sk.card } else { Color::TRANSPARENT })
@@ -238,13 +245,23 @@ pub fn rail_button(icon: El, active: bool, sk: &Skin) -> El {
 
 /// A filter chip; the selected one gets a filled accent pill.
 pub fn filter_chip(label: &str, active: bool, sk: &Skin) -> El {
-    el()
-        .h(26.0)
+    el().h(26.0)
         .px(9.0)
         .radius(13.0)
         .center()
-        .fill(if active { sk.accent.alpha(0.9) } else { sk.card })
-        .border(1.0, if active { Color::TRANSPARENT } else { sk.border })
+        .fill(if active {
+            sk.accent.alpha(0.9)
+        } else {
+            sk.card
+        })
+        .border(
+            1.0,
+            if active {
+                Color::TRANSPARENT
+            } else {
+                sk.border
+            },
+        )
         .hover(if active { Color::TRANSPARENT } else { sk.hover })
         .press_scale(0.95)
         .transition(crate::motion::pop_in(0.9))
@@ -257,8 +274,7 @@ pub fn filter_chip(label: &str, active: bool, sk: &Skin) -> El {
 
 /// The rail's five network dots, in Beeper's order.
 pub fn network_dot(net: Network, sk: &Skin) -> El {
-    el()
-        .size(20.0, 20.0)
+    el().size(20.0, 20.0)
         .radius(10.0)
         .fill(tok::accent(net.accent_slot(), sk.dark).alpha(0.9))
         .center()

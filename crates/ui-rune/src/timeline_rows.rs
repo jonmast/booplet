@@ -134,19 +134,15 @@ pub fn plan(timeline: &[Msg], index: usize) -> RowPlan {
     let Some(msg) = timeline.get(index) else {
         return hidden;
     };
-    let previous_day = timeline[..index]
-        .iter()
-        .rev()
-        .find(|prev| !prev.notice);
+    let previous_day = timeline[..index].iter().rev().find(|prev| !prev.notice);
     let day = previous_day.map(|prev| prev.day != msg.day).unwrap_or(true);
 
     if consumed(timeline, index) {
         return RowPlan { day, ..hidden };
     }
 
-    let gallery = gallery_at(timeline, index).and_then(|(leader, tiles)| {
-        (leader == index).then_some(tiles)
-    });
+    let gallery =
+        gallery_at(timeline, index).and_then(|(leader, tiles)| (leader == index).then_some(tiles));
 
     if msg.notice {
         // A notice has no day of its own to divide (a generated "New messages"
@@ -205,9 +201,13 @@ pub fn jump_target(timeline: &[Msg], index: usize) -> Option<usize> {
     if want.is_empty() {
         return None;
     }
-    timeline[..index].iter().enumerate().rev().find_map(|(j, m)| {
-        (!m.notice && m.sender == reply.sender && m.body.starts_with(want)).then_some(j)
-    })
+    timeline[..index]
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(j, m)| {
+            (!m.notice && m.sender == reply.sender && m.body.starts_with(want)).then_some(j)
+        })
 }
 
 /// The messages a gallery row draws, in order: `(index, msg)`.
@@ -292,7 +292,10 @@ mod tests {
             msg("b", "Maya", base + 60, false),
         ];
         assert!(!plan(&tl, 1).day, "the marker itself draws no divider");
-        assert!(!plan(&tl, 2).day, "and the message after it is the same day");
+        assert!(
+            !plan(&tl, 2).day,
+            "and the message after it is the same day"
+        );
         // A real day change after a notice still divides once, at the message.
         let next_day = vec![
             msg("a", "Maya", base, false),
@@ -360,7 +363,10 @@ mod tests {
     #[test]
     fn a_single_media_row_is_a_bubble_not_a_gallery() {
         let base = 1_700_000_000;
-        let tl = vec![image("i1", "Maya", base), msg("t", "Maya", base + 30, false)];
+        let tl = vec![
+            image("i1", "Maya", base),
+            msg("t", "Maya", base + 30, false),
+        ];
         assert_eq!(plan(&tl, 0).gallery, None);
         assert_eq!(plan(&tl, 0).kind, RowKind::Message);
     }

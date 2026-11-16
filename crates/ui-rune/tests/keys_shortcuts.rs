@@ -185,10 +185,7 @@ fn assert_action(
             assert!(claimed && after.switcher_open, "{what}: switcher opens")
         }
         Action::FindInChat => {
-            assert!(
-                claimed && after.search.find,
-                "{what}: the find bar opens"
-            );
+            assert!(claimed && after.search.find, "{what}: the find bar opens");
             assert!(!after.switcher_open, "{what}: and not the switcher");
         }
         Action::GlobalSearch => {
@@ -267,7 +264,10 @@ fn assert_action(
         }
         Action::FocusInbox => {
             assert!(claimed, "{what}: focusing the inbox is claimed");
-            assert!(!after.composer.focused, "{what}: the composer gave up focus");
+            assert!(
+                !after.composer.focused,
+                "{what}: the composer gave up focus"
+            );
         }
         Action::CompactBack => {
             // A wide window has both panes: there is no page to go back to.
@@ -517,10 +517,7 @@ fn the_help_sheet_reads_the_table_in_each_platforms_spelling() {
             .map(|r| r.keys.clone())
             .unwrap_or_default()
     };
-    assert_eq!(
-        keys(&linux, "Quick switch"),
-        vec!["Ctrl+K".to_string()]
-    );
+    assert_eq!(keys(&linux, "Quick switch"), vec!["Ctrl+K".to_string()]);
     assert_eq!(keys(&mac, "Quick switch"), vec!["⌘K".to_string()]);
     assert_eq!(
         keys(&linux, "Find in conversation"),
@@ -673,7 +670,10 @@ fn the_message_field_keeps_its_chords() {
             ..Mods::default()
         },
     );
-    assert_eq!(rt.state.composer.text, "abc\n", "Shift+Enter stays a newline");
+    assert_eq!(
+        rt.state.composer.text, "abc\n",
+        "Shift+Enter stays a newline"
+    );
     type_text(&mut rt, "def");
     assert_eq!(rt.state.composer.text, "abc\ndef");
 
@@ -770,7 +770,10 @@ fn the_field_defers_the_arrow_chords_to_the_table() {
             e.key
         );
     }
-    assert_eq!(state.selected, after, "the draft's chords did not switch chats");
+    assert_eq!(
+        state.selected, after,
+        "the draft's chords did not switch chats"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -790,7 +793,10 @@ fn escape_closes_one_layer_per_press() {
     assert!(!rt.state.help, "Escape closed the sheet");
     assert!(rt.state.switcher_open, "and left the switcher open");
     press(&mut rt, Key::Escape, Mods::default());
-    assert!(!rt.state.switcher_open, "the next Escape closed the switcher");
+    assert!(
+        !rt.state.switcher_open,
+        "the next Escape closed the switcher"
+    );
     assert!(rt.state.composer.focused, "focus is back in the composer");
 }
 
@@ -826,7 +832,10 @@ fn escape_closes_the_picker_and_attachment_menu_wherever_focus_is() {
     assert!(rt.state.picker.open, "the picker is open");
     assert!(!rt.state.composer.focused, "focus is on the list");
     press(&mut rt, Key::Escape, Mods::default());
-    assert!(!rt.state.picker.open, "Escape closed the picker from the list");
+    assert!(
+        !rt.state.picker.open,
+        "Escape closed the picker from the list"
+    );
     assert!(rt.state.attach_menu == false);
     assert!(rt.state.composer.text.is_empty(), "the draft was untouched");
 
@@ -869,7 +878,10 @@ fn escape_closes_the_find_bar_and_chat_info_even_when_the_composer_is_unfocused(
     let mut rt = runtime(1000.0, 800.0);
     press(&mut rt, Key::Command('f'), cmd());
     assert!(rt.state.search.find, "Ctrl+F opened the find bar");
-    assert!(!rt.state.switcher_open, "Ctrl+F is not the switcher any more");
+    assert!(
+        !rt.state.switcher_open,
+        "Ctrl+F is not the switcher any more"
+    );
     rt.state.composer.focused = false;
     rt.state.quiet(AppMsg::Cursor(1));
     rt.state.quiet(AppMsg::OpenCursor);
@@ -882,7 +894,8 @@ fn escape_closes_the_find_bar_and_chat_info_even_when_the_composer_is_unfocused(
 
     // The chat info surface, same focus. A docked panel is a layer too.
     let mut rt = runtime(1400.0, 800.0);
-    rt.state.quiet(AppMsg::Info(beeper_lite_rune::info_panel::InfoMsg::Toggle));
+    rt.state
+        .quiet(AppMsg::Info(beeper_lite_rune::info_panel::InfoMsg::Toggle));
     rt.state.quiet(AppMsg::Cursor(1));
     rt.state.quiet(AppMsg::OpenCursor);
     rt.invalidate();
@@ -911,11 +924,7 @@ fn the_layer_stack_is_topmost_first_and_pops_one_per_press() {
         "the sheet mounts last"
     );
     let stack = shortcuts::layers(&rt.state);
-    assert_eq!(
-        stack,
-        vec![Layer::Info, Layer::Help],
-        "bottom to top"
-    );
+    assert_eq!(stack, vec![Layer::Info, Layer::Help], "bottom to top");
 
     press(&mut rt, Key::Escape, Mods::default());
     assert!(!rt.state.help && rt.state.info_open, "the sheet went first");
@@ -932,7 +941,10 @@ fn the_layer_stack_is_topmost_first_and_pops_one_per_press() {
 fn the_search_chords_open_the_two_different_surfaces() {
     let mut rt = runtime(1000.0, 800.0);
     press(&mut rt, Key::Command('f'), cmd());
-    assert!(rt.state.search.find && !rt.state.search.open, "Ctrl+F is in-chat");
+    assert!(
+        rt.state.search.find && !rt.state.search.open,
+        "Ctrl+F is in-chat"
+    );
     press(&mut rt, Key::Escape, Mods::default());
     assert!(!rt.state.search.any(), "Escape closed it");
 
@@ -987,10 +999,7 @@ fn the_recent_walk_survives_a_restart_from_the_settings_store() {
     let launch = restarted.selected.clone();
     let mut want = vec![launch.clone()];
     want.extend(expected.iter().filter(|id| **id != launch).cloned());
-    assert_eq!(
-        restarted.recent, want,
-        "the walk resumes across a restart"
-    );
+    assert_eq!(restarted.recent, want, "the walk resumes across a restart");
     let pos = |id: &String| restarted.recent.iter().position(|x| x == id);
     assert!(
         pos(ids.get(3).unwrap()) < pos(ids.get(1).unwrap()),
@@ -1064,11 +1073,7 @@ fn alt_down_steps_through_unread_chats_and_says_so_when_there_are_none() {
             ..Mods::default()
         },
     );
-    let said = rt
-        .state
-        .toasts
-        .iter()
-        .any(|t| t.text.contains("No unread"));
+    let said = rt.state.toasts.iter().any(|t| t.text.contains("No unread"));
     assert!(said, "⌥↓ with nothing unread explains itself");
 
     let ids = visible(&rt.state);
@@ -1107,7 +1112,10 @@ fn chat_digits_open_the_nth_chat_of_the_filter() {
     assert_eq!(rt.state.selected, ids[2], "⌘3 opens the third chat");
     press(&mut rt, Key::Command('9'), cmd());
     if let Some(id) = ids.get(8) {
-        assert_eq!(rt.state.selected, *id, "⌘9 opens the ninth (when there is one)");
+        assert_eq!(
+            rt.state.selected, *id,
+            "⌘9 opens the ninth (when there is one)"
+        );
     }
 }
 
@@ -1117,7 +1125,10 @@ fn the_shortcut_sheet_takes_focus_and_gives_it_back() {
     type_text(&mut rt, "a draft");
     press(&mut rt, Key::Command('/'), cmd());
     assert!(rt.state.help);
-    assert!(!rt.state.composer.focused, "focus left the draft for the sheet");
+    assert!(
+        !rt.state.composer.focused,
+        "focus left the draft for the sheet"
+    );
     press(&mut rt, Key::Command('/'), cmd());
     assert!(!rt.state.help, "⌘/ toggles the sheet closed");
     assert!(rt.state.composer.focused, "focus came back");
@@ -1131,7 +1142,10 @@ fn the_shortcut_sheet_takes_focus_and_gives_it_back() {
 fn the_shortcut_sheet_animates_out_instead_of_cutting() {
     let mut rt = runtime(1000.0, 800.0);
     press(&mut rt, Key::Command('/'), cmd());
-    assert!(rt.presented("help").is_some(), "the sheet is mounted while open");
+    assert!(
+        rt.presented("help").is_some(),
+        "the sheet is mounted while open"
+    );
     press(&mut rt, Key::Escape, Mods::default());
     assert!(!rt.state.help);
     assert!(

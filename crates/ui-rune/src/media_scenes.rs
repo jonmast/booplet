@@ -117,7 +117,10 @@ pub fn stickers(s: &mut AppState) {
 
     let mut live = Msg::new("stk-3", "Tom Okafor", "", false, now - 700);
     live.media = Media::Sticker;
-    live.media_spec = Some(sticker_spec("image/webp", Some("L6PZfSi_.AyE_3t7t7R**0o#DgR4")));
+    live.media_spec = Some(sticker_spec(
+        "image/webp",
+        Some("L6PZfSi_.AyE_3t7t7R**0o#DgR4"),
+    ));
     rows.push(live);
 
     let mut mock = Msg::new("stk-4", "You", "", true, now - 600);
@@ -222,7 +225,10 @@ mod tests {
     #[test]
     fn the_synthetic_heif_is_what_the_probe_and_the_decoder_see() {
         let bytes = synthetic_heif(3024, 4032);
-        assert!(crate::timeline_heic::is_heif(&bytes), "the container is HEIF");
+        assert!(
+            crate::timeline_heic::is_heif(&bytes),
+            "the container is HEIF"
+        );
         let probe = crate::timeline_heic::probe(&bytes).expect("an ispe box");
         assert_eq!((probe.width, probe.height), (3024, 4032));
         let still = crate::media_heic::still(&bytes).expect("claimed as HEIF");
@@ -241,7 +247,10 @@ mod tests {
         let mut state = AppState::fixture();
         state.composer.focused = false;
         gallery(&mut state);
-        assert_eq!(state.viewer.current().map(|i| i.id.as_str()), Some("media-3"));
+        assert_eq!(
+            state.viewer.current().map(|i| i.id.as_str()),
+            Some("media-3")
+        );
         assert_eq!(state.lightbox.as_deref(), Some("media-3"));
     }
 

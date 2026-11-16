@@ -855,13 +855,7 @@ fn a_new_favourite_enters_with_presence_and_shifts_the_rest_smoothly() {
         .max_by_key(|c| c.ts)
         .map(|c| c.id.clone())
         .expect("an unpinned chat");
-    let top = rt
-        .state
-        .chats
-        .iter()
-        .map(|c| c.ts)
-        .max()
-        .unwrap_or(0);
+    let top = rt.state.chats.iter().map(|c| c.ts).max().unwrap_or(0);
     rt.update(|s, tx| {
         if let Some(chat) = s.chats.iter_mut().find(|c| c.id == target) {
             chat.ts = top + 60;
@@ -888,7 +882,10 @@ fn a_new_favourite_enters_with_presence_and_shifts_the_rest_smoothly() {
             }
         }
     }
-    assert!(saw_motion, "the favourites it passes glide, they do not jump");
+    assert!(
+        saw_motion,
+        "the favourites it passes glide, they do not jump"
+    );
     for (k, id) in watched.iter().enumerate() {
         let landed = fav_x(&rt, id).expect("still mounted");
         assert!(
@@ -1054,7 +1051,6 @@ fn an_arriving_chat_slides_in_at_the_list_edge() {
         landed < first_y,
         "it travelled to its slot: {landed} from {first_y}"
     );
-
 }
 
 #[test]
@@ -1066,8 +1062,8 @@ fn favourites_are_a_sidebar_surface_not_a_compact_one() {
     settle(&mut rt, 90);
     assert!(rt.presented("sidebar").is_none(), "compact has no sidebar");
     assert!(rt.presented("favourites").is_none());
-    assert!(rt
-        .presented(
+    assert!(
+        rt.presented(
             FavKey::new(
                 favourite_chats(&rt.state)
                     .first()
@@ -1076,7 +1072,8 @@ fn favourites_are_a_sidebar_surface_not_a_compact_one() {
             )
             .as_str()
         )
-        .is_none());
+        .is_none()
+    );
 }
 
 #[test]
@@ -1110,10 +1107,7 @@ fn the_favourites_grid_reflows_with_the_pane_and_caps_at_nine() {
     for id in ids {
         s.update(AppMsg::Pin(id), &mut tx);
     }
-    let favs: Vec<String> = favourite_chats(&s)
-        .iter()
-        .map(|c| c.id.clone())
-        .collect();
+    let favs: Vec<String> = favourite_chats(&s).iter().map(|c| c.id.clone()).collect();
     assert_eq!(favs.len(), FAV_MAX);
     let rt = runtime(s);
     assert!(rt.presented("fav-row-0").is_some());
@@ -1124,10 +1118,7 @@ fn the_favourites_grid_reflows_with_the_pane_and_caps_at_nine() {
             "every favourite is on screen: {id}"
         );
     }
-    assert!(
-        rt.presented("fav-row-2").is_none(),
-        "nine fit in two lines"
-    );
+    assert!(rt.presented("fav-row-2").is_none(), "nine fit in two lines");
 }
 
 // ---------------------------------------------------------------------------
@@ -1236,9 +1227,17 @@ fn archive_current_toggles_the_open_chat_and_ctrl_semicolon_switches_space() {
         "the second press moves it back"
     );
 
-    assert!(shortcuts::apply(&mut s, Action::ToggleArchiveSpace, &mut tx));
+    assert!(shortcuts::apply(
+        &mut s,
+        Action::ToggleArchiveSpace,
+        &mut tx
+    ));
     assert_eq!(s.filter, InboxFilter::Archived);
-    assert!(shortcuts::apply(&mut s, Action::ToggleArchiveSpace, &mut tx));
+    assert!(shortcuts::apply(
+        &mut s,
+        Action::ToggleArchiveSpace,
+        &mut tx
+    ));
     assert_eq!(s.filter, InboxFilter::All);
 }
 
@@ -1275,9 +1274,9 @@ fn ctrl_zero_focuses_the_inbox_list_from_anywhere() {
     });
     rt.frame(1.0 / 60.0);
     assert!(
-        rt.elements().into_iter().any(|e| {
-            e.key.as_deref() == Some(ChatListKey::raw().as_str()) && e.focused
-        }),
+        rt.elements()
+            .into_iter()
+            .any(|e| { e.key.as_deref() == Some(ChatListKey::raw().as_str()) && e.focused }),
         "the list owns the keyboard: ↑/↓ now walk chats"
     );
     assert!(!rt.state.composer.focused, "the composer gave up the caret");

@@ -5,16 +5,16 @@
 //! a right-click, a long-press and the Menu key cannot pass here by calling a
 //! handler directly. Clipboard assertions use Rune's memory clipboard.
 
-use beeper_lite_ui_model::backend::Backend;
-use beeper_lite_ui_model::model::{Chat, Msg, Reaction};
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::keys::{
-    MessageBodyKey, MessageMenuItemKey, MessageMenuKey, ReactionPickerCellKey, ReactionPickerKey,
-    MessageBubbleKey, ReactionPillKey, ReactorsKey, SourceTextKey, TimelineKey, TypingKey,
+    MessageBodyKey, MessageBubbleKey, MessageMenuItemKey, MessageMenuKey, ReactionPickerCellKey,
+    ReactionPickerKey, ReactionPillKey, ReactorsKey, SourceTextKey, TimelineKey, TypingKey,
 };
 use beeper_lite_rune::shortcuts::{self, Layer};
 use beeper_lite_rune::timeline_fixtures as fx;
 use beeper_lite_rune::view::view as root_view;
+use beeper_lite_ui_model::backend::Backend;
+use beeper_lite_ui_model::model::{Chat, Msg, Reaction};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::rc::Rc;
 
@@ -115,12 +115,7 @@ fn secondary_press_opens_the_menu_and_escape_closes_one_layer() {
     assert_eq!(shortcuts::top_layer(&rt.state), Some(Layer::MessageMenu));
 
     // The named items GTK offers, plus React…, all exist (delete only on ours).
-    for item in [
-        "reply",
-        "react-more",
-        "copy-text",
-        "view-source",
-    ] {
+    for item in ["reply", "react-more", "copy-text", "view-source"] {
         assert!(
             rt.presented(MessageMenuItemKey::new(format!("react-2-{item}")).as_str())
                 .is_some(),
@@ -148,11 +143,7 @@ fn secondary_press_opens_the_menu_and_escape_closes_one_layer() {
 #[test]
 fn the_menu_key_and_shift_f10_open_the_menu_on_a_focused_bubble() {
     for (what, key, mods) in [
-        (
-            "Menu key",
-            Key::ContextMenu,
-            Mods::default(),
-        ),
+        ("Menu key", Key::ContextMenu, Mods::default()),
         (
             "Shift+F10",
             Key::Function(10),
@@ -218,7 +209,10 @@ fn copy_text_puts_exactly_the_bubble_body_on_the_clipboard() {
         &mut rt,
         MessageMenuItemKey::new("react-2-copy-text").as_str()
     ));
-    assert_eq!(clipboard.text().map(|t| t.to_string()).as_deref(), Some(body.as_str()));
+    assert_eq!(
+        clipboard.text().map(|t| t.to_string()).as_deref(),
+        Some(body.as_str())
+    );
     assert!(rt.state.menus.message.is_none(), "copy closes the menu");
     assert!(rt.state.toasts.iter().any(|t| t.text == "Copied text"));
 }
@@ -246,7 +240,10 @@ fn copy_link_puts_exactly_the_first_url_on_the_clipboard() {
         &mut rt,
         MessageMenuItemKey::new(format!("{id}-copy-link")).as_str()
     ));
-    assert_eq!(clipboard.text().map(|t| t.to_string()).as_deref(), Some(url.as_str()));
+    assert_eq!(
+        clipboard.text().map(|t| t.to_string()).as_deref(),
+        Some(url.as_str())
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -257,7 +254,10 @@ fn copy_link_puts_exactly_the_first_url_on_the_clipboard() {
 fn the_source_sheet_shows_valid_json_and_is_its_own_escape_layer() {
     let mut rt = runtime(fx::reactions(1_763_251_200), (1000.0, 800.0));
     settle(&mut rt, 20);
-    rt.state.update(AppMsg::ShowSource(Some("react-2".into())), &mut Default::default());
+    rt.state.update(
+        AppMsg::ShowSource(Some("react-2".into())),
+        &mut Default::default(),
+    );
     rt.invalidate();
     settle(&mut rt, 8);
     let json = text_of(&rt, SourceTextKey::raw().as_str()).expect("source text");
@@ -268,11 +268,16 @@ fn the_source_sheet_shows_valid_json_and_is_its_own_escape_layer() {
 
     // A picker can be open underneath (a test opens both through messages); the
     // sheet is above it and one Escape takes only the sheet.
-    rt.state
-        .update(AppMsg::ReactionPicker(Some("react-2".into())), &mut Default::default());
+    rt.state.update(
+        AppMsg::ReactionPicker(Some("react-2".into())),
+        &mut Default::default(),
+    );
     rt.invalidate();
     settle(&mut rt, 4);
-    rt.state.update(AppMsg::ShowSource(Some("react-2".into())), &mut Default::default());
+    rt.state.update(
+        AppMsg::ShowSource(Some("react-2".into())),
+        &mut Default::default(),
+    );
     rt.invalidate();
     settle(&mut rt, 4);
     assert_eq!(shortcuts::top_layer(&rt.state), Some(Layer::Source));
@@ -291,8 +296,10 @@ fn the_source_sheet_shows_valid_json_and_is_its_own_escape_layer() {
 fn the_reaction_picker_is_anchored_above_its_bubble_and_grows_from_it() {
     let mut rt = runtime(fx::reactions(1_763_251_200), (1000.0, 800.0));
     settle(&mut rt, 20);
-    rt.state
-        .update(AppMsg::ReactionPicker(Some("react-2".into())), &mut Default::default());
+    rt.state.update(
+        AppMsg::ReactionPicker(Some("react-2".into())),
+        &mut Default::default(),
+    );
     rt.invalidate();
     // The first frame of the entrance: small, and still moving.
     frame(&mut rt);
@@ -328,7 +335,9 @@ fn the_reaction_picker_is_anchored_above_its_bubble_and_grows_from_it() {
     ));
     let body = react_two(&rt).expect("react-2");
     assert!(
-        body.reactions.iter().any(|r| r.emoji == "😮" && r.mine && r.count == 1),
+        body.reactions
+            .iter()
+            .any(|r| r.emoji == "😮" && r.mine && r.count == 1),
         "the clicked emoji is the reaction"
     );
     assert!(rt.state.menus.picker.is_none(), "picking closes the picker");
@@ -338,8 +347,10 @@ fn the_reaction_picker_is_anchored_above_its_bubble_and_grows_from_it() {
 fn escape_closes_the_picker_as_one_layer() {
     let mut rt = runtime(fx::reactions(1_763_251_200), (1000.0, 800.0));
     settle(&mut rt, 20);
-    rt.state
-        .update(AppMsg::ReactionPicker(Some("react-2".into())), &mut Default::default());
+    rt.state.update(
+        AppMsg::ReactionPicker(Some("react-2".into())),
+        &mut Default::default(),
+    );
     rt.invalidate();
     settle(&mut rt, 8);
     assert_eq!(shortcuts::top_layer(&rt.state), Some(Layer::ReactionPicker));
@@ -372,7 +383,11 @@ fn hovering_a_chip_lists_names_and_leaving_closes_it() {
         names.iter().any(|n| n == "You"),
         "the list names the account's own reaction: {names:?}"
     );
-    let chat = rt.state.selected_chat().map(|c| c.name.clone()).unwrap_or_default();
+    let chat = rt
+        .state
+        .selected_chat()
+        .map(|c| c.name.clone())
+        .unwrap_or_default();
     let first = chat.split_whitespace().next().unwrap_or(&chat).to_string();
     assert!(
         names.iter().any(|n| n == &first),
@@ -401,7 +416,10 @@ fn a_secondary_press_pins_the_reactor_list_until_escape() {
     rt.pointer_move(2.0, 2.0);
     frame(&mut rt);
     settle(&mut rt, 8);
-    assert!(rt.state.menus.reactors.is_some(), "pinned survives pointer leave");
+    assert!(
+        rt.state.menus.reactors.is_some(),
+        "pinned survives pointer leave"
+    );
     escape(&mut rt);
     assert!(rt.state.menus.reactors.is_none());
 }
@@ -412,8 +430,7 @@ fn the_reactor_list_shows_live_display_names() {
     if let Some(msg) = rt.state.timeline.iter_mut().find(|m| m.id == "react-1") {
         msg.reactions[0].count = 3;
         msg.reactions[0].mine = true;
-        msg.reactions[0].senders =
-            vec!["You".into(), "Maya Chen".into(), "Priya Raman".into()];
+        msg.reactions[0].senders = vec!["You".into(), "Maya Chen".into(), "Priya Raman".into()];
     }
     let mut tx = rune::Tx::default();
     rt.state.update(
@@ -512,8 +529,10 @@ fn a_typing_event_only_shows_for_the_open_chat() {
 fn switching_chats_closes_the_popovers_and_the_typing_row() {
     let mut rt = runtime(fx::reactions(1_763_251_200), (1000.0, 800.0));
     settle(&mut rt, 20);
-    rt.state
-        .update(AppMsg::MessageMenu(Some("react-2".into())), &mut Default::default());
+    rt.state.update(
+        AppMsg::MessageMenu(Some("react-2".into())),
+        &mut Default::default(),
+    );
     rt.state.typing.show_until(vec!["Maya".into()], 99.0);
     rt.invalidate();
     settle(&mut rt, 4);
@@ -525,7 +544,8 @@ fn switching_chats_closes_the_popovers_and_the_typing_row() {
         .find(|c| c.id != rt.state.selected)
         .map(|c| c.id.clone())
         .expect("another chat");
-    rt.state.update(AppMsg::Select(other), &mut Default::default());
+    rt.state
+        .update(AppMsg::Select(other), &mut Default::default());
     rt.invalidate();
     settle(&mut rt, 10);
     assert!(rt.state.menus.message.is_none());
@@ -560,13 +580,13 @@ impl Backend for ReadOnlySource {
 
 #[test]
 fn a_live_account_refuses_reaction_edit_and_delete_with_a_toast() {
-    let chat = Chat::empty("room", "Maya", beeper_lite_ui_model::model::Network::WhatsApp);
-    let mut state = AppState::with_backend_for_test(
-        Rc::new(ReadOnlySource {
-            chats: vec![chat],
-        }),
-        None,
+    let chat = Chat::empty(
+        "room",
+        "Maya",
+        beeper_lite_ui_model::model::Network::WhatsApp,
     );
+    let mut state =
+        AppState::with_backend_for_test(Rc::new(ReadOnlySource { chats: vec![chat] }), None);
     let mut msg = Msg::new("m1", "Maya", "hello", false, 10);
     msg.reactions = vec![Reaction {
         emoji: "❤️".into(),
@@ -590,8 +610,10 @@ fn a_live_account_refuses_reaction_edit_and_delete_with_a_toast() {
         },
         &mut Default::default(),
     );
-    rt.state.update(AppMsg::EditMessage("m1".into()), &mut Default::default());
-    rt.state.update(AppMsg::DeleteLocally("m1".into()), &mut Default::default());
+    rt.state
+        .update(AppMsg::EditMessage("m1".into()), &mut Default::default());
+    rt.state
+        .update(AppMsg::DeleteLocally("m1".into()), &mut Default::default());
     assert_eq!(
         rt.state.timeline[0].reactions[0].count, 1,
         "the reaction count never changed"
@@ -605,7 +627,11 @@ fn a_live_account_refuses_reaction_edit_and_delete_with_a_toast() {
         assert!(
             rt.state.toasts.iter().any(|t| t.text.contains(text)),
             "a toast says {text}: {:?}",
-            rt.state.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()
+            rt.state
+                .toasts
+                .iter()
+                .map(|t| t.text.clone())
+                .collect::<Vec<_>>()
         );
     }
 }
@@ -618,13 +644,17 @@ fn the_timeline_is_still_the_anchor_space_for_both_popovers() {
     settle(&mut rt, 20);
     let chat = rt.state.selected.clone();
     assert!(rt.presented(TimelineKey::new(&chat).as_str()).is_some());
-    rt.state
-        .update(AppMsg::ReactionPicker(Some("react-2".into())), &mut Default::default());
+    rt.state.update(
+        AppMsg::ReactionPicker(Some("react-2".into())),
+        &mut Default::default(),
+    );
     rt.invalidate();
     settle(&mut rt, 20);
     assert!(rt.presented(ReactionPickerKey::raw().as_str()).is_some());
-    rt.state
-        .update(AppMsg::MessageMenu(Some("react-4".into())), &mut Default::default());
+    rt.state.update(
+        AppMsg::MessageMenu(Some("react-4".into())),
+        &mut Default::default(),
+    );
     rt.invalidate();
     settle(&mut rt, 20);
     assert!(rt.presented(MessageMenuKey::raw().as_str()).is_some());

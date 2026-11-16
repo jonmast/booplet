@@ -48,8 +48,7 @@ pub fn transport(s: &AppState, item: &Item, sk: &Skin) -> El {
         .radius(18.0)
         .fill(Color::BLACK.alpha(0.45))
         .child(
-            el()
-                .key(MediaVideoPlayKey::raw().as_str())
+            el().key(MediaVideoPlayKey::raw().as_str())
                 .size(28.0, 28.0)
                 .radius(14.0)
                 .fill(Color::WHITE.alpha(0.16))
@@ -67,15 +66,18 @@ pub fn transport(s: &AppState, item: &Item, sk: &Skin) -> El {
                 ),
         )
         .child(
-            el()
-                .key(MediaSeekKey::raw().as_str())
+            el().key(MediaSeekKey::raw().as_str())
                 .w(bar_w)
                 .h(18.0)
                 .clip_rounded(9.0)
-                .child(el().w_full().h(3.0).radius(1.5).fill(Color::WHITE.alpha(0.28)))
                 .child(
-                    el()
-                        .w((bar_w * progress).max(2.0))
+                    el().w_full()
+                        .h(3.0)
+                        .radius(1.5)
+                        .fill(Color::WHITE.alpha(0.28)),
+                )
+                .child(
+                    el().w((bar_w * progress).max(2.0))
                         .h(3.0)
                         .radius(1.5)
                         .fill(sk.accent),
@@ -140,8 +142,7 @@ pub fn fallback(s: &AppState, item: &Item, _sk: &Skin) -> El {
         );
     } else if item.has_bytes() {
         card = card.child(
-            el()
-                .key(MediaPanelSaveKey::raw().as_str())
+            el().key(MediaPanelSaveKey::raw().as_str())
                 .h(26.0)
                 .px(12.0)
                 .radius(13.0)

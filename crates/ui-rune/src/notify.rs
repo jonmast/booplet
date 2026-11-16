@@ -264,10 +264,7 @@ mod tests {
             desktop: true,
         };
         let a = incoming("maya", true);
-        assert_eq!(
-            decide(&policy, &a, Some("maya")).reason,
-            Reason::OnScreen
-        );
+        assert_eq!(decide(&policy, &a, Some("maya")).reason, Reason::OnScreen);
         let mut mine = a;
         mine.mine = true;
         assert_eq!(decide(&policy, &mine, None).reason, Reason::OwnMessage);

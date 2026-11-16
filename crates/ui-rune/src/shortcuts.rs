@@ -492,7 +492,10 @@ fn bindings() -> &'static [Binding] {
     PARSED.get_or_init(|| {
         ROWS.iter()
             .filter_map(|row| {
-                row.keys.parse::<Keybind>().ok().map(|keys| Binding { row, keys })
+                row.keys
+                    .parse::<Keybind>()
+                    .ok()
+                    .map(|keys| Binding { row, keys })
             })
             .collect()
     })
@@ -753,10 +756,7 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
             true
         }
         Action::GlobalSearch => {
-            s.update(
-                AppMsg::Search(crate::search_state::SearchMsg::Open),
-                tx,
-            );
+            s.update(AppMsg::Search(crate::search_state::SearchMsg::Open), tx);
             true
         }
         Action::Help => {
@@ -813,10 +813,7 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
             // The settings surface owns the account list now; P4's accounts
             // surface is its Accounts section (one screen deeper). Ctrl+, goes
             // here and nowhere else, so the binding and the help row agree.
-            s.update(
-                AppMsg::Settings(crate::settings::SettingsMsg::Open),
-                tx,
-            );
+            s.update(AppMsg::Settings(crate::settings::SettingsMsg::Open), tx);
             true
         }
         Action::CloseWindow => {
@@ -914,10 +911,7 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
             true
         }
         Some(Layer::Info) => {
-            s.update(
-                AppMsg::Info(crate::info_panel::InfoMsg::Close),
-                tx,
-            );
+            s.update(AppMsg::Info(crate::info_panel::InfoMsg::Close), tx);
             true
         }
         Some(Layer::Switcher) => {
@@ -931,10 +925,7 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
         Some(Layer::Settings) => {
             // `SettingsMsg::Close` also clears an armed delete, which a bare
             // `open = false` would leave behind for the next visit.
-            s.update(
-                AppMsg::Settings(crate::settings::SettingsMsg::Close),
-                tx,
-            );
+            s.update(AppMsg::Settings(crate::settings::SettingsMsg::Close), tx);
             true
         }
         Some(Layer::Wizard) => {
@@ -1150,4 +1141,3 @@ mod tests {
         }
     }
 }
-

@@ -6,10 +6,10 @@
 //! none. Desktop notifications stay behind the seam: the recorder here is the
 //! only thing that ever records, and the default build posts nothing.
 
-use beeper_lite_ui_model::model::{Chat, Msg, Network};
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::notify::{self, Desktop, Note, Policy, Reason};
 use beeper_lite_rune::{view, view::view as root_view};
+use beeper_lite_ui_model::model::{Chat, Msg, Network};
 use rune::{Env, Runtime};
 
 fn runtime(state: AppState) -> Runtime<AppState> {
@@ -104,7 +104,13 @@ fn an_arriving_dm_toasts_and_a_muted_chat_does_not() {
         .iter()
         .find(|c| c.id != rt.state.selected && c.is_dm && !c.muted)
         .map(|c| c.id.clone())
-        .or_else(|| rt.state.chats.iter().find(|c| c.id != rt.state.selected).map(|c| c.id.clone()));
+        .or_else(|| {
+            rt.state
+                .chats
+                .iter()
+                .find(|c| c.id != rt.state.selected)
+                .map(|c| c.id.clone())
+        });
     let Some(other) = other else { return };
     let name = rt
         .state
@@ -149,7 +155,10 @@ fn an_arriving_dm_toasts_and_a_muted_chat_does_not() {
         before,
         "a muted chat is quiet even on a mention"
     );
-    assert_eq!(rt.state.last_decision.map(|d| d.reason), Some(Reason::Muted));
+    assert_eq!(
+        rt.state.last_decision.map(|d| d.reason),
+        Some(Reason::Muted)
+    );
 }
 
 #[test]
@@ -161,7 +170,10 @@ fn a_message_for_the_open_chat_does_not_toast() {
     rt.update(|s, _| s.notify_message(&open, &msg, true));
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.state.toasts.len(), before);
-    assert_eq!(rt.state.last_decision.map(|d| d.reason), Some(Reason::OnScreen));
+    assert_eq!(
+        rt.state.last_decision.map(|d| d.reason),
+        Some(Reason::OnScreen)
+    );
 }
 
 /// The desktop seam: enabled policy + a recorder = a note; the same policy with
@@ -196,13 +208,11 @@ fn the_desktop_seam_is_opt_in_and_records_what_it_is_given() {
     let msg = message("stage-4", &name, "dinner at seven");
     state.notify_message(&id, &msg, false);
     assert_eq!(state.toasts.len(), 1, "the in-app toast still happens");
-    let recorded = state
-        .desktop
-        .post(&Note {
-            title: "probe".into(),
-            body: "probe".into(),
-            chat_id: id.clone(),
-        });
+    let recorded = state.desktop.post(&Note {
+        title: "probe".into(),
+        body: "probe".into(),
+        chat_id: id.clone(),
+    });
     assert!(recorded);
 
     // The recorder is behind the trait: the app never names it.
@@ -211,7 +221,12 @@ fn the_desktop_seam_is_opt_in_and_records_what_it_is_given() {
     rt.poll = Some(beeper_lite_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
-    assert!(rt.state.toasts.iter().any(|t| t.text.contains("dinner at seven")));
+    assert!(
+        rt.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("dinner at seven"))
+    );
 }
 
 #[test]
@@ -228,14 +243,18 @@ fn the_notify_scene_puts_a_dm_toast_on_screen() {
     assert!(!state.toasts.is_empty(), "the toast is queued");
     let rt = runtime(state);
     assert!(
-        rt.state.toasts.iter().any(|t| t.text.contains("the boiler is fixed")),
+        rt.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("the boiler is fixed")),
         "and the shell still has it on the frame: {:?}",
         rt.state.toasts
     );
 }
 
 #[test]
-fn the_stream_feeds_the_policy_and_the_toast_expires() {    let mut rt = runtime(AppState::fixture());
+fn the_stream_feeds_the_policy_and_the_toast_expires() {
+    let mut rt = runtime(AppState::fixture());
     let reasons: Vec<Reason> = (0..8)
         .map(|_| {
             rt.update(|s, tx| s.update(AppMsg::StreamTick, tx));

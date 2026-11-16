@@ -177,7 +177,8 @@ pub fn info_panel() -> Transition {
 
 /// The find bar: it belongs under the chat header, so it drops from it rather
 /// than appearing in the middle of the conversation.
-pub fn find_bar() -> Transition {    Transition::offset(0.0, -12.0)
+pub fn find_bar() -> Transition {
+    Transition::offset(0.0, -12.0)
         .combined(Transition::opacity())
         .springs(tok::motion::pair::POP)
 }

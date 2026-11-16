@@ -14,7 +14,12 @@ use rune::{Env, Runtime};
 
 #[test]
 fn reaching_the_top_loads_a_page_and_holds_the_reader() {
-    let mut rt = Runtime::new(AppState::fixture(), view, (900.0, 620.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(
+        AppState::fixture(),
+        view,
+        (900.0, 620.0),
+        Env::new(true, 1.0),
+    );
     rt.on_key = Some(beeper_lite_rune::input::on_key);
     rt.poll = Some(beeper_lite_rune::input::poll);
     rt.frame(0.0);
@@ -35,7 +40,12 @@ fn reaching_the_top_loads_a_page_and_holds_the_reader() {
         rt.wheel(cx, cy, 400.0);
         rt.frame(1.0 / 60.0);
     }
-    let anchor_id = rt.state.timeline.first().map(|m| m.id.clone()).unwrap_or_default();
+    let anchor_id = rt
+        .state
+        .timeline
+        .first()
+        .map(|m| m.id.clone())
+        .unwrap_or_default();
     let before = rt
         .presented(MessageRowKey::new(&anchor_id).as_str())
         .map(|p| p.0[1]);
@@ -73,7 +83,12 @@ fn page_up_down_and_home_end_are_bound() {
     use beeper_lite_rune::keys::{MessageRowKey, TimelineKey};
     use rune::{Key, KeyEvent, Mods};
 
-    let mut rt = Runtime::new(AppState::fixture(), view, (900.0, 620.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(
+        AppState::fixture(),
+        view,
+        (900.0, 620.0),
+        Env::new(true, 1.0),
+    );
     rt.on_key = Some(beeper_lite_rune::input::on_key);
     rt.poll = Some(beeper_lite_rune::input::poll);
     rt.frame(0.0);

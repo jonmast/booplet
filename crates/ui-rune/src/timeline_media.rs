@@ -10,7 +10,7 @@
 
 use beeper_lite_ui_model::mock::PHOTO_RATIO;
 use beeper_lite_ui_model::model::{Media, Msg};
-use rune::{Color, El, TextStyle, SurfaceFit, col, el, row, text};
+use rune::{Color, El, SurfaceFit, TextStyle, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
 use crate::keys::{MatchedPhotoKey, MediaKey};
@@ -43,7 +43,11 @@ pub fn aspect_of(msg: &Msg) -> f32 {
 pub fn single_box(ratio: f32, max_w: f32) -> (f32, f32) {
     let w = (max_w * 0.92).min(MAX_IMAGE_W);
     let h = (w * ratio).clamp(MIN_IMAGE_H, MAX_IMAGE_H);
-    let w = if h >= MAX_IMAGE_H { (MAX_IMAGE_H / ratio).min(w) } else { w };
+    let w = if h >= MAX_IMAGE_H {
+        (MAX_IMAGE_H / ratio).min(w)
+    } else {
+        w
+    };
     (w.round(), h.round())
 }
 
@@ -129,10 +133,7 @@ pub(crate) fn picture(
             .clip_rounded(radius)
             .pixels_fit(image.pixels(), SurfaceFit::Fill);
     }
-    let index = msg
-        .photo
-        .unwrap_or(0)
-        .min(s.photos.len().saturating_sub(1));
+    let index = msg.photo.unwrap_or(0).min(s.photos.len().saturating_sub(1));
     if msg.photo.is_some()
         && let Some(pixels) = s.photos.get(index)
     {
@@ -172,8 +173,7 @@ pub(crate) fn picture(
     // beats a placeholder that never explains itself.
     if is_heic(msg) {
         tile = tile.child(
-            el()
-                .absolute(6.0, h - 22.0)
+            el().absolute(6.0, h - 22.0)
                 .h(16.0)
                 .px(5.0)
                 .radius(8.0)
@@ -192,24 +192,16 @@ pub(crate) fn picture(
 /// The camera outline drawn on a placeholder (and behind a slow photo).
 fn photo_glyph(size: f32, color: Color, dim: Color) -> El {
     let r = size * 0.16;
-    el()
-        .size(size, size * 0.8)
+    el().size(size, size * 0.8)
+        .child(el().size(size, size * 0.8).radius(r).border(1.6, color))
         .child(
-            el()
-                .size(size, size * 0.8)
-                .radius(r)
-                .border(1.6, color),
-        )
-        .child(
-            el()
-                .absolute(size * 0.5 - size * 0.16, size * 0.24 - size * 0.16)
+            el().absolute(size * 0.5 - size * 0.16, size * 0.24 - size * 0.16)
                 .size(size * 0.32, size * 0.32)
                 .radius(size * 0.16)
                 .border(1.6, color),
         )
         .child(
-            el()
-                .absolute(size * 0.18, size * 0.08)
+            el().absolute(size * 0.18, size * 0.08)
                 .size(size * 0.3, size * 0.14)
                 .radius(size * 0.05)
                 .fill(dim.alpha(0.5)),
@@ -217,8 +209,7 @@ fn photo_glyph(size: f32, color: Color, dim: Color) -> El {
 }
 
 fn play_badge(size: f32, fill: Color, glyph: Color) -> El {
-    el()
-        .size(size, size)
+    el().size(size, size)
         .radius(size / 2.0)
         .fill(fill)
         .shadow(2.0, 8.0, Color::BLACK.alpha(0.35))
@@ -276,24 +267,24 @@ fn tile(
             .clip_rounded(radius)
             .child(picture(s, msg, w, h, radius, sk, dim, max_w))
             .child(
-                el()
-                    .absolute(0.0, 0.0)
+                el().absolute(0.0, 0.0)
                     .size(w, h)
                     .center()
                     .child(play_badge(34.0, Color::BLACK.alpha(0.42), Color::WHITE)),
             )
             .child(
-                el()
-                    .absolute(w - 44.0, h - 22.0)
+                el().absolute(w - 44.0, h - 22.0)
                     .h(16.0)
                     .px(5.0)
                     .radius(8.0)
                     .fill(Color::BLACK.alpha(0.5))
                     .center()
                     .child(
-                        text(duration_label(msg.media_spec.as_ref().and_then(|m| m.duration_ms)))
-                            .font(TextStyle::new(9.5, 600.0))
-                            .color(Color::WHITE),
+                        text(duration_label(
+                            msg.media_spec.as_ref().and_then(|m| m.duration_ms),
+                        ))
+                        .font(TextStyle::new(9.5, 600.0))
+                        .color(Color::WHITE),
                     ),
             );
     }
@@ -323,7 +314,11 @@ fn tile(
 
 /// The single-image bubble body (mock photo or reserved live tile).
 pub fn single(s: &AppState, msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El {
-    let dim = if mine { Color::WHITE.alpha(0.8) } else { sk.dim };
+    let dim = if mine {
+        Color::WHITE.alpha(0.8)
+    } else {
+        sk.dim
+    };
     let (w, h) = single_box(aspect_of(msg), max_w);
     let key = MediaKey::new(format!("{}-0", msg.id));
     tile(s, msg, key, w, h, 12.0, sk, dim, Flight::Image, max_w)
@@ -335,7 +330,11 @@ pub fn single(s: &AppState, msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El 
 /// message is in the lightbox has a counterpart on a given frame, so opening and
 /// closing a gallery picture flies from and to *that* cell.
 pub fn gallery(s: &AppState, tiles: &[(usize, &Msg)], sk: &Skin, max_w: f32, mine: bool) -> El {
-    let dim = if mine { Color::WHITE.alpha(0.8) } else { sk.dim };
+    let dim = if mine {
+        Color::WHITE.alpha(0.8)
+    } else {
+        sk.dim
+    };
     let (w, h) = gallery_box(max_w);
     let gap = 3.0;
     // Each cell is keyed by its message and its place in the grid (`0..n`), so
@@ -419,7 +418,11 @@ pub fn voice(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
 /// A file card: a document glyph, the name and a size.
 pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
     let fg = if mine { Color::WHITE } else { sk.text };
-    let dim = if mine { Color::WHITE.alpha(0.72) } else { sk.dim };
+    let dim = if mine {
+        Color::WHITE.alpha(0.72)
+    } else {
+        sk.dim
+    };
     let name = if msg.body.is_empty() {
         "file".to_string()
     } else {
@@ -441,15 +444,21 @@ pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
         .gap(9.0)
         .items_center()
         .child(
-            el()
-                .size(32.0, 38.0)
+            el().size(32.0, 38.0)
                 .radius(7.0)
                 .fill(if mine {
                     Color::WHITE.alpha(0.16)
                 } else {
                     sk.card
                 })
-                .border(1.0, if mine { Color::WHITE.alpha(0.3) } else { sk.border })
+                .border(
+                    1.0,
+                    if mine {
+                        Color::WHITE.alpha(0.3)
+                    } else {
+                        sk.border
+                    },
+                )
                 .center()
                 .child(
                     text("⤓")
@@ -469,15 +478,10 @@ pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
                         .color(fg)
                         .truncate_middle(),
                 )
-                .child(
-                    text(subtitle)
-                        .font(TextStyle::new(10.5, 400.0))
-                        .color(dim),
-                ),
+                .child(text(subtitle).font(TextStyle::new(10.5, 400.0)).color(dim)),
         )
         .child(
-            el()
-                .size(26.0, 26.0)
+            el().size(26.0, 26.0)
                 .radius(13.0)
                 .center()
                 .hover(sk.hover)

@@ -9,8 +9,6 @@
 
 use std::rc::Rc;
 
-use beeper_lite_ui_model::backend::Backend;
-use beeper_lite_ui_model::model::{Chat, Media, Msg, Network};
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::info_panel::{INFO_W, INFO_WIDE_AT, InfoMsg};
 use beeper_lite_rune::keys::{
@@ -18,6 +16,8 @@ use beeper_lite_rune::keys::{
     InfoPanelKey, InfoPersonKey, InfoPinKey, InfoToggleKey,
 };
 use beeper_lite_rune::{view, view::view as root_view};
+use beeper_lite_ui_model::backend::Backend;
+use beeper_lite_ui_model::model::{Chat, Media, Msg, Network};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 fn runtime(state: AppState, w: f32, h: f32) -> Runtime<AppState> {
@@ -105,9 +105,12 @@ fn docking_narrows_the_conversation_instead_of_covering_it() {
     let state = AppState::fixture();
     let chat = state.selected.clone();
     let bare = runtime(state, 1400.0, 800.0);
-    let before = rect(&bare, beeper_lite_rune::keys::ConversationKey::raw().as_str())
-        .map(|r| r[2])
-        .unwrap_or(0.0);
+    let before = rect(
+        &bare,
+        beeper_lite_rune::keys::ConversationKey::raw().as_str(),
+    )
+    .map(|r| r[2])
+    .unwrap_or(0.0);
     let composer_before = rect(&bare, beeper_lite_rune::keys::ComposerKey::raw().as_str())
         .map(|r| (r[0], r[2]))
         .unwrap_or((0.0, 0.0));
@@ -115,9 +118,12 @@ fn docking_narrows_the_conversation_instead_of_covering_it() {
     let mut wide_state = AppState::fixture();
     wide_state.info_open = true;
     let wide = runtime(wide_state, 1400.0, 800.0);
-    let after = rect(&wide, beeper_lite_rune::keys::ConversationKey::raw().as_str())
-        .map(|r| r[2])
-        .unwrap_or(0.0);
+    let after = rect(
+        &wide,
+        beeper_lite_rune::keys::ConversationKey::raw().as_str(),
+    )
+    .map(|r| r[2])
+    .unwrap_or(0.0);
     assert!(
         (before - after - (INFO_W + 1.0)).abs() < 2.0,
         "the conversation gave up exactly the dock ({before} → {after})"
@@ -158,11 +164,18 @@ fn crossing_the_breakpoint_animates_the_panel_instead_of_swapping_it() {
         "it travelled between the dock and the sheet: {xs:?}"
     );
     assert!(
-        xs.iter().any(|w| *w > INFO_W + 2.0 && *w < 698.0 || ws.iter().any(|w| *w > INFO_W + 2.0 && *w < 698.0)),
+        xs.iter().any(|w| *w > INFO_W + 2.0 && *w < 698.0
+            || ws.iter().any(|w| *w > INFO_W + 2.0 && *w < 698.0)),
         "and widened on the way"
     );
-    let (last_x, last_w) = (xs.last().copied().unwrap_or(-1.0), ws.last().copied().unwrap_or(-1.0));
-    assert!((last_x - 0.0).abs() < 1.0 && (last_w - 700.0).abs() < 1.5, "it lands as the sheet");
+    let (last_x, last_w) = (
+        xs.last().copied().unwrap_or(-1.0),
+        ws.last().copied().unwrap_or(-1.0),
+    );
+    assert!(
+        (last_x - 0.0).abs() < 1.0 && (last_w - 700.0).abs() < 1.5,
+        "it lands as the sheet"
+    );
 
     // No frame may teleport it: a spring moves at most a fraction of the way.
     assert!(
@@ -226,7 +239,10 @@ fn a_group_lists_its_members_and_folds_the_rest() {
     state.update(AppMsg::Select(id.clone()), &mut tx);
     state.info_open = true;
     let rt = runtime(state, 1400.0, 800.0);
-    for name in names.iter().take(beeper_lite_rune::info_panel::PEOPLE_SHOWN) {
+    for name in names
+        .iter()
+        .take(beeper_lite_rune::info_panel::PEOPLE_SHOWN)
+    {
         assert!(
             rect(&rt, InfoPersonKey::new(name).as_str()).is_some(),
             "{name} is listed"
@@ -335,7 +351,13 @@ impl Backend for Live {
         vec![live_chat()]
     }
     fn open_chat(&self, _id: &str) -> Vec<Msg> {
-        vec![Msg::new("$1", "Maya Chen", "hello there", false, 1_763_251_000)]
+        vec![Msg::new(
+            "$1",
+            "Maya Chen",
+            "hello there",
+            false,
+            1_763_251_000,
+        )]
     }
 }
 
@@ -364,10 +386,7 @@ fn a_read_only_account_badges_the_panel_and_refuses_the_actions() {
         "nothing changed on a live account"
     );
     assert!(
-        rt.state
-            .toasts
-            .iter()
-            .any(|t| t.text.contains("Read-only")),
+        rt.state.toasts.iter().any(|t| t.text.contains("Read-only")),
         "the refusal explains itself: {:?}",
         rt.state.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
     );

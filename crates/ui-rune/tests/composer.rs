@@ -62,7 +62,10 @@ fn shift_enter_inserts_a_newline_and_enter_sends() {
         .map(|m| m.body.clone())
         .unwrap_or_default();
     assert_eq!(sent, "first line\nsecond line");
-    assert!(rt.state.composer.text.is_empty(), "send clears the composer");
+    assert!(
+        rt.state.composer.text.is_empty(),
+        "send clears the composer"
+    );
     assert!(rt.state.composer.focused, "focus stays in the composer");
 }
 

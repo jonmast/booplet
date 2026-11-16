@@ -24,8 +24,8 @@ use rune::{Color, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text,
 use beeper_lite_ui_model::model::Media;
 
 use crate::app::{AppMsg, AppState};
-use crate::info_panel::{self, MEDIA_SHOWN, InfoMsg};
 use crate::inbox_row::{icon_archive, icon_bell_off, icon_inbox, icon_pin};
+use crate::info_panel::{self, InfoMsg, MEDIA_SHOWN};
 use crate::keys::{
     InfoArchiveKey, InfoBadgeKey, InfoCloseKey, InfoFindKey, InfoMediaKey, InfoMuteKey,
     InfoPanelKey, InfoPersonKey, InfoPinKey,
@@ -52,8 +52,7 @@ pub fn toggle_button(s: &AppState, sk: &Skin, w: f32) -> El {
     // narrow frame right after a resize.
     let wide = w >= crate::app::WIDE_AT;
     let right = info_panel::chat_left(wide) + info_panel::chat_width(w, wide, s.info_open);
-    el()
-        .key(crate::keys::InfoToggleKey::raw())
+    el().key(crate::keys::InfoToggleKey::raw())
         .absolute(right - 40.0, info_panel::header_h(wide) + 8.0)
         .size(28.0, 28.0)
         .radius(14.0)
@@ -66,8 +65,7 @@ pub fn toggle_button(s: &AppState, sk: &Skin, w: f32) -> El {
         .label("Chat info")
         .role("button")
         .child(
-            el()
-                .size(14.0, 14.0)
+            el().size(14.0, 14.0)
                 .child(
                     text("i")
                         .font(TextStyle::new(11.5, 700.0))
@@ -76,9 +74,7 @@ pub fn toggle_button(s: &AppState, sk: &Skin, w: f32) -> El {
                 )
                 .center(),
         )
-        .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
-            s.update(AppMsg::Info(InfoMsg::Toggle), tx)
-        })
+        .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Info(InfoMsg::Toggle), tx))
 }
 
 pub fn surface(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
@@ -119,8 +115,7 @@ fn header(s: &AppState, sk: &Skin, docked: bool) -> El {
     if !docked {
         // A sheet covers the chat, so it needs a way back that is not only the ✕.
         bar = bar.child(
-            el()
-                .size(28.0, 28.0)
+            el().size(28.0, 28.0)
                 .radius(14.0)
                 .center()
                 .hover(sk.hover)
@@ -141,8 +136,7 @@ fn header(s: &AppState, sk: &Skin, docked: bool) -> El {
     );
     if s.backend.is_live() {
         bar = bar.child(
-            el()
-                .key(InfoBadgeKey::raw())
+            el().key(InfoBadgeKey::raw())
                 .h(20.0)
                 .px(8.0)
                 .radius(10.0)
@@ -158,8 +152,7 @@ fn header(s: &AppState, sk: &Skin, docked: bool) -> El {
         );
     }
     bar.child(
-        el()
-            .key(InfoCloseKey::raw())
+        el().key(InfoCloseKey::raw())
             .size(26.0, 26.0)
             .radius(13.0)
             .center()
@@ -224,63 +217,61 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
     // routed so the one refusal message explains itself (it is the same message
     // the inbox row's actions raise).
     let read_only = s.backend.is_live();
-    stack = stack
-        .child(section(sk, "Actions"))
-        .child(
-            col()
-                .w_full()
-                .gap(2.0)
-                .child(toggle_row(
-                    InfoMuteKey::raw().as_str(),
-                    icon_bell_off(sk.dim),
-                    if chat.muted {
-                        "Unmute notifications"
-                    } else {
-                        "Mute notifications"
-                    },
-                    chat.muted,
-                    read_only,
-                    sk,
-                    AppMsg::Mute(chat.id.clone()),
-                ))
-                .child(toggle_row(
-                    InfoPinKey::raw().as_str(),
-                    icon_pin(sk.dim),
-                    if chat.pinned {
-                        "Unpin from top"
-                    } else {
-                        "Pin to top"
-                    },
-                    chat.pinned,
-                    read_only,
-                    sk,
-                    AppMsg::Pin(chat.id.clone()),
-                ))
-                .child(action_row(
-                    InfoArchiveKey::raw().as_str(),
-                    if chat.archived {
-                        icon_inbox(sk.dim)
-                    } else {
-                        icon_archive(sk.dim)
-                    },
-                    if chat.archived {
-                        "Move to Inbox"
-                    } else {
-                        "Archive"
-                    },
-                    read_only,
-                    sk,
-                    AppMsg::Archive(chat.id.clone()),
-                ))
-                .child(action_row(
-                    InfoFindKey::raw().as_str(),
-                    icon_search(sk.dim),
-                    "Find in conversation",
-                    false,
-                    sk,
-                    AppMsg::Search(SearchMsg::FindInChat),
-                )),
-        );
+    stack = stack.child(section(sk, "Actions")).child(
+        col()
+            .w_full()
+            .gap(2.0)
+            .child(toggle_row(
+                InfoMuteKey::raw().as_str(),
+                icon_bell_off(sk.dim),
+                if chat.muted {
+                    "Unmute notifications"
+                } else {
+                    "Mute notifications"
+                },
+                chat.muted,
+                read_only,
+                sk,
+                AppMsg::Mute(chat.id.clone()),
+            ))
+            .child(toggle_row(
+                InfoPinKey::raw().as_str(),
+                icon_pin(sk.dim),
+                if chat.pinned {
+                    "Unpin from top"
+                } else {
+                    "Pin to top"
+                },
+                chat.pinned,
+                read_only,
+                sk,
+                AppMsg::Pin(chat.id.clone()),
+            ))
+            .child(action_row(
+                InfoArchiveKey::raw().as_str(),
+                if chat.archived {
+                    icon_inbox(sk.dim)
+                } else {
+                    icon_archive(sk.dim)
+                },
+                if chat.archived {
+                    "Move to Inbox"
+                } else {
+                    "Archive"
+                },
+                read_only,
+                sk,
+                AppMsg::Archive(chat.id.clone()),
+            ))
+            .child(action_row(
+                InfoFindKey::raw().as_str(),
+                icon_search(sk.dim),
+                "Find in conversation",
+                false,
+                sk,
+                AppMsg::Search(SearchMsg::FindInChat),
+            )),
+    );
 
     // -- participants ----------------------------------------------------
     let people = info_panel::people(chat);
@@ -301,8 +292,7 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
                     .gap(9.0)
                     .items_center()
                     .child(
-                        el()
-                            .size(26.0, 26.0)
+                        el().size(26.0, 26.0)
                             .radius(13.0)
                             .gradient(
                                 crate::theme::avatar_top(seed, sk.dark),
@@ -376,7 +366,9 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .px(pad)
         .pb(18.0)
         .child(stack)
@@ -471,13 +463,8 @@ fn action_row(key: &str, icon: El, label: &str, disabled: bool, sk: &Skin, msg: 
 /// The switch: a 34×20 track with a 14 pt knob that slides on the layout spring,
 /// so flipping mute reads as a movement, not a colour swap.
 fn switch_pill(on: bool, disabled: bool, sk: &Skin) -> El {
-    let track = if on && !disabled {
-        sk.accent
-    } else {
-        sk.card
-    };
-    el()
-        .size(34.0, 20.0)
+    let track = if on && !disabled { sk.accent } else { sk.card };
+    el().size(34.0, 20.0)
         .radius(10.0)
         .fill(track)
         .border(
@@ -490,8 +477,7 @@ fn switch_pill(on: bool, disabled: bool, sk: &Skin) -> El {
         )
         .a11y_hidden()
         .child(
-            el()
-                .absolute(if on { 17.0 } else { 3.0 }, 3.0)
+            el().absolute(if on { 17.0 } else { 3.0 }, 3.0)
                 .size(14.0, 14.0)
                 .radius(7.0)
                 .fill(if disabled { sk.dim } else { Color::WHITE })
@@ -534,8 +520,7 @@ fn tile_of(s: &AppState, sk: &Skin, item: &info_panel::MediaTile, size: f32) -> 
     };
     if item.media == Media::Video {
         tile = tile.child(
-            el()
-                .absolute(size / 2.0 - 11.0, size / 2.0 - 11.0)
+            el().absolute(size / 2.0 - 11.0, size / 2.0 - 11.0)
                 .size(22.0, 22.0)
                 .radius(11.0)
                 .fill(Color::BLACK.alpha(0.45))

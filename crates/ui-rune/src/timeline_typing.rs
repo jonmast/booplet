@@ -46,7 +46,8 @@ impl Typing {
         self.until = if self.names.is_empty() { 0.0 } else { until };
     }
 
-    pub fn clear(&mut self) -> bool {        let changed = !self.names.is_empty();
+    pub fn clear(&mut self) -> bool {
+        let changed = !self.names.is_empty();
         self.names.clear();
         self.until = 0.0;
         changed
@@ -104,7 +105,11 @@ mod tests {
         typing.show(vec!["Maya Chen".into(), "Tom Okafor".into()], 0.0);
         assert_eq!(typing.label(), "Maya and Tom are typing");
         typing.show(
-            vec!["Maya Chen".into(), "Tom Okafor".into(), "Priya Raman".into()],
+            vec![
+                "Maya Chen".into(),
+                "Tom Okafor".into(),
+                "Priya Raman".into(),
+            ],
             0.0,
         );
         assert_eq!(typing.label(), "Maya, Tom and Priya are typing");

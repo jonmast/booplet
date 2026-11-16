@@ -84,26 +84,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         // pinned into one host so the outgoing page overlays the incoming one
         // through the push instead of splitting the width while it exits.
         let page = if s.compact_showing_chat() {
-            el()
-                .key(CompactPageKey::new("chat").as_str())
+            el().key(CompactPageKey::new("chat").as_str())
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .transition(motion::compact_page_forward())
                 .child(chat)
         } else {
-            el()
-                .key(CompactPageKey::new("inbox").as_str())
+            el().key(CompactPageKey::new("inbox").as_str())
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .transition(motion::compact_page_back())
                 .child(inbox::sidebar(s, &sk, true))
         };
-        body = body.child(
-            el()
-                .grow(1.0)
-                .min_w(0.0)
-                .h_full()
-                .min_h(0.0)
-                .child(page),
-        );
+        body = body.child(el().grow(1.0).min_w(0.0).h_full().min_h(0.0).child(page));
     }
     // Chat info docks at the trailing edge (P11). The column is reserved here so
     // docking *narrows* the chat — the composer and the timeline scrollbar stay
@@ -114,11 +105,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         body = body.child(el().w(info_panel::dock(w, true)).h_full().fill(sk.bg));
     }
 
-    let mut root = col()
-        .key(RootKey::raw())
-        .w_full()
-        .h_full()
-        .fill(sk.bg);
+    let mut root = col().key(RootKey::raw()).w_full().h_full().fill(sk.bg);
     if let Some(band) = crate::mac::titlebar_band(&sk, insets) {
         root = root.child(band);
     }
@@ -190,8 +177,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         let mut stack = col().w_full().gap(6.0).items_center();
         for toast in &s.toasts {
             stack = stack.child(
-                el()
-                    .h(30.0)
+                el().h(30.0)
                     .px(12.0)
                     .radius(15.0)
                     .fill(sk.card)
@@ -254,11 +240,8 @@ fn emoji_lab(sk: &Skin, w: f32, h: f32, s: &AppState) -> El {
                 .gap(18.0)
                 .items_center()
                 .child(
-                    el().w(120.0).child(
-                        text(*label)
-                            .font(TextStyle::new(12.0, 500.0))
-                            .color(sk.dim),
-                    ),
+                    el().w(120.0)
+                        .child(text(*label).font(TextStyle::new(12.0, 500.0)).color(sk.dim)),
                 )
                 .child(
                     text(*glyphs)
@@ -311,9 +294,12 @@ fn emoji_lab(sk: &Skin, w: f32, h: f32, s: &AppState) -> El {
         )
         .child(el().grow(1.0))
         .child(
-            text(format!("chats in state: {} · frame {h:.0} pt", s.chats.len()))
-                .font(TextStyle::new(11.0, 400.0))
-                .color(sk.faint),
+            text(format!(
+                "chats in state: {} · frame {h:.0} pt",
+                s.chats.len()
+            ))
+            .font(TextStyle::new(11.0, 400.0))
+            .color(sk.faint),
         )
         .on_layout_tx(|s: &mut AppState, rect: [f32; 4], _tx: &mut Tx| {
             if rect[2] > 0.0 {

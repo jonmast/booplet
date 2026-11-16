@@ -30,11 +30,7 @@ pub fn switcher(s: &AppState, sk: &Skin) -> El {
                 .gap(10.0)
                 .items_center()
                 .radius(8.0)
-                .fill(if active {
-                    sk.hover
-                } else {
-                    Color::TRANSPARENT
-                })
+                .fill(if active { sk.hover } else { Color::TRANSPARENT })
                 .child(chat_avatar(chat, 26.0, sk))
                 .child(
                     col()
@@ -56,11 +52,7 @@ pub fn switcher(s: &AppState, sk: &Skin) -> El {
                                         .font(TextStyle::new(11.0, 400.0))
                                         .color(sk.dim),
                                 )
-                                .child(
-                                    text("·")
-                                        .font(TextStyle::new(11.0, 400.0))
-                                        .color(sk.faint),
-                                )
+                                .child(text("·").font(TextStyle::new(11.0, 400.0)).color(sk.faint))
                                 .child(
                                     text(chat.preview.clone())
                                         .font(TextStyle::new(11.0, 400.0))
@@ -72,8 +64,7 @@ pub fn switcher(s: &AppState, sk: &Skin) -> El {
                         ),
                 )
                 .child(
-                    el()
-                        .h(18.0)
+                    el().h(18.0)
                         .px(6.0)
                         .radius(5.0)
                         .fill(sk.card)
@@ -103,9 +94,7 @@ pub fn switcher(s: &AppState, sk: &Skin) -> El {
         .placeholder("Search chats, people, networks…", sk.faint)
         .caret(sk.accent, sk.accent.alpha(0.25))
         .on_edit(|s: &mut AppState| &mut s.switcher)
-        .on_input_change(|s: &mut AppState, tx: &mut Tx| {
-            s.update(AppMsg::SwitcherChanged, tx)
-        })
+        .on_input_change(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::SwitcherChanged, tx))
         // The switcher owns ↑/↓/Return while it is open. Rune hands a focused field
         // its arrows before `on_key`, so the field delegates to the shortcut table
         // rather than duplicating the matching (P7).
@@ -165,8 +154,7 @@ pub fn switcher(s: &AppState, sk: &Skin) -> El {
                 ),
         );
 
-    el()
-        .key(SwitcherKey::raw())
+    el().key(SwitcherKey::raw())
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()

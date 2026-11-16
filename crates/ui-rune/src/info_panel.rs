@@ -58,11 +58,7 @@ pub fn chat_left(wide: bool) -> f32 {
 /// The chat header's height, from `view/timeline.rs` (62 wide, 58 compact). The
 /// find bar and the info toggle hang just under it.
 pub fn header_h(wide: bool) -> f32 {
-    if wide {
-        62.0
-    } else {
-        58.0
-    }
+    if wide { 62.0 } else { 58.0 }
 }
 
 /// The conversation's width for `w`, once the rail, the sidebar and a docked
@@ -74,11 +70,7 @@ pub fn chat_width(w: f32, wide: bool, info_open: bool) -> f32 {
 /// What the shell reserves beside the conversation: the panel plus its 1 pt
 /// leading rule. Zero while the panel is closed or a sheet.
 pub fn dock(w: f32, open: bool) -> f32 {
-    if open && docked(w) {
-        INFO_W + 1.0
-    } else {
-        0.0
-    }
+    if open && docked(w) { INFO_W + 1.0 } else { 0.0 }
 }
 
 /// The window width the panel itself is drawn for. `poll` publishes the root's
@@ -152,7 +144,12 @@ pub fn people(chat: &Chat) -> People {
         names.push("You".to_string());
         return People { names, more: 0 };
     }
-    let names: Vec<String> = chat.member_names.iter().take(PEOPLE_SHOWN).cloned().collect();
+    let names: Vec<String> = chat
+        .member_names
+        .iter()
+        .take(PEOPLE_SHOWN)
+        .cloned()
+        .collect();
     let shown = names.len() as u32;
     let more = chat.members.saturating_sub(shown);
     People { names, more }
@@ -243,7 +240,11 @@ mod tests {
         let mut rows = Vec::new();
         for i in 0..(MEDIA_SHOWN + 4) {
             let mut m = Msg::new(format!("m{i}"), "Maya", "", false, i as i64);
-            m.media = if i % 3 == 0 { Media::Video } else { Media::Image };
+            m.media = if i % 3 == 0 {
+                Media::Video
+            } else {
+                Media::Image
+            };
             m.photo = Some(i % 3);
             rows.push(m);
         }
@@ -263,9 +264,7 @@ mod tests {
         assert_eq!(list.tiles.len(), MEDIA_SHOWN);
         assert_eq!(list.total, MEDIA_SHOWN + 4, "a redaction is not media");
         assert!(
-            list.tiles
-                .iter()
-                .all(|t| is_grid_media(t.media)),
+            list.tiles.iter().all(|t| is_grid_media(t.media)),
             "only pictures, clips and stickers"
         );
         assert_eq!(
@@ -282,6 +281,10 @@ mod tests {
         m.photo = None;
         let list = media(&[m]);
         assert_eq!(list.tiles.len(), 1);
-        assert!(list.tiles.iter().all(|t| t.placeholder && t.photo.is_none()));
+        assert!(
+            list.tiles
+                .iter()
+                .all(|t| t.placeholder && t.photo.is_none())
+        );
     }
 }

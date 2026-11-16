@@ -35,14 +35,14 @@ fn the_common_keys_resolve() {
         beeper_lite_rune::keys::MessageBubbleKey::new("cur-7").into(),
     ];
     for key in keys {
-        assert!(
-            rt.presented(&key).is_some(),
-            "key {key} has no element"
-        );
+        assert!(rt.presented(&key).is_some(), "key {key} has no element");
     }
     let chat = rt.state.selected.clone();
     assert!(rt.presented(TimelineKey::new(&chat).as_str()).is_some());
-    assert!(rt.presented(beeper_lite_rune::keys::TimelineRowsKey::raw().as_str()).is_some());
+    assert!(
+        rt.presented(beeper_lite_rune::keys::TimelineRowsKey::raw().as_str())
+            .is_some()
+    );
 }
 
 #[test]
@@ -67,8 +67,12 @@ fn the_compact_inbox_page_mounts_the_same_keys() {
     }
     for key in [
         SidebarKey::raw().as_str().to_string(),
-        beeper_lite_rune::keys::ChatListKey::raw().as_str().to_string(),
-        beeper_lite_rune::keys::ChatRowsKey::raw().as_str().to_string(),
+        beeper_lite_rune::keys::ChatListKey::raw()
+            .as_str()
+            .to_string(),
+        beeper_lite_rune::keys::ChatRowsKey::raw()
+            .as_str()
+            .to_string(),
         beeper_lite_rune::keys::CompactPageKey::new("inbox")
             .as_str()
             .to_string(),

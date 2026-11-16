@@ -50,9 +50,9 @@ pub fn still(bytes: &[u8]) -> Option<Still> {
 pub fn note(still: &Still) -> Option<String> {
     match still {
         Still::Pixels { .. } => None,
-        Still::Unsupported => Some(
-            "HEIC still — this build has no decoder (run with --features heic)".to_string(),
-        ),
+        Still::Unsupported => {
+            Some("HEIC still — this build has no decoder (run with --features heic)".to_string())
+        }
         Still::Failed(why) => Some(format!("HEIC still could not be decoded: {why}")),
     }
 }
@@ -98,6 +98,13 @@ mod tests {
         };
         assert_eq!((width, height), (24, 16));
         assert_eq!(rgba.len(), 24 * 16 * 4);
-        assert_eq!(note(&Still::Pixels { width, height, rgba }), None);
+        assert_eq!(
+            note(&Still::Pixels {
+                width,
+                height,
+                rgba
+            }),
+            None
+        );
     }
 }

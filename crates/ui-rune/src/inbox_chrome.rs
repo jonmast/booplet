@@ -6,13 +6,17 @@
 //! so the numbers can never add up to more than the inbox total.
 
 use beeper_lite_ui_model::model::{Chat, InboxFilter, Network, inbox_order};
-use rune::{Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text, tok};
+use rune::{
+    Color, El, GrowthSpec, Key, KeyEvent, ScrollSpec, TextStyle, Tx, col, el, row, text, tok,
+};
 
 use crate::app::{AppMsg, AppState};
 use crate::keys::{InboxChipKey, InboxEmptyKey, RailNetKey, RailSpaceKey, UnreadCountKey};
 use crate::motion;
 use crate::theme::Skin;
-use crate::view::widgets::{avatar, badge_text, chat_avatar, filter_chip, icon_plus, icon_search, network_dot};
+use crate::view::widgets::{
+    avatar, badge_text, chat_avatar, filter_chip, icon_plus, icon_search, network_dot,
+};
 
 // ---------------------------------------------------------------------------
 // Counts
@@ -630,11 +634,7 @@ impl FavRowKey {
 /// The favourites in the order the strip shows them: unarchived pins, inbox
 /// order (newest real message first, the same rule the list uses), max nine.
 pub fn favourite_chats(s: &AppState) -> Vec<&Chat> {
-    let mut favs: Vec<&Chat> = s
-        .chats
-        .iter()
-        .filter(|c| c.pinned && !c.archived)
-        .collect();
+    let mut favs: Vec<&Chat> = s.chats.iter().filter(|c| c.pinned && !c.archived).collect();
     favs.sort_by(|a, b| inbox_order(a, b));
     favs.truncate(FAV_MAX);
     favs
@@ -643,10 +643,8 @@ pub fn favourite_chats(s: &AppState) -> Vec<&Chat> {
 /// GTK shows favourites in the Inbox's own space only: not in the Archive, and
 /// not under a per-network breakdown.
 pub fn favourites_visible(s: &AppState) -> bool {
-    !matches!(
-        s.filter,
-        InboxFilter::Archived | InboxFilter::Network(_)
-    ) && s.chats.iter().any(|c| c.pinned && !c.archived)
+    !matches!(s.filter, InboxFilter::Archived | InboxFilter::Network(_))
+        && s.chats.iter().any(|c| c.pinned && !c.archived)
 }
 
 /// A favourite's caption: GTK shows the name's first word, truncated, so two
@@ -783,7 +781,14 @@ fn fav_chip(
         // The open chat wears the chip's own ring: a circle around a group's
         // square composite avatar would be cut at its corners, and the cell is
         // the target the user presses.
-        .border(1.5, if selected { sk.accent } else { Color::TRANSPARENT })
+        .border(
+            1.5,
+            if selected {
+                sk.accent
+            } else {
+                Color::TRANSPARENT
+            },
+        )
         .hover(sk.text.alpha(0.05))
         .press_scale(0.94)
         .motion(tok::motion::SETTLE)

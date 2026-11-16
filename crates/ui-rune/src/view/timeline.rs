@@ -35,8 +35,7 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
         // the way back to it (Escape and Alt+Left do the same). The switcher is
         // still the trailing search button and Ctrl+K.
         h = h.child(
-            el()
-                .key(crate::keys::CompactBackKey::raw().as_str())
+            el().key(crate::keys::CompactBackKey::raw().as_str())
                 .size(30.0, 30.0)
                 .radius(15.0)
                 .center()
@@ -49,38 +48,35 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
                 }),
         );
     }
-    h = h
-        .child(chat_avatar(chat, 34.0, sk))
-        .child(
-            col()
-                .gap(1.0)
-                .grow(1.0)
-                .min_w(0.0)
-                .child(
-                    text(chat.name.clone())
-                        .font(TextStyle::new(13.5, 600.0))
-                        .color(sk.text)
-                        .truncate(),
-                )
-                .child(
-                    // What the client knows: the network, and the member count for
-                    // a group. Presence is not part of the bridge state, so the
-                    // header never claims "online".
-                    text(if chat.is_dm {
-                        chat.network.label().to_string()
-                    } else {
-                        format!("{} · {} members", chat.network.label(), chat.members)
-                    })
-                    .font(TextStyle::new(11.0, 400.0))
-                    .color(sk.faint),
-                ),
-        );
+    h = h.child(chat_avatar(chat, 34.0, sk)).child(
+        col()
+            .gap(1.0)
+            .grow(1.0)
+            .min_w(0.0)
+            .child(
+                text(chat.name.clone())
+                    .font(TextStyle::new(13.5, 600.0))
+                    .color(sk.text)
+                    .truncate(),
+            )
+            .child(
+                // What the client knows: the network, and the member count for
+                // a group. Presence is not part of the bridge state, so the
+                // header never claims "online".
+                text(if chat.is_dm {
+                    chat.network.label().to_string()
+                } else {
+                    format!("{} · {} members", chat.network.label(), chat.members)
+                })
+                .font(TextStyle::new(11.0, 400.0))
+                .color(sk.faint),
+            ),
+    );
     if !wide {
         let unread = s.unread_elsewhere();
         if unread > 0 {
             h = h.child(
-                el()
-                    .h(20.0)
+                el().h(20.0)
                     .px(7.0)
                     .radius(10.0)
                     .fill(sk.card)
@@ -96,15 +92,16 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
         }
     }
     h.child(
-        el()
-            .size(30.0, 30.0)
+        el().size(30.0, 30.0)
             .radius(15.0)
             .center()
             .hover(sk.hover)
             .press_scale(0.92)
             .label("Search chats")
             .child(icon_search(sk.dim))
-            .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(crate::app::AppMsg::OpenSwitcher, tx)),
+            .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                s.update(crate::app::AppMsg::OpenSwitcher, tx)
+            }),
     )
 }
 
@@ -122,8 +119,7 @@ fn typing_row(s: &AppState, sk: &Skin) -> El {
     let mut dots = row().gap(3.0).items_center();
     for (i, delay) in [0.0, 0.12, 0.24].into_iter().enumerate() {
         dots = dots.child(
-            el()
-                .key(format!("typing-dot-{i}"))
+            el().key(format!("typing-dot-{i}"))
                 .size(4.0, 4.0)
                 .radius(2.0)
                 .fill(if i == 1 { sk.dim } else { sk.faint })
@@ -169,9 +165,7 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
     let alpha = s.scroll_thumb_alpha.clone();
     let timeline = col()
         .key(viewport_key.as_str())
-        .scroll(ScrollSpec {
-            stick_bottom: true,
-        })
+        .scroll(ScrollSpec { stick_bottom: true })
         .grow(1.0)
         .min_h(0.0)
         .w_full()
@@ -192,9 +186,7 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
                 .w_full()
                 .selection_group(true)
                 .virtual_rows_version(s.timeline.len())
-                .on_visible_rows(move |s: &mut AppState, visible| {
-                    s.media_window(visible, max_w)
-                })
+                .on_visible_rows(move |s: &mut AppState, visible| s.media_window(visible, max_w))
                 .virtual_rows(
                     s.timeline.len(),
                     64.0,
@@ -237,8 +229,7 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
     // loads automatically when the reader reaches the top.
     if s.loading_older {
         body = body.child(
-            el()
-                .key(OlderKey::raw())
+            el().key(OlderKey::raw())
                 .pin(None, Some(72.0), None, None)
                 .h(26.0)
                 .px(10.0)
@@ -258,8 +249,7 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
 
     if s.timeline.is_empty() {
         body = body.child(
-            el()
-                .pin(None, None, None, None)
+            el().pin(None, None, None, None)
                 .w_full()
                 .h_full()
                 .center()
@@ -280,9 +270,13 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
     if s.show_latest {
         let viewport_key_for_latest = viewport_key.clone();
         body = body.child(
-            el()
-                .key(LatestKey::raw())
-                .pin(None, None, Some(18.0 + timeline_scroll::TRACK_W), Some(70.0))
+            el().key(LatestKey::raw())
+                .pin(
+                    None,
+                    None,
+                    Some(18.0 + timeline_scroll::TRACK_W),
+                    Some(70.0),
+                )
                 .h(30.0)
                 .px(11.0)
                 .radius(15.0)
@@ -298,11 +292,7 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
                     row()
                         .gap(5.0)
                         .items_center()
-                        .child(
-                            text("↓")
-                                .font(TextStyle::new(12.0, 600.0))
-                                .color(sk.dim),
-                        )
+                        .child(text("↓").font(TextStyle::new(12.0, 600.0)).color(sk.dim))
                         .child(
                             text("Latest")
                                 .font(TextStyle::new(11.5, 550.0))

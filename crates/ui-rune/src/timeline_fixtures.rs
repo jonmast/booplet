@@ -9,9 +9,7 @@
 //! dividers, clocks and "Today" label identical between runs.
 
 use beeper_lite_ui_model::mock::DAY;
-use beeper_lite_ui_model::model::{
-    LinkPreview, Media, MediaSpec, Msg, Reaction, ReplyRef, Tick,
-};
+use beeper_lite_ui_model::model::{LinkPreview, Media, MediaSpec, Msg, Reaction, ReplyRef, Tick};
 
 const ME: &str = "You";
 const MAYA: &str = "Maya Chen";
@@ -102,10 +100,23 @@ pub fn media(now: i64) -> Vec<Msg> {
     file_spec.aspect = 1.0;
     file.media_spec = Some(file_spec);
     rows.push(file);
-    let mut tall = photo("media-9", ME, "shot this on the walk over", true, now - 300, 1);
+    let mut tall = photo(
+        "media-9",
+        ME,
+        "shot this on the walk over",
+        true,
+        now - 300,
+        1,
+    );
     tall.tick = Tick::Delivered;
     rows.push(tall);
-    rows.push(at("media-10", MAYA, "three from the roof", false, now - 210));
+    rows.push(at(
+        "media-10",
+        MAYA,
+        "three from the roof",
+        false,
+        now - 210,
+    ));
     // A three-image gallery at the end, where the timeline opens: one row draws
     // the grid, two collapse.
     rows.push(photo("media-2", MAYA, "", false, now - 200, 0));
@@ -127,7 +138,14 @@ pub fn replies(now: i64) -> Vec<Msg> {
     });
     answer.tick = Tick::Read;
     rows.push(answer);
-    rows.push(photo("reply-3", MAYA, "the view from the roof", false, now - 1200, 0));
+    rows.push(photo(
+        "reply-3",
+        MAYA,
+        "the view from the roof",
+        false,
+        now - 1200,
+        0,
+    ));
     let mut to_photo = at("reply-4", TOM, "that balcony though", false, now - 1100);
     to_photo.reply = Some(ReplyRef {
         sender: MAYA.into(),
@@ -151,7 +169,13 @@ pub fn replies(now: i64) -> Vec<Msg> {
         event_id: Some("reply-4".into()),
     });
     rows.push(long);
-    rows.push(at("reply-6", MAYA, "agreed, let's take it", false, now - 600));
+    rows.push(at(
+        "reply-6",
+        MAYA,
+        "agreed, let's take it",
+        false,
+        now - 600,
+    ));
     rows
 }
 
@@ -159,7 +183,13 @@ pub fn replies(now: i64) -> Vec<Msg> {
 /// and one of ours.
 pub fn reactions(now: i64) -> Vec<Msg> {
     let mut rows = Vec::new();
-    let mut one = at("react-1", MAYA, "we're outside whenever you're ready", false, now - 900);
+    let mut one = at(
+        "react-1",
+        MAYA,
+        "we're outside whenever you're ready",
+        false,
+        now - 900,
+    );
     one.reactions = vec![Reaction {
         emoji: "❤️".into(),
         count: 3,
@@ -167,7 +197,13 @@ pub fn reactions(now: i64) -> Vec<Msg> {
         senders: vec!["You".into(), "Maya".into(), "Tom".into()],
     }];
     rows.push(one);
-    let mut four = at("react-2", TOM, "booked the table for eight", false, now - 800);
+    let mut four = at(
+        "react-2",
+        TOM,
+        "booked the table for eight",
+        false,
+        now - 800,
+    );
     four.reactions = vec![
         Reaction {
             emoji: "👍".into(),
@@ -195,7 +231,13 @@ pub fn reactions(now: i64) -> Vec<Msg> {
         },
     ];
     rows.push(four);
-    let mut seven = at("react-3", PRIYA, "the build finally went green", false, now - 700);
+    let mut seven = at(
+        "react-3",
+        PRIYA,
+        "the build finally went green",
+        false,
+        now - 700,
+    );
     seven.reactions = [
         ("❤️", 3, false),
         ("😂", 2, false),
@@ -262,13 +304,7 @@ pub fn links(now: i64) -> Vec<Msg> {
         seed: beeper_lite_ui_model::mock::hash64("example.com"),
     });
     rows.push(with_image);
-    let mut without = at(
-        "link-2",
-        TOM,
-        "and the listing itself",
-        false,
-        now - 800,
-    );
+    let mut without = at("link-2", TOM, "and the listing itself", false, now - 800);
     without.link_preview = Some(LinkPreview {
         title: "2-bed apartment, 11th".into(),
         domain: "listings.example".into(),
@@ -302,14 +338,32 @@ pub fn states(now: i64) -> Vec<Msg> {
         false,
         now - DAY - 3_600,
     ));
-    let mut edited = at("state-2", TOM, "I booked the table for 8", false, now - DAY - 3_000);
+    let mut edited = at(
+        "state-2",
+        TOM,
+        "I booked the table for 8",
+        false,
+        now - DAY - 3_000,
+    );
     edited.edited = true;
     rows.push(edited);
-    let mut mine = at("state-3", ME, "I'll take the keys on Friday", true, now - DAY - 2_400);
+    let mut mine = at(
+        "state-3",
+        ME,
+        "I'll take the keys on Friday",
+        true,
+        now - DAY - 2_400,
+    );
     mine.tick = Tick::Read;
     rows.push(mine);
     // Today.
-    rows.push(at("state-4", MAYA, "morning! the radiator is fixed", false, now - 1_500));
+    rows.push(at(
+        "state-4",
+        MAYA,
+        "morning! the radiator is fixed",
+        false,
+        now - 1_500,
+    ));
     let mut notice = at("state-5", "", "Priya joined the chat", false, now - 1_200);
     notice.notice = true;
     rows.push(notice);
@@ -338,11 +392,23 @@ pub fn states(now: i64) -> Vec<Msg> {
 /// avatar/name grouping is visible, with per-sender name colours.
 pub fn group(now: i64) -> Vec<Msg> {
     let mut rows = Vec::new();
-    rows.push(at("group-1", MAYA, "we're outside whenever you're ready", false, now - 900));
+    rows.push(at(
+        "group-1",
+        MAYA,
+        "we're outside whenever you're ready",
+        false,
+        now - 900,
+    ));
     rows.push(at("group-2", MAYA, "no rush though", false, now - 880));
     rows.push(at("group-3", MAYA, "I brought the keys", false, now - 860));
     rows.push(at("group-4", TOM, "coming down now", false, now - 700));
-    rows.push(at("group-5", PRIYA, "me too, two minutes", false, now - 690));
+    rows.push(at(
+        "group-5",
+        PRIYA,
+        "me too, two minutes",
+        false,
+        now - 690,
+    ));
     rows.push(at("group-6", PRIYA, "hold the lift", false, now - 680));
     let mut mine = at("group-7", ME, "on the way", true, now - 500);
     mine.tick = Tick::Delivered;
@@ -393,7 +459,13 @@ pub fn heic(now: i64) -> Vec<Msg> {
     rows.push(still);
     // A text row between the two photos: consecutive media collapse into one
     // gallery, and the HEIC still is a single bubble whose aspect the test checks.
-    rows.push(at("heic-4", TOM, "and here it is as a JPEG", false, now - 780));
+    rows.push(at(
+        "heic-4",
+        TOM,
+        "and here it is as a JPEG",
+        false,
+        now - 780,
+    ));
     let mut jpeg = at("heic-3", MAYA, "", false, now - 760);
     jpeg.media = Media::Image;
     let mut jpeg_spec = spec(Media::Image, "image/jpeg");
@@ -421,7 +493,10 @@ mod tests {
             text_block(now),
             heic(now),
         ] {
-            assert!(rows.windows(2).all(|w| w[0].ts <= w[1].ts), "timestamps ascend");
+            assert!(
+                rows.windows(2).all(|w| w[0].ts <= w[1].ts),
+                "timestamps ascend"
+            );
             let again = rows.clone();
             assert_eq!(rows, again);
         }
@@ -430,8 +505,7 @@ mod tests {
     #[test]
     fn every_bubble_variant_is_covered() {
         let now = 1_763_251_200;
-        let all: Vec<Msg> = [media(now), replies(now), links(now), states(now)]
-            .concat();
+        let all: Vec<Msg> = [media(now), replies(now), links(now), states(now)].concat();
         for kind in [
             Media::Image,
             Media::Video,
@@ -439,10 +513,7 @@ mod tests {
             Media::Sticker,
             Media::File,
         ] {
-            assert!(
-                all.iter().any(|m| m.media == kind),
-                "no {kind:?} fixture"
-            );
+            assert!(all.iter().any(|m| m.media == kind), "no {kind:?} fixture");
         }
         assert!(all.iter().any(|m| m.reply.is_some()));
         assert!(all.iter().any(|m| m.edited));

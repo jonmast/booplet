@@ -54,7 +54,9 @@ pub fn ranges(haystack: &str, needle: &str) -> Vec<Range<usize>> {
         };
         if window == want.as_slice() {
             let Some(&from) = starts.get(i) else { break };
-            let Some(&to) = starts.get(i + want.len()) else { break };
+            let Some(&to) = starts.get(i + want.len()) else {
+                break;
+            };
             out.push(from..to);
             // Non-overlapping: "aa" in "aaa" is one hit, not two.
             i += want.len();
@@ -85,7 +87,10 @@ pub fn snippet(text: &str, needle: &str) -> (String, Vec<Range<usize>>) {
     let chars: Vec<char> = flat.chars().collect();
     // Char index of the first hit's start: a window is chosen in characters, so
     // it never cuts a grapheme's bytes in half.
-    let first_char = flat.get(..first.start).map(|s| s.chars().count()).unwrap_or(0);
+    let first_char = flat
+        .get(..first.start)
+        .map(|s| s.chars().count())
+        .unwrap_or(0);
     let from = first_char.saturating_sub(LEAD);
     let to = (first_char + TAIL).min(chars.len());
     let head = if from > 0 { "…" } else { "" };
@@ -102,7 +107,9 @@ pub fn snippet(text: &str, needle: &str) -> (String, Vec<Range<usize>>) {
 
     let mut ranges_out = Vec::new();
     for r in found {
-        let Some(s) = flat.get(..r.start) else { continue };
+        let Some(s) = flat.get(..r.start) else {
+            continue;
+        };
         let Some(e) = flat.get(..r.end) else { continue };
         let (c0, c1) = (s.chars().count(), e.chars().count());
         if c0 < from || c1 > to {
@@ -287,7 +294,11 @@ pub fn chats(chats: &[Chat], needle: &str, limit: usize) -> Vec<ChatHit> {
             score,
         });
     }
-    out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.chat_id.cmp(&b.chat_id)));
+    out.sort_by(|a, b| {
+        b.score
+            .cmp(&a.score)
+            .then_with(|| a.chat_id.cmp(&b.chat_id))
+    });
     out.truncate(limit);
     out
 }
@@ -397,9 +408,6 @@ mod tests {
         assert!(index.len() <= 3 * PER_CHAT);
         let hits = messages(&index, "the", None, 5);
         assert!(hits.len() <= 5);
-        assert!(
-            hits.windows(2).all(|w| w[0].ts >= w[1].ts),
-            "newest first"
-        );
+        assert!(hits.windows(2).all(|w| w[0].ts >= w[1].ts), "newest first");
     }
 }

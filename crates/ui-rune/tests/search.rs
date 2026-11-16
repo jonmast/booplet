@@ -11,7 +11,6 @@
 //! * a global result opens the right chat, loads history until the message is
 //!   there, and rings it.
 
-use beeper_lite_ui_model::model::Msg;
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::keys::{
     FindAllKey, FindBarKey, FindCloseKey, FindCountKey, FindEmptyKey, FindHitKey, FindInputKey,
@@ -20,6 +19,7 @@ use beeper_lite_rune::keys::{
 };
 use beeper_lite_rune::search_state::{Row, SearchMsg};
 use beeper_lite_rune::{view, view::view as root_view};
+use beeper_lite_ui_model::model::Msg;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
 fn runtime(state: AppState, w: f32, h: f32) -> Runtime<AppState> {
@@ -113,7 +113,10 @@ fn the_find_bar_mounts_with_its_own_keys_and_escape_returns_to_the_composer() {
     key(&mut rt, Key::Escape);
     settle(&mut rt, 40);
     assert!(!rt.state.search.find, "Escape closes the bar");
-    assert!(rt.state.composer.focused, "and the composer has the keyboard");
+    assert!(
+        rt.state.composer.focused,
+        "and the composer has the keyboard"
+    );
     assert!(rect(&rt, FindBarKey::raw().as_str()).is_none());
 }
 
@@ -184,7 +187,10 @@ fn the_current_hit_is_painted_with_a_measurable_mark() {
     // The hit rows themselves are keyed by message id, so a click can name one.
     let first = rt.state.search.hits.first().map(|h| h.msg_id.clone());
     if let Some(id) = first {
-        assert!(rect(&rt, FindHitKey::new(&id).as_str()).is_some(), "hit row {id}");
+        assert!(
+            rect(&rt, FindHitKey::new(&id).as_str()).is_some(),
+            "hit row {id}"
+        );
     }
 }
 
@@ -287,7 +293,10 @@ fn loading_older_pages_while_searching_keeps_the_reader_and_the_hit() {
     apply(&mut rt, AppMsg::LoadOlder);
     settle(&mut rt, 20);
 
-    assert!(rt.state.timeline.len() > before_len, "history was prepended");
+    assert!(
+        rt.state.timeline.len() > before_len,
+        "history was prepended"
+    );
     assert!(
         rt.state.search.hits.len() > before_count,
         "the older page added hits: {before_count} → {}",
@@ -324,11 +333,7 @@ fn the_bar_follows_a_chat_switch_without_losing_its_query() {
     settle(&mut rt, 10);
     assert_eq!(rt.state.search.query.text, NEEDLE, "the query stays");
     assert!(
-        rt.state
-            .search
-            .hits
-            .iter()
-            .all(|h| h.chat_id == other),
+        rt.state.search.hits.iter().all(|h| h.chat_id == other),
         "the hits are the new chat's"
     );
     assert!(rt.state.search.find, "the bar stays open");
@@ -345,7 +350,10 @@ fn the_global_layer_mounts_over_everything_and_escape_closes_it() {
     settle(&mut rt, 20);
     assert!(rect(&rt, SearchKey::raw().as_str()).is_some());
     assert!(rect(&rt, SearchInputKey::raw().as_str()).is_some());
-    assert!(rect(&rt, SearchEmptyKey::raw().as_str()).is_some(), "empty query");
+    assert!(
+        rect(&rt, SearchEmptyKey::raw().as_str()).is_some(),
+        "empty query"
+    );
     key(&mut rt, Key::Escape);
     settle(&mut rt, 40);
     assert!(!rt.state.search.open, "the layer's own modal dismiss ran");
@@ -357,19 +365,32 @@ fn results_cover_chats_and_messages_and_a_chat_row_opens_the_chat() {
     let mut rt = runtime(AppState::fixture(), 1000.0, 800.0);
     search(&mut rt, SearchMsg::Open);
     settle(&mut rt, 10);
-    let name = rt.state.chats.first().map(|c| c.name.clone()).unwrap_or_default();
+    let name = rt
+        .state
+        .chats
+        .first()
+        .map(|c| c.name.clone())
+        .unwrap_or_default();
     let first_word = name.split(' ').next().unwrap_or("a").to_string();
     with_query(&mut rt, &first_word);
     settle(&mut rt, 6);
 
-    assert!(!rt.state.search.rows.is_empty(), "{} matched nothing", first_word);
+    assert!(
+        !rt.state.search.rows.is_empty(),
+        "{} matched nothing",
+        first_word
+    );
     let chat_row = rt
         .state
         .search
         .rows
         .iter()
         .position(|r| matches!(r, Row::Chat(_)));
-    assert!(chat_row.is_some(), "a chat name result: {:?}", rt.state.search.rows);
+    assert!(
+        chat_row.is_some(),
+        "a chat name result: {:?}",
+        rt.state.search.rows
+    );
     let chat_id = match rt.state.search.rows.get(chat_row.unwrap_or(0)) {
         Some(Row::Chat(hit)) => hit.chat_id.clone(),
         _ => return,
@@ -398,18 +419,13 @@ fn a_message_result_opens_its_chat_loads_history_and_rings_the_message() {
     // A message in a chat that is *not* open: the jump has to switch, page back
     // until the row is loaded, and only then move.
     let open = rt.state.selected.clone();
-    let target = rt
-        .state
-        .search
-        .rows
-        .iter()
-        .find_map(|row| match row {
-            Row::Message(hit) if hit.chat_id != open => {
-                Some((hit.chat_id.clone(), hit.msg_id.clone()))
-            }
-            _ => None,
-        });
-    let Some((chat_id, msg_id)) = target else { return };
+    let target = rt.state.search.rows.iter().find_map(|row| match row {
+        Row::Message(hit) if hit.chat_id != open => Some((hit.chat_id.clone(), hit.msg_id.clone())),
+        _ => None,
+    });
+    let Some((chat_id, msg_id)) = target else {
+        return;
+    };
     let index = rt
         .state
         .search
@@ -478,7 +494,10 @@ fn the_global_layer_never_fabricates_messages_for_a_live_account() {
     let mut tx = Tx::default();
     live_like.update(AppMsg::Search(SearchMsg::Open), &mut tx);
     live_like.update(AppMsg::Search(SearchMsg::Changed), &mut tx);
-    assert!(live_like.search.index.is_empty(), "no generated index on live");
+    assert!(
+        live_like.search.index.is_empty(),
+        "no generated index on live"
+    );
     let fabricated = live_like
         .search
         .rows
@@ -550,5 +569,8 @@ fn the_root_view_still_renders_the_timeline_under_the_find_bar() {
     let chat = rt.state.selected.clone();
     assert!(rect(&rt, TimelineKey::new(&chat).as_str()).is_some());
     assert!(rect(&rt, FindNextKey::raw().as_str()).is_some());
-    assert!(rect(&rt, FindMarkKey::raw().as_str()).is_none(), "no query, no mark");
+    assert!(
+        rect(&rt, FindMarkKey::raw().as_str()).is_none(),
+        "no query, no mark"
+    );
 }

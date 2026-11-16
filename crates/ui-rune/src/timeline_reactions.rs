@@ -20,12 +20,12 @@ pub const VISIBLE: usize = 4;
 /// The pill's frame: a fill, a border, hover and press. The caller adds the emoji
 /// and the count as children, so the count can be keyed separately.
 fn pill(mine: bool, sk: &Skin) -> El {
-    let fill = if mine {
-        sk.accent.alpha(0.24)
+    let fill = if mine { sk.accent.alpha(0.24) } else { sk.card };
+    let border = if mine {
+        sk.accent.alpha(0.7)
     } else {
-        sk.card
+        sk.border
     };
-    let border = if mine { sk.accent.alpha(0.7) } else { sk.border };
     row()
         .h(24.0)
         .px(7.0)
@@ -35,11 +35,7 @@ fn pill(mine: bool, sk: &Skin) -> El {
         .items_center()
         .gap(4.0)
         .center()
-        .hover(if mine {
-            sk.accent.alpha(0.3)
-        } else {
-            sk.hover
-        })
+        .hover(if mine { sk.accent.alpha(0.3) } else { sk.hover })
         .press_scale(0.9)
 }
 
@@ -60,57 +56,56 @@ pub fn row_for(s: &AppState, msg: &Msg, sk: &Skin, _mine: bool) -> El {
         let mine = reaction.mine;
         let pill_el = pill(mine, sk)
             .key(ReactionPillKey::new(format!("{}-{}", msg.id, reaction.emoji)).as_str())
-        .label(if mine {
-            format!("{} reaction, yours — press to remove", reaction.emoji)
-        } else {
-            format!("{} reaction — press to add yours", reaction.emoji)
-        })
-        .on_press_tx({
-            let msg_id = msg_id.clone();
-            let emoji = emoji.clone();
-            move |s: &mut AppState, tx: &mut rune::Tx| {
-                s.update(
-                    AppMsg::React {
-                        chat_id: s.selected.clone(),
-                        msg_id: msg_id.clone(),
-                        emoji: emoji.clone(),
-                    },
-                    tx,
-                )
-            }
-        })
-        .on_hover_change({
-            let msg_id = msg_id.clone();
-            let emoji = emoji.clone();
-            move |s: &mut AppState, over: bool, tx: &mut rune::Tx| {
-                crate::view::timeline_menu::hover_reactors(s, &msg_id, &emoji, over, tx)
-            }
-        })
-        .on_secondary_press({
-            let msg_id = msg_id.clone();
-            let emoji = emoji.clone();
-            move |s: &mut AppState, _p, tx: &mut rune::Tx| {
-                crate::view::timeline_menu::pin_reactors(s, &msg_id, &emoji, tx)
-            }
-        })
-        .child(
-            text(reaction.emoji.clone())
-                .font(TextStyle::new(12.0, 500.0))
-                .a11y_hidden(),
-        )
-        .child(
-            // Keyed by the count and mine, so a new number pops in.
-            el()
-                .key(format!("c{count}-{mine}"))
-                .transition(motion::pop_in(0.55))
-                .motion(rune::tok::motion::POP)
-                .child(
-                    text(count.to_string())
-                        .font(TextStyle::new(11.0, 600.0).features("'tnum' 1"))
-                        .color(if mine { sk.accent } else { sk.dim })
-                        .a11y_hidden(),
-                ),
-        );
+            .label(if mine {
+                format!("{} reaction, yours — press to remove", reaction.emoji)
+            } else {
+                format!("{} reaction — press to add yours", reaction.emoji)
+            })
+            .on_press_tx({
+                let msg_id = msg_id.clone();
+                let emoji = emoji.clone();
+                move |s: &mut AppState, tx: &mut rune::Tx| {
+                    s.update(
+                        AppMsg::React {
+                            chat_id: s.selected.clone(),
+                            msg_id: msg_id.clone(),
+                            emoji: emoji.clone(),
+                        },
+                        tx,
+                    )
+                }
+            })
+            .on_hover_change({
+                let msg_id = msg_id.clone();
+                let emoji = emoji.clone();
+                move |s: &mut AppState, over: bool, tx: &mut rune::Tx| {
+                    crate::view::timeline_menu::hover_reactors(s, &msg_id, &emoji, over, tx)
+                }
+            })
+            .on_secondary_press({
+                let msg_id = msg_id.clone();
+                let emoji = emoji.clone();
+                move |s: &mut AppState, _p, tx: &mut rune::Tx| {
+                    crate::view::timeline_menu::pin_reactors(s, &msg_id, &emoji, tx)
+                }
+            })
+            .child(
+                text(reaction.emoji.clone())
+                    .font(TextStyle::new(12.0, 500.0))
+                    .a11y_hidden(),
+            )
+            .child(
+                // Keyed by the count and mine, so a new number pops in.
+                el().key(format!("c{count}-{mine}"))
+                    .transition(motion::pop_in(0.55))
+                    .motion(rune::tok::motion::POP)
+                    .child(
+                        text(count.to_string())
+                            .font(TextStyle::new(11.0, 600.0).features("'tnum' 1"))
+                            .color(if mine { sk.accent } else { sk.dim })
+                            .a11y_hidden(),
+                    ),
+            );
         out = out.child(pill_el.transition(motion::pop_in(0.7)));
     }
     if msg.reactions.len() > shown {

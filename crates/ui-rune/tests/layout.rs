@@ -70,7 +70,10 @@ fn compact_reaches_the_inbox_and_a_chat_both_ways() {
         "the inbox list is the compact root page"
     );
     assert!(rt.presented("composer").is_none());
-    assert!(focused_key(&rt, ChatListKey::raw().as_str()), "the list takes focus");
+    assert!(
+        focused_key(&rt, ChatListKey::raw().as_str()),
+        "the list takes focus"
+    );
 
     // Clicking a row pushes the chat back over it.
     let id = rt
@@ -82,7 +85,10 @@ fn compact_reaches_the_inbox_and_a_chat_both_ways() {
     click_key(&mut rt, ChatRowKey::new(&id).as_str());
     settle(&mut rt, 40);
     assert_eq!(rt.state.selected, id, "the row opened its chat");
-    assert!(rt.presented("composer").is_some(), "the chat covers the inbox");
+    assert!(
+        rt.presented("composer").is_some(),
+        "the chat covers the inbox"
+    );
     assert!(rt.presented("sidebar").is_none());
     assert!(
         rt.presented(CompactBackKey::raw().as_str()).is_some(),
@@ -181,7 +187,10 @@ fn wide_has_no_compact_page_and_escape_leaves_the_shell_alone() {
 #[test]
 fn wide_shows_the_sidebar_and_compact_does_not() {
     let mut rt = runtime(1200.0, 800.0);
-    assert!(rt.presented("sidebar").is_some(), "wide: sidebar is present");
+    assert!(
+        rt.presented("sidebar").is_some(),
+        "wide: sidebar is present"
+    );
     assert!(rt.presented("chat-list").is_some());
 
     rt.set_viewport((400.0, 800.0), 1.0);
@@ -208,10 +217,16 @@ fn crossing_back_restores_the_sidebar() {
     // There is no persisted "compact pin": the width alone decides.
     rt.set_viewport((WIDE_AT, 800.0), 1.0);
     settle(&mut rt, 30);
-    assert!(rt.presented("sidebar").is_some(), ">= the breakpoint is wide");
+    assert!(
+        rt.presented("sidebar").is_some(),
+        ">= the breakpoint is wide"
+    );
     rt.set_viewport((WIDE_AT - 1.0, 800.0), 1.0);
     settle(&mut rt, 40);
-    assert!(rt.presented("sidebar").is_none(), "< the breakpoint is compact");
+    assert!(
+        rt.presented("sidebar").is_none(),
+        "< the breakpoint is compact"
+    );
 }
 
 #[test]
@@ -221,7 +236,8 @@ fn compact_has_no_inbox_rail_but_switcher_reaches_every_chat() {
     assert!(rt.presented("rail").is_some());
     assert!(rt.presented("chat-list").is_none());
     let mut tx = rune::Tx::default();
-    rt.state.update(beeper_lite_rune::AppMsg::OpenSwitcher, &mut tx);
+    rt.state
+        .update(beeper_lite_rune::AppMsg::OpenSwitcher, &mut tx);
     rt.invalidate();
     rt.frame(1.0 / 60.0);
     assert!(rt.presented("switcher").is_some());

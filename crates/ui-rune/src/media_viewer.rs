@@ -64,14 +64,20 @@ pub enum MediaMsg {
     /// A drag on the picture started: remember where the pan was.
     DragStart,
     /// The drag's total travel since the press, in points.
-    Pan { dx: f32, dy: f32 },
+    Pan {
+        dx: f32,
+        dy: f32,
+    },
     DragEnd,
     /// Write the current item to the Downloads folder.
     Save,
     /// Play/pause a voice note (the transport is `AppState::voice`).
     VoiceToggle(String),
     /// Seek a voice note; a seek on a paused note starts it there.
-    VoiceSeek { id: String, fraction: f32 },
+    VoiceSeek {
+        id: String,
+        fraction: f32,
+    },
     /// Play/pause the saved clip in this window (macOS/Windows).
     VideoToggle,
     /// Seek the clip.
@@ -169,7 +175,10 @@ impl Item {
         {
             return crate::media_cache::estimate(spec.width, spec.height);
         }
-        crate::media_cache::estimate(VIEW_PX, (VIEW_PX as f32 * self.aspect).round().max(1.0) as u32)
+        crate::media_cache::estimate(
+            VIEW_PX,
+            (VIEW_PX as f32 * self.aspect).round().max(1.0) as u32,
+        )
     }
 
     /// Whether this item can be saved: a live blob, or a mock photo we can encode.
@@ -251,8 +260,7 @@ impl Viewer {
         {
             return Some(pixels);
         }
-        item.mock_key()
-            .and_then(|key| self.textures.peek(&key))
+        item.mock_key().and_then(|key| self.textures.peek(&key))
     }
 
     pub fn player(&self) -> Option<&Player> {
@@ -308,7 +316,10 @@ impl Viewer {
                 self.still = Some(other);
                 None
             }
-            None => self.decoder.as_ref().map(|decoder| decoder.load(bytes.to_vec())),
+            None => self
+                .decoder
+                .as_ref()
+                .map(|decoder| decoder.load(bytes.to_vec())),
         };
         match decoded {
             Some(image) => {
@@ -316,7 +327,8 @@ impl Viewer {
                     .current()
                     .map(Item::byte_size)
                     .unwrap_or_else(|| crate::media_cache::estimate(VIEW_PX, VIEW_PX));
-                self.textures.insert(key.to_string(), image.pixels().clone(), bytes);
+                self.textures
+                    .insert(key.to_string(), image.pixels().clone(), bytes);
                 true
             }
             None => false,
@@ -582,7 +594,11 @@ mod tests {
         timeline.push(file);
         let gallery = Item::gallery(&timeline);
         let ids: Vec<&str> = gallery.iter().map(|i| i.id.as_str()).collect();
-        assert_eq!(ids, vec!["m1", "m3"], "text, undecryptable and files are out");
+        assert_eq!(
+            ids,
+            vec!["m1", "m3"],
+            "text, undecryptable and files are out"
+        );
     }
 
     #[test]

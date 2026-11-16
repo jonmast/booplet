@@ -14,9 +14,8 @@ use std::sync::{Arc, Mutex};
 
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::keys::{
-    TimelineKey,
-    MatchedPhotoKey, MediaFilmKey, MediaFitKey, MediaKey, MediaNextKey, MediaPrevKey,
-    MediaSaveKey, MediaThumbKey, MediaTitleKey, MediaZoomLabelKey, VoicePlayKey, VoiceTimeKey,
+    MatchedPhotoKey, MediaFilmKey, MediaFitKey, MediaKey, MediaNextKey, MediaPrevKey, MediaSaveKey,
+    MediaThumbKey, MediaTitleKey, MediaZoomLabelKey, TimelineKey, VoicePlayKey, VoiceTimeKey,
 };
 use beeper_lite_rune::media_viewer::{MediaMsg, VIEW_PX};
 use beeper_lite_rune::timeline_fixtures as fx;
@@ -30,7 +29,12 @@ fn runtime(rows: Vec<Msg>, size: (f32, f32)) -> Runtime<AppState> {
     let mut state = AppState::fixture();
     state.timeline = rows;
     state.composer.focused = false;
-    let mut rt = Runtime::new(state, beeper_lite_rune::view::view, size, Env::new(true, 1.0));
+    let mut rt = Runtime::new(
+        state,
+        beeper_lite_rune::view::view,
+        size,
+        Env::new(true, 1.0),
+    );
     rt.on_key = Some(beeper_lite_rune::input::on_key);
     rt.poll = Some(beeper_lite_rune::input::poll);
     rt.frame(0.0);
@@ -242,10 +246,18 @@ fn the_arrows_walk_the_conversations_pictures_and_wrap() {
     // Wrapping: from the first item, Left lands on the last.
     press(&mut rt, Key::Home);
     settle(&mut rt, 6);
-    assert_eq!(rt.state.lightbox.as_deref(), Some("media-5"), "the video is first");
+    assert_eq!(
+        rt.state.lightbox.as_deref(),
+        Some("media-5"),
+        "the video is first"
+    );
     press(&mut rt, Key::Left);
     settle(&mut rt, 6);
-    assert_eq!(rt.state.lightbox.as_deref(), Some("media-4"), "wrapped to the last");
+    assert_eq!(
+        rt.state.lightbox.as_deref(),
+        Some("media-4"),
+        "wrapped to the last"
+    );
     press(&mut rt, Key::End);
     settle(&mut rt, 6);
     assert_eq!(rt.state.lightbox.as_deref(), Some("media-4"));
@@ -270,8 +282,14 @@ fn escape_closes_only_the_lightbox_when_something_is_above_it() {
     );
     press(&mut rt, Key::Escape);
     settle(&mut rt, 6);
-    assert!(rt.state.lightbox.is_none(), "the second press closed the lightbox");
-    assert!(rt.state.composer.text.is_empty(), "no key leaked into the draft");
+    assert!(
+        rt.state.lightbox.is_none(),
+        "the second press closed the lightbox"
+    );
+    assert!(
+        rt.state.composer.text.is_empty(),
+        "no key leaked into the draft"
+    );
 }
 
 #[test]
@@ -431,10 +449,7 @@ fn a_voice_note_plays_pauses_and_rests() {
     for _ in 0..36 {
         rt.frame(1.0 / 60.0);
     }
-    let progress = rt
-        .state
-        .voice
-        .progress(rt.state.clock());
+    let progress = rt.state.voice.progress(rt.state.clock());
     assert!(progress > 0.02, "the position advanced: {progress}");
     assert!(
         rt.wake_deadline().is_some(),
@@ -446,7 +461,10 @@ fn a_voice_note_plays_pauses_and_rests() {
         .find(|e| e.key.as_deref() == Some(VoiceTimeKey::new("media-6").as_str()))
         .and_then(|e| e.text)
         .unwrap_or_default();
-    assert!(label.contains(" / "), "the label shows the position: {label}");
+    assert!(
+        label.contains(" / "),
+        "the label shows the position: {label}"
+    );
 
     // Pause: the position freezes and nothing is pending.
     assert!(click_row(&mut rt, VoicePlayKey::new("media-6").as_str()));
@@ -458,10 +476,13 @@ fn a_voice_note_plays_pauses_and_rests() {
     assert!(rt.wake_deadline().is_none(), "a paused note rests");
 
     // Seek near the end and resume: it ends and stops asking for frames.
-    viewer(&mut rt, MediaMsg::VoiceSeek {
-        id: "media-6".into(),
-        fraction: 0.999,
-    });
+    viewer(
+        &mut rt,
+        MediaMsg::VoiceSeek {
+            id: "media-6".into(),
+            fraction: 0.999,
+        },
+    );
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
@@ -476,10 +497,7 @@ fn a_voice_note_plays_pauses_and_rests() {
 // ---------------------------------------------------------------------------
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "beeper-lite-media-{name}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("beeper-lite-media-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a temp folder");
     dir
@@ -501,13 +519,32 @@ fn save_writes_the_photo_to_the_downloads_folder_and_never_overwrites() {
         .unwrap_or_default();
     assert_eq!(files.len(), 1, "one file: {files:?}");
     let path = files.first().cloned().expect("the saved file");
-    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     assert!(name.starts_with("beeper-photo-media-9"), "{name}");
-    assert!(name.ends_with(".png"), "a mock photo is encoded as PNG: {name}");
+    assert!(
+        name.ends_with(".png"),
+        "a mock photo is encoded as PNG: {name}"
+    );
     let bytes = std::fs::read(&path).expect("readable");
-    assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
-    assert!(bytes.len() > 10_000, "real pixels, not a stub: {}", bytes.len());
-    let toast = rt.state.toasts.last().map(|t| t.text.clone()).unwrap_or_default();
+    assert_eq!(
+        &bytes[..8],
+        &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]
+    );
+    assert!(
+        bytes.len() > 10_000,
+        "real pixels, not a stub: {}",
+        bytes.len()
+    );
+    let toast = rt
+        .state
+        .toasts
+        .last()
+        .map(|t| t.text.clone())
+        .unwrap_or_default();
     assert!(toast.starts_with("Saved "), "{toast}");
 
     // A second save does not clobber the first.
@@ -526,7 +563,12 @@ fn saving_is_off_when_no_folder_is_configured() {
     open(&mut rt, "media-9");
     settle(&mut rt, 6);
     viewer(&mut rt, MediaMsg::Save);
-    let toast = rt.state.toasts.last().map(|t| t.text.clone()).unwrap_or_default();
+    let toast = rt
+        .state
+        .toasts
+        .last()
+        .map(|t| t.text.clone())
+        .unwrap_or_default();
     assert!(toast.contains("Saving is off"), "{toast}");
 }
 
@@ -548,10 +590,13 @@ fn a_heic_blob_becomes_a_note_instead_of_a_broken_picture() {
         .expect("the viewer asked for the still");
     assert!(key.starts_with("view:"), "{key}");
     let bytes = beeper_lite_rune::media_scenes::synthetic_heif(3024, 4032);
-    apply(&mut rt, AppMsg::MediaLoaded {
-        key,
-        bytes: Arc::from(bytes),
-    });
+    apply(
+        &mut rt,
+        AppMsg::MediaLoaded {
+            key,
+            bytes: Arc::from(bytes),
+        },
+    );
     settle(&mut rt, 6);
     assert!(
         rt.state.viewer.still.is_some(),
@@ -561,7 +606,10 @@ fn a_heic_blob_becomes_a_note_instead_of_a_broken_picture() {
         .into_iter()
         .find(|t| t.contains("HEIC"))
         .unwrap_or_default();
-    assert!(note.contains("HEIC"), "the lightbox explains itself: {note}");
+    assert!(
+        note.contains("HEIC"),
+        "the lightbox explains itself: {note}"
+    );
 }
 
 #[test]
@@ -569,7 +617,10 @@ fn a_sticker_is_never_blank_and_opens_at_full_size() {
     let mut rt = media((1000.0, 1400.0));
     settle(&mut rt, 10);
     let all = texts(&rt);
-    assert!(all.iter().any(|t| t == "🎉"), "the emoji sticker draws: {all:?}");
+    assert!(
+        all.iter().any(|t| t == "🎉"),
+        "the emoji sticker draws: {all:?}"
+    );
     assert!(
         all.iter().any(|t| t == "STICKER"),
         "a live sticker names itself while the bytes are missing"
@@ -684,7 +735,12 @@ fn a_live_photo_is_requested_once_at_full_size_and_released_on_close() {
     state.attach_waker(Arc::new(|| {}));
     state.composer.focused = false;
     state.timeline = vec![live_photo("mxc://beeper.com/big")];
-    let mut rt = Runtime::new(state, beeper_lite_rune::view::view, (1000.0, 800.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(
+        state,
+        beeper_lite_rune::view::view,
+        (1000.0, 800.0),
+        Env::new(true, 1.0),
+    );
     rt.on_key = Some(beeper_lite_rune::input::on_key);
     rt.poll = Some(beeper_lite_rune::input::poll);
     rt.frame(0.0);
@@ -703,11 +759,17 @@ fn a_live_photo_is_requested_once_at_full_size_and_released_on_close() {
     assert!(asked[0].key.starts_with("view:media:mxc://beeper.com/big:"));
 
     let key = asked[0].key.clone();
-    apply(&mut rt, AppMsg::MediaLoaded {
-        key: key.clone(),
-        bytes: Arc::from(PNG_1X1),
-    });
-    assert!(rt.state.viewer.textures.contains(&key), "the texture cached");
+    apply(
+        &mut rt,
+        AppMsg::MediaLoaded {
+            key: key.clone(),
+            bytes: Arc::from(PNG_1X1),
+        },
+    );
+    assert!(
+        rt.state.viewer.textures.contains(&key),
+        "the texture cached"
+    );
     assert!(
         rt.state.viewer.textures.bytes() >= 1600 * 1200 * 4,
         "a 1600×1200 still is budgeted at its real size"
@@ -715,7 +777,10 @@ fn a_live_photo_is_requested_once_at_full_size_and_released_on_close() {
 
     press(&mut rt, Key::Escape);
     settle(&mut rt, 4);
-    assert!(!rt.state.viewer.textures.contains(&key), "released on close");
+    assert!(
+        !rt.state.viewer.textures.contains(&key),
+        "released on close"
+    );
     assert_eq!(rt.state.viewer.textures.bytes(), 0);
 
     // Reopening asks again: the memory went back, so the bytes must come back.

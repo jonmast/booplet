@@ -165,7 +165,11 @@ impl VoicePlay {
 /// The bubble's transport row.
 pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
     let fg = if mine { Color::WHITE } else { sk.text };
-    let dim = if mine { Color::WHITE.alpha(0.72) } else { sk.dim };
+    let dim = if mine {
+        Color::WHITE.alpha(0.72)
+    } else {
+        sk.dim
+    };
     let played = if mine { Color::WHITE } else { sk.accent };
     let rest = if mine {
         Color::WHITE.alpha(0.34)
@@ -182,11 +186,12 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
     let current = s.voice.is_current(&msg.id);
     let playing = current && s.voice.is_playing();
     let progress = if current { s.voice.progress(now) } else { 0.0 };
-    let position = if current { s.voice.position_ms(now) } else { 0.0 };
-    let amps = crate::timeline_media::waveform(
-        beeper_lite_ui_model::mock::hash64(&msg.id),
-        BARS,
-    );
+    let position = if current {
+        s.voice.position_ms(now)
+    } else {
+        0.0
+    };
+    let amps = crate::timeline_media::waveform(beeper_lite_ui_model::mock::hash64(&msg.id), BARS);
     let played_bars = (progress * BARS as f32).round() as usize;
 
     let play_id = msg.id.clone();
@@ -207,9 +212,10 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
             "Play voice message"
         })
         .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
-            s.update(AppMsg::Media(crate::media_viewer::MediaMsg::VoiceToggle(
-                play_id.clone(),
-            )), tx)
+            s.update(
+                AppMsg::Media(crate::media_viewer::MediaMsg::VoiceToggle(play_id.clone())),
+                tx,
+            )
         })
         .child(
             text(if playing { "❚❚" } else { "▶" })
@@ -226,28 +232,30 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
         .items_center()
         .gap(BAR_GAP)
         .label("Voice message waveform")
-        .on_drag(move |s: &mut AppState, d: &mut rune::Drag, tx: &mut rune::Tx| {
-            if d.w <= 0.0 {
-                return;
-            }
-            // A press or a drag on the waveform seeks: the played portion follows
-            // the pointer, as it does in Beeper.
-            s.update(
-                AppMsg::Media(crate::media_viewer::MediaMsg::VoiceSeek {
-                    id: wave_id.clone(),
-                    fraction: (d.x / d.w).clamp(0.0, 1.0),
-                }),
-                tx,
-            );
-        })
+        .on_drag(
+            move |s: &mut AppState, d: &mut rune::Drag, tx: &mut rune::Tx| {
+                if d.w <= 0.0 {
+                    return;
+                }
+                // A press or a drag on the waveform seeks: the played portion follows
+                // the pointer, as it does in Beeper.
+                s.update(
+                    AppMsg::Media(crate::media_viewer::MediaMsg::VoiceSeek {
+                        id: wave_id.clone(),
+                        fraction: (d.x / d.w).clamp(0.0, 1.0),
+                    }),
+                    tx,
+                );
+            },
+        )
         .children(amps.into_iter().enumerate().map(|(k, a)| {
             let height = (4.0 + a * 18.0).round();
-            let fill = if current && k < played_bars { played } else { rest };
-            el()
-                .w(BAR_W)
-                .h(height)
-                .radius(1.0)
-                .fill(fill)
+            let fill = if current && k < played_bars {
+                played
+            } else {
+                rest
+            };
+            el().w(BAR_W).h(height).radius(1.0).fill(fill)
         }));
 
     let label = if current && (playing || position > 0.0) {
@@ -301,7 +309,11 @@ mod tests {
         assert!(voice.is_playing());
         // Two seconds in.
         assert!(voice.tick(2.0, &mut tx));
-        assert!((voice.progress(2.0) - 0.5).abs() < 0.02, "{}", voice.progress(2.0));
+        assert!(
+            (voice.progress(2.0) - 0.5).abs() < 0.02,
+            "{}",
+            voice.progress(2.0)
+        );
         // Past the end: the run stops and no further frame is asked for.
         assert!(voice.tick(4.5, &mut tx));
         assert!(!voice.is_playing());

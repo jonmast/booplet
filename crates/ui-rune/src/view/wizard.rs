@@ -626,11 +626,7 @@ pub(super) fn field_view(
         String::new()
     };
     if !hint.is_empty() && !invalid {
-        well = well.child(
-            text(hint)
-                .font(TextStyle::new(10.0, 400.0))
-                .color(sk.faint),
-        );
+        well = well.child(text(hint).font(TextStyle::new(10.0, 400.0)).color(sk.faint));
     }
     let mut outer = col()
         .w_full()

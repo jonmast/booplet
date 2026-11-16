@@ -113,14 +113,14 @@ pub fn sidebar(s: &AppState, sk: &Skin, full: bool) -> El {
     pane = if full {
         // The compact root page: it takes everything the rail leaves, instead
         // of the wide shell's fixed 320 pt pane.
-        pane.grow(1.0).min_w(0.0)
+        pane.grow(1.0)
+            .min_w(0.0)
             .transition(motion::compact_page_back())
     } else {
         pane.w(crate::app::SIDEBAR_W)
             .transition(motion::presence_sidebar())
     };
-    pane
-        .child(crate::inbox_chrome::header(s, sk))
+    pane.child(crate::inbox_chrome::header(s, sk))
         .child(el().h(1.0).w_full().fill(sk.border))
         .child(el().h(8.0))
         .child(

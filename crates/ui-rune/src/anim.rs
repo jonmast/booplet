@@ -186,9 +186,13 @@ pub enum Presence {
     /// Not mounted at all.
     #[default]
     Gone,
-    Entering { elapsed: f32 },
+    Entering {
+        elapsed: f32,
+    },
     Visible,
-    Exiting { elapsed: f32 },
+    Exiting {
+        elapsed: f32,
+    },
 }
 
 impl Presence {
@@ -214,9 +218,7 @@ impl Presence {
                         Presence::Entering { elapsed: next }
                     };
                 } else {
-                    *self = Presence::Exiting {
-                        elapsed: 0.0,
-                    };
+                    *self = Presence::Exiting { elapsed: 0.0 };
                 }
             }
             Presence::Visible if !visible => {
@@ -244,9 +246,7 @@ impl Presence {
             Presence::Gone => 0.0,
             Presence::Visible => 1.0,
             Presence::Entering { elapsed } => ease_out_cubic(elapsed / duration.max(0.001)),
-            Presence::Exiting { elapsed } => {
-                1.0 - ease_out_cubic(elapsed / duration.max(0.001))
-            }
+            Presence::Exiting { elapsed } => 1.0 - ease_out_cubic(elapsed / duration.max(0.001)),
         }
     }
 

@@ -694,8 +694,15 @@ mod tests {
         let mut slots = std::collections::HashSet::new();
         for net in networks {
             assert!(!net.badge().trim().is_empty(), "{net:?} has a badge");
-            assert!(badges.insert(net.badge()), "{net:?} reuses {:?}", net.badge());
-            assert!(slots.insert(net.accent_slot()), "{net:?} reuses a colour slot");
+            assert!(
+                badges.insert(net.badge()),
+                "{net:?} reuses {:?}",
+                net.badge()
+            );
+            assert!(
+                slots.insert(net.accent_slot()),
+                "{net:?} reuses a colour slot"
+            );
         }
         // The two that used to collide: SMS and Signal.
         assert_ne!(Network::Sms.badge(), Network::Signal.badge());

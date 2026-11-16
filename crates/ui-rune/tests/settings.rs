@@ -23,8 +23,8 @@ use beeper_lite_rune::keys::{
     SettingsPaneKey, SettingsPreviewKey, SettingsResetKey, SettingsToggleKey, WizardKey,
 };
 use beeper_lite_rune::settings::{
-    self, Appearance, Density, Notice, Pref, Section, Settings, SettingsMsg, ACCENTS, STORE_FILE,
-    STORE_VERSION,
+    self, ACCENTS, Appearance, Density, Notice, Pref, STORE_FILE, STORE_VERSION, Section, Settings,
+    SettingsMsg,
 };
 use beeper_lite_rune::theme::Skin;
 use beeper_lite_rune::view;
@@ -92,7 +92,10 @@ fn tap(rt: &mut Runtime<AppState>, key: &str) {
         panic!("{key} is not on screen, so it cannot be pressed");
     };
     let (x, y) = (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0);
-    assert!(rect[2] > 0.0 && rect[3] > 0.0, "{key} has no size: {rect:?}");
+    assert!(
+        rect[2] > 0.0 && rect[3] > 0.0,
+        "{key} has no size: {rect:?}"
+    );
     rt.pointer_move(x, y);
     rt.pointer_down(x, y);
     rt.pointer_up(x, y);
@@ -192,7 +195,10 @@ fn the_accounts_section_opens_the_accounts_surface_above_settings() {
     escape(&mut rt);
     assert!(!rt.state.settings.open);
     assert!(!shown(&rt, SettingsKey::raw().as_str()));
-    assert!(rt.state.composer.focused, "the draft takes the keyboard back");
+    assert!(
+        rt.state.composer.focused,
+        "the draft takes the keyboard back"
+    );
 }
 
 #[test]
@@ -224,10 +230,16 @@ fn every_section_has_a_pane_and_the_nav_reaches_it() {
         );
     }
     // The panes really are different content, not one pane with a new key.
-    tap(&mut rt, SettingsNavKey::new(Section::Appearance.id()).as_str());
+    tap(
+        &mut rt,
+        SettingsNavKey::new(Section::Appearance.id()).as_str(),
+    );
     assert!(shown(&rt, SettingsPreviewKey::raw().as_str()));
     assert!(!shown(&rt, SettingsManageKey::raw().as_str()));
-    tap(&mut rt, SettingsNavKey::new(Section::Notifications.id()).as_str());
+    tap(
+        &mut rt,
+        SettingsNavKey::new(Section::Notifications.id()).as_str(),
+    );
     assert!(shown(
         &rt,
         SettingsToggleKey::new(Pref::Notify.id()).as_str()
@@ -253,7 +265,10 @@ fn a_compact_window_shows_the_chip_nav() {
             section.label()
         );
     }
-    tap(&mut rt, SettingsNavKey::new(Section::Accounts.id()).as_str());
+    tap(
+        &mut rt,
+        SettingsNavKey::new(Section::Accounts.id()).as_str(),
+    );
     assert_eq!(rt.state.settings.section, Section::Accounts);
     assert!(shown(
         &rt,
@@ -276,7 +291,9 @@ fn a_theme_change_crossfades_instead_of_snapping() {
             break;
         }
     }
-    let (card_before, _) = rt.presented(SettingsCardKey::raw().as_str()).unwrap_or(([0.0; 4], 1.0));
+    let (card_before, _) = rt
+        .presented(SettingsCardKey::raw().as_str())
+        .unwrap_or(([0.0; 4], 1.0));
 
     let key = SettingsChoiceKey::new("appearance-light");
     let Some((rect, _)) = rt.presented(key.as_str()) else {
@@ -314,7 +331,9 @@ fn a_theme_change_crossfades_instead_of_snapping() {
 
     // …and it is a colour change, not a layout one: the card never moved.
     settle(&mut rt);
-    let (card_after, _) = rt.presented(SettingsCardKey::raw().as_str()).unwrap_or(([0.0; 4], 1.0));
+    let (card_after, _) = rt
+        .presented(SettingsCardKey::raw().as_str())
+        .unwrap_or(([0.0; 4], 1.0));
     assert_eq!(
         card_before, card_after,
         "a palette crossfade must not move the card"
@@ -385,9 +404,15 @@ fn preferences_round_trip_through_the_config() {
     let mut state = AppState::fixture();
     state.settings.attach_store(&path);
     let mut tx = Tx::default();
-    state.update(AppMsg::Settings(SettingsMsg::Appearance(Appearance::Dark)), &mut tx);
+    state.update(
+        AppMsg::Settings(SettingsMsg::Appearance(Appearance::Dark)),
+        &mut tx,
+    );
     state.update(AppMsg::Settings(SettingsMsg::Accent(4)), &mut tx);
-    state.update(AppMsg::Settings(SettingsMsg::Density(Density::Compact)), &mut tx);
+    state.update(
+        AppMsg::Settings(SettingsMsg::Density(Density::Compact)),
+        &mut tx,
+    );
     state.update(AppMsg::Settings(SettingsMsg::Pref(Pref::Sound)), &mut tx);
     let id = beeper_lite_rune::view::accounts::row_id(&state.accounts[0]);
     state.update(
@@ -439,11 +464,15 @@ fn the_store_never_writes_the_window_size_or_a_layout_mode() {
         ],
         "the schema must not grow a width/height/layout/mode field (8fcbd17)"
     );
-    for forbidden in ["width", "height", "layout", "mode", "sidebar", "compact_pin"] {
-        assert!(
-            value.get(forbidden).is_none(),
-            "{forbidden} is not stored"
-        );
+    for forbidden in [
+        "width",
+        "height",
+        "layout",
+        "mode",
+        "sidebar",
+        "compact_pin",
+    ] {
+        assert!(value.get(forbidden).is_none(), "{forbidden} is not stored");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -659,10 +688,7 @@ fn a_read_only_backend_refuses_to_delete_an_account() {
     tap(&mut rt, SettingsConfirmKey::new(&id).as_str());
     assert_eq!(rt.state.accounts.len(), 1, "nothing is removed on live");
     assert!(
-        rt.state
-            .toasts
-            .iter()
-            .any(|t| t.text.contains("Read-only")),
+        rt.state.toasts.iter().any(|t| t.text.contains("Read-only")),
         "the refusal is loud: {:?}",
         rt.state.toasts
     );
@@ -690,10 +716,7 @@ fn reset_restores_the_shipped_preferences_and_saves_them() {
     );
     assert_eq!(stored_json(&dir)["accent"], "blue");
     assert!(
-        rt.state
-            .toasts
-            .iter()
-            .any(|t| t.text.contains("reset")),
+        rt.state.toasts.iter().any(|t| t.text.contains("reset")),
         "the reset is reported"
     );
     let _ = std::fs::remove_dir_all(&dir);

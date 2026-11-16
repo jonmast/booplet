@@ -71,8 +71,6 @@ pub fn typing(s: &mut AppState) {
 /// an entrance, an exit and then idle frames.
 pub fn typing_expire(s: &mut AppState) {
     show(s);
-    s.typing.show_until(
-        vec!["Maya Chen".into(), "Tom Okafor".into()],
-        0.9,
-    );
+    s.typing
+        .show_until(vec!["Maya Chen".into(), "Tom Okafor".into()], 0.9);
 }

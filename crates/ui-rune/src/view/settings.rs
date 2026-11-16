@@ -48,8 +48,7 @@ const SPLIT_AT: f32 = 640.0;
 pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
     let cw = (w - 40.0).clamp(CARD_MIN_W.min(w - 24.0), CARD_MAX_W);
     let ch = (h - 56.0).clamp(360.0, 740.0).min(h - 24.0);
-    el()
-        .key(SettingsKey::raw())
+    el().key(SettingsKey::raw())
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -135,8 +134,7 @@ fn header(s: &AppState, sk: &Skin, cw: f32) -> El {
 }
 
 fn version_pill(sk: &Skin) -> El {
-    el()
-        .h(22.0)
+    el().h(22.0)
         .px(8.0)
         .radius(11.0)
         .fill(sk.hover)
@@ -181,13 +179,7 @@ fn body(s: &AppState, sk: &Skin, cw: f32) -> El {
 // -- navigation -------------------------------------------------------------
 
 fn nav(s: &AppState, sk: &Skin) -> El {
-    let mut list = col()
-        .w(NAV_W)
-        .h_full()
-        .min_h(0.0)
-        .px(8.0)
-        .py(8.0)
-        .gap(2.0);
+    let mut list = col().w(NAV_W).h_full().min_h(0.0).px(8.0).py(8.0).gap(2.0);
     for section in Section::ALL {
         let active = section == s.settings.section;
         let ink = if active { sk.text } else { sk.dim };
@@ -216,14 +208,12 @@ fn nav(s: &AppState, sk: &Skin) -> El {
                     .motion(rune::tok::motion::SNAP),
             );
         }
-        item = item
-            .child(nav_icon(section, ink))
-            .child(
-                text(section.label())
-                    .font(TextStyle::new(12.5, if active { 600.0 } else { 500.0 }))
-                    .color(ink)
-                    .truncate(),
-            );
+        item = item.child(nav_icon(section, ink)).child(
+            text(section.label())
+                .font(TextStyle::new(12.5, if active { 600.0 } else { 500.0 }))
+                .color(ink)
+                .truncate(),
+        );
         list = list.child(item);
     }
     list
@@ -238,8 +228,7 @@ fn nav_chips(s: &AppState, sk: &Skin, cw: f32) -> El {
         for section in chunk {
             let active = *section == s.settings.section;
             line = line.child(
-                el()
-                    .key(SettingsNavKey::new(section.id()))
+                el().key(SettingsNavKey::new(section.id()))
                     .h(28.0)
                     .px(10.0)
                     .radius(14.0)
@@ -282,14 +271,12 @@ fn nav_chips(s: &AppState, sk: &Skin, cw: f32) -> El {
 fn nav_icon(section: Section, color: Color) -> El {
     match section {
         Section::Appearance => el().size(14.0, 14.0).child(
-            el()
-                .absolute(1.0, 1.0)
+            el().absolute(1.0, 1.0)
                 .size(12.0, 12.0)
                 .radius(6.0)
                 .border(1.6, color)
                 .child(
-                    el()
-                        .absolute(4.0, 4.0)
+                    el().absolute(4.0, 4.0)
                         .size(4.0, 4.0)
                         .radius(2.0)
                         .fill(color),
@@ -298,15 +285,13 @@ fn nav_icon(section: Section, color: Color) -> El {
         Section::Notifications => el()
             .size(14.0, 14.0)
             .child(
-                el()
-                    .absolute(2.5, 1.5)
+                el().absolute(2.5, 1.5)
                     .size(9.0, 8.5)
                     .radius(4.0)
                     .border(1.5, color),
             )
             .child(
-                el()
-                    .absolute(5.6, 11.0)
+                el().absolute(5.6, 11.0)
                     .size(2.8, 2.8)
                     .radius(1.4)
                     .fill(color),
@@ -314,15 +299,13 @@ fn nav_icon(section: Section, color: Color) -> El {
         Section::Accounts => el()
             .size(14.0, 14.0)
             .child(
-                el()
-                    .absolute(0.5, 2.0)
+                el().absolute(0.5, 2.0)
                     .size(6.0, 6.0)
                     .radius(3.0)
                     .fill(color),
             )
             .child(
-                el()
-                    .absolute(7.0, 4.0)
+                el().absolute(7.0, 4.0)
                     .size(6.0, 6.0)
                     .radius(3.0)
                     .border(1.4, color),
@@ -330,35 +313,30 @@ fn nav_icon(section: Section, color: Color) -> El {
         Section::Privacy => el()
             .size(14.0, 14.0)
             .child(
-                el()
-                    .absolute(3.5, 0.5)
+                el().absolute(3.5, 0.5)
                     .size(7.0, 7.0)
                     .radius(3.5)
                     .border(1.5, color),
             )
             .child(
-                el()
-                    .absolute(1.5, 6.0)
+                el().absolute(1.5, 6.0)
                     .size(11.0, 7.5)
                     .radius(2.0)
                     .fill(color),
             ),
         Section::About => el().size(14.0, 14.0).child(
-            el()
-                .absolute(0.5, 0.5)
+            el().absolute(0.5, 0.5)
                 .size(13.0, 13.0)
                 .radius(6.5)
                 .border(1.5, color)
                 .child(
-                    el()
-                        .absolute(5.6, 3.0)
+                    el().absolute(5.6, 3.0)
                         .size(1.8, 1.8)
                         .radius(0.9)
                         .fill(color),
                 )
                 .child(
-                    el()
-                        .absolute(5.6, 6.0)
+                    el().absolute(5.6, 6.0)
                         .size(1.8, 4.5)
                         .radius(0.9)
                         .fill(color),
@@ -397,8 +375,7 @@ fn pane(s: &AppState, sk: &Skin, cw: f32, split: bool) -> El {
         })
         .scroll_edge_fade(10.0)
         .child(
-            el()
-                .key(SettingsPaneKey::new(s.settings.section.id()))
+            el().key(SettingsPaneKey::new(s.settings.section.id()))
                 .w_full()
                 .px(pad)
                 .py(pad)
@@ -480,17 +457,11 @@ fn appearance(s: &AppState, sk: &Skin, inner: f32) -> El {
             "Theme",
             "System follows your desktop's light or dark setting.",
             "appearance",
-            &[
-                ("system", "System"),
-                ("light", "Light"),
-                ("dark", "Dark"),
-            ],
+            &[("system", "System"), ("light", "Light"), ("dark", "Dark")],
             s.settings.appearance.id(),
             sk,
             density,
-            |id| {
-                SettingsMsg::Appearance(Appearance::parse(id).unwrap_or_default())
-            },
+            |id| SettingsMsg::Appearance(Appearance::parse(id).unwrap_or_default()),
         ))
         .child(accent_row(s, sk, density, inner))
         .child(choice_row(
@@ -512,8 +483,7 @@ fn accent_row(s: &AppState, sk: &Skin, density: Density, _inner: f32) -> El {
         let active = slot == s.settings.accent;
         let colour = rune::tok::accent(slot, sk.dark);
         swatches = swatches.child(
-            el()
-                .key(SettingsAccentKey::new(slot.to_string()))
+            el().key(SettingsAccentKey::new(slot.to_string()))
                 .size(28.0, 28.0)
                 .radius(14.0)
                 .center()
@@ -525,8 +495,7 @@ fn accent_row(s: &AppState, sk: &Skin, density: Density, _inner: f32) -> El {
                     s.update(AppMsg::Settings(SettingsMsg::Accent(slot)), tx)
                 })
                 .child(
-                    el()
-                        .size(19.0, 19.0)
+                    el().size(19.0, 19.0)
                         .radius(9.5)
                         .fill(colour)
                         .motion(rune::tok::motion::SNAP),
@@ -582,8 +551,7 @@ fn appearance_preview(s: &AppState, sk: &Skin, inner: f32) -> El {
                 ),
         )
         .child(
-            el()
-                .h(18.0)
+            el().h(18.0)
                 .min_w(18.0)
                 .px(5.0)
                 .radius(9.0)
@@ -713,14 +681,14 @@ fn notifications(s: &AppState, sk: &Skin, inner: f32) -> El {
                             .truncate(),
                         ),
                 )
-                .child(quiet_button("Manage", sk).on_press_tx(
-                    |s: &mut AppState, tx: &mut Tx| {
+                .child(
+                    quiet_button("Manage", sk).on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                         s.update(
                             AppMsg::Settings(SettingsMsg::Section(Section::Accounts)),
                             tx,
                         )
-                    },
-                )),
+                    }),
+                ),
         )
         .child(note(
             "Delivery lands with the notification package; these preferences are \
@@ -889,7 +857,9 @@ fn account_card(s: &AppState, account: &Account, sk: &Skin, _inner: f32) -> El {
                         .username
                         .as_deref()
                         .map(beeper_lite_ui_model::mock::hash64)
-                        .unwrap_or_else(|| beeper_lite_ui_model::mock::hash64(&account.display_name)),
+                        .unwrap_or_else(|| {
+                            beeper_lite_ui_model::mock::hash64(&account.display_name)
+                        }),
                     &account.display_name,
                     26.0,
                     account.network,
@@ -907,16 +877,16 @@ fn account_card(s: &AppState, account: &Account, sk: &Skin, _inner: f32) -> El {
                                 .truncate(),
                         )
                         .child(
-                            row().gap(6.0).items_center().child(dot(
-                                tone(account.state, sk),
-                                6.0,
-                            ))
-                            .child(
-                                text(format!("{} · {state}", account.network.label()))
-                                    .font(TextStyle::new(10.5, 400.0))
-                                    .color(sk.faint)
-                                    .truncate(),
-                            ),
+                            row()
+                                .gap(6.0)
+                                .items_center()
+                                .child(dot(tone(account.state, sk), 6.0))
+                                .child(
+                                    text(format!("{} · {state}", account.network.label()))
+                                        .font(TextStyle::new(10.5, 400.0))
+                                        .color(sk.faint)
+                                        .truncate(),
+                                ),
                         ),
                 )
                 .child(
@@ -955,11 +925,13 @@ fn account_card(s: &AppState, account: &Account, sk: &Skin, _inner: f32) -> El {
                         .w_full()
                         .gap(8.0)
                         .items_center()
-                        .child(quiet_button("Cancel", sk).key(SettingsCancelDeleteKey::new(&id)).on_press_tx(
-                            |s: &mut AppState, tx: &mut Tx| {
-                                s.update(AppMsg::Settings(SettingsMsg::CancelDelete), tx)
-                            },
-                        ))
+                        .child(
+                            quiet_button("Cancel", sk)
+                                .key(SettingsCancelDeleteKey::new(&id))
+                                .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                                    s.update(AppMsg::Settings(SettingsMsg::CancelDelete), tx)
+                                }),
+                        )
                         .child(el().grow(1.0))
                         .child(
                             danger_button("Remove", sk)
@@ -1047,7 +1019,11 @@ fn privacy(s: &AppState, sk: &Skin, inner: f32) -> El {
                 .gap(10.0)
                 .items_center()
                 .radius(12.0)
-                .fill(if live { sk.danger.alpha(0.10) } else { sk.hover })
+                .fill(if live {
+                    sk.danger.alpha(0.10)
+                } else {
+                    sk.hover
+                })
                 .border(
                     1.0,
                     if live {
@@ -1057,8 +1033,7 @@ fn privacy(s: &AppState, sk: &Skin, inner: f32) -> El {
                     },
                 )
                 .child(
-                    el()
-                        .h(22.0)
+                    el().h(22.0)
                         .px(8.0)
                         .radius(11.0)
                         .center()
@@ -1067,11 +1042,11 @@ fn privacy(s: &AppState, sk: &Skin, inner: f32) -> El {
                         } else {
                             sk.accent.alpha(0.16)
                         })
-                        .child(
-                            text(badge)
-                                .font(TextStyle::new(9.5, 700.0))
-                                .color(if live { sk.danger } else { sk.accent }),
-                        ),
+                        .child(text(badge).font(TextStyle::new(9.5, 700.0)).color(if live {
+                            sk.danger
+                        } else {
+                            sk.accent
+                        })),
                 )
                 .child(
                     text(detail)
@@ -1172,12 +1147,7 @@ fn about(s: &AppState, sk: &Skin, inner: f32) -> El {
                         .color(sk.faint),
                 ),
         )
-        .child(info_row(
-            "Backend",
-            s.backend.label(),
-            sk,
-            density,
-        ))
+        .child(info_row("Backend", s.backend.label(), sk, density))
         .child(info_row(
             "Platform",
             &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
@@ -1320,9 +1290,7 @@ fn toggle_row(
         .role("switch")
         .label(title.to_string())
         .help(hint.to_string())
-        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-            s.update(AppMsg::Settings(msg(!on)), tx)
-        })
+        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Settings(msg(!on)), tx))
         .child(label)
         .child(switch(on, enabled, sk))
 }
@@ -1354,13 +1322,16 @@ fn choice_row(
         let selected = id == active;
         let choice_msg = msg.clone();
         pills = pills.child(
-            el()
-                .key(SettingsChoiceKey::new(format!("{choice}-{id}")))
+            el().key(SettingsChoiceKey::new(format!("{choice}-{id}")))
                 .h(24.0)
                 .px(10.0)
                 .radius(8.0)
                 .center()
-                .fill(if selected { sk.card } else { Color::TRANSPARENT })
+                .fill(if selected {
+                    sk.card
+                } else {
+                    Color::TRANSPARENT
+                })
                 .border(
                     1.0,
                     if selected {
@@ -1369,7 +1340,11 @@ fn choice_row(
                         Color::TRANSPARENT
                     },
                 )
-                .hover(if selected { Color::TRANSPARENT } else { sk.hover })
+                .hover(if selected {
+                    Color::TRANSPARENT
+                } else {
+                    sk.hover
+                })
                 .press_scale(0.96)
                 .role("button")
                 .label(label)
@@ -1394,14 +1369,12 @@ fn switch(on: bool, enabled: bool, sk: &Skin) -> El {
     } else {
         sk.faint.alpha(0.30)
     };
-    el()
-        .size(36.0, 20.0)
+    el().size(36.0, 20.0)
         .radius(10.0)
         .fill(track)
         .a11y_hidden()
         .child(
-            el()
-                .absolute(2.0, 2.0)
+            el().absolute(2.0, 2.0)
                 .size(16.0, 16.0)
                 .radius(8.0)
                 .fill(Color::WHITE)
@@ -1443,8 +1416,7 @@ fn note(text_value: &str, sk: &Skin, inner: f32) -> El {
 }
 
 fn danger_button(label: &str, sk: &Skin) -> El {
-    el()
-        .h(28.0)
+    el().h(28.0)
         .px(12.0)
         .radius(14.0)
         .center()
@@ -1462,25 +1434,21 @@ fn danger_button(label: &str, sk: &Skin) -> El {
 }
 
 fn trash_icon(color: Color) -> El {
-    el()
-        .size(13.0, 13.0)
+    el().size(13.0, 13.0)
         .child(
-            el()
-                .absolute(2.5, 0.5)
+            el().absolute(2.5, 0.5)
                 .size(5.0, 1.6)
                 .radius(0.8)
                 .fill(color),
         )
         .child(
-            el()
-                .absolute(1.5, 2.4)
+            el().absolute(1.5, 2.4)
                 .size(10.0, 1.4)
                 .radius(0.7)
                 .fill(color),
         )
         .child(
-            el()
-                .absolute(2.6, 4.4)
+            el().absolute(2.6, 4.4)
                 .size(7.8, 8.0)
                 .radius(1.6)
                 .border(1.3, color),

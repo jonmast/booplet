@@ -7,7 +7,6 @@
 //! window uses (`pointer_move`/`pointer_down`/`pointer_up`), so a press that a
 //! person could not make cannot pass here either.
 
-use beeper_lite_ui_model::model::{Media, Msg, Tick};
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::keys::{
     LinkCardKey, MediaKey, MessageBodyKey, MessageRowKey, MsgActionKey, MsgActionsKey,
@@ -16,6 +15,7 @@ use beeper_lite_rune::keys::{
 };
 use beeper_lite_rune::timeline_fixtures as fx;
 use beeper_lite_rune::{view, view::view as root_view};
+use beeper_lite_ui_model::model::{Media, Msg, Tick};
 use rune::{Env, Runtime};
 
 const NOW: i64 = 1_763_251_200;
@@ -125,7 +125,10 @@ fn a_drag_selects_across_two_bubbles_and_copies_both() {
         "a group selection joins the bubbles with newlines: {text:?}"
     );
     // The middle bubble is selected whole, so its body is in the copy too.
-    assert!(text.contains("radiator"), "the middle bubble is inside the range");
+    assert!(
+        text.contains("radiator"),
+        "the middle bubble is inside the range"
+    );
 }
 
 #[test]
@@ -180,9 +183,9 @@ fn the_reaction_overflow_chip_expands_and_folds() {
     assert!(click_key(&mut rt, more.as_str()));
     settle(&mut rt, 60);
     assert!(
-        !rt.elements().into_iter().any(|e| {
-            e.key.as_deref() == Some(hidden.as_str()) && !e.exiting
-        }),
+        !rt.elements()
+            .into_iter()
+            .any(|e| { e.key.as_deref() == Some(hidden.as_str()) && !e.exiting }),
         "and folds them back"
     );
 }
@@ -245,11 +248,15 @@ fn deleting_a_message_locally_keeps_its_slot_and_loses_its_content() {
     let after = rt
         .presented(MessageRowKey::new("sel-2").as_str())
         .map(|p| p.0[3]);
-    assert!(after.is_some() && after < before, "the row shrinks: {before:?} -> {after:?}");
-    let placeholder = rt
-        .elements()
-        .into_iter()
-        .any(|e| e.text.as_deref().is_some_and(|t| t.contains("deleted a message")));
+    assert!(
+        after.is_some() && after < before,
+        "the row shrinks: {before:?} -> {after:?}"
+    );
+    let placeholder = rt.elements().into_iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|t| t.contains("deleted a message"))
+    });
     assert!(placeholder, "the placeholder says who deleted it");
     // A missing id is a no-op, not a different row's delete.
     apply(&mut rt, AppMsg::DeleteLocally("nope".into()));
@@ -381,7 +388,10 @@ fn a_reply_to_something_unloaded_toasts_instead_of_jumping_wrong() {
     settle(&mut rt, 6);
     assert_eq!(rt.state.flash, None, "nothing was jumped to");
     assert!(
-        rt.state.toasts.iter().any(|t| t.text.contains("not in the loaded history")),
+        rt.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("not in the loaded history")),
         "the reader is told why: {:?}",
         rt.state.toasts
     );
@@ -411,7 +421,10 @@ fn the_scrollbar_thumb_is_proportional_and_drags() {
         .presented(ScrollThumbKey::raw().as_str())
         .expect("the thumb is mounted")
         .0;
-    assert!(thumb[3] > 8.0, "the thumb has a grabbable height: {thumb:?}");
+    assert!(
+        thumb[3] > 8.0,
+        "the thumb has a grabbable height: {thumb:?}"
+    );
     assert!(
         thumb[3] < track[3],
         "the thumb is a fraction of the track: {} of {}",
@@ -497,11 +510,15 @@ fn hovering_a_message_mounts_its_actions_and_reply_starts_the_composer_mode() {
         "a click on a bubble opens its actions"
     );
     assert!(
-        rt.presented(MsgActionKey::new("group-1-reply").as_str()).is_some(),
+        rt.presented(MsgActionKey::new("group-1-reply").as_str())
+            .is_some(),
         "the reply affordance is mounted"
     );
 
-    assert!(click_key(&mut rt, MsgActionKey::new("group-1-reply").as_str()));
+    assert!(click_key(
+        &mut rt,
+        MsgActionKey::new("group-1-reply").as_str()
+    ));
     settle(&mut rt, 6);
     let mode = rt.state.mode.clone().expect("reply mode");
     assert_eq!(mode.label(), "Replying to");
@@ -555,10 +572,8 @@ fn a_heic_row_reserves_its_container_aspect() {
         "the placeholder keeps the photo's aspect: {aspect} vs {want}"
     );
     // The container probe reads the same size from the fixture's own bytes.
-    let probe = beeper_lite_rune::timeline_heic::probe(include_bytes!(
-        "fixtures/tiny.heic"
-    ))
-    .expect("the fixture probes");
+    let probe = beeper_lite_rune::timeline_heic::probe(include_bytes!("fixtures/tiny.heic"))
+        .expect("the fixture probes");
     assert_eq!((probe.width, probe.height), (24, 16));
 }
 
@@ -616,7 +631,10 @@ fn a_media_row_is_never_a_stray_bubble_for_a_voice_note() {
         rt.presented(beeper_lite_rune::keys::MatchedPhotoKey::new(&voice).as_str())
             .is_none()
     );
-    assert!(rt.presented(MediaKey::new(format!("{voice}-0")).as_str()).is_none());
+    assert!(
+        rt.presented(MediaKey::new(format!("{voice}-0")).as_str())
+            .is_none()
+    );
 }
 
 #[test]
@@ -796,7 +814,9 @@ fn the_conversation_key_has_one_owner() {
     let owners = rt
         .elements()
         .into_iter()
-        .filter(|e| e.key.as_deref() == Some(beeper_lite_rune::keys::ConversationKey::raw().as_str()))
+        .filter(|e| {
+            e.key.as_deref() == Some(beeper_lite_rune::keys::ConversationKey::raw().as_str())
+        })
         .count();
     assert_eq!(owners, 1, "a key resolves to one element, not two");
 }

@@ -296,9 +296,9 @@ pub enum Notice {
 impl Notice {
     pub fn text(&self) -> String {
         match self {
-            Notice::Migrated { from } => format!(
-                "Settings were upgraded from an older version ({from} → {STORE_VERSION})."
-            ),
+            Notice::Migrated { from } => {
+                format!("Settings were upgraded from an older version ({from} → {STORE_VERSION}).")
+            }
             Notice::Reset => {
                 "The saved settings file could not be read, so the defaults are in use. \
                  The old file was kept as ui-settings.json.corrupt."
@@ -764,7 +764,10 @@ impl Settings {
         // v1's third value ("cozy", the GTK middle size) has no v2 equivalent:
         // density is a two-state preference now, so an unknown value is the default.
         self.density = Density::parse(density).unwrap_or_default();
-        if let Some(notify) = value.get("notifications").and_then(serde_json::Value::as_bool) {
+        if let Some(notify) = value
+            .get("notifications")
+            .and_then(serde_json::Value::as_bool)
+        {
             self.notifications.enabled = notify;
         }
         // `width`, `height`, `sidebar_width` and `compact` in a v1 file are
@@ -986,7 +989,10 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default())
                 .unwrap_or_default();
-        assert_eq!(value["version"], STORE_VERSION, "rewritten at the new schema");
+        assert_eq!(
+            value["version"], STORE_VERSION,
+            "rewritten at the new schema"
+        );
         assert_eq!(value["recent"], serde_json::json!([]));
         let _ = std::fs::remove_dir_all(&dir);
     }

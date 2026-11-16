@@ -49,7 +49,12 @@ pub fn layout(offset: f32, max: f32, viewport: f32) -> Bar {
     let span = (viewport - thumb_h).max(1.0);
     let y = ((offset / max).clamp(0.0, 1.0) * span).round();
     Bar {
-        thumb: [((TRACK_W - THUMB_W) / 2.0).round(), y, THUMB_W, thumb_h.round()],
+        thumb: [
+            ((TRACK_W - THUMB_W) / 2.0).round(),
+            y,
+            THUMB_W,
+            thumb_h.round(),
+        ],
         alpha: 1.0,
         geo: [offset, max, viewport, thumb_h],
     }
@@ -78,10 +83,7 @@ pub fn scrollbar(s: &AppState, sk: &Skin, viewport: TimelineKey) -> El {
     };
     let thumb = el()
         .key(ScrollThumbKey::raw())
-        .absolute(
-            ((TRACK_W - THUMB_W) / 2.0).round(),
-            0.0,
-        )
+        .absolute(((TRACK_W - THUMB_W) / 2.0).round(), 0.0)
         .w(THUMB_W)
         .h(0.0)
         .radius(THUMB_W / 2.0)
@@ -95,8 +97,7 @@ pub fn scrollbar(s: &AppState, sk: &Skin, viewport: TimelineKey) -> El {
         });
 
     let track_key = viewport.clone();
-    el()
-        .key(ScrollTrackKey::raw())
+    el().key(ScrollTrackKey::raw())
         .w(TRACK_W)
         .h_full()
         .min_h(0.0)
@@ -113,7 +114,11 @@ pub fn scrollbar(s: &AppState, sk: &Skin, viewport: TimelineKey) -> El {
                 // centres the thumb under the pointer, as AppKit does.
                 let thumb_y = ((offset / max).clamp(0.0, 1.0) * span).round();
                 let on_thumb = d.y >= thumb_y - 1.0 && d.y <= thumb_y + thumb_h + 1.0;
-                d.data = if on_thumb { d.y - thumb_y } else { thumb_h * 0.5 };
+                d.data = if on_thumb {
+                    d.y - thumb_y
+                } else {
+                    thumb_h * 0.5
+                };
             }
             let y = (d.y - d.data).clamp(0.0, span);
             let want = (y / span * max).clamp(0.0, max);
@@ -139,10 +144,18 @@ mod tests {
     #[test]
     fn the_thumb_is_proportional_and_pinned_to_the_ends() {
         let bar = layout(0.0, 3200.0, 800.0);
-        assert!((bar.thumb[3] - 160.0).abs() < 1.0, "800 of 4000: {:?}", bar.thumb);
+        assert!(
+            (bar.thumb[3] - 160.0).abs() < 1.0,
+            "800 of 4000: {:?}",
+            bar.thumb
+        );
         assert_eq!(bar.thumb[1], 0.0, "at the top the thumb is at the top");
         let end = layout(3200.0, 3200.0, 800.0);
-        assert!((end.thumb[1] - (800.0 - 160.0)).abs() < 1.0, "{:?}", end.thumb);
+        assert!(
+            (end.thumb[1] - (800.0 - 160.0)).abs() < 1.0,
+            "{:?}",
+            end.thumb
+        );
     }
 
     #[test]
@@ -166,6 +179,9 @@ mod tests {
 
     #[test]
     fn a_viewport_that_does_not_scroll_never_moves() {
-        assert_eq!(offset_for_pointer(200.0, 0.0, [0.0, 0.0, 800.0, 800.0]), 0.0);
+        assert_eq!(
+            offset_for_pointer(200.0, 0.0, [0.0, 0.0, 800.0, 800.0]),
+            0.0
+        );
     }
 }

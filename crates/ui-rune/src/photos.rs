@@ -80,7 +80,11 @@ fn photo_rgba(w: u32, h: u32, kind: usize) -> Vec<u8> {
             c = mix(c, sun, disc);
             // A brighter band right on the horizon (haze / water line).
             let band = (1.0 - ((v - horizon).abs() / 0.006)).clamp(0.0, 1.0);
-            c = mix(c, [1.0, 0.97, 0.90], band * 0.35 * if kind == 1 { 0.4 } else { 1.0 });
+            c = mix(
+                c,
+                [1.0, 0.97, 0.90],
+                band * 0.35 * if kind == 1 { 0.4 } else { 1.0 },
+            );
             rgba.extend([srgb(c[0]), srgb(c[1]), srgb(c[2]), 255]);
         }
     }

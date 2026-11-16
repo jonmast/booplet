@@ -68,11 +68,7 @@ impl Menus {
             self.picker = None;
             changed = true;
         }
-        if self
-            .reactors
-            .as_ref()
-            .is_some_and(|r| !exists(&r.msg_id))
-        {
+        if self.reactors.as_ref().is_some_and(|r| !exists(&r.msg_id)) {
             self.reactors = None;
             changed = true;
         }
@@ -209,7 +205,10 @@ pub fn reactor_names(
         // invented person.
         if out.len() < total {
             let rest = total - out.len();
-            out.push((format!("{rest} {}", if rest == 1 { "person" } else { "people" }), false));
+            out.push((
+                format!("{rest} {}", if rest == 1 { "person" } else { "people" }),
+                false,
+            ));
         }
         out.truncate(total.max(1));
         return out;
@@ -222,7 +221,10 @@ pub fn reactor_names(
     if s.backend.is_live() {
         if out.len() < total {
             let rest = total - out.len();
-            out.push((format!("{rest} {}", if rest == 1 { "person" } else { "people" }), false));
+            out.push((
+                format!("{rest} {}", if rest == 1 { "person" } else { "people" }),
+                false,
+            ));
         }
         return out;
     }
@@ -275,7 +277,13 @@ mod tests {
     use super::*;
 
     fn message() -> Msg {
-        let mut msg = Msg::new("m1", "Maya Chen", "see https://example.com/a, thanks", false, 10);
+        let mut msg = Msg::new(
+            "m1",
+            "Maya Chen",
+            "see https://example.com/a, thanks",
+            false,
+            10,
+        );
         msg.reactions = vec![Reaction {
             emoji: "❤️".into(),
             count: 3,

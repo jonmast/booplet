@@ -66,7 +66,8 @@ keyed!(
     /// The inbox scroll viewport.
     ChatListKey,
     "chat-list"
-);keyed!(
+);
+keyed!(
     /// The growth stack inside the inbox viewport.
     ChatRowsKey,
     "chat-rows"

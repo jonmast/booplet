@@ -15,7 +15,7 @@
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::compose_mode::{AttachKind, COUNT_AT, MAX_CHARS};
 use beeper_lite_rune::keys::{
-    AttachMenuKey, ComposerBoxKey, ComposerCountKey, ComposerKey, CompletionKey, EmojiButtonKey,
+    AttachMenuKey, CompletionKey, ComposerBoxKey, ComposerCountKey, ComposerKey, EmojiButtonKey,
     ModeBarKey, PickerKey, StagedChipKey,
 };
 use beeper_lite_rune::view;
@@ -104,7 +104,10 @@ fn enter_inserts_and_escape_closes_only_the_picker() {
         rt.state.composer.text, "draft text😂",
         "the pick lands at the caret of the existing draft"
     );
-    assert!(rt.state.picker.open, "the picker stays open for another pick");
+    assert!(
+        rt.state.picker.open,
+        "the picker stays open for another pick"
+    );
     assert_eq!(rt.state.picker.query, "", "the query clears after a pick");
     assert!(rt.state.composer.focused);
 
@@ -368,7 +371,8 @@ fn a_reply_bar_shows_the_target_and_escape_cancels_without_losing_the_draft() {
     let sent = rt.state.timeline.last();
     assert_eq!(sent.map(|m| m.body.as_str()), Some("my drafton my way"));
     assert_eq!(
-        sent.and_then(|m| m.reply.as_ref()).map(|r| r.sender.as_str()),
+        sent.and_then(|m| m.reply.as_ref())
+            .map(|r| r.sender.as_str()),
         Some("Hugo Okafor"),
         "the sent message quotes the reply target"
     );
@@ -556,7 +560,11 @@ fn a_staged_attachment_can_be_removed() {
     assert!(rt.state.staged.is_none());
     let before = rt.state.timeline.len();
     update(&mut rt, AppMsg::Submit);
-    assert_eq!(rt.state.timeline.len(), before, "nothing is sent without text");
+    assert_eq!(
+        rt.state.timeline.len(),
+        before,
+        "nothing is sent without text"
+    );
 }
 
 #[test]

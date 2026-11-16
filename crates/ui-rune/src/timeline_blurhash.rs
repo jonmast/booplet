@@ -219,7 +219,10 @@ mod tests {
             assert!(decode(hash, 8, 8).is_none(), "{hash:?} must not decode");
         }
         assert!(decode("000000", 0, 8).is_none(), "a zero width is no box");
-        assert!(decode("000000", 5000, 8).is_none(), "an absurd box is refused");
+        assert!(
+            decode("000000", 5000, 8).is_none(),
+            "an absurd box is refused"
+        );
     }
 
     #[test]
@@ -248,7 +251,10 @@ mod tests {
         // red dominates blue in Oklab's own terms (a warm hue, not a cool one).
         let [_, a, b, alpha] = colour.to_oklab();
         assert!(b > 0.0, "warm (yellow/red) hue: b = {b}");
-        assert!(a.abs() < 0.4 && b < 0.4, "still a plausible colour: {a}, {b}");
+        assert!(
+            a.abs() < 0.4 && b < 0.4,
+            "still a plausible colour: {a}, {b}"
+        );
         assert_eq!(alpha, 1.0);
         assert!(average("nope").is_none());
     }

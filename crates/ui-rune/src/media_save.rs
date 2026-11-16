@@ -220,10 +220,8 @@ mod tests {
     use super::*;
 
     fn tmpdir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "beeper-lite-p6-{name}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("beeper-lite-p6-{name}-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         dir
     }
@@ -305,7 +303,10 @@ mod tests {
         let first = unique_path(&dir, "shot.png");
         std::fs::write(&first, b"x").expect("write");
         let second = unique_path(&dir, "shot.png");
-        assert_eq!(second.file_name().and_then(|s| s.to_str()), Some("shot-1.png"));
+        assert_eq!(
+            second.file_name().and_then(|s| s.to_str()),
+            Some("shot-1.png")
+        );
         assert!(!second.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }

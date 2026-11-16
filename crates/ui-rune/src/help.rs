@@ -74,7 +74,9 @@ pub fn sheet(_s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .scroll(ScrollSpec { stick_bottom: false })
+        .scroll(ScrollSpec {
+            stick_bottom: false,
+        })
         .scroll_edge_fade(20.0)
         .child(body);
 
@@ -96,8 +98,7 @@ pub fn sheet(_s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .child(scrolled)
         .child(footer(sk, platform));
 
-    el()
-        .key(HelpKey::raw())
+    el().key(HelpKey::raw())
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -132,18 +133,14 @@ fn header(sk: &Skin, platform: rune::KeyPlatform) -> El {
                         .color(sk.text),
                 )
                 .child(
-                    text(format!(
-                        "{} · {mods}",
-                        shortcuts::platform_name(platform)
-                    ))
-                    .font(TextStyle::new(10.5, 500.0))
-                    .color(sk.faint)
-                    .truncate(),
+                    text(format!("{} · {mods}", shortcuts::platform_name(platform)))
+                        .font(TextStyle::new(10.5, 500.0))
+                        .color(sk.faint)
+                        .truncate(),
                 ),
         )
         .child(
-            el()
-                .h(20.0)
+            el().h(20.0)
                 .px(7.0)
                 .radius(6.0)
                 .fill(sk.bg)
@@ -156,8 +153,7 @@ fn header(sk: &Skin, platform: rune::KeyPlatform) -> El {
                 ),
         )
         .child(
-            el()
-                .key(HelpCloseKey::raw())
+            el().key(HelpCloseKey::raw())
                 .size(26.0, 26.0)
                 .radius(13.0)
                 .center()
@@ -193,15 +189,10 @@ fn line(group: &Group, data: &shortcuts::HelpRow, sk: &Skin, w: f32) -> El {
     let mut chips = row().gap(4.0).items_center().max_w(keys_w).min_w(0.0);
     for (i, label) in data.keys.iter().enumerate() {
         if i > 0 {
-            chips = chips.child(
-                text("/")
-                    .font(TextStyle::new(10.0, 400.0))
-                    .color(sk.faint),
-            );
+            chips = chips.child(text("/").font(TextStyle::new(10.0, 400.0)).color(sk.faint));
         }
         chips = chips.child(
-            el()
-                .h(19.0)
+            el().h(19.0)
                 .px(6.0)
                 .radius(5.0)
                 .fill(sk.bg)

@@ -176,16 +176,14 @@ fn hit_row(sk: &Skin, hit: &Hit, active: bool, bar_w: f32) -> El {
         .truncate()
         .min_w(0.0);
     if !hit.ranges.is_empty() {
-        snippet = snippet.text_highlights(hit.ranges.iter().cloned().enumerate().map(
-            |(i, r)| {
-                let mark = TextHighlight::new(r, sk.accent.alpha(0.34));
-                if active && i == 0 {
-                    mark.key(FindMarkKey::raw().as_str())
-                } else {
-                    mark
-                }
-            },
-        ));
+        snippet = snippet.text_highlights(hit.ranges.iter().cloned().enumerate().map(|(i, r)| {
+            let mark = TextHighlight::new(r, sk.accent.alpha(0.34));
+            if active && i == 0 {
+                mark.key(FindMarkKey::raw().as_str())
+            } else {
+                mark
+            }
+        }));
     }
     row()
         .key(FindHitKey::new(&hit.msg_id))
@@ -194,11 +192,7 @@ fn hit_row(sk: &Skin, hit: &Hit, active: bool, bar_w: f32) -> El {
         .px(12.0)
         .gap(8.0)
         .items_center()
-        .fill(if active {
-            sk.hover
-        } else {
-            Color::TRANSPARENT
-        })
+        .fill(if active { sk.hover } else { Color::TRANSPARENT })
         .hover(sk.hover)
         .label(format!("Jump to {}'s message", hit.sender))
         .role("button")
@@ -235,9 +229,7 @@ fn chip_button(key: &str, glyph: &str, label: &str, sk: &Skin, msg: SearchMsg) -
                 .color(sk.dim)
                 .a11y_hidden(),
         )
-        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-            s.update(AppMsg::Search(msg.clone()), tx)
-        })
+        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Search(msg.clone()), tx))
 }
 
 /// Keys the find field claims. Everything else falls through to the editor, so
@@ -328,8 +320,7 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                 }),
         )
         .child(
-            el()
-                .key(SearchCloseKey::raw())
+            el().key(SearchCloseKey::raw())
                 .size(26.0, 26.0)
                 .radius(13.0)
                 .center()
@@ -353,8 +344,7 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
     for scope in Scope::ALL {
         let active = s.search.scope == scope;
         scopes = scopes.child(
-            el()
-                .key(SearchScopeKey::new(scope.id()))
+            el().key(SearchScopeKey::new(scope.id()))
                 .h(24.0)
                 .px(9.0)
                 .radius(12.0)
@@ -368,11 +358,7 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                         Color::TRANSPARENT
                     },
                 )
-                .hover(if active {
-                    Color::TRANSPARENT
-                } else {
-                    sk.hover
-                })
+                .hover(if active { Color::TRANSPARENT } else { sk.hover })
                 .press_scale(0.95)
                 .label(format!("Search {}", scope.label().to_lowercase()))
                 .role("button")
@@ -488,8 +474,7 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                 ),
         );
 
-    el()
-        .key(SearchKey::raw())
+    el().key(SearchKey::raw())
         .absolute(0.0, 0.0)
         .w_full()
         .h_full()
@@ -502,14 +487,7 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         // A column, so `items_center` centres the card across the window (the
         // outer `el()` is a row, where the same call would centre vertically and
         // leave the card at the leading edge).
-        .child(
-            col()
-                .w_full()
-                .h_full()
-                .pt(top)
-                .items_center()
-                .child(card),
-        )
+        .child(col().w_full().h_full().pt(top).items_center().child(card))
 }
 
 fn group_header(sk: &Skin, title: &str) -> El {
@@ -521,7 +499,13 @@ fn group_header(sk: &Skin, title: &str) -> El {
         .pb(2.0)
 }
 
-fn chat_row(s: &AppState, sk: &Skin, hit: &crate::search_hits::ChatHit, index: usize, active: bool) -> El {
+fn chat_row(
+    s: &AppState,
+    sk: &Skin,
+    hit: &crate::search_hits::ChatHit,
+    index: usize,
+    active: bool,
+) -> El {
     let mut name = text(hit.name.clone())
         .font(TextStyle::new(13.0, 550.0))
         .color(sk.text)
@@ -543,41 +527,25 @@ fn chat_row(s: &AppState, sk: &Skin, hit: &crate::search_hits::ChatHit, index: u
         .gap(10.0)
         .items_center()
         .radius(8.0)
-        .fill(if active {
-            sk.hover
-        } else {
-            Color::TRANSPARENT
-        })
+        .fill(if active { sk.hover } else { Color::TRANSPARENT })
         .label(format!("Open {}", hit.name));
     if let Some(chat) = s.chat(&hit.chat_id) {
         line = line.child(chat_avatar(chat, 26.0, sk));
     }
     line.child(
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(1.0)
-            .child(name)
-            .child(
-                text(hit.meta.clone())
-                    .font(TextStyle::new(11.0, 400.0))
-                    .color(sk.faint)
-                    .truncate(),
-            ),
+        col().grow(1.0).min_w(0.0).gap(1.0).child(name).child(
+            text(hit.meta.clone())
+                .font(TextStyle::new(11.0, 400.0))
+                .color(sk.faint)
+                .truncate(),
+        ),
     )
     .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
         s.update(AppMsg::Search(SearchMsg::Pick(index)), tx)
     })
 }
 
-fn message_row(
-    s: &AppState,
-    sk: &Skin,
-    hit: &Hit,
-    index: usize,
-    active: bool,
-    card_w: f32,
-) -> El {
+fn message_row(s: &AppState, sk: &Skin, hit: &Hit, index: usize, active: bool, card_w: f32) -> El {
     let mut snippet = text(hit.snippet.clone())
         .font(TextStyle::new(12.0, 400.0))
         .color(sk.dim)
@@ -600,11 +568,7 @@ fn message_row(
         .gap(10.0)
         .items_center()
         .radius(8.0)
-        .fill(if active {
-            sk.hover
-        } else {
-            Color::TRANSPARENT
-        })
+        .fill(if active { sk.hover } else { Color::TRANSPARENT })
         .label(format!("Jump to this message in {}", hit.chat_name))
         .child(
             col()
@@ -631,11 +595,7 @@ fn message_row(
                                 .min_w(0.0),
                         })
                         .child(el().grow(1.0))
-                        .child(
-                            text(when)
-                                .font(TextStyle::new(10.0, 400.0))
-                                .color(sk.faint),
-                        ),
+                        .child(text(when).font(TextStyle::new(10.0, 400.0)).color(sk.faint)),
                 )
                 .child(snippet),
         )

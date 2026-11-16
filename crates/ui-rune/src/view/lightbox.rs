@@ -68,9 +68,7 @@ pub fn lightbox(s: &AppState, sk: &Skin, w: f32, h: f32, max_bubble: f32) -> El 
         .fill(Color::BLACK.alpha(0.82))
         .backdrop_blur(18.0)
         .focusable(true)
-        .on_key(|s: &mut AppState, e: &rune::KeyEvent, tx: &mut rune::Tx| {
-            lightbox_key(s, e, tx)
-        })
+        .on_key(|s: &mut AppState, e: &rune::KeyEvent, tx: &mut rune::Tx| lightbox_key(s, e, tx))
         .transition(motion::overlay_fade())
         .modal(true, |s: &mut AppState| {
             s.quiet(AppMsg::Media(MediaMsg::Close))
@@ -102,9 +100,12 @@ pub fn fit_box(w: f32, h: f32, aspect: f32) -> (f32, f32) {
 }
 
 fn header(s: &AppState, item: &Item, index: usize, total: usize) -> El {
-    let close = round_button(MediaCloseKey::raw().as_str(), "✕", "Close  ·  Esc", |s, tx| {
-        send(s, tx, MediaMsg::Close)
-    });
+    let close = round_button(
+        MediaCloseKey::raw().as_str(),
+        "✕",
+        "Close  ·  Esc",
+        |s, tx| send(s, tx, MediaMsg::Close),
+    );
     let subtitle = if item.caption.is_empty() {
         if item.is_video() {
             media_video::subtitle(item)
@@ -120,9 +121,9 @@ fn header(s: &AppState, item: &Item, index: usize, total: usize) -> El {
         .gap(1.0)
         .child(
             text(format!("{}  ·  {} of {}", item.label(), index + 1, total))
-            .key(MediaTitleKey::raw().as_str())
-            .font(TextStyle::new(13.0, 650.0))
-            .color(Color::WHITE),
+                .key(MediaTitleKey::raw().as_str())
+                .font(TextStyle::new(13.0, 650.0))
+                .color(Color::WHITE),
         )
         .child(
             text(subtitle)
@@ -134,12 +135,14 @@ fn header(s: &AppState, item: &Item, index: usize, total: usize) -> El {
     let mut controls = row().gap(4.0).items_center();
     if !item.is_video() {
         controls = controls
-            .child(round_button(MediaZoomOutKey::raw().as_str(), "−", "Zoom out", |s, tx| {
-                send(s, tx, MediaMsg::Zoom(1.0 / 1.25))
-            }))
+            .child(round_button(
+                MediaZoomOutKey::raw().as_str(),
+                "−",
+                "Zoom out",
+                |s, tx| send(s, tx, MediaMsg::Zoom(1.0 / 1.25)),
+            ))
             .child(
-                el()
-                    .key(MediaFitKey::raw().as_str())
+                el().key(MediaFitKey::raw().as_str())
                     .h(28.0)
                     .px(10.0)
                     .radius(14.0)
@@ -147,9 +150,7 @@ fn header(s: &AppState, item: &Item, index: usize, total: usize) -> El {
                     .center()
                     .press_scale(0.96)
                     .label("Zoom to fit")
-                    .on_press_tx(|s: &mut AppState, tx: &mut rune::Tx| {
-                        send(s, tx, MediaMsg::Fit)
-                    })
+                    .on_press_tx(|s: &mut AppState, tx: &mut rune::Tx| send(s, tx, MediaMsg::Fit))
                     .child(
                         text(if s.viewer.zoom <= 1.001 {
                             "Fit".to_string()
@@ -161,9 +162,12 @@ fn header(s: &AppState, item: &Item, index: usize, total: usize) -> El {
                         .color(Color::WHITE.alpha(0.9)),
                     ),
             )
-            .child(round_button(MediaZoomInKey::raw().as_str(), "+", "Zoom in", |s, tx| {
-                send(s, tx, MediaMsg::Zoom(1.25))
-            }));
+            .child(round_button(
+                MediaZoomInKey::raw().as_str(),
+                "+",
+                "Zoom in",
+                |s, tx| send(s, tx, MediaMsg::Zoom(1.25)),
+            ));
     }
     if item.has_bytes() {
         controls = controls.child(round_button(
@@ -191,8 +195,7 @@ fn round_button(
     label: &str,
     on_press: fn(&mut AppState, &mut rune::Tx),
 ) -> El {
-    el()
-        .key(key)
+    el().key(key)
         .size(28.0, 28.0)
         .radius(14.0)
         .fill(Color::WHITE.alpha(0.10))
@@ -233,17 +236,15 @@ fn stage(
         .shadow(26.0, 70.0, Color::BLACK.alpha(0.6))
         .scale(zoom)
         .offset(pan[0], pan[1])
-        .on_drag(|s: &mut AppState, d: &mut rune::Drag, tx: &mut rune::Tx| match d.phase {
-            rune::Phase::Down => s.update(AppMsg::Media(MediaMsg::DragStart), tx),
-            rune::Phase::Move => s.update(
-                AppMsg::Media(MediaMsg::Pan {
-                    dx: d.dx,
-                    dy: d.dy,
-                }),
-                tx,
-            ),
-            rune::Phase::Up => s.update(AppMsg::Media(MediaMsg::DragEnd), tx),
-        })
+        .on_drag(
+            |s: &mut AppState, d: &mut rune::Drag, tx: &mut rune::Tx| match d.phase {
+                rune::Phase::Down => s.update(AppMsg::Media(MediaMsg::DragStart), tx),
+                rune::Phase::Move => {
+                    s.update(AppMsg::Media(MediaMsg::Pan { dx: d.dx, dy: d.dy }), tx)
+                }
+                rune::Phase::Up => s.update(AppMsg::Media(MediaMsg::DragEnd), tx),
+            },
+        )
         .child(picture(s, sk, item, pw, ph, max_bubble));
 
     // The arrows are the stage's own children, before the picture in paint order:
@@ -257,8 +258,7 @@ fn stage(
     if total > 1 {
         stage = stage
             .child(
-                el()
-                    .absolute(8.0, 0.0)
+                el().absolute(8.0, 0.0)
                     .h_full()
                     .w(44.0)
                     .center()
@@ -270,8 +270,7 @@ fn stage(
                     )),
             )
             .child(
-                el()
-                    .absolute((window_w - 52.0).max(52.0), 0.0)
+                el().absolute((window_w - 52.0).max(52.0), 0.0)
                     .h_full()
                     .w(44.0)
                     .center()
@@ -307,16 +306,10 @@ fn footer(s: &AppState, sk: &Skin, item: &Item) -> Vec<El> {
             );
         }
     }
-    if let Some(line) = s
-        .viewer
-        .still
-        .as_ref()
-        .and_then(crate::media_heic::note)
-    {
+    if let Some(line) = s.viewer.still.as_ref().and_then(crate::media_heic::note) {
         out.push(
             row().w_full().justify_center().child(
-                el()
-                    .max_w(560.0)
+                el().max_w(560.0)
                     .px(12.0)
                     .py(6.0)
                     .radius(12.0)
@@ -340,10 +333,11 @@ fn picture(s: &AppState, sk: &Skin, item: &Item, pw: f32, ph: f32, max_bubble: f
         && let Some(player) = s.viewer.player()
         && s.viewer.player_ready()
     {
-        return el()
-            .w(pw)
-            .h(ph)
-            .child(el().absolute(0.0, 0.0).size(pw, ph).video(player, SurfaceFit::Fit));
+        return el().w(pw).h(ph).child(
+            el().absolute(0.0, 0.0)
+                .size(pw, ph)
+                .video(player, SurfaceFit::Fit),
+        );
     }
     if let Some(pixels) = s.viewer.pixels().or_else(|| {
         item.spec.as_ref().and_then(|spec| {
@@ -406,8 +400,7 @@ fn picture(s: &AppState, sk: &Skin, item: &Item, pw: f32, ph: f32, max_bubble: f
     }) {
         // A HEIC still with no decoder says which format it is.
         plate.child(
-            el()
-                .absolute((pw - 44.0).max(0.0), 8.0)
+            el().absolute((pw - 44.0).max(0.0), 8.0)
                 .h(18.0)
                 .px(6.0)
                 .radius(9.0)
@@ -433,32 +426,25 @@ fn emoji_sticker(item: &Item) -> Option<String> {
 }
 
 fn play_badge(size: f32, fill: Color) -> El {
-    el()
-        .absolute(0.0, 0.0)
-        .w_full()
-        .h_full()
-        .center()
-        .child(
-            el()
-                .size(size, size)
-                .radius(size / 2.0)
-                .fill(fill)
-                .center()
-                .child(
-                    text("▶")
-                        .font(TextStyle::new(size * 0.36, 600.0))
-                        .color(Color::WHITE)
-                        .a11y_hidden(),
-                ),
-        )
+    el().absolute(0.0, 0.0).w_full().h_full().center().child(
+        el().size(size, size)
+            .radius(size / 2.0)
+            .fill(fill)
+            .center()
+            .child(
+                text("▶")
+                    .font(TextStyle::new(size * 0.36, 600.0))
+                    .color(Color::WHITE)
+                    .a11y_hidden(),
+            ),
+    )
 }
 
 fn duration_chip(item: &Item, pw: f32, ph: f32) -> El {
     let Some(ms) = item.duration_ms else {
         return el();
     };
-    el()
-        .absolute((pw - 56.0).max(0.0), (ph - 26.0).max(0.0))
+    el().absolute((pw - 56.0).max(0.0), (ph - 26.0).max(0.0))
         .h(18.0)
         .px(6.0)
         .radius(9.0)
@@ -476,7 +462,11 @@ fn duration_chip(item: &Item, pw: f32, ph: f32) -> El {
 fn filmstrip(s: &AppState, total: usize, window_w: f32) -> El {
     let fits = (((window_w - 24.0) / (THUMB_W + 6.0)).floor() as usize).max(1);
     // A trimmed strip spends one slot on its "+N" chip, so the row still fits.
-    let slots = if total > fits { fits.saturating_sub(1).max(1) } else { fits };
+    let slots = if total > fits {
+        fits.saturating_sub(1).max(1)
+    } else {
+        fits
+    };
     let (first, last) = if total <= slots {
         (0, total)
     } else {
@@ -542,8 +532,7 @@ fn filmstrip(s: &AppState, total: usize, window_w: f32) -> El {
         });
         if item.is_video() {
             thumb = thumb.child(
-                el()
-                    .absolute(0.0, 0.0)
+                el().absolute(0.0, 0.0)
                     .size(THUMB_W, THUMB_H)
                     .center()
                     .child(
@@ -564,8 +553,7 @@ fn filmstrip(s: &AppState, total: usize, window_w: f32) -> El {
 
 /// `+3` where the filmstrip is trimmed, so the count is still honest.
 fn more_thumbs(count: usize) -> El {
-    el()
-        .h(THUMB_H)
+    el().h(THUMB_H)
         .px(7.0)
         .radius(7.0)
         .fill(Color::WHITE.alpha(0.08))

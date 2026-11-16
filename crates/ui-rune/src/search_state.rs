@@ -254,9 +254,7 @@ impl AppState {
                 let next = self.search.active as i32 + step;
                 self.search.active = next.clamp(0, n as i32 - 1) as usize;
                 if let Some(row) = self.search.rows.get(self.search.active) {
-                    tx.scroll_into_view(
-                        crate::keys::SearchRowKey::new(row.key()).as_str(),
-                    );
+                    tx.scroll_into_view(crate::keys::SearchRowKey::new(row.key()).as_str());
                 }
             }
             SearchMsg::Accept => self.accept_global(tx),

@@ -166,11 +166,7 @@ pub fn toned(emoji: &'static Emoji, tone: SkinTone) -> &'static Emoji {
 /// Picker columns for a panel `width` points wide: eight on the narrow layout, ten on the
 /// wide one, so a cell never gets so small that a family emoji blurs into a smudge.
 pub fn columns(width: f32) -> usize {
-    if width < 460.0 {
-        8
-    } else {
-        10
-    }
+    if width < 460.0 { 8 } else { 10 }
 }
 
 /// The `:shortcode:` completion popup: a short list above the caret. It never takes focus;
@@ -319,7 +315,11 @@ mod tests {
     fn insertion_adds_one_space_only_when_needed() {
         assert_eq!(insertion("👍", None), "👍 ");
         assert_eq!(insertion("👍", Some(' ')), "👍");
-        assert_eq!(insertion("👍", Some('x')), "👍 ", "one space before the next word");
+        assert_eq!(
+            insertion("👍", Some('x')),
+            "👍 ",
+            "one space before the next word"
+        );
     }
 
     #[test]

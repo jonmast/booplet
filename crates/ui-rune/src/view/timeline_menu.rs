@@ -32,8 +32,7 @@ pub fn overlays(s: &AppState, sk: &Skin) -> Vec<El> {
         && let Some(msg) = s.timeline.iter().find(|m| m.id == id)
     {
         out.push(
-            el()
-                .key(MessageMenuScrimKey::raw())
+            el().key(MessageMenuScrimKey::raw())
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
@@ -48,8 +47,7 @@ pub fn overlays(s: &AppState, sk: &Skin) -> Vec<El> {
         && let Some(msg) = s.timeline.iter().find(|m| m.id == id)
     {
         out.push(
-            el()
-                .key(ReactionPickerScrimKey::raw())
+            el().key(ReactionPickerScrimKey::raw())
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h_full()
@@ -82,7 +80,9 @@ pub fn source_sheet(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .w_full()
         .min_h(0.0)
         .grow(1.0)
-        .scroll(rune::ScrollSpec { stick_bottom: false })
+        .scroll(rune::ScrollSpec {
+            stick_bottom: false,
+        })
         .scroll_edge_fade(12.0)
         .child(
             text(timeline_menu::source_json(msg))
@@ -121,8 +121,7 @@ pub fn source_sheet(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                         .min_w(0.0),
                 )
                 .child(
-                    el()
-                        .key(SourceCloseKey::raw())
+                    el().key(SourceCloseKey::raw())
                         .size(24.0, 24.0)
                         .radius(7.0)
                         .center()
@@ -148,8 +147,7 @@ pub fn source_sheet(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         )
         .child(el().h(1.0).w_full().fill(sk.border))
         .child(body);
-    el()
-        .absolute(0.0, 0.0)
+    el().absolute(0.0, 0.0)
         .w_full()
         .h_full()
         .fill(Color::BLACK.alpha(if sk.dark { 0.46 } else { 0.22 }))
@@ -191,8 +189,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
     for emoji in timeline_menu::QUICK {
         let id = msg.id.clone();
         quick = quick.child(
-            el()
-                .key(MessageMenuItemKey::new(format!("{}-quick-{emoji}", msg.id)))
+            el().key(MessageMenuItemKey::new(format!("{}-quick-{emoji}", msg.id)))
                 .size(32.0, 30.0)
                 .radius(7.0)
                 .center()
@@ -387,7 +384,11 @@ fn item(
         .gap(9.0)
         .items_center()
         .radius(7.0)
-        .hover(if enabled { sk.hover } else { Color::TRANSPARENT })
+        .hover(if enabled {
+            sk.hover
+        } else {
+            Color::TRANSPARENT
+        })
         .press_scale(if enabled { 0.985 } else { 1.0 })
         .label(label.to_string())
         .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
@@ -402,7 +403,11 @@ fn item(
                 .w(16.0)
                 .a11y_hidden(),
         )
-        .child(text(label.to_string()).font(TextStyle::new(12.0, 500.0)).color(fg))
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(12.0, 500.0))
+                .color(fg),
+        )
 }
 
 // ---------------------------------------------------------------------------
@@ -468,19 +473,10 @@ fn reaction_picker(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         .child(grid)
 }
 
-fn picker_cell(
-    _s: &AppState,
-    msg: &Msg,
-    emoji: &str,
-    w: f32,
-    h: f32,
-    font: f32,
-    sk: &Skin,
-) -> El {
+fn picker_cell(_s: &AppState, msg: &Msg, emoji: &str, w: f32, h: f32, font: f32, sk: &Skin) -> El {
     let id = msg.id.clone();
     let key_emoji = emoji.to_string();
-    el()
-        .key(ReactionPickerCellKey::new(format!("{}-{emoji}", msg.id)))
+    el().key(ReactionPickerCellKey::new(format!("{}-{emoji}", msg.id)))
         .size(w, h)
         .radius(7.0)
         .center()
@@ -574,13 +570,7 @@ fn reactors_list(s: &AppState, msg: &Msg, emoji: &str, sk: &Skin) -> El {
 
 /// The reaction chip's hover hook: a non-pinned list opens on entry and closes
 /// on leave; a pinned one (secondary press or the Menu key) ignores the pointer.
-pub fn hover_reactors(
-    s: &mut AppState,
-    msg_id: &str,
-    emoji: &str,
-    over: bool,
-    tx: &mut Tx,
-) {
+pub fn hover_reactors(s: &mut AppState, msg_id: &str, emoji: &str, over: bool, tx: &mut Tx) {
     if over {
         s.update(
             AppMsg::OpenReactors {
@@ -592,21 +582,18 @@ pub fn hover_reactors(
         );
         return;
     }
-    let close = s.menus.reactors.as_ref().is_some_and(|r| {
-        !r.pinned && r.msg_id == msg_id && r.emoji == emoji
-    });
+    let close = s
+        .menus
+        .reactors
+        .as_ref()
+        .is_some_and(|r| !r.pinned && r.msg_id == msg_id && r.emoji == emoji);
     if close {
         s.update(AppMsg::CloseReactors, tx);
     }
 }
 
 /// The reaction chip's secondary-press hook: pin the list at the pointer's chip.
-pub fn pin_reactors(
-    s: &mut AppState,
-    msg_id: &str,
-    emoji: &str,
-    tx: &mut Tx,
-) {
+pub fn pin_reactors(s: &mut AppState, msg_id: &str, emoji: &str, tx: &mut Tx) {
     s.update(
         AppMsg::OpenReactors {
             msg_id: msg_id.to_string(),

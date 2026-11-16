@@ -46,9 +46,10 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin) -> El {
     let opened = s.lightbox.as_deref() == Some(msg.id.as_str());
     let label = "Sticker";
     let press = move |s: &mut AppState, tx: &mut rune::Tx| {
-        s.update(AppMsg::Media(crate::media_viewer::MediaMsg::Open(
-            open_id.clone(),
-        )), tx)
+        s.update(
+            AppMsg::Media(crate::media_viewer::MediaMsg::Open(open_id.clone())),
+            tx,
+        )
     };
 
     if pictographic(s, msg) {
@@ -70,7 +71,11 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             .w(w)
             .h(h)
             .rotate(-0.015)
-            .shadow(10.0, 18.0, Color::BLACK.alpha(if sk.dark { 0.45 } else { 0.22 }))
+            .shadow(
+                10.0,
+                18.0,
+                Color::BLACK.alpha(if sk.dark { 0.45 } else { 0.22 }),
+            )
             .child(crate::timeline_media::picture(
                 s,
                 msg,
@@ -93,8 +98,7 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         if !decoded {
             // Nothing has arrived yet: name the format instead of leaving a hole.
             out = out.child(
-                el()
-                    .absolute(6.0, h - 22.0)
+                el().absolute(6.0, h - 22.0)
                     .h(16.0)
                     .px(6.0)
                     .radius(8.0)
@@ -138,8 +142,7 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin) -> El {
     if opened {
         return el().size(STICKER_BOX, STICKER_BOX);
     }
-    el()
-        .key(MediaKey::new(format!("{}-0", msg.id)).as_str())
+    el().key(MediaKey::new(format!("{}-0", msg.id)).as_str())
         .size(STICKER_BOX, STICKER_BOX)
         .center()
         .press_scale(0.97)

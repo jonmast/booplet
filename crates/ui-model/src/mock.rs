@@ -12,9 +12,7 @@ use beeper_lite_core::roomlist::preview_line;
 use beeper_lite_core::util::preview_body;
 
 use crate::backend::Backend;
-use crate::model::{
-    Account, Chat, Media, Msg, Network, Reaction, ReplyRef, Tick, inbox_order,
-};
+use crate::model::{Account, Chat, Media, Msg, Network, Reaction, ReplyRef, Tick, inbox_order};
 
 // ---------------------------------------------------------------------------
 // Deterministic PRNG (identical to crates/app/src/backend.rs)
@@ -120,10 +118,44 @@ const FIRST: &[&str] = &[
 ];
 
 const LAST: &[&str] = &[
-    "Chen", "Okafor", "Bauer", "Silva", "Kowalski", "Nakamura", "Haddad", "Larsen", "Moreau",
-    "Rossi", "Novak", "Fischer", "Reyes", "Walter", "Ibrahim", "Sato", "Klein", "Duarte", "Meyer",
-    "Ali", "Berger", "Costa", "Nguyen", "Olsen", "Petrov", "Quinn", "Rahman", "Varga", "Weiss",
-    "Lindqvist", "Osei", "Ferreira", "Hartmann", "Yilmaz", "Kim", "Dubois", "Bianchi", "Andersen",
+    "Chen",
+    "Okafor",
+    "Bauer",
+    "Silva",
+    "Kowalski",
+    "Nakamura",
+    "Haddad",
+    "Larsen",
+    "Moreau",
+    "Rossi",
+    "Novak",
+    "Fischer",
+    "Reyes",
+    "Walter",
+    "Ibrahim",
+    "Sato",
+    "Klein",
+    "Duarte",
+    "Meyer",
+    "Ali",
+    "Berger",
+    "Costa",
+    "Nguyen",
+    "Olsen",
+    "Petrov",
+    "Quinn",
+    "Rahman",
+    "Varga",
+    "Weiss",
+    "Lindqvist",
+    "Osei",
+    "Ferreira",
+    "Hartmann",
+    "Yilmaz",
+    "Kim",
+    "Dubois",
+    "Bianchi",
+    "Andersen",
 ];
 
 const GROUP_NAMES: &[(Network, &[&str])] = &[
@@ -862,9 +894,7 @@ impl Backend for MockBackend {
     }
 
     fn open_chat(&self, chat_id: &str) -> Vec<Msg> {
-        self.chat(chat_id)
-            .map(messages)
-            .unwrap_or_default()
+        self.chat(chat_id).map(messages).unwrap_or_default()
     }
 
     fn older(&self, chat_id: &str, before_ts: i64, limit: usize) -> Vec<Msg> {
@@ -935,7 +965,10 @@ mod tests {
     fn curated_chat_has_every_variant() {
         let cs = chats(1000);
         let tl = messages(&cs[0]);
-        assert!(tl.iter().any(|m| m.media == Media::Image && m.photo == Some(1)));
+        assert!(
+            tl.iter()
+                .any(|m| m.media == Media::Image && m.photo == Some(1))
+        );
         assert!(tl.iter().any(|m| m.reply.is_some()));
         assert!(tl.iter().any(|m| m.reactions.len() == 3));
         assert!(tl.iter().any(|m| m.media == Media::Voice));
@@ -956,7 +989,10 @@ mod tests {
     #[test]
     fn inbox_rows_are_sorted_pinned_then_recent() {
         let cs = chats(100);
-        assert!(cs.windows(2).all(|w| inbox_order(&w[0], &w[1]) != std::cmp::Ordering::Greater));
+        assert!(
+            cs.windows(2)
+                .all(|w| inbox_order(&w[0], &w[1]) != std::cmp::Ordering::Greater)
+        );
     }
 
     #[test]
