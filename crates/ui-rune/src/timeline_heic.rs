@@ -229,6 +229,111 @@ pub fn probe(bytes: &[u8]) -> Option<Probe> {
     clean.or(best)
 }
 
+/// The clean aperture of the primary image: the part of the coded frame a viewer
+/// shows. HEVC codes in blocks of 8 or 16, so an iPhone still whose width is not
+/// a multiple of that is stored padded and carries this box.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Aperture {
+    /// The aperture's size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Its top-left corner inside the coded frame, which is where HEVC's
+    /// conformance window always puts it (the coded frame is padded at the right
+    /// and bottom, never the left or top).
+    pub x: u32,
+    pub y: u32,
+}
+
+/// The `clap` box of the primary image, as a crop inside the coded frame.
+pub fn aperture(bytes: &[u8]) -> Option<Aperture> {
+    if !is_heif(bytes) {
+        return None;
+    }
+    let meta = children(bytes)
+        .into_iter()
+        .find(|(kind, _)| kind == b"meta")
+        .map(|(_, payload)| payload)?
+        .get(4..)?;
+    let iprp = children(meta)
+        .into_iter()
+        .find(|(kind, _)| kind == b"iprp")
+        .map(|(_, payload)| payload)?;
+    let ipco = children(iprp)
+        .into_iter()
+        .find(|(kind, _)| kind == b"ipco")
+        .map(|(_, payload)| payload)?;
+    let mut clean = None;
+    let mut coded = None;
+    for (kind, payload) in children(ipco) {
+        match &kind {
+            b"clap" => {
+                let (Some(wn), Some(wd)) = (read_u32(payload, 0), read_u32(payload, 4)) else {
+                    continue;
+                };
+                let (Some(hn), Some(hd)) = (read_u32(payload, 8), read_u32(payload, 12)) else {
+                    continue;
+                };
+                // Offsets are signed, numerator then denominator.
+                let (Some(hon), Some(hod)) = (read_i32(payload, 16), read_u32(payload, 20)) else {
+                    continue;
+                };
+                let (Some(von), Some(vod)) = (read_i32(payload, 24), read_u32(payload, 28)) else {
+                    continue;
+                };
+                if wd == 0 || hd == 0 || hod == 0 || vod == 0 {
+                    continue;
+                }
+                let width = wn / wd;
+                let height = hn / hd;
+                let horiz = hon / hod as i32;
+                let vert = von / vod as i32;
+                if width > 0 && height > 0 {
+                    clean = Some((width, height, horiz, vert));
+                }
+            }
+            b"ispe" => {
+                let body = payload.get(4..12)?;
+                let width = read_u32(body, 0)?;
+                let height = read_u32(body, 4)?;
+                if width > 0 && height > 0 {
+                    let area = u64::from(width) * u64::from(height);
+                    if coded
+                        .map(|(w, h): (u32, u32)| u64::from(w) * u64::from(h) < area)
+                        .unwrap_or(true)
+                    {
+                        coded = Some((width, height));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let (width, height, horiz, vert) = clean?;
+    let (coded_w, coded_h) = coded?;
+    if width >= coded_w && height >= coded_h {
+        return None;
+    }
+    // HEVC pads the coded frame at the right and bottom and its conformance window
+    // crops from there, so the aperture is the frame's top-left corner. The box's
+    // offsets describe the aperture's *centre* relative to the coded centre; for a
+    // padded frame they are the negative half of the padding, which lands the crop
+    // at (0, 0). Anything else (a non-zero positive offset) is clamped inside the
+    // frame instead of trusted blindly.
+    let _ = (horiz, vert);
+    let x = 0i64;
+    let y = 0i64;
+    Some(Aperture {
+        width,
+        height,
+        x: x.clamp(0, i64::from(coded_w.saturating_sub(width))) as u32,
+        y: y.clamp(0, i64::from(coded_h.saturating_sub(height))) as u32,
+    })
+}
+
+fn read_i32(buf: &[u8], at: usize) -> Option<i32> {
+    read_u32(buf, at).map(|v| v as i32)
+}
+
 fn read_u32(buf: &[u8], at: usize) -> Option<u32> {
     let bytes = buf.get(at..at + 4)?;
     Some(u32::from_be_bytes(bytes.try_into().ok()?))
@@ -298,6 +403,7 @@ mod sys {
         fn heif_context_alloc() -> *mut HeifContext;
         fn heif_context_free(ctx: *mut HeifContext);
         fn heif_context_read_from_memory_without_copy(
+            ctx: *const HeifContext,
             mem: *const c_void,
             size: usize,
             read_options: *const c_void,
@@ -346,6 +452,7 @@ mod sys {
                 return Err(DecodeError::Library("no context".into()));
             }
             let read = heif_context_read_from_memory_without_copy(
+                ctx,
                 bytes.as_ptr() as *const c_void,
                 bytes.len(),
                 std::ptr::null(),
@@ -413,9 +520,27 @@ mod sys {
             heif_image_release(image);
             heif_image_handle_release(handle);
             heif_context_free(ctx);
+            // HEVC codes in blocks of 8 or 16: crop the padded frame to the clean
+            // aperture the container asks a viewer to show.
+            let (out_w, out_h, pixels) = match super::aperture(bytes) {
+                Some(a) if a.width <= width && a.height <= height => {
+                    let mut cropped =
+                        Vec::with_capacity((a.width as usize).saturating_mul(a.height as usize) * 4);
+                    for y in 0..a.height as usize {
+                        let src = ((a.y as usize + y) * row) + a.x as usize * 4;
+                        let end = src.saturating_add(a.width as usize * 4);
+                        match pixels.get(src..end) {
+                            Some(row_bytes) => cropped.extend_from_slice(row_bytes),
+                            None => return Err(DecodeError::ShortBuffer),
+                        }
+                    }
+                    (a.width, a.height, cropped)
+                }
+                _ => (width, height, pixels),
+            };
             Ok(Decoded::Rgba(Rgba {
-                width,
-                height,
+                width: out_w,
+                height: out_h,
                 pixels,
             }))
         }

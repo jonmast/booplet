@@ -87,6 +87,14 @@ pub fn media(now: i64) -> Vec<Msg> {
     let mut sticker = at("media-7", MAYA, "🎉", false, now - 500);
     sticker.media = Media::Sticker;
     rows.push(sticker);
+    // A live sticker: an image (webp) with no bytes yet. It must not be blank.
+    let mut live_sticker = at("media-11", TOM, "", false, now - 480);
+    live_sticker.media = Media::Sticker;
+    let mut sticker_spec = spec(Media::Sticker, "image/webp");
+    sticker_spec.aspect = 1.0;
+    sticker_spec.blurhash = Some("L6PZfSi_.AyE_3t7t7R**0o#DgR4".into());
+    live_sticker.media_spec = Some(sticker_spec);
+    rows.push(live_sticker);
     let mut file = at("media-8", TOM, "flat-12-lease.pdf", false, now - 400);
     file.media = Media::File;
     let mut file_spec = spec(Media::File, "application/pdf");
@@ -358,8 +366,20 @@ pub fn heic(now: i64) -> Vec<Msg> {
     heic_spec.aspect = 3024.0 / 4032.0;
     heic_spec.width = 4032;
     heic_spec.height = 3024;
+    // A photo's own blurred colours, so the placeholder is not a flat block.
+    heic_spec.blurhash = Some("L6PZfSi_.AyE_3t7t7R**0o#DgR4".into());
     still.media_spec = Some(heic_spec);
     rows.push(still);
+    // A text row between the two photos: consecutive media collapse into one
+    // gallery, and the HEIC still is a single bubble whose aspect the test checks.
+    rows.push(at("heic-4", TOM, "and here it is as a JPEG", false, now - 780));
+    let mut jpeg = at("heic-3", MAYA, "", false, now - 760);
+    jpeg.media = Media::Image;
+    let mut jpeg_spec = spec(Media::Image, "image/jpeg");
+    jpeg_spec.aspect = 0.75;
+    jpeg_spec.blurhash = Some("LEHV6nWB2yk8pyo0adR*.7kCMdnj".into());
+    jpeg.media_spec = Some(jpeg_spec);
+    rows.push(jpeg);
     rows
 }
 

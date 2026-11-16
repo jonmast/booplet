@@ -134,11 +134,11 @@ pub fn plan(timeline: &[Msg], index: usize) -> RowPlan {
     let Some(msg) = timeline.get(index) else {
         return hidden;
     };
-    let day = timeline
-        .get(index.wrapping_sub(1))
-        .filter(|_| index > 0)
-        .map(|prev| prev.day != msg.day)
-        .unwrap_or(true);
+    let previous_day = timeline[..index]
+        .iter()
+        .rev()
+        .find(|prev| !prev.notice);
+    let day = previous_day.map(|prev| prev.day != msg.day).unwrap_or(true);
 
     if consumed(timeline, index) {
         return RowPlan { day, ..hidden };
@@ -149,9 +149,12 @@ pub fn plan(timeline: &[Msg], index: usize) -> RowPlan {
     });
 
     if msg.notice {
+        // A notice has no day of its own to divide (a generated "New messages"
+        // marker carries no timestamp), so it never draws a divider. The message
+        // after it does, once, which is what stops two "Today"s around a marker.
         return RowPlan {
             kind: RowKind::Notice,
-            day,
+            day: false,
             first: true,
             last: true,
             gallery: None,
@@ -275,6 +278,33 @@ mod tests {
         assert!(plan(&tl, 2).day);
         // A day change also breaks the sender run.
         assert!(plan(&tl, 2).first);
+    }
+
+    #[test]
+    fn a_notice_never_draws_a_day_divider() {
+        let base = 1_700_000_000;
+        let mut notice = Msg::new("n", "", "New messages", false, base + 30);
+        notice.notice = true;
+        notice.day = 0; // a generated marker carries no day
+        let tl = vec![
+            msg("a", "Maya", base, false),
+            notice,
+            msg("b", "Maya", base + 60, false),
+        ];
+        assert!(!plan(&tl, 1).day, "the marker itself draws no divider");
+        assert!(!plan(&tl, 2).day, "and the message after it is the same day");
+        // A real day change after a notice still divides once, at the message.
+        let next_day = vec![
+            msg("a", "Maya", base, false),
+            {
+                let mut n = Msg::new("n", "", "New messages", false, base + 30);
+                n.notice = true;
+                n.day = 0;
+                n
+            },
+            msg("c", "Maya", base + 86_400, false),
+        ];
+        assert!(plan(&next_day, 2).day);
     }
 
     #[test]

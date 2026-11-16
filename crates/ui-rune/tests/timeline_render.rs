@@ -16,7 +16,7 @@ use beeper_lite_rune::keys::{
 };
 use beeper_lite_rune::timeline_fixtures as fx;
 use beeper_lite_rune::{view, view::view as root_view};
-use rune::{Env, Runtime, Tx};
+use rune::{Env, Runtime};
 
 const NOW: i64 = 1_763_251_200;
 
@@ -536,7 +536,8 @@ fn a_failed_send_offers_a_retry_that_walks_the_ticks_again() {
 
 #[test]
 fn a_heic_row_reserves_its_container_aspect() {
-    let mut rt = runtime(fx::heic(NOW), (1000.0, 800.0));
+    let mut rt = runtime(fx::heic(NOW), (1000.0, 1200.0));
+    settle(&mut rt, 6);
     let tile = rt
         .presented(beeper_lite_rune::keys::MatchedPhotoKey::new("heic-2").as_str())
         .expect("the HEIC tile is mounted")
@@ -675,4 +676,162 @@ fn a_live_row_without_a_texture_still_reserves_a_tile() {
 #[allow(dead_code)]
 fn _same_view_as_the_binary(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
     view(s, cx)
+}
+
+// ---------------------------------------------------------------------------
+// Live-smoke regressions (docs/qa/rune-live-smoke.md, P2 items)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_page_that_was_already_there_does_not_animate_in() {
+    // Every row of the fixture claims to be "fresh", as a live page's newest
+    // rows do; a chat that just opened must still paint them still.
+    let mut rows = fx::media(NOW);
+    for row in rows.iter_mut() {
+        row.fresh = true;
+    }
+    let mut rt = runtime(rows, (1000.0, 800.0));
+    settle(&mut rt, 8);
+    let moving: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.moving && !e.exiting)
+        .filter_map(|e| e.key)
+        .collect();
+    assert!(
+        moving.is_empty(),
+        "nothing animates after a chat opens: {moving:?}"
+    );
+
+    // A message that really does arrive later still pops in.
+    let mut late = Msg::new("late", "Maya Chen", "just landed", false, NOW + 30);
+    late.fresh = true;
+    rt.state.timeline.push(late);
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    let popped = rt
+        .presented_pose(MessageRowKey::new("late").as_str())
+        .map(|p| p.moving());
+    assert_eq!(popped, Some(true), "a new message springs in");
+}
+
+#[test]
+fn a_notice_does_not_split_a_day_into_two_dividers() {
+    let mut rt = runtime(fx::states(NOW), (1000.0, 800.0));
+    settle(&mut rt, 6);
+    let labels: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .filter(|t| t == "Yesterday" || t == "Today" || t == "Fri")
+        .collect();
+    let mut counted = std::collections::HashMap::new();
+    for label in labels {
+        *counted.entry(label).or_insert(0) += 1;
+    }
+    assert!(
+        counted.values().all(|n| *n == 1),
+        "each day label appears once: {counted:?}"
+    );
+
+    // The same holds with the live "New messages" marker between them.
+    let mut rows = fx::states(NOW);
+    let mut marker = Msg::new("marker", "", "New messages", false, NOW - 900);
+    marker.notice = true;
+    marker.day = 0;
+    rows.insert(rows.len().saturating_sub(4), marker);
+    // Tall enough that the older day's divider is still mounted (a stroked-out
+    // virtual row is not evidence either way).
+    let mut rt = runtime(rows, (1000.0, 1400.0));
+    settle(&mut rt, 6);
+    // The fixture's clock is frozen, so the older day is the weekday label
+    // (the same "Fri" the first half of the test counts).
+    let yesterday = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.text)
+        .filter(|t| t == "Fri")
+        .count();
+    assert_eq!(yesterday, 1, "one divider around the marker, not two");
+}
+
+#[test]
+fn the_header_does_not_invent_presence() {
+    let rt = runtime(fx::text_block(NOW), (1000.0, 800.0));
+    let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
+    assert!(
+        !texts.iter().any(|t| t.contains("online")),
+        "the header claims no presence: {texts:?}"
+    );
+}
+
+#[test]
+fn a_sticker_with_no_bytes_yet_is_not_an_empty_bubble() {
+    let mut rt = runtime(fx::media(NOW), (1000.0, 900.0));
+    settle(&mut rt, 6);
+    // The live sticker (an image with no texture) says what it is.
+    let labelled = rt.elements().into_iter().any(|e| {
+        e.text
+            .as_deref()
+            .is_some_and(|t| t == "STICKER" || t == "Sticker")
+    });
+    assert!(labelled, "a sticker placeholder names itself");
+    // The mock sticker (an emoji body) draws its emoji bright and large.
+    let emoji = rt
+        .elements()
+        .into_iter()
+        .any(|e| e.text.as_deref() == Some("🎉") && e.rect[3] > 40.0);
+    assert!(emoji, "an emoji sticker draws at sticker size");
+}
+
+#[test]
+fn the_conversation_key_has_one_owner() {
+    let rt = runtime(fx::text_block(NOW), (1000.0, 800.0));
+    let owners = rt
+        .elements()
+        .into_iter()
+        .filter(|e| e.key.as_deref() == Some(beeper_lite_rune::keys::ConversationKey::raw().as_str()))
+        .count();
+    assert_eq!(owners, 1, "a key resolves to one element, not two");
+}
+
+#[test]
+fn a_read_only_backend_opens_without_a_caret() {
+    struct ReadOnly;
+    impl beeper_lite_ui_model::backend::Backend for ReadOnly {
+        fn label(&self) -> &str {
+            "test"
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn chats(&self) -> Vec<beeper_lite_ui_model::model::Chat> {
+            vec![beeper_lite_ui_model::model::Chat::empty(
+                "ro",
+                "Read only",
+                beeper_lite_ui_model::model::Network::Sms,
+            )]
+        }
+        fn open_chat(&self, _: &str) -> Vec<Msg> {
+            fx::text_block(NOW)
+        }
+    }
+    let mut rt = Runtime::new(
+        AppState::with_backend_for_test(std::rc::Rc::new(ReadOnly), None),
+        view::view,
+        (1000.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    // Before any frame: the constructor is what must not ask for the caret.
+    // (Other layers' handlers — search restore, the settings sheet — may move
+    // focus later; the read-only *look* of the field is the composer view's job.)
+    assert!(
+        !rt.state.composer.focused,
+        "a read-only composer must not open on a caret"
+    );
+    assert!(!rt.state.can_compose());
+    rt.on_key = Some(beeper_lite_rune::input::on_key);
+    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
 }

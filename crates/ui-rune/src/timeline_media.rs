@@ -104,6 +104,11 @@ fn seed_of(id: &str) -> u64 {
 }
 
 /// A photo, or the same box painted as a placeholder while the bytes load.
+///
+/// Order: the decoded texture the live media pipeline handed us (`AppState::
+/// bubble_image`, keyed by `MediaSpec::cache_key`), then the mock's procedural
+/// photo, then the event's own blurhash colours, then a neutral tint. The box is
+/// always the photo's aspect, so nothing reflows when the bytes land.
 fn picture(
     s: &AppState,
     msg: &Msg,
@@ -112,51 +117,74 @@ fn picture(
     radius: f32,
     sk: &Skin,
     dim: Color,
+    max_w: f32,
 ) -> El {
-    let index = msg
-        .photo
-        .unwrap_or(0)
-        .min(s.photos.len().saturating_sub(1));
-    match s.photos.get(index) {
-        Some(pixels) if msg.photo.is_some() => el()
+    if let Some(image) = s.bubble_image(msg, max_w) {
+        return el()
             .w(w)
             .h(h)
             .radius(radius)
             .clip_rounded(radius)
-            .pixels_fit(pixels, SurfaceFit::Fill),
-        _ => {
-            // No texture yet: reserve the shape with the media's own tint so the
-            // row reads as "an image is coming" rather than as a gap.
-            let tint = avatar_color(seed_of(&msg.id), sk.dark);
-            let mut tile = el()
-                .w(w)
-                .h(h)
-                .radius(radius)
-                .clip_rounded(radius)
-                .gradient(tint.alpha(0.85), tint.alpha(0.45))
-                .center()
-                .child(photo_glyph(26.0, Color::WHITE.alpha(0.9), dim));
-            // A HEIC has a decoder only in a `heic` build; saying which format it
-            // is beats a placeholder that never explains itself.
-            if is_heic(msg) {
-                tile = tile.child(
-                    el()
-                        .absolute(6.0, h - 22.0)
-                        .h(16.0)
-                        .px(5.0)
-                        .radius(8.0)
-                        .fill(Color::BLACK.alpha(0.42))
-                        .center()
-                        .child(
-                            text("HEIC")
-                                .font(TextStyle::new(8.5, 700.0))
-                                .color(Color::WHITE.alpha(0.92)),
-                        ),
-                );
-            }
-            tile
-        }
+            .pixels_fit(image.pixels(), SurfaceFit::Fill);
     }
+    let index = msg
+        .photo
+        .unwrap_or(0)
+        .min(s.photos.len().saturating_sub(1));
+    if msg.photo.is_some()
+        && let Some(pixels) = s.photos.get(index)
+    {
+        return el()
+            .w(w)
+            .h(h)
+            .radius(radius)
+            .clip_rounded(radius)
+            .pixels_fit(pixels, SurfaceFit::Fill);
+    }
+    let hash = msg
+        .media_spec
+        .as_ref()
+        .and_then(|spec| spec.blurhash.as_deref())
+        .and_then(crate::timeline_blurhash::average);
+    let (top, bottom) = match hash {
+        // A blurhash is the photo in miniature: its average colour, lightened at
+        // the top and deepened at the bottom, reads as the blurred photo itself.
+        Some(colour) => (
+            colour.mix(Color::WHITE, 0.10).alpha(0.92),
+            colour.mix(Color::BLACK, 0.22).alpha(0.92),
+        ),
+        None => {
+            let tint = avatar_color(seed_of(&msg.id), sk.dark);
+            (tint.alpha(0.85), tint.alpha(0.45))
+        }
+    };
+    let mut tile = el()
+        .w(w)
+        .h(h)
+        .radius(radius)
+        .clip_rounded(radius)
+        .gradient(top, bottom)
+        .center()
+        .child(photo_glyph(24.0, Color::WHITE.alpha(0.85), dim));
+    // A HEIC has a decoder only in a `heic` build; saying which format it is
+    // beats a placeholder that never explains itself.
+    if is_heic(msg) {
+        tile = tile.child(
+            el()
+                .absolute(6.0, h - 22.0)
+                .h(16.0)
+                .px(5.0)
+                .radius(8.0)
+                .fill(Color::BLACK.alpha(0.42))
+                .center()
+                .child(
+                    text("HEIC")
+                        .font(TextStyle::new(8.5, 700.0))
+                        .color(Color::WHITE.alpha(0.92)),
+                ),
+        );
+    }
+    tile
 }
 
 /// The camera outline drawn on a placeholder (and behind a slow photo).
@@ -213,6 +241,7 @@ fn tile(
     sk: &Skin,
     dim: Color,
     matched: bool,
+    max_w: f32,
 ) -> El {
     let open_id = msg.id.clone();
     let already_open = s.lightbox.as_deref() == Some(msg.id.as_str());
@@ -221,14 +250,14 @@ fn tile(
         return el().w(w).h(h);
     }
     let video = msg.media == Media::Video;
-    let mut body = picture(s, msg, w, h, radius, sk, dim);
+    let mut body = picture(s, msg, w, h, radius, sk, dim, max_w);
     if video {
         body = el()
             .w(w)
             .h(h)
             .radius(radius)
             .clip_rounded(radius)
-            .child(picture(s, msg, w, h, radius, sk, dim))
+            .child(picture(s, msg, w, h, radius, sk, dim, max_w))
             .child(
                 el()
                     .absolute(0.0, 0.0)
@@ -276,7 +305,7 @@ pub fn single(s: &AppState, msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El 
     let dim = if mine { Color::WHITE.alpha(0.8) } else { sk.dim };
     let (w, h) = single_box(aspect_of(msg), max_w);
     let key = MediaKey::new(format!("{}-0", msg.id));
-    tile(s, msg, key, w, h, 12.0, sk, dim, true)
+    tile(s, msg, key, w, h, 12.0, sk, dim, true, max_w)
 }
 
 /// A gallery grid: 2 tiles side by side, 3 as one tall tile beside two stacked,
@@ -298,6 +327,7 @@ pub fn gallery(s: &AppState, tiles: &[(usize, &Msg)], sk: &Skin, max_w: f32, min
             sk,
             dim,
             false,
+            max_w,
         )
     };
     match tiles.len() {
@@ -494,14 +524,35 @@ pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
         )
 }
 
-/// A sticker: the emoji itself at sticker size, no bubble behind it.
-pub fn sticker(msg: &Msg, sk: &Skin) -> El {
-    let body = if msg.body.trim().is_empty() {
-        "🩷".to_string()
-    } else {
-        msg.body.clone()
-    };
-    let emoji = body.chars().count() <= 4;
+/// A sticker: an image at sticker size with no bubble behind it. A sticker whose
+/// bytes have not arrived keeps its box and says "Sticker", so it never reads as
+/// an empty bubble; a mock sticker that carries an emoji draws it large.
+pub fn sticker(s: &AppState, msg: &Msg, sk: &Skin) -> El {
+    let body = msg.body.trim().to_string();
+    let emoji = !body.is_empty() && body.chars().count() <= 4;
+    let has_spec = msg.media_spec.is_some();
+    if has_spec && !emoji {
+        let (w, h) = single_box(aspect_of(msg).max(0.8), 148.0);
+        let dim = sk.dim;
+        return el()
+            .w(w)
+            .h(h)
+            .child(picture(s, msg, w, h, 14.0, sk, dim, 148.0))
+            .child(
+                el()
+                    .absolute(0.0, h - 22.0)
+                    .h(16.0)
+                    .px(6.0)
+                    .radius(8.0)
+                    .fill(Color::BLACK.alpha(0.42))
+                    .center()
+                    .child(
+                        text("STICKER")
+                            .font(TextStyle::new(8.5, 700.0))
+                            .color(Color::WHITE.alpha(0.9)),
+                    ),
+            );
+    }
     el()
         .size(116.0, 116.0)
         .center()
@@ -513,9 +564,13 @@ pub fn sticker(msg: &Msg, sk: &Skin) -> El {
                 .color(sk.text)
                 .rotate(-0.06)
         } else {
-            text(body)
-                .font(TextStyle::new(12.0, 500.0))
-                .color(sk.dim)
+            text(if body.is_empty() {
+                "Sticker".to_string()
+            } else {
+                body
+            })
+            .font(TextStyle::new(12.0, 500.0))
+            .color(sk.dim)
         })
 }
 

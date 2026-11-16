@@ -462,7 +462,11 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             Media::File => {
                 inner = inner.child(timeline_media::file(msg, sk, mine));
             }
-            Media::Sticker => {}
+            Media::Sticker => {
+                // A sticker that reached the bubble path (grouped, or with a
+                // caption) still has to draw: an empty arm is a blank bubble.
+                inner = inner.child(timeline_media::sticker(s, msg, sk));
+            }
             Media::None => {}
         }
         if msg.media != Media::Sticker && !msg.body.is_empty() {
@@ -574,12 +578,11 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
     // A message that arrived while the window was open slides and fades in;
     // history that was already there mounts without motion. A flash (a reply
     // jump landing) is drawn by the bubble's own border, so it keeps its key.
-    row_el
-        .transition(if msg.fresh {
-            crate::motion::enter_pop()
-        } else {
-            crate::motion::history()
-        })
+    row_el.transition(if msg.fresh && msg.ts > s.fresh_after {
+        crate::motion::enter_pop()
+    } else {
+        crate::motion::history()
+    })
 }
 
 /// A redacted message: it keeps its slot and its meta, and loses everything else.
@@ -612,7 +615,7 @@ pub fn deleted_row(msg: &Msg, sk: &Skin) -> El {
                     .color(sk.faint),
                 ),
         );
-    line.transition(crate::motion::enter_smooth())
+    line.transition(crate::motion::history())
 }
 
 fn short_name(name: &str, seed: u64) -> String {
@@ -690,7 +693,7 @@ pub fn row_for(s: &AppState, index: usize, sk: &Skin, max_w: f32) -> El {
 
 /// A sticker sits alone: no bubble, no meta, no avatar clutter.
 fn sticker_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin) -> El {
-    let mut stack = col().gap(3.0).child(timeline_media::sticker(msg, sk));
+    let mut stack = col().gap(3.0).child(timeline_media::sticker(s, msg, sk));
     if !msg.reactions.is_empty() {
         stack = stack.child(timeline_reactions::row_for(s, msg, sk, msg.mine));
     }
