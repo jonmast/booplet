@@ -16,11 +16,11 @@ the UI and packaging half.
 | --- | --- | --- |
 | Cmd/⌘ mapping | `crates/ui-rune/src/shortcuts.rs` (P7's table) + `mac.rs` | done, tested on both platform mappings |
 | Native menu bar | `crates/ui-rune/src/mac.rs` (`MENU`, `run`) | done, macOS branch compile-checked |
-| Titlebar band / traffic lights | `mac.rs` (`titlebar_band`, `body_height`) + `view/mod.rs` | done, arithmetic unit-tested; visual check needs a Mac |
+| Titlebar band / traffic lights | `mac.rs` (`titlebar_band`, `body_height`) + `view/mod.rs` | done, unit- and runtime-tested; visual check needs a Mac |
 | App entry point | `mac.rs::run`, called by `main.rs` | done; Linux path is exactly `rune::run` |
 | `.app` assembly | `scripts/mac-app` | written; unrun on a Mac |
 | Info.plist + placeholder icon | script + `crates/ui-rune/assets/AppIcon.png` | written |
-| Cross-compile shell | `flake.nix` `.#macos-check` | reused unchanged; both checks below pass |
+| Cross-compile shell | `flake.nix` `.#macos-check` | reused unchanged; the checks below pass |
 | Signing / notarization notes | this file | notes, no certificates here |
 
 **There is no `rune-mac` crate** in the pinned Rune tree
@@ -108,8 +108,9 @@ at (16, 8) across resizes and full screen. The view reserves exactly that band:
   the full height.
 * On Linux the insets are 0 (native frame), so `body_height(h, 0) == h` and no
   band is mounted. That is why every golden is unchanged; it also means **the
-  band has no Linux snapshot**. It is proved here by pure arithmetic tests and
-  visually by smoke step 2.
+  band has no Linux snapshot**. `tests/macos.rs` proves the arithmetic and, on a
+  real runtime, sets a 28 pt inset and asserts the rail starts below it; the
+  visual check is smoke step 2.
 
 ## Building the bundle on a Mac
 
@@ -171,8 +172,7 @@ build". If you want HEIC on the Mac:
 
 ```sh
 brew install libheif
-scripts/mac-app --features heic
-# and, for the linker at build time: LIBRARY_PATH="$(brew --prefix libheif)/lib"
+LIBRARY_PATH="$(brew --prefix libheif)/lib" scripts/mac-app --features heic
 ```
 
 Note the dylib then has to be inside the bundle (or installed on the user's
@@ -183,15 +183,15 @@ machine) before you can distribute it; the script does not bundle Homebrew dylib
 ```sh
 nix develop .#macos-check -c \
   cargo check -p beeper-lite-rune --target aarch64-apple-darwin
-#    Finished `dev` profile ... in 1m 54s (exit 0)
+#    Finished `dev` profile ... in 1m 54s (exit 0, first run from an empty tree)
 
 nix develop .#macos-check -c \
   cargo check -p beeper-lite-rune --features live --target aarch64-apple-darwin
-#    Finished `dev` profile ... in 14.08s (exit 0; 14 matrix-sdk crates for Darwin)
+#    Finished `dev` profile ... (exit 0; 14 matrix-sdk crates in the Darwin tree)
 
 nix develop .#macos-check -c \
   cargo check -p beeper-lite-rune --features heic --target aarch64-apple-darwin
-#    Finished `dev` profile ... in 2.13s (exit 0; check does not link libheif)
+#    Finished `dev` profile ... (exit 0; check does not link libheif)
 ```
 
 Cross-target artefacts: ~464 MB in `target/aarch64-apple-darwin`. The shell was
