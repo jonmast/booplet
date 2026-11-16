@@ -22,9 +22,11 @@
 use beeper_lite_rune::app::{AppMsg, AppState};
 use beeper_lite_rune::keys::{
     AccountActionKey, AccountAddKey, AccountChipKey, AccountGearKey, AccountRowKey,
-    AccountsCloseKey, AccountsKey, WizardBackKey, WizardCancelKey, WizardCloseKey, WizardFieldKey,
-    WizardFlowKey, WizardKey, WizardNetworkKey, WizardPrimaryKey, WizardWaitKey,
+    AccountsCloseKey, AccountsKey, SettingsKey, SettingsManageKey, SettingsNavKey, WizardBackKey,
+    WizardCancelKey, WizardCloseKey, WizardFieldKey, WizardFlowKey, WizardKey, WizardNetworkKey,
+    WizardPrimaryKey, WizardWaitKey,
 };
+use beeper_lite_rune::settings::{Section, SettingsMsg};
 use beeper_lite_rune::view;
 use beeper_lite_rune::wizard::{AddStage, Layer, SheetKind, SignInStage, WizardMsg};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
@@ -57,10 +59,10 @@ fn msg(rt: &mut Runtime<AppState>, m: WizardMsg) {
     settle(rt);
 }
 
-/// Open the surface through the message every entry point ends at (the rail's
-/// gear, Ctrl+, and the scenes all send this). `ctrl_comma_opens_the_accounts_surface`
-/// below drives the real chord, so a broken binding fails one named test rather
-/// than every test in this file.
+/// Open the surface through the message every entry point ends at (Settings'
+/// Accounts section, the scenes, and P4's own calls). The Ctrl+, test below
+/// drives the real chord through Settings, so a broken binding fails one named
+/// test rather than every test in this file.
 fn open_accounts(rt: &mut Runtime<AppState>) {
     msg(rt, WizardMsg::Open);
 }
@@ -104,7 +106,10 @@ fn type_into(rt: &mut Runtime<AppState>, key: &str, text: &str) {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn ctrl_comma_opens_the_accounts_surface() {
+fn ctrl_comma_opens_settings_and_its_accounts_section_opens_this_surface() {
+    // P5 folded P4's accounts surface into Settings. Ctrl+, is still the one
+    // entry point, and it lands on Settings; the Accounts section is where this
+    // surface lives now ("Manage accounts…"), one layer up.
     let mut rt = runtime(1200.0);
     assert!(rt.presented(AccountsKey::raw().as_str()).is_none());
     rt.key(KeyEvent {
@@ -116,6 +121,23 @@ fn ctrl_comma_opens_the_accounts_surface() {
         },
     });
     settle(&mut rt);
+    assert!(rt.state.settings.open, "Ctrl+, opens Settings");
+    assert!(rt.presented(SettingsKey::raw().as_str()).is_some());
+    assert_eq!(rt.state.wizard.layer, Layer::Closed);
+
+    // The Accounts section is one nav press away, and its "Manage accounts…"
+    // opens the accounts surface above Settings.
+    rt.state.update(
+        AppMsg::Settings(SettingsMsg::Section(Section::Accounts)),
+        &mut Tx::default(),
+    );
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        rt.presented(SettingsNavKey::new(Section::Accounts.id()).as_str())
+            .is_some()
+    );
+    tap(&mut rt, SettingsManageKey::raw().as_str());
     assert_eq!(rt.state.wizard.layer, Layer::Accounts);
     assert!(rt.presented(AccountsKey::raw().as_str()).is_some());
     assert!(rt.presented(AccountAddKey::raw().as_str()).is_some());

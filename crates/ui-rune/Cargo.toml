@@ -39,3 +39,7 @@ beeper-lite-core = { path = "../core" }
 beeper-lite-ui-model = { path = "../ui-model" }
 anyhow.workspace = true
 chrono.workspace = true
+# The versioned settings store (`src/settings.rs`). Both are already in the
+# workspace graph through `beeper-lite-ui-model`, so this adds no new package.
+serde.workspace = true
+serde_json.workspace = true
