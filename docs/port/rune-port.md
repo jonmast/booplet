@@ -597,13 +597,19 @@ video handoff.**
   decodes in pure Rust (`symphonia` for Ogg/Vorbis, MP3, AAC-in-MP4, WAV, FLAC and Matroska;
   `opuscule` for Opus, which symphonia lacks) and writes through a sink seam: `cpal`'s ALSA host
   (PipeWire's ALSA plugin on this desktop) in the binary, `FakeSink` in tests and every headless
-  run. The real sink is built lazily on the first play and its constructor panics under the test
+  run. The workspace turns symphonia's defaults off, so the `flac` bundle and the `pcm` decoder
+  are enabled explicitly beside the `wav`/RIFF container (`Cargo.toml`); a fixture per codec
+  (Ogg/Opus, MP3, AAC, FLAC, WAV) proves each one decodes. The real sink is built lazily on the
+  first play and its constructor panics under the test
   harness, so no test or golden opens an output device. Mock rows play the embedded
   `tests/fixtures/voice-opus.ogg`; a live note requests its **original file** on demand (the same
   key the viewer uses for `view:` blobs is prefixed `audio:`) and starts when it arrives. Pause
   pauses the stream, a seek moves both the waveform and the PCM cursor, and a chat switch closes
   the one stream. Decode is synchronous: a first note costs one update (about 20 ms release, ~130
-  ms in a debug build) before it starts.
+  ms in a debug build) before it starts. A note longer than 30 minutes is refused from the
+  container's own frame count/duration before a sample is decoded (a 31-minute Opus note is
+  answered in ~7 ms, not 5.4 s/173 MiB); a container that declares no length still hits the
+  sample-count backstop while decoding.
 - **Stickers.** One rendering path for four states: a decoded texture, the mock photo, a Unicode
   emoji at poster size, and a labelled card (`STICKER` + caption) for anything undrawable; all four
   are pressable and open the lightbox. A sticker still waiting for its bytes keeps its box and chip
@@ -624,7 +630,10 @@ video handoff.**
   and a card with **Save…** and, once the bytes are here, **Open in player**. That handoff is
   `media_video::ExternalPlayer`: `SystemExternal` stages the clip in the app's private temp folder
   and runs `xdg-open`; `FakeExternal` records the path and is what tests and headless scenes
-  install. `SystemExternal::new`/`open` panic under the test harness, like the picker. After a save
+  install. `SystemExternal::new`/`open` panic under the test harness, like the picker. The staged
+  copy is named per media key and written over on a second press, so repeated **Open in player**
+  presses leave one file (a staged clip for another item replaces it), and `handoff_dir()` sweeps
+  files older than ten minutes from a previous run. After a save
   the file is also handed to Rune's `rune::Player`; on macOS/Windows, where Rune has a media
   backend, the lightbox draws the clip with a transport bound to the player's own clock; on Linux
   the player reports `Failed` and the poster and the handoff stay. There is **no frame extraction**
@@ -639,16 +648,20 @@ video handoff.**
   **a second note replaces the first and a chat switch closes the stream**; **a scripted live
   backend asks once for the original file (`audio:` key, `px: 0`) and starts only when it arrives**;
   **Open in player writes the injected MP4 to the handoff folder, calls `FakeExternal` and toasts**;
-  opening with no handoff folder is refused; Save writes a real PNG into a temp folder and a second
-  Save does not overwrite it; saving is refused without a folder; a HEIC blob produces the note; a
-  sticker is never blank and opens; a clip shows the fallback; and on a scripted live backend the
-  viewer asks once at 1280 px, caches at the attachment's real size and releases on close. Unit tests
-  in `media_audio` (7: Ogg/Opus + MP3 + AAC decode durations and RMS, the fake sink's call log,
-  one-stream replacement, end/replay + stop release, the embedded fixture, nonsense bytes, the
-  real-sink guard), `media_cache`
-  (5), `media_save` (6), `media_voice` (4), `media_viewer` (3), `media_scenes` (3), `media_video`
+  **three presses reuse one staged file**; opening with no handoff folder is refused; Save writes
+  a real PNG into a temp folder and a second Save does not overwrite it; saving is refused without
+  a folder; a HEIC blob produces the note; a sticker is never blank and opens; a clip shows the
+  fallback; and on a scripted live backend the viewer asks once at 1280 px, caches at the
+  attachment's real size and releases on close. Unit tests
+  in `media_audio` (10: Ogg/Opus + MP3 + AAC + FLAC + WAV decode durations and RMS, the fake sink's
+  call log, one-stream replacement, end/replay + stop release, the embedded fixture, nonsense
+  bytes, the header-only long-note refusal, the container frame-count decision, the sample-count
+  backstop, the real-sink guard), `media_cache`
+  (5), `media_save` (8: PNG chunks/CRC, bad pixels, stored-block split, flat unique names, save
+  needs a folder, extension map, staging replaces one copy, stale sweep), `media_voice` (4),
+  `media_viewer` (3), `media_scenes` (3), `media_video`
   (3: subtitle, fake handoff, real-handoff guard), `media_sticker` (2), `media_heic` (2), `photos`
-  (1) and the lightbox's fit box — 34 unit tests in all. **No P6 test is ignored**: the only
+  (1) and the lightbox's fit box — 42 unit tests in all. **No P6 test is ignored**: the only
   ignored test in the crate belongs to P11, and the media package's features are all in the default
   gate except the libheif decode itself (`--features heic`, no decoder on this host).
 - **Evidence.** `docs/qa/rune/scene-media-{photo-1200,photo-400,gallery-1000,zoom-1200,
@@ -663,7 +676,7 @@ video handoff.**
   exercised only through `FakeSink`, and a missing/blocked device surfaces as a toast. (2) Decode is
   synchronous on the UI thread: a 12 s note costs one update (~20 ms release, ~130 ms debug) before
   it starts; there is no loading spinner while a live blob downloads, and a note longer than 30
-  minutes is refused rather than streamed. (3) A live blob is only painted when Rune can decode it
+  minutes is refused (from the container header when it declares a length) rather than streamed. (3) A live blob is only painted when Rune can decode it
   (JPEG/PNG/WebP/GIF) or it is HEIC with `--features heic`; there is no animated-sticker playback
   and no video poster extraction from the clip itself (the bridge's thumbnail is the poster). (4)
   The `matched` flight runs for a single image and for gallery cells; a sticker and an emoji sticker
@@ -675,7 +688,8 @@ video handoff.**
   are not wired. (7) The filmstrip shows a window of thumbnails with a `+N` chip on a narrow window
   instead of scrolling. (8) The gallery is the loaded page, not the whole room (older pages arrive
   via P2's pagination). (9) Save has no progress UI for a large blob (it is one synchronous write)
-  and no "reveal in folder"; the handoff file stays in the temp folder.
+  and no "reveal in folder"; the handoff file stays in the temp folder until the next staged clip
+  replaces it or a later run sweeps it.
 
 ### P7 — Keyboard shortcuts and macOS Cmd mapping
 **Owns:** `crates/ui-rune/src/input.rs`, `crates/ui-rune/src/shortcuts.rs` (new),
