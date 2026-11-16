@@ -51,9 +51,37 @@ pub fn sniff_image(bytes: &[u8]) -> &'static str {
             ..,
         ] => "webp",
         // ISO-BMFF: the major brand at 8..12 tells HEIF from AVIF from MP4.
-        [0, 0, 0, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', b'f', ..] => "avif",
+        [
+            0,
+            0,
+            0,
+            _,
+            b'f',
+            b't',
+            b'y',
+            b'p',
+            b'a',
+            b'v',
+            b'i',
+            b'f',
+            ..,
+        ] => "avif",
         [0, 0, 0, _, b'f', b't', b'y', b'p', b'h', b'e', b'i', ..] => "heif",
-        [0, 0, 0, _, b'f', b't', b'y', b'p', b'm', b'i', b'f', b'1', ..] => "heif",
+        [
+            0,
+            0,
+            0,
+            _,
+            b'f',
+            b't',
+            b'y',
+            b'p',
+            b'm',
+            b'i',
+            b'f',
+            b'1',
+            ..,
+        ] => "heif",
         [0, 0, 0, _, b'f', b't', b'y', b'p', ..] => "mp4",
         [0x1F, 0x8B, ..] => "gzip",
         [b'P', b'K', 0x03, 0x04, ..] => "zip",
@@ -87,7 +115,10 @@ pub const MAX_FULL_FALLBACK_BYTES: u64 = 12 * 1024 * 1024;
 /// has no fallback (the initials are the right placeholder) and an oversized
 /// file keeps its placeholder instead of downloading tens of megabytes.
 pub fn may_fall_back(spec: &MediaSpec) -> bool {
-    !spec.avatar && spec.size.is_none_or(|bytes| bytes <= MAX_FULL_FALLBACK_BYTES)
+    !spec.avatar
+        && spec
+            .size
+            .is_none_or(|bytes| bytes <= MAX_FULL_FALLBACK_BYTES)
 }
 
 fn source(mxc: &str, encrypted: Option<&EncryptedFileJson>) -> Result<MediaSource> {
