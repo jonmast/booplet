@@ -394,4 +394,41 @@ and stringly-typed lookups; enforce with clippy lints where possible.
 - Scrub prep DONE: /tmp/opencode/scrub-replacements.txt; dry run 0 matches, gitleaks only the
   synthetic JWT fixture, GTK builds. ci/release (074a7cb, 93774d4) local: release.yml (ubuntu-24.04
   apt build tar.gz; macos-14 scripts/mac-app ad-hoc signed zip; draft release, SHA256SUMS);
-  ui-rune.yml was invalid YAML (fixed). Waiting on rail merge -> rewrite -> push., detached worktree qa-r1, report-only.
+  ui-rune.yml was invalid YAML (fixed). Waiting on rail merge -> rewrite -> push.
+- Rail removal MERGED (dfb8c63): no rail; one chip cluster (3 lines at 320 pt); header gains search
+  + settings gear (real Settings); WIDE_AT 748 -> 700; QA3 P2-4 fixed (info toggle mounted in the
+  chat column). 485 tests, gates OK (clippy needed a `touch` of ui-model cache.rs again: recurring
+  shared-target staleness). Goldens re-rendered pinned (7f129bb, 117 changed, strict 0 diff).
+  Nit: gear icon reads as a target at 20 pt.
+- Disk: cleared /tmp/blqa qa-r1..3, timeline-fix, old pinned bins, stale test bins -> 14 GB.
+- HISTORY REWRITE DONE (git filter-repo --replace-text, all refs; backup mirror
+  /tmp/opencode/pre-scrub-backup.git — delete after push verified). 37 patterns -> 0. ALL HASHES
+  CHANGED: main d2fc8ac, ui/rune c3d0625, ci/release 6e13480. Removed detached `smoke` worktree.
+  Hashes quoted above this line are pre-rewrite.
+- Push/CI agent started (jonmast/beeper-lite private; push main + ci/release only).
+- Next user build ready: /tmp/blqa/rune-user-livesend-d2fc8ac (debug, live-send) — launch when the
+  user quits the 6164360 app; then QA3 live probes.
+- QA3 fixes merged into main: fix/qa3-timeline (aaea049: display order by ts over source order,
+  late-day rows join section, majority-descending inversion check, reply retry 0/30/60 cap 3) and
+  fix/chip-legibility (07dfb49: chips 12-12.5 pt, sk.text; 4 rows at 320 pt — offered wider sidebar
+  or slimmer padding). Gates at 07dfb49: 616 tests pass, live 52+3, clippy/live/gtk/readonly OK.
+  Audio batch (fix/qa3-audio) still running. Goldens NOT yet re-rendered (after audio merge).
+- Disk: cleared target/debug/deps files >24h -> 18 GB.
+- User quit app (clean, 0 panics) and cleared QA: QA3 live probes running on
+  /tmp/blqa/qa-r3/rune-live-07dfb49 (read-only), branch qa/r3-live.
+- GitHub DONE: https://github.com/jonmast/beeper-lite (private). Pushed main d2fc8ac + ci/release.
+  Release run 43969444224 green (Linux tar.gz 23.9 m, macOS-15 arm64 ad-hoc .app zip 10.5 m), no
+  tag/draft created (publish=false input). macos-14 retired -> macos-15. Goldens in CI compare with
+  0.002 tolerance (lavapipe AA). ~395 billed Actions minutes used (of 2000/mo; Linux CI is heavy:
+  batch pushes). Open: Linux tarball needs libasound2 + libsqlite3; `--version` unimplemented
+  (falls through to launching -> XKBNotFound panic headless); no Developer ID/notarization.
+  Pre-scrub backup mirror deleted.
+- Merged into main: fix/qa3-audio (e20b184), ci/release (d2e50f8), cargo fmt of ui-rune (1a26267),
+  CI fmt check (0fd691a), goldens (strict 0 diff), qa/r3-live (065e5fb). Local main NOT pushed yet
+  (batch with the RSS fix to save Actions minutes).
+- QA3 LIVE: WhatsApp group order PASS (0 descending, quotes resolved, newest == server), 0 cache
+  repairs in 60 opens, inbox avatars PASS, prefetch first paint 32-583 ms release, open p50 12.4 /
+  p95 15.6 ms, idle CPU 0.033 %, 0 panics. Voice not exercised (no voice rows). NEW P1: RSS idle
+  304.8 (offscreen) / 322.8 (windowed), 354.4 after 14 opens vs 250 budget (round 2 idle was 228.6)
+  -> bisect agent on fix/rss (release builds, heaptrack).
+- User build ready: /tmp/blqa/rune-user-livesend-065e5fb (not launched; RSS agent uses the lock)., detached worktree qa-r1, report-only.
