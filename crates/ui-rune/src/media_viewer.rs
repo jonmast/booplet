@@ -212,6 +212,10 @@ pub struct Viewer {
     pub still: Option<Still>,
     /// The last saved file, shown in the panel and (for video) played.
     pub saved: Option<PathBuf>,
+    /// The copy this viewer staged in the handoff folder, if any. One per media
+    /// key: staging another item replaces (and removes) the previous one, so
+    /// repeated presses do not accumulate clips in temp.
+    staged: Option<PathBuf>,
     player: Option<(String, Player)>,
     decoder: Option<ImageCache>,
 }
@@ -235,6 +239,7 @@ impl Viewer {
             blob: None,
             still: None,
             saved: None,
+            staged: None,
             player: None,
             decoder: None,
         }
@@ -426,7 +431,17 @@ impl Viewer {
         };
         let (bytes, ext) = self.export_bytes()?;
         let name = media_save::file_name("clip", &item.id, ext);
-        media_save::save(dir, &name, &bytes).map_err(|why| format!("Could not prepare the clip: {why}"))
+        // One staged file per media key: write over the same name instead of
+        // asking `save` for a `-1`, `-2` copy, and drop the previous clip's copy
+        // so a session cannot fill temp with every clip it opened.
+        let path = media_save::stage(dir, &name, &bytes)
+            .map_err(|why| format!("Could not prepare the clip: {why}"))?;
+        if let Some(previous) = self.staged.replace(path.clone())
+            && previous != path
+        {
+            let _ = std::fs::remove_file(previous);
+        }
+        Ok(path)
     }
 }
 

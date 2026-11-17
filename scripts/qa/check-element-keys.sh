@@ -16,15 +16,8 @@ cd "$(dirname "$0")/../.."
 SRC=crates/ui-rune/src
 KEYS=${SRC}/keys.rs
 
-# The live-timeline batch owns `timeline_*.rs` and `view/timeline.rs` and is
-# landing the same typed-key change there (`upload-ring`). This gate covers the
-# composer/inbox half now; drop the exclusion once that batch is merged (the
-# `UploadRingKey`/`UploadRingDotKey` newtypes are already in keys.rs).
-EXCLUDE='^crates/ui-rune/src/(timeline_[^:]*|view/timeline)\.rs:'
-
 hits=$(
   grep -rn --include='*.rs' -E '\.key\("' "$SRC" \
-    | grep -v -E "$EXCLUDE" \
     | grep -v "^${KEYS}:" \
     | grep -v '^[^:]*:[0-9]*: *//' \
     || true

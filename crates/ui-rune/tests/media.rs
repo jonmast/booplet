@@ -745,6 +745,53 @@ fn open_in_player_writes_the_clip_and_calls_the_external_seam() {
 }
 
 #[test]
+fn repeated_open_in_player_reuses_one_staged_file() {
+    let mut rt = media((1000.0, 800.0));
+    settle(&mut rt, 8);
+    open(&mut rt, "media-5");
+    settle(&mut rt, 6);
+    let key = rt
+        .state
+        .viewer
+        .want
+        .clone()
+        .expect("the viewer asked for the clip");
+    let clip = fixture_bytes("clip.mp4");
+    apply(
+        &mut rt,
+        AppMsg::MediaLoaded {
+            key,
+            bytes: Arc::from(clip.clone()),
+        },
+    );
+    settle(&mut rt, 4);
+
+    let dir = temp_dir("handoff-reuse");
+    rt.state.media_handoff_dir = Some(dir.clone());
+    let (fake, opened) = FakeExternal::recording();
+    rt.state.external = Box::new(fake);
+
+    for _ in 0..3 {
+        assert!(
+            click_key(&mut rt, MediaOpenKey::raw().as_str()),
+            "the Open in player button is mounted"
+        );
+        settle(&mut rt, 4);
+    }
+    let paths = opened.lock().map(|p| p.clone()).unwrap_or_default();
+    assert_eq!(paths.len(), 3, "three presses reached the fake player");
+    assert!(
+        paths.windows(2).all(|pair| pair[0] == pair[1]),
+        "every press staged the same path: {paths:?}"
+    );
+    let files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+        .unwrap_or_default();
+    assert_eq!(files.len(), 1, "one clip in the temp folder: {files:?}");
+    assert_eq!(std::fs::read(&files[0]).ok(), Some(clip.clone()));
+}
+
+#[test]
 fn opening_a_clip_without_a_handoff_folder_is_refused() {
     let mut rt = media((1000.0, 800.0));
     settle(&mut rt, 8);

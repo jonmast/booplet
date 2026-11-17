@@ -142,10 +142,61 @@ pub fn default_dir() -> Option<PathBuf> {
 /// The private folder "Open in player" stages a clip in. It is deliberately not
 /// Downloads: the external player may hold the file while it runs, and the user
 /// did not ask for a download. `None` if the temp folder cannot be created.
+/// Leftovers from a previous run are swept here (see [`sweep_staged`]).
 pub fn handoff_dir() -> Option<PathBuf> {
     let dir = std::env::temp_dir().join("beeper-lite-clips");
     std::fs::create_dir_all(&dir).ok()?;
+    sweep_staged(&dir);
     Some(dir)
+}
+
+/// How long a staged clip is kept before a later run sweeps it. Long enough to
+/// outlive an external player someone is watching; short enough that a crash
+/// cannot leave the folder growing for a day.
+pub const STAGED_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Remove handoff files older than [`STAGED_MAX_AGE`] from the app's private
+/// staging folder. Best effort: a file that cannot be read or removed is kept,
+/// and only files are touched (never a directory). Returns how many went.
+pub fn sweep_staged(dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > STAGED_MAX_AGE);
+        if old && std::fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Stage bytes for an external player at `dir/name`, replacing that file if it
+/// is already there. Unlike [`save`] the destination is the app's own staging
+/// folder, so one file per media key is right: pressing "Open in player" again
+/// must not leave a second copy of the same clip in temp.
+pub fn stage(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, SaveError> {
+    if bytes.is_empty() {
+        return Err(SaveError::BadPixels);
+    }
+    if !dir.is_dir() {
+        return Err(SaveError::NoFolder);
+    }
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).map_err(|e| SaveError::Io(e.to_string()))?;
+    Ok(path)
 }
 
 // ---------------------------------------------------------------------------
@@ -345,5 +396,39 @@ mod tests {
         assert_eq!(extension(Some("audio/ogg; codecs=opus")), "ogg");
         assert_eq!(extension(Some("application/octet-stream")), "bin");
         assert_eq!(extension(None), "bin");
+    }
+
+    #[test]
+    fn staging_replaces_the_same_clip_instead_of_adding_a_copy() {
+        let dir = tmpdir("stage");
+        let first = stage(&dir, "clip.mp4", b"one").expect("staged");
+        let second = stage(&dir, "clip.mp4", b"two").expect("restaged");
+        assert_eq!(first, second, "the same media key keeps one path");
+        assert_eq!(std::fs::read(&second).ok().as_deref(), Some(&b"two"[..]));
+        let files: Vec<PathBuf> = std::fs::read_dir(&dir)
+            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.path()).collect())
+            .unwrap_or_default();
+        assert_eq!(files.len(), 1, "one copy in the folder: {files:?}");
+        assert_eq!(stage(&dir, "clip.mp4", b""), Err(SaveError::BadPixels));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sweeping_removes_only_stale_files_from_the_staging_folder() {
+        let dir = tmpdir("sweep");
+        let fresh = stage(&dir, "fresh.mp4", b"x").expect("staged");
+        let stale = stage(&dir, "stale.mp4", b"x").expect("staged");
+        let old =
+            std::time::SystemTime::now() - STAGED_MAX_AGE - std::time::Duration::from_secs(60);
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .and_then(|file| file.set_modified(old))
+            .expect("age the file");
+        assert_eq!(sweep_staged(&dir), 1, "one old file went");
+        assert!(fresh.exists(), "a clip still being played survives");
+        assert!(!stale.exists());
+        assert_eq!(sweep_staged(&dir), 0, "a second sweep is a no-op");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

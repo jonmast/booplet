@@ -61,6 +61,10 @@ pub const MOCK_VOICE: &[u8] = include_bytes!("../tests/fixtures/voice-opus.ogg")
 /// PCM, well past a voice note; refusing is better than an OOM.
 pub const MAX_SECONDS: u64 = 30 * 60;
 
+/// The refusal a too-long note sees, whether it came from the container's
+/// declared length or from decoding one sample past the limit.
+const TOO_LONG: &str = "That voice note is too long to play here";
+
 /// Interleaved 16-bit PCM at the source's own rate.
 #[derive(Clone, Debug)]
 pub struct Clip {
@@ -124,6 +128,11 @@ pub fn decode(bytes: &[u8]) -> Result<Clip, String> {
         return Err("No audio track this build can decode".into());
     };
     let (id, params) = (track.id, track.codec_params.clone());
+    // The cheap refusal: a container that declares its length (WAV/RIFF, FLAC,
+    // Ogg Opus, MP4) answers "too long" from the header, before a sample is
+    // decoded. A 31-minute bridged note is then a few kB of reads, not ~173 MiB
+    // of PCM.
+    refuse_from_metadata(&params)?;
     let mut decoder = if params.codec == CODEC_TYPE_OPUS {
         Decoder::Opus(Box::new(OpusDecoder::new(
             params.extra_data.as_deref().unwrap_or_default(),
@@ -196,10 +205,27 @@ pub fn decode(bytes: &[u8]) -> Result<Clip, String> {
     Ok(out)
 }
 
+/// Refuse a note whose *container* says it is longer than [`MAX_SECONDS`],
+/// before the decoder allocates anything. Containers without a frame count
+/// (some Matroska/streamed files) fall through to the decode-time backstop,
+/// [`too_long`].
+fn refuse_from_metadata(params: &symphonia::core::codecs::CodecParameters) -> Result<(), String> {
+    let (Some(frames), Some(rate)) = (params.n_frames, params.sample_rate) else {
+        return Ok(());
+    };
+    if frames / u64::from(rate.max(1)) > MAX_SECONDS {
+        return Err(TOO_LONG.into());
+    }
+    Ok(())
+}
+
+/// The decode-time backstop: one sample past the limit and the note is refused,
+/// so a container that declares no length cannot grow the buffer without bound
+/// (it still costs up to the limit of real PCM before the refusal).
 fn too_long(clip: &Clip) -> Result<(), String> {
     let frames = clip.frames() as u64;
     if frames / clip.rate.max(1) as u64 > MAX_SECONDS {
-        return Err("That voice note is too long to play here".into());
+        return Err(TOO_LONG.into());
     }
     Ok(())
 }
@@ -901,11 +927,13 @@ mod tests {
     }
 
     #[test]
-    fn decodes_ogg_opus_mp3_and_aac_with_their_durations() {
+    fn decodes_ogg_opus_mp3_aac_flac_and_wav_with_their_durations() {
         for (name, rate, seconds) in [
             ("voice-opus.ogg", 48_000, 12.4),
             ("voice-note.mp3", 44_100, 1.0),
             ("voice-note.m4a", 44_100, 1.0),
+            ("voice-note.flac", 44_100, 1.0),
+            ("voice-note.wav", 44_100, 1.0),
         ] {
             let clip = decode(&fixture(name)).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(clip.rate, rate, "{name}");
@@ -914,6 +942,67 @@ mod tests {
             assert!((duration - seconds).abs() < 0.08, "{name}: {duration}");
             assert!((0.03..0.9).contains(&rms(&clip)), "{name}: rms {}", rms(&clip));
         }
+    }
+
+    /// A 44-byte RIFF/WAVE header whose `data` chunk claims `seconds` of
+    /// 8 kHz mono s16, with a tiny payload: the container's own frame count is
+    /// the whole truth until something decodes.
+    fn wav_header_only(seconds: u32) -> Vec<u8> {
+        let data_len = seconds * 8_000 * 2;
+        let mut out = Vec::with_capacity(44 + 64);
+        out.extend_from_slice(b"RIFF");
+        out.extend_from_slice(&(36 + data_len).to_le_bytes());
+        out.extend_from_slice(b"WAVEfmt ");
+        out.extend_from_slice(&16u32.to_le_bytes()); // fmt chunk size
+        out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        out.extend_from_slice(&1u16.to_le_bytes()); // mono
+        out.extend_from_slice(&8_000u32.to_le_bytes()); // rate
+        out.extend_from_slice(&(8_000u32 * 2).to_le_bytes()); // byte rate
+        out.extend_from_slice(&2u16.to_le_bytes()); // block align
+        out.extend_from_slice(&16u16.to_le_bytes()); // bits
+        out.extend_from_slice(b"data");
+        out.extend_from_slice(&data_len.to_le_bytes());
+        out.extend_from_slice(&[0u8; 64]); // far less than the header claims
+        out
+    }
+
+    #[test]
+    fn a_long_note_is_refused_from_the_container_before_it_decodes() {
+        // 31 minutes declared, 64 bytes present: a decode would run out of
+        // stream; the metadata check answers first (and allocates nothing).
+        let bytes = wav_header_only(31 * 60);
+        let err = decode(&bytes).expect_err("a 31-minute note is refused");
+        assert_eq!(err, TOO_LONG, "the cheap header check answered");
+    }
+
+    #[test]
+    fn the_container_frame_count_decides_before_the_decoder_runs() {
+        let mut params = symphonia::core::codecs::CodecParameters::default();
+        params.sample_rate = Some(48_000);
+        params.n_frames = Some(30 * 60 * 48_000);
+        assert_eq!(refuse_from_metadata(&params), Ok(()), "exactly 30 minutes");
+        params.n_frames = Some(30 * 60 * 48_000 + 48_000);
+        assert_eq!(refuse_from_metadata(&params), Err(TOO_LONG.into()));
+        // A container with no frame count is the backstop's job, not a refusal.
+        params.n_frames = None;
+        assert_eq!(refuse_from_metadata(&params), Ok(()));
+    }
+
+    #[test]
+    fn the_sample_count_backstop_refuses_one_sample_past_the_limit() {
+        // No allocation worth speaking of: rate 1 means MAX_SECONDS + 1 samples.
+        let clip = Clip {
+            rate: 1,
+            channels: 1,
+            samples: vec![0; MAX_SECONDS as usize + 1],
+        };
+        assert_eq!(too_long(&clip), Err(TOO_LONG.into()));
+        let at_limit = Clip {
+            rate: 1,
+            channels: 1,
+            samples: vec![0; MAX_SECONDS as usize],
+        };
+        assert_eq!(too_long(&at_limit), Ok(()));
     }
 
     #[test]

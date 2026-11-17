@@ -225,52 +225,40 @@ pub fn icon_plus(color: Color) -> El {
         )
 }
 
-/// A settings gear: a ring with four teeth and a hub. At 14 pt eight teeth turn
-/// into mush, so the four cardinal ones carry the shape (the rail's gear used to
-/// be a plain ring; in the header it is the only settings affordance, so it has
-/// to read as a gear at a glance).
+/// A settings gear. Eight chunky teeth, a thick ring and a small hub hole: at
+/// header size a four-tooth ring with a central dot reads as a crosshair/target
+/// (QA round 3), so the silhouette is a proper cog — more teeth than a tooth's
+/// gap, each one wide enough to survive the rasteriser, and the hole only about
+/// a third of the body. It is drawn from primitives because Rune has no icon
+/// font.
 pub fn icon_gear(color: Color) -> El {
-    el().size(14.0, 14.0)
-        .child(
-            el().absolute(0.0, 0.0)
-                .size(14.0, 14.0)
-                .radius(7.0)
-                .border(2.0, color),
-        )
-        .child(
-            el().absolute(5.0, 5.0)
-                .size(4.0, 4.0)
-                .radius(2.0)
-                .fill(color),
-        )
-        .child(
-            el().absolute(6.0, -1.0)
-                .w(2.0)
-                .h(3.0)
-                .radius(0.6)
-                .fill(color),
-        )
-        .child(
-            el().absolute(6.0, 12.0)
-                .w(2.0)
-                .h(3.0)
-                .radius(0.6)
-                .fill(color),
-        )
-        .child(
-            el().absolute(-1.0, 6.0)
-                .w(3.0)
-                .h(2.0)
-                .radius(0.6)
-                .fill(color),
-        )
-        .child(
-            el().absolute(12.0, 6.0)
-                .w(3.0)
-                .h(2.0)
-                .radius(0.6)
-                .fill(color),
-        )
+    const SIZE: f32 = 18.0;
+    const CENTRE: f32 = SIZE / 2.0;
+    const BODY: f32 = 14.4;
+    const RING: f32 = 4.4;
+    const TEETH: usize = 8;
+    const TOOTH_W: f32 = 3.2;
+    const TOOTH_H: f32 = 3.6;
+    const TOOTH_R: f32 = 7.2;
+    let mut gear = el().size(SIZE, SIZE).child(
+        el().absolute((SIZE - BODY) / 2.0, (SIZE - BODY) / 2.0)
+            .size(BODY, BODY)
+            .radius(BODY / 2.0)
+            .border(RING, color),
+    );
+    for i in 0..TEETH {
+        let angle = i as f32 / TEETH as f32 * std::f32::consts::TAU;
+        let cx = CENTRE + angle.cos() * TOOTH_R;
+        let cy = CENTRE + angle.sin() * TOOTH_R;
+        gear = gear.child(
+            el().absolute(cx - TOOTH_W / 2.0, cy - TOOTH_H / 2.0)
+                .size(TOOTH_W, TOOTH_H)
+                .radius(0.9)
+                .fill(color)
+                .rotate(angle - std::f32::consts::FRAC_PI_2),
+        );
+    }
+    gear
 }
 
 pub fn icon_back(color: Color) -> El {
