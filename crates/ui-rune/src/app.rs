@@ -1839,14 +1839,14 @@ impl AppState {
             .filter(|image| image.error().is_none())
     }
 
-    /// Decoded textures resident in the shared media cache (bounded by
-    /// `media_live::MEDIA_BYTES`). The inbox avatars share this bound.
+    /// Decoded textures resident in the shared media cache (the off-screen
+    /// backlog is bounded by `media_live::MEDIA_BYTES`; the pinned viewport is
+    /// extra). The inbox avatars share this cache.
     pub fn media_textures_len(&self) -> usize {
         self.media.textures_len()
     }
 
-    /// Decoded bytes resident in the shared media cache, for the memory probe:
-    /// the bound is `media_live::MEDIA_BYTES`.
+    /// Decoded bytes resident in the shared media cache, for the memory probe.
     pub fn media_textures_bytes(&self) -> usize {
         self.media.textures_bytes()
     }
@@ -2394,6 +2394,14 @@ impl AppState {
         self.last_frame = t;
         self.now = mock::now_secs();
         let mut changed = false;
+
+        // A decoded picture reports its real pixel size only after Rune's worker
+        // finishes. Re-weigh it against the media budget here, on the frame the
+        // worker wakes, so a server-returned original cannot hide behind the
+        // requested-thumbnail estimate.
+        if self.media.settle_weights() {
+            changed = true;
+        }
 
         // A voice note plays on the frame clock: each frame it moves the played
         // portion on and asks for the next one, and at the end (or paused) it asks

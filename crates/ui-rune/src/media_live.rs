@@ -6,7 +6,9 @@
 //! keys are already in flight or have failed so a virtualised row does not
 //! issue the same request on every frame. The decoded texture cache is
 //! `beeper_lite_ui_model::cache::WeightedCache`, keyed by
-//! [`MediaSpec::cache_key`] and bounded by decoded bytes.
+//! [`MediaSpec::cache_key`], bounded by the *real decoded* bytes of the
+//! look-ahead margin (the viewport's own pictures are pinned and exempt), and
+//! re-weighed when Rune's worker reports a picture's actual pixel size.
 //!
 //! Only the rows the timeline viewport reports as visible are planned, newest
 //! first, plus a look-ahead margin of about one viewport on each side, at most
@@ -51,16 +53,24 @@ pub const SENDER_AVATAR_PT: f32 = 26.0;
 /// reader scrolls into it. Visible rows are planned before prefetches, and a
 /// prefetch is cancelled when a visible row needs its slot.
 pub const MAX_INFLIGHT: usize = 10;
-/// Decoded bytes the timeline and inbox textures may keep (32 MiB).
+/// Decoded bytes the timeline and inbox textures may keep **for prefetched
+/// (off-screen) pictures** (8 MiB).
 ///
 /// This replaces the old twelve-entry LRU. A 720 px bubble is ~2–7 MB decoded
 /// with its mip chain; a 40 pt room avatar is ~35 kB. Counting entries let a
 /// screenful of avatars evict every bubble one-for-one, so scrolling back
-/// refetched pictures the reader had just seen. The byte budget keeps a
-/// screenful of bubbles plus the look-ahead margin resident, and small images
-/// cost their real (small) weight. Worst case: 32 MiB of decoded texture
-/// (the old bound was 12 × up to 6.9 MB ≈ 83 MiB).
-pub const MEDIA_BYTES: usize = 32 * 1024 * 1024;
+/// refetched pictures the reader had just seen.
+///
+/// The budget is deliberately measured against the *decoded* bytes and applies
+/// to the look-ahead margin only: pictures the viewport reports as visible are
+/// pinned and exempt (a screen of large pictures must not evict one of its
+/// own). The old 32 MiB estimate was charged from the requested 720 px size,
+/// but a bridge/homeserver can answer a thumbnail request with a much larger
+/// original; such a picture decodes to tens of megabytes, so the "32 MiB"
+/// cache could hold 150 MB. `MediaState` re-weighs every entry once Rune's
+/// worker reports its real pixel size, and the budget then evicts what cannot
+/// fit.
+pub const MEDIA_BYTES: usize = 8 * 1024 * 1024;
 /// A safety cap on the number of entries. The byte budget is the binding limit;
 /// this only keeps a pathological flood of one-pixel textures from growing the
 /// map unboundedly.
@@ -112,6 +122,15 @@ fn key_bytes(key: &str) -> usize {
         .and_then(|px| px.parse::<u32>().ok())
         .unwrap_or(256);
     texture_bytes(px, 0.75, key.starts_with("avatar:"))
+}
+
+/// A room id in `BEEPER_MEDIA_TRACE`, hashed: ids are account data and never
+/// printed.
+fn id_label(id: &str) -> String {
+    format!(
+        "{:08x}",
+        (beeper_lite_ui_model::mock::hash64(id) >> 32) as u32
+    )
 }
 
 /// Pixels to request for a bubble picture. The arguments are kept because
@@ -182,6 +201,11 @@ impl MediaRequests {
 
     pub fn inflight_len(&self) -> usize {
         self.inflight.len()
+    }
+
+    /// The keys currently in flight, for the planner's byte reservation.
+    pub fn inflight_keys(&self) -> impl Iterator<Item = &String> {
+        self.inflight.iter()
     }
 
     /// An in-flight key that is not in `protected`, in a deterministic order.
@@ -357,6 +381,19 @@ pub struct MediaState {
     /// left it. The extended window is the visible rows plus the look-ahead
     /// margin; a key inside it is never cancelled.
     wanted: HashSet<String>,
+    /// The keys the viewport reported as visible at the last plan. They are
+    /// pinned in the texture cache: the byte budget bounds the prefetch
+    /// backlog, never the screen.
+    visible: HashSet<String>,
+    /// Keys that were in the cache and were evicted (or refused) while the
+    /// extended window still wanted them. Re-asking on the next plan would
+    /// fetch → evict → fetch forever; the key is asked for again once it
+    /// leaves the window, or the moment it becomes visible.
+    deferred: HashSet<String>,
+    /// Some cached entry's real decoded size is not known yet: Rune's worker
+    /// finished the bytes but may still be decoding. The frame poll re-weighs
+    /// until every entry is settled.
+    weight_dirty: bool,
     /// The inbox's extended avatar keys. Separate from `wanted`: the sidebar and
     /// the timeline plan independently and must not cancel each other.
     inbox_wanted: HashSet<String>,
@@ -366,8 +403,17 @@ pub struct MediaState {
     sizes: HashMap<String, usize>,
     chat: String,
     window: Option<Range<usize>>,
+    /// The timeline length at the previous plan. A change means rows were
+    /// prepended/appended (opening a room, paginating): that is a layout
+    /// change, not the reader scrolling, so look-ahead waits.
+    last_len: usize,
     /// The previous visible window (timeline), for the scroll-direction bias.
     last_visible: Option<Range<usize>>,
+    /// The last plan's extended window in eviction order: farthest margin
+    /// first, visible rows last. A delivery re-applies it so the pictures
+    /// nearest the viewport are the last evicted, whatever order the network
+    /// happened to deliver them in.
+    lru_order: Vec<String>,
     prefer: Bias,
     /// The inbox's previous window start and bias (it scrolls independently).
     inbox_last: Option<usize>,
@@ -391,11 +437,16 @@ impl MediaState {
             textures: WeightedCache::new(MAX_TEXTURE_ENTRIES, MEDIA_BYTES),
             decoder: None,
             wanted: HashSet::new(),
+            visible: HashSet::new(),
+            deferred: HashSet::new(),
+            weight_dirty: false,
             inbox_wanted: HashSet::new(),
             sizes: HashMap::new(),
             chat: String::new(),
             window: None,
+            last_len: 0,
             last_visible: None,
+            lru_order: Vec::new(),
             prefer: Bias::Older,
             inbox_last: None,
             inbox_prefer: Bias::Older,
@@ -417,8 +468,8 @@ impl MediaState {
         self.textures.len()
     }
 
-    /// Decoded bytes the shared texture cache holds (the budget is
-    /// [`MEDIA_BYTES`]).
+    /// Decoded bytes the shared texture cache holds (the pinned viewport can
+    /// exceed [`MEDIA_BYTES`]; the budget bounds the off-screen backlog).
     pub fn textures_bytes(&self) -> usize {
         self.textures.bytes()
     }
@@ -447,10 +498,12 @@ impl MediaState {
     /// Plan fetches for the visible rows `visible` of `chat_id`.
     ///
     /// Order is what guarantees the reader never waits: every visible row is
-    /// planned first (bottom-up, newest first), then a nearest-first look-ahead
-    /// margin of about one viewport on each side, biased toward the direction
-    /// of travel. If the in-flight cap is full of prefetches when a visible row
-    /// needs a slot, a prefetch is cancelled to make room.
+    /// planned first (bottom-up, newest first). Look-ahead starts on the first
+    /// scroll (not when a room opens or pages in), then covers about one
+    /// viewport each way, nearest-first and biased toward the direction of
+    /// travel, and only as far as the decoded-byte budget can hold. If the
+    /// in-flight cap is full of prefetches when a visible row needs a slot, a
+    /// prefetch is cancelled to make room.
     pub fn plan(&mut self, chat_id: &str, rows: &[Msg], visible: Range<usize>, max_w: f32) -> Plan {
         let left_chat = chat_id != self.chat;
         // Keys the previous window still wanted: on a chat switch every one of
@@ -462,9 +515,24 @@ impl MediaState {
             self.requests.clear();
             self.wanted.clear();
             self.last_visible = None;
+            self.last_len = 0;
             self.prefer = Bias::Older;
         }
         let visible = visible.start.min(rows.len())..visible.end.min(rows.len());
+        // The first plan of a chat has no direction of travel yet: the reader
+        // has just opened it and is looking at the newest rows. Fetching the
+        // previous screenful eagerly here doubled the live RSS at rest: a
+        // bridge can answer a 720 px thumbnail request with a full-size
+        // original, so each unlooked-at picture costs 5–12 MB of decoded
+        // pixels. Look-ahead starts on the first scroll, when it can be biased
+        // toward where the reader is actually going.
+        let first_plan = self
+            .last_visible
+            .as_ref()
+            .is_none_or(|previous| previous.is_empty());
+        // Rows being prepended (pagination, an open) move the window indices
+        // without the reader scrolling. That is not a direction of travel.
+        let layout_changed = rows.len() != self.last_len;
         let prefer = bias_after(
             self.last_visible.as_ref().map(|r| r.start),
             visible.start,
@@ -481,9 +549,13 @@ impl MediaState {
             plan_row(rows, index, max_w, &mut ordered, &mut wanted, &mut sizes);
         }
         let visible_keys: HashSet<String> = ordered.iter().map(|(key, ..)| key.clone()).collect();
-        // 2. Look-ahead: about one viewport each way, nearest-first.
-        for index in margin_order(&visible, rows.len(), prefer) {
-            plan_row(rows, index, max_w, &mut ordered, &mut wanted, &mut sizes);
+        // 2. Look-ahead: about one viewport each way, nearest-first. Never on
+        // the first plan (see above): opening a room must not download its
+        // previous screenful.
+        if !first_plan && !layout_changed {
+            for index in margin_order(&visible, rows.len(), prefer) {
+                plan_row(rows, index, max_w, &mut ordered, &mut wanted, &mut sizes);
+            }
         }
 
         // Record the weights before any delivery can land, then keep only the
@@ -514,13 +586,35 @@ impl MediaState {
         // last. A delivery burst cannot push out what the reader is about to
         // see, and when the byte budget is tight the far edge of the margin is
         // what goes first.
-        for (key, _, _) in ordered.iter().rev() {
+        self.lru_order = ordered
+            .iter()
+            .rev()
+            .map(|(key, _, _)| key.clone())
+            .collect();
+        for key in &self.lru_order {
             self.textures.touch(key);
         }
+        self.settle_budget(&visible_keys, &wanted);
         let start = self.start_planned(ordered, &visible_keys, &mut cancel, &mut cancelled);
+        if std::env::var_os("BEEPER_MEDIA_TRACE").is_some() {
+            eprintln!(
+                "media plan: room {} visible {}..{} wanted {} cache {} unpinned {}KiB visible {}KiB deferred {} start {} cancel {}",
+                id_label(chat_id),
+                visible.start,
+                visible.end,
+                wanted.len(),
+                self.textures.len(),
+                self.textures.unpinned_bytes() / 1024,
+                self.visible_bytes() / 1024,
+                self.deferred.len(),
+                start.len(),
+                cancel.len(),
+            );
+        }
 
         self.wanted = wanted;
         self.window = Some(visible.clone());
+        self.last_len = rows.len();
         self.last_visible = Some(visible);
         self.prefer = prefer;
         self.max_w = max_w;
@@ -544,8 +638,43 @@ impl MediaState {
         cancelled: &mut HashSet<String>,
     ) -> Vec<MediaRequest> {
         let mut start = Vec::new();
+        // Bytes already committed to off-screen decodes: the cache's margin plus
+        // prefetches still in flight. The budget must cover both, or a burst of
+        // prefetches decodes pictures it will immediately evict.
+        let mut reserved = self.textures.unpinned_bytes();
+        {
+            let estimates: Vec<usize> = self
+                .requests
+                .inflight_keys()
+                .filter(|key| !visible_keys.contains(*key))
+                .map(|key| {
+                    self.sizes
+                        .get(key)
+                        .copied()
+                        .unwrap_or_else(|| key_bytes(key))
+                })
+                .collect();
+            reserved = reserved.saturating_add(estimates.into_iter().sum());
+        }
         for (key, spec, px) in ordered {
             if self.textures.contains(&key) || self.requests.is_failed(&key) {
+                continue;
+            }
+            // The budget could not keep this prefetch: do not fetch it again on
+            // every plan (the window still wants it) until it becomes visible or
+            // leaves the extended window.
+            if self.deferred.contains(&key) && !visible_keys.contains(&key) {
+                continue;
+            }
+            // Do not decode an off-screen picture the budget cannot hold: it
+            // would be dropped on arrival. Visible rows always proceed.
+            let estimate = self
+                .sizes
+                .get(&key)
+                .copied()
+                .unwrap_or_else(|| key_bytes(&key));
+            if !visible_keys.contains(&key) && reserved.saturating_add(estimate) > MEDIA_BYTES {
+                self.deferred.insert(key.clone());
                 continue;
             }
             // Already in flight (a visible row that was in the old margin, or a
@@ -567,6 +696,9 @@ impl MediaState {
                 }
             }
             if self.requests.want(&spec, px).is_some() {
+                if !visible_keys.contains(&key) {
+                    reserved = reserved.saturating_add(estimate);
+                }
                 start.push(MediaRequest { key, spec, px });
             }
         }
@@ -610,6 +742,11 @@ impl MediaState {
         self.sizes
             .retain(|key, _| wanted.contains(key) || self.wanted.contains(key));
 
+        // Same rule as the timeline: a dropped avatar that the sidebar still
+        // wants is not asked for again until it scrolls out (or back in).
+        self.deferred
+            .retain(|key| wanted.contains(key) || self.wanted.contains(key));
+
         let mut cancel: Vec<String> = Vec::new();
         let mut cancelled: HashSet<String> = HashSet::new();
         for key in self.inbox_wanted.difference(&wanted) {
@@ -621,10 +758,16 @@ impl MediaState {
             self.requests.done(key);
         }
 
-        for (key, _, _) in ordered.iter().rev() {
+        self.lru_order = ordered
+            .iter()
+            .rev()
+            .map(|(key, _, _)| key.clone())
+            .collect();
+        for key in &self.lru_order {
             self.textures.touch(key);
         }
         let start = self.start_planned(ordered, &visible_keys, &mut cancel, &mut cancelled);
+        self.absorb_dropped(&wanted);
 
         self.inbox_wanted = wanted;
         self.inbox_last = Some(visible.start);
@@ -673,7 +816,7 @@ impl MediaState {
             return false;
         };
         let planned = self.sizes.remove(key);
-        let (image, weight) = match still {
+        let (image, estimate) = match still {
             Some(crate::media_heic::Still::Pixels {
                 width,
                 height,
@@ -690,7 +833,29 @@ impl MediaState {
                 planned.unwrap_or_else(|| key_bytes(key)),
             ),
         };
-        self.textures.insert(key.to_owned(), image, weight)
+        // The server may answer a thumbnail request with the original file, so
+        // the planned size is only an estimate. An inline RGBA (a tiny tile) is
+        // ready at once; an encoded picture reports its size when Rune's worker
+        // finishes, and `settle_weights` re-weighs it then.
+        let weight = image
+            .size()
+            .map(|[w, h]| rgba_bytes(w, h))
+            .unwrap_or(estimate);
+        let inserted = self.textures.insert(key.to_owned(), image, weight);
+        self.refresh_lru();
+        if std::env::var_os("BEEPER_MEDIA_TRACE").is_some() {
+            eprintln!(
+                "media load: {} weight {}KiB estimate {}KiB inserted {}",
+                id_label(key),
+                weight / 1024,
+                estimate / 1024,
+                inserted
+            );
+        }
+        self.weight_dirty = true;
+        let wanted = self.wanted.clone();
+        self.absorb_dropped(&wanted);
+        inserted
     }
 
     /// A fetch failed: remember it so the row does not re-request every frame.
@@ -700,6 +865,30 @@ impl MediaState {
         self.textures.mark_failed(key.to_owned());
     }
 
+    /// Re-weigh every cached picture whose decode has finished, and evict what
+    /// the budget cannot hold. Runs from the frame poll while any entry is
+    /// still decoding; returns true when an entry left the cache (the row may
+    /// need a repaint).
+    pub fn settle_weights(&mut self) -> bool {
+        if !self.weight_dirty {
+            return false;
+        }
+        let before = self.textures.len();
+        self.reweigh_ready();
+        let wanted = self.wanted.clone();
+        self.absorb_dropped(&wanted);
+        self.textures.len() != before
+    }
+
+    /// The keys the viewport currently reports as visible (pinned in the cache).
+    pub fn visible_bytes(&self) -> usize {
+        self.textures
+            .keys()
+            .filter(|key| self.visible.contains(*key))
+            .filter_map(|key| self.textures.weight(key))
+            .sum()
+    }
+
     /// Leaving the chat: cancel the bookkeeping (the app aborts the backend
     /// tasks). Textures stay in the cache: going back to a chat must not refetch
     /// an image that is still resident.
@@ -707,12 +896,94 @@ impl MediaState {
         let keys: Vec<String> = self.wanted.iter().cloned().collect();
         self.requests.clear();
         self.wanted.clear();
+        self.visible.clear();
+        self.deferred.clear();
+        self.lru_order.clear();
+        self.textures.unpin_all();
+        self.textures.rebalance();
         self.window = None;
+        self.last_len = 0;
         self.last_visible = None;
         self.prefer = Bias::Older;
         self.chat.clear();
         self.sizes.retain(|key, _| self.inbox_wanted.contains(key));
         keys
+    }
+
+    /// Pin the current viewport, re-weigh settled decodes, and remember what the
+    /// budget had to drop so the next plan does not fetch it again.
+    fn settle_budget(&mut self, visible: &HashSet<String>, wanted: &HashSet<String>) {
+        self.textures.unpin_all();
+        for key in visible {
+            self.textures.pin(key);
+        }
+        self.visible = visible.clone();
+        self.reweigh_ready();
+        // Entries that were pinned on the previous screen and are now margin
+        // become evictable; the budget must apply to them immediately.
+        self.textures.rebalance();
+        // A deferred key that the reader has now scrolled to must be fetched,
+        // not skipped: visibility always wins. Leaving the extended window (or
+        // the sidebar's) also makes it eligible again.
+        self.deferred.retain(|key| {
+            (wanted.contains(key) || self.inbox_wanted.contains(key)) && !visible.contains(key)
+        });
+        self.absorb_dropped(wanted);
+    }
+
+    /// Turn the cache's drops into `deferred`, but only for keys a window still
+    /// wants and the reader cannot see.
+    fn absorb_dropped(&mut self, wanted: &HashSet<String>) {
+        for key in self.textures.take_dropped() {
+            let still_wanted = wanted.contains(&key)
+                || self.wanted.contains(&key)
+                || self.inbox_wanted.contains(&key);
+            if still_wanted && !self.visible.contains(&key) {
+                self.deferred.insert(key);
+            }
+        }
+    }
+
+    /// Re-apply the last plan's distance order after a delivery, so a burst
+    /// cannot make the nearest margin look older than the far edge.
+    fn refresh_lru(&mut self) {
+        for key in &self.lru_order {
+            self.textures.touch(key);
+        }
+    }
+
+    /// Re-weigh cached pictures whose real pixel size is known now. `weight_dirty`
+    /// stays set while any picture is still decoding on Rune's worker.
+    fn reweigh_ready(&mut self) {
+        let keys: Vec<String> = self.textures.keys().map(str::to_owned).collect();
+        let mut pending = false;
+        for key in keys {
+            let Some(image) = self.textures.peek(&key) else {
+                continue;
+            };
+            if image.error().is_some() {
+                continue;
+            }
+            match image.size() {
+                Some([w, h]) => {
+                    let real = rgba_bytes(w, h);
+                    if self.textures.weight(&key) != Some(real) {
+                        if std::env::var_os("BEEPER_MEDIA_TRACE").is_some() {
+                            eprintln!(
+                                "media decoded: {} {}x{} = {}KiB",
+                                id_label(&key),
+                                w,
+                                h,
+                                real / 1024
+                            );
+                        }
+                        self.textures.reweigh(&key, real);
+                    }
+                }
+                None => pending = true,
+            }
+        }
+        self.weight_dirty = pending;
     }
 }
 
@@ -846,21 +1117,26 @@ mod tests {
             .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
             .collect();
         let mut media = MediaState::new();
-        let plan = media.plan("room", &rows, 10..12, 420.0);
+        // Opening a chat plans only what is on screen: no eager download of the
+        // previous screenful (see `MediaState::plan`).
+        let opening = media.plan("room", &rows, 10..12, 420.0);
+        assert_eq!(opening.start.len(), 2, "no look-ahead on the first plan");
+        // A scroll establishes the direction of travel and the margin.
+        let plan = media.plan("room", &rows, 9..12, 420.0);
         let keys: Vec<&str> = plan.start.iter().map(|r| r.key.as_str()).collect();
         assert_eq!(
             keys,
             vec![
-                "media:mxc://beeper.com/11:720",
-                "media:mxc://beeper.com/10:720",
-                // nearest-first look-ahead: older side first (the default bias
-                // when there is no previous window), then the newer side
+                // the row that scrolled into view
                 "media:mxc://beeper.com/9:720",
-                "media:mxc://beeper.com/12:720",
+                // nearest-first look-ahead, biased toward older (the direction
+                // of the scroll), then the newer side, up to the in-flight cap
                 "media:mxc://beeper.com/8:720",
+                "media:mxc://beeper.com/12:720",
+                "media:mxc://beeper.com/7:720",
                 "media:mxc://beeper.com/13:720",
             ],
-            "visible rows first, then one viewport each way"
+            "visible rows first, then the nearest margin the byte budget can hold"
         );
     }
 
@@ -874,9 +1150,21 @@ mod tests {
             (10..40).map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}"))),
         );
         let mut media = MediaState::new();
+        // The first plan arms the window; the second scrolls into the images
+        // and fills the cap with prefetches.
+        media.plan("room", &rows, 0..10, 420.0);
         let first = media.plan("room", &rows, 0..10, 420.0);
-        assert_eq!(first.start.len(), MAX_INFLIGHT, "all prefetch");
-        assert!(first.start.iter().all(|r| r.key.contains("/1")));
+        assert_eq!(first.start.len(), 4, "the byte budget fills with prefetch");
+        assert!(first.start.iter().all(|r| {
+            let row: usize = r
+                .key
+                .rsplit(':')
+                .nth(1)
+                .and_then(|s| s.rsplit('/').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(usize::MAX);
+            (10..14).contains(&row)
+        }));
 
         let plan = media.plan("room", &rows, 14..24, 420.0);
         let started: Vec<&str> = plan.start.iter().map(|r| r.key.as_str()).collect();
@@ -913,8 +1201,10 @@ mod tests {
             .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
             .collect();
         let mut media = MediaState::new();
-        let first = media.plan("room", &rows, 6..10, 420.0);
-        let first_keys: HashSet<String> = first.start.iter().map(|r| r.key.clone()).collect();
+        // The opening plan has no margin; the second one arms it.
+        media.plan("room", &rows, 6..10, 420.0);
+        let armed = media.plan("room", &rows, 6..10, 420.0);
+        let in_flight: HashSet<String> = armed.start.iter().map(|r| r.key.clone()).collect();
         // A one-row scroll: the extended windows overlap almost completely, so
         // nothing that is still near the viewport may be cancelled.
         let second = media.plan("room", &rows, 7..11, 420.0);
@@ -923,12 +1213,12 @@ mod tests {
             "a neighbouring prefetch was cancelled: {:?}",
             second.cancel
         );
-        assert_eq!(media.inflight_len(), first_keys.len());
-        assert!(
-            second.start.is_empty(),
-            "every key of the new window is already in flight: {:?}",
-            second.start
-        );
+        for key in &in_flight {
+            assert!(
+                media.requests.is_inflight(key) || media.textures.contains(key),
+                "an in-window prefetch was dropped: {key}"
+            );
+        }
     }
 
     #[test]
@@ -937,12 +1227,15 @@ mod tests {
             .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
             .collect();
         let mut media = MediaState::new();
+        // Arm the window, then plan visible 0..4 with a 4-row margin below.
+        media.plan("room", &rows, 0..1, 420.0);
         let first = media.plan("room", &rows, 0..4, 420.0);
         // Visible 0..4 plus a 4-row margin below: rows 0..8 are in flight.
-        assert_eq!(first.start.len(), 8);
+        assert_eq!(first.start.len(), 7, "row 0 was already in flight");
+        assert_eq!(media.inflight_len(), 8);
         let second = media.plan("room", &rows, 6..9, 420.0);
         assert!(!second.left_chat);
-        // The new extended window is 3..9: rows 0,1,2 left it, rows 3..8 stay.
+        // The new extended window is 3..12: rows 0,1,2 left it, rows 3..8 stay.
         assert_eq!(
             second.cancel,
             vec![
@@ -956,17 +1249,50 @@ mod tests {
     }
 
     #[test]
-    fn the_byte_budget_bounds_a_media_chat() {
+    fn leaving_a_chat_releases_the_textures_it_pinned() {
         let rows: Vec<Msg> = (0..20)
+            .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
+            .collect();
+        let mut media = MediaState::new();
+        media.attach_decoder(ImageCache::new(std::sync::Arc::new(|| {})));
+        // Eight on-screen pictures are pinned, so they total more than the
+        // off-screen budget (8 × the 2 MB estimate).
+        for request in media.plan("room", &rows, 0..8, 420.0).start {
+            media.loaded(&request.key, b"not-an-image-until-decoded");
+        }
+        assert!(media.textures_len() >= 8);
+        assert!(media.textures.bytes() > MEDIA_BYTES);
+        media.leave();
+        assert!(
+            media.visible_bytes() == 0,
+            "no picture is on screen after leaving"
+        );
+        assert!(
+            media.textures.unpinned_bytes() <= MEDIA_BYTES,
+            "the old room's pictures are evicted to the budget: {} > {}",
+            media.textures.unpinned_bytes(),
+            MEDIA_BYTES
+        );
+        assert!(
+            media.textures_len() < 8,
+            "the pinned viewport was released: {} resident",
+            media.textures_len()
+        );
+    }
+
+    #[test]
+    fn the_byte_budget_bounds_a_media_chat() {
+        let rows: Vec<Msg> = (0..40)
             .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
             .collect();
         let mut media = MediaState::new();
         media.attach_decoder(ImageCache::new(std::sync::Arc::new(|| {})));
         let mut keys = Vec::new();
         // Pump the plan the way `AppState::MediaLoaded` does: a delivery frees a
-        // slot for the next picture.
-        for _ in 0..5 {
-            let plan = media.plan("room", &rows, 0..20, 420.0);
+        // slot for the next picture. The eight-row viewport is pinned; the
+        // margin is what the byte budget bounds.
+        for _ in 0..6 {
+            let plan = media.plan("room", &rows, 16..24, 420.0);
             if plan.start.is_empty() {
                 break;
             }
@@ -975,17 +1301,75 @@ mod tests {
                 assert!(media.loaded(&request.key, b"not-an-image-until-decoded"));
             }
         }
-        assert!(keys.len() >= 15, "delivered {} pictures", keys.len());
+        assert!(keys.len() >= 12, "delivered {} pictures", keys.len());
         assert!(
-            media.textures_bytes() <= MEDIA_BYTES,
-            "kept {} bytes over a {} byte budget",
-            media.textures_bytes(),
+            media.textures.unpinned_bytes() <= MEDIA_BYTES,
+            "prefetch kept {} bytes over a {} byte budget",
+            media.textures.unpinned_bytes(),
             MEDIA_BYTES
         );
         assert!(
-            media.textures_len() < keys.len(),
-            "20 × 2 MB bubbles are more than the budget: {} resident",
-            media.textures_len()
+            media.textures.bytes() >= media.visible_bytes(),
+            "the pinned viewport is counted in the resident bytes"
+        );
+        // The planner never starts more prefetch than the budget can hold, so
+        // nothing it delivered had to be evicted on arrival.
+        assert_eq!(
+            media.textures_len(),
+            keys.len(),
+            "a delivered picture was evicted: the plan overspent the budget"
+        );
+    }
+
+    #[test]
+    fn a_prefetch_the_budget_dropped_is_not_fetched_again_until_visible() {
+        let rows: Vec<Msg> = (0..60)
+            .map(|i| image_msg(&format!("m{i}"), &format!("mxc://beeper.com/{i}")))
+            .collect();
+        let mut media = MediaState::new();
+        media.attach_decoder(ImageCache::new(std::sync::Arc::new(|| {})));
+        let mut delivered = Vec::new();
+        for _ in 0..8 {
+            let plan = media.plan("room", &rows, 0..9, 420.0);
+            if plan.start.is_empty() {
+                break;
+            }
+            for request in plan.start {
+                delivered.push(request.key.clone());
+                media.loaded(&request.key, b"not-an-image-until-decoded");
+            }
+        }
+        assert!(
+            !media.deferred.is_empty(),
+            "the budget deferred a prefetch the window still wants ({} delivered)",
+            delivered.len()
+        );
+        let dropped = media
+            .deferred
+            .iter()
+            .find(|key| !media.textures.contains(key))
+            .cloned()
+            .expect("a deferred prefetch is not resident");
+        // The same window must not fetch it again: that would be an endless
+        // fetch → evict → fetch loop.
+        let again = media.plan("room", &rows, 0..9, 420.0);
+        assert!(
+            again.start.iter().all(|r| r.key != dropped),
+            "the dropped prefetch was requested again: {:?}",
+            again.start
+        );
+        // Scrolling it on screen makes it visible: visibility always wins.
+        let row: usize = dropped
+            .rsplit(':')
+            .nth(1)
+            .and_then(|s| s.rsplit('/').next())
+            .and_then(|s| s.parse().ok())
+            .expect("row index in the key");
+        let visible = media.plan("room", &rows, row..row + 1, 420.0);
+        assert!(
+            visible.start.iter().any(|r| r.key == dropped),
+            "a deferred key that became visible was not fetched: {:?}",
+            visible.start
         );
     }
 
@@ -1021,7 +1405,7 @@ mod tests {
                 "a 35 kB avatar evicted a 2 MB bubble: {key}"
             );
         }
-        assert!(media.textures_bytes() <= MEDIA_BYTES);
+        assert!(media.textures.unpinned_bytes() <= MEDIA_BYTES);
         assert_eq!(media.textures_len(), 22, "12 bubbles + 10 avatars");
     }
 
