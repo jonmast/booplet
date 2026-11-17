@@ -10,7 +10,8 @@
 #               was mandatory; now everything Rune comes from vendor/rune by path).
 #   tests       `cargo test -p beeper-lite-ui-model -p beeper-lite-rune` (mock backend, no display,
 #               no session, no network).
-#   clippy      `cargo clippy -p beeper-lite-rune --all-targets` with the crate's own deny list
+#   clippy      `cargo fmt --check` on our crates, then `cargo clippy -p beeper-lite-rune --all-targets`
+#               with the crate's own deny list
 #               (`unwrap_used`/`expect_used`/`panic` outside tests). QA round 2 found this gate red
 #               while `cargo test` stayed green; it is now a job.
 #   snapshots   `RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh`: the golden matrix, the motion strips
@@ -157,6 +158,11 @@ jobs:
           path: ~/.cargo/registry
           key: cargo-registry-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-registry-
+      # Our crates only: `--all` would also check the vendored Rune tree, which keeps upstream's style.
+      - name: cargo fmt --check
+        run: |
+          nix develop -c cargo fmt --check -p beeper-lite-app -p beeper-lite-cli -p beeper-lite-core \
+            -p beeper-lite-ui-model -p beeper-lite-rune
       - name: "cargo clippy --all-targets (crate denies: unwrap/expect/panic)"
         run: |
           nix develop -c cargo fetch --locked
