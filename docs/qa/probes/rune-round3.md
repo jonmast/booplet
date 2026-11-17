@@ -599,3 +599,115 @@ fetches cancelled on switch; `docs/qa/rune-live-media.md` has the release-side n
 Local artefacts (not committed): `/tmp/blqa/qa-r3/{shots,trees,logs,fixtures,bin}`. No live
 screenshot, name, body or room/event id is in this report; the temporary probe tests and the
 `qa-order` scene were deleted/reverted before the report commit.
+
+---
+
+# Live results (addendum)
+
+- **Date:** 2026-11-16, after the user quit the live-send app and cleared the lock.
+- **Commit under test:** `07dfb49` on `main` (the round-3 findings re-checked against this
+  tree; git history was rewritten for the privacy scrub, so earlier hashes do not resolve).
+- **Binaries:** the coordinator's pinned read-only live debug binary
+  `/tmp/blqa/qa-r3/rune-live-07dfb49` (`sha256 4143ec14…fccce220`), plus a release build of
+  the same tree, `--features live` (`sha256 09990141…c8454612`, copied before
+  `target/release` was deleted).
+- **Mode:** offscreen Rune (`--realtime --script`/`--snap`/`--tree`), one process at a time
+  under `flock -n /tmp/blqa/live.lock`, private `XDG_RUNTIME_DIR`, no display, no portals, no
+  audio device, no windows on the user's desktop. The stored session was read through the
+  existing session bus's Secret Service (read-only; the session record is not in a file
+  fallback). Strictly read-only: no sends, receipts/read-marks, typing, presence or
+  account-data writes. `pgrep` was empty before the pass. Nothing below quotes a name, body
+  or room/event id; rooms appear only as counts.
+- **Result:** the three QA3 timeline fixes and the compact info button hold live. **One new
+  P1: live RSS is over the 250 MB budget even at idle.** Live avatars and prefetch work; no
+  live voice note was reachable to exercise.
+
+## Live item results
+
+| # | Live item | Result | Numbers / evidence |
+|---|---|---|---|
+| 1 | Reported WhatsApp group: order, late rows, day sections, quotes, newest | **pass** | 31 mounted rows, 9 day sections, **16 within-section adjacent pairs, 0 descending**; the previously reported run is `17:24, 17:34, 17:34, 17:36, 17:37`; 2 reply quotes, both with sender + excerpt, **0 `…`**; newest row `14:23` local = trace cache newest `19:23:07` = `/messages` newest `19:23:07` |
+| 2 | Inverted-cache repair must not fire on a normal open (≥10 opens) | **pass** | **60 timed opens across 5 processes** (one run 14, a scan run 24 distinct rooms), **0 `INVERTED`, 0 `STALE TAIL`, 0 `repaired`, 0 `superseded`**; 14/14 release and 13/13 debug tail checks `order ascending` and cache == server |
+| 3 | Live inbox avatars | **pass** | 5 `chat-avatar` elements mounted (4 rows + 1 favourite) among 15 visible rows; **4 unique 80 px requests** (only rows with an mxc; rows without one make none), 6 media cancels while scrolling; `tests/inbox_avatar.rs` still proves one request per visible row and the shared LRU bound |
+| 4 | Image prefetch: visible → painted | **pass** | release first picture painted **32, 33, 115, 583 ms** after the chat open (4 media rooms); debug **649, 863, 988, 1476 ms**; requests are issued at open (look-ahead), not only on scroll; no failed/retried media lines. Placeholder-frame counts were not sampled |
+| 5 | Live voice note decode (FakeSink only) | **not exercised** | 0 voice/file media rows in 38 room opens (24 distinct in the scan + 14 in the paced run); no `audio:` fetch or play was reachable. The fixture decode + FakeSink path stays as verified in the mock section; no device was opened |
+| 6 | Release RSS after 10 paced opens + idle (≤250 MiB) | **fail — new P1** | offscreen idle baseline **304.8 MiB** (peak 308.8); after **14 paced opens + 20 s idle 354.4 MiB** (flat, peak = last); windowed private sway at rest **322.8 MiB** (peak 325.7). The floor is already over budget, so this is resident baseline + per-opened-room growth, not one leak |
+| 7 | Open latency p50/p95 | **pass** | release, 14 opens: **min 9.0, p50 12.4, p95 15.6, max 16.1 ms**; warm inbox 248 rows in **21 ms**; debug 8–14 opens: 21–755 ms |
+| 8 | Idle CPU | **pass** | live release in a private headless sway: **10 ms of CPU over 30 s = 0.033 %** (one scheduler tick), window mapped, no input |
+| 9 | Panics / warnings | **pass** | 0 panics, 0 `timeline failed`, 0 app warnings across 7 live processes; `warnings: []` in every tree |
+
+## New finding
+
+### P1-1 (live). Live RSS is over the 250 MB budget at rest and after ten opens
+
+**Repro** (release live build of `07dfb49`):
+
+```sh
+# offscreen: auto-open one chat, then idle 18 s
+flock -n /tmp/blqa/live.lock nix develop -c \
+  /tmp/blqa/qa-r3/live/run-app.sh /tmp/blqa/qa-r3/rune-live-07dfb49-release \
+  rel-base --realtime --duration 18 --scale 1 --size 1280x900
+# offscreen: 14 paced inbox-row opens, then ~20 s idle
+… rel-twelve --realtime --script /tmp/blqa/qa-r3/live/open-twelve.json \
+  --duration 40 --scale 1 --size 1280x900
+# windowed idle: private headless sway (pixman), no input for 30 s
+… /tmp/blqa/qa-r3/live/idle-live.sh /tmp/blqa/qa-r3/rune-live-07dfb49-release
+```
+
+RSS is sampled from `/proc/<pid>/status` (`VmRSS`) every 0.5 s.
+
+**Expected:** `docs/port/rune-port.md` §2: live RSS ≤ 250 MB after ten chats; round 2
+measured 255.6 MiB after ten and 228.6 MiB idle (release).
+
+**Actual:**
+
+| scenario | peak | last |
+|---|---|---|
+| offscreen, one restored chat, 18 s | 308.8 MiB | 304.8 MiB |
+| offscreen, 14 paced opens + 20 s idle | **354.4 MiB** | 354.4 MiB |
+| windowed private sway, 40 s at rest | 325.7 MiB | 322.8 MiB |
+
+The numbers are flat over the idle tail, so there is no runaway leak; the *baseline* is
+already ~55–75 MiB over the budget. The 14-open delta is ~50 MiB (~3.5 MiB/opened room).
+Candidates: the prefetch look-ahead plus the 32 MiB decoded-texture budget (CPU copy + wgpu
+texture), per-opened-room event-cache/timeline retention, and the 248-row list. This is a
+measurement finding, not a root cause.
+
+**Impact:** the switch gate's memory budget fails on this host even with no chat switching;
+a 14-open session is ~100 MiB over. Everything else in the live pass passed.
+
+**Suspected files:** `crates/ui-rune/src/media_live.rs` (texture byte budget and look-ahead
+margin), `crates/ui-rune/src/app.rs` (media state), `crates/ui-model/src/live.rs` (per-room
+retention on `request_chat`). Profile resident bytes per component before changing the
+budget; note the offscreen software-Vulkan renderer contributes its own arenas, so compare
+like-for-like with round 2.
+
+## Round-3 findings re-checked against `07dfb49`
+
+| Finding | Verdict | Evidence |
+|---|---|---|
+| P1-1 committed test target does not compile | **fixed** | `cargo test -p beeper-lite-rune --test timeline --no-run` finishes (`b420965`) |
+| P2-1 FLAC/WAV advertised but not decoded | **still open** | the audio fixes are not merged; the symphonia feature list is unchanged |
+| P2-2 late rows render in arrival order | **fixed** | `live_diff` display order by `(ts, seq)`; `a_late_event_lands_in_timestamp_order`, `a_late_row_from_an_earlier_day_joins_its_block`, `a_bridge_late_row_from_yesterday_joins_its_section` pass; live 0 descending pairs and one divider per section |
+| P2-3 inverted-cache false positive on one old tail event | **fixed** | `one_old_tail_event_does_not_look_inverted` passes; 60 live opens, 0 repairs |
+| P2-4 compact info button over the inbox search field | **fixed** | rail removed (chips start at x=48); 400 px inbox tree has no `info-toggle`/`info` element |
+| P3-1 `upload-ring` literal key + stale gate exclusion | **still open** | audio/timeline fixes not merged |
+| P3-2 one staging file per “Open in player” press | **still open** | not merged |
+| P3-3 >30-minute note decoded before refusal | **still open** | not merged |
+| P3-4 `cargo fmt --check` red | **still open** | 14 `Diff in` entries in `ui-rune`/`ui-model` |
+| P3-5 failed reply-detail fetch never retried | **fixed** | `a_failed_reply_detail_is_retried_with_backoff_and_a_cap` passes; live quotes resolved |
+| R2 P1-1 live RSS > 250 MB | **worse** | new P1-1 above (354.4 MiB after 14 opens) |
+| R2 P2-3 live inbox avatars | **fixed, verified live** | item 3 above |
+| R2 P2-4 startup deferral | **holds** | release warm rows 21 ms, chat open 12–16 ms; first picture 32–583 ms |
+
+## Suggested fix batch (live addendum)
+
+- **Batch M — live memory (P1-1).** Profile `media_live`'s resident textures (decoded RGBA
+  + GPU copy) against the 32 MiB budget, the look-ahead margin, and `live.rs`'s per-room
+  retention after 10–14 opens; then either lower the byte budget / drop prefetch textures
+  sooner, or release the superseded room's cache. Measure release offscreen and windowed,
+  comparing like-for-like with round 2.
+
+Live artefacts (local only, not committed): `/tmp/blqa/qa-r3/live/{shots,trees,logs}`.
+The release binary was copied to `/tmp/blqa/qa-r3/rune-live-07dfb49-release` and
+`target/release` was deleted after the pass; the live worktree was removed.
