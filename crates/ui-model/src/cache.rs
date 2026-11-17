@@ -188,6 +188,17 @@ pub struct WeightedCache<T> {
     map: HashMap<String, T>,
     order: VecDeque<String>,
     weights: HashMap<String, usize>,
+    /// Keys the caller marked as on screen. They are exempt from the byte
+    /// budget: a viewport of large pictures must never evict one of its own
+    /// pictures and then ask for it again. The budget bounds the resident
+    /// backlog (prefetch/margin) instead.
+    pinned: HashSet<String>,
+    /// Weight of the pinned entries, kept in step with `total` and `pinned`.
+    pinned_total: usize,
+    /// Keys dropped since the caller last looked: evicted by the budget or
+    /// refused for being heavier than it. The media layer turns these into its
+    /// "do not ask again while still wanted" set.
+    dropped: Vec<String>,
     failed: HashSet<String>,
     total: usize,
     max_entries: usize,
@@ -197,18 +208,95 @@ pub struct WeightedCache<T> {
 
 impl<T> WeightedCache<T> {
     /// `max_entries` is a safety cap; pass [`usize::MAX`] to bound by bytes
-    /// only. `max_bytes` is the real budget.
+    /// only. `max_bytes` is the real budget, applied to unpinned entries.
     pub fn new(max_entries: usize, max_bytes: usize) -> Self {
         Self {
             map: HashMap::new(),
             order: VecDeque::new(),
             weights: HashMap::new(),
+            pinned: HashSet::new(),
+            pinned_total: 0,
+            dropped: Vec::new(),
             failed: HashSet::new(),
             total: 0,
             max_entries: max_entries.max(1),
             max_bytes: max_bytes.max(1),
             evicted: 0,
         }
+    }
+
+    /// The byte budget for unpinned entries.
+    pub fn max_bytes(&self) -> usize {
+        self.max_bytes
+    }
+
+    /// Every cached key, in LRU order. Callers that need to inspect the values
+    /// collect the keys first (the cache cannot hand out references that
+    /// outlive a mutation).
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.order.iter().map(String::as_str)
+    }
+
+    /// The weight the cache holds for `key`, if present.
+    pub fn weight(&self, key: &str) -> Option<usize> {
+        self.weights.get(key).copied()
+    }
+
+    /// Bytes held by unpinned (prefetch) entries.
+    pub fn unpinned_bytes(&self) -> usize {
+        self.total.saturating_sub(self.pinned_total)
+    }
+
+    /// Exempt `key` from the byte budget while it is on screen. Pinning a key
+    /// the cache does not hold yet keeps the entry when it arrives; a pinned
+    /// entry heavier than the whole budget is still kept (the reader is looking
+    /// at it).
+    pub fn pin(&mut self, key: &str) {
+        if !self.pinned.insert(key.to_owned()) {
+            return;
+        }
+        if let Some(weight) = self.weights.get(key) {
+            self.pinned_total = self.pinned_total.saturating_add(*weight);
+        }
+    }
+
+    /// Forget every pin. A plan re-pins the current viewport.
+    pub fn unpin_all(&mut self) {
+        self.pinned.clear();
+        self.pinned_total = 0;
+    }
+
+    /// Replace an entry's weight (a decode finishes and the real pixel size is
+    /// known). Evicts unpinned entries if the new weight is over budget; a
+    /// pinned entry keeps its place. Returns false when the key is not cached.
+    pub fn reweigh(&mut self, key: &str, weight: usize) -> bool {
+        let weight = weight.max(1);
+        if !self.map.contains_key(key) {
+            return false;
+        }
+        let old = self.weights.insert(key.to_owned(), weight).unwrap_or(0);
+        self.total = self.total.saturating_sub(old).saturating_add(weight);
+        if self.pinned.contains(key) {
+            self.pinned_total = self.pinned_total.saturating_sub(old).saturating_add(weight);
+        }
+        if weight > self.max_bytes && !self.pinned.contains(key) {
+            self.remove_dropped(key);
+            return true;
+        }
+        self.evict();
+        true
+    }
+
+    /// Keys dropped since the previous call, in drop order.
+    pub fn take_dropped(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.dropped)
+    }
+
+    /// Apply the caps after the caller changed what is pinned. Insert and
+    /// reweigh evict on their own; this is for the moment the viewport moves
+    /// (entries that were pinned become evictable).
+    pub fn rebalance(&mut self) {
+        self.evict();
     }
 
     pub fn len(&self) -> usize {
@@ -222,10 +310,6 @@ impl<T> WeightedCache<T> {
     /// Decoded bytes held, by the weights the caller supplied.
     pub fn bytes(&self) -> usize {
         self.total
-    }
-
-    pub fn max_bytes(&self) -> usize {
-        self.max_bytes
     }
 
     pub fn evicted(&self) -> usize {
@@ -273,21 +357,35 @@ impl<T> WeightedCache<T> {
         }
     }
 
-    /// Insert a `weight`-byte entry, evicting least-recently-used entries until
-    /// both caps hold. Returns false when the entry alone is over budget.
+    /// Insert a `weight`-byte entry, evicting least-recently-used unpinned
+    /// entries until both caps hold. Returns false when an unpinned entry alone
+    /// is over budget (a pinned one — on screen — is always kept).
     pub fn insert(&mut self, key: String, value: T, weight: usize) -> bool {
         let weight = weight.max(1);
-        if weight > self.max_bytes {
+        let pinned = self.pinned.contains(&key);
+        if weight > self.max_bytes && !pinned {
             self.evicted += 1;
+            self.dropped.push(key);
             return false;
         }
         if self.map.contains_key(&key) {
-            self.remove(&key);
+            // Replace in place: a pinned key stays pinned.
+            self.order.retain(|k| k != &key);
+            if let Some(old) = self.weights.remove(&key) {
+                self.total = self.total.saturating_sub(old);
+                if pinned {
+                    self.pinned_total = self.pinned_total.saturating_sub(old);
+                }
+            }
+            self.map.remove(&key);
         }
         self.map.insert(key.clone(), value);
         self.weights.insert(key.clone(), weight);
         self.order.push_back(key);
         self.total = self.total.saturating_add(weight);
+        if pinned {
+            self.pinned_total = self.pinned_total.saturating_add(weight);
+        }
         self.evict();
         true
     }
@@ -296,7 +394,11 @@ impl<T> WeightedCache<T> {
         self.order.retain(|k| k != key);
         if let Some(weight) = self.weights.remove(key) {
             self.total = self.total.saturating_sub(weight);
+            if self.pinned.contains(key) {
+                self.pinned_total = self.pinned_total.saturating_sub(weight);
+            }
         }
+        self.pinned.remove(key);
         self.map.remove(key)
     }
 
@@ -318,20 +420,38 @@ impl<T> WeightedCache<T> {
         self.map.clear();
         self.order.clear();
         self.weights.clear();
+        self.pinned.clear();
+        self.pinned_total = 0;
         self.total = 0;
     }
 
+    /// Remove one entry and remember it as dropped, so the media layer can stop
+    /// asking for a key the budget cannot hold.
+    fn remove_dropped(&mut self, key: &str) {
+        if self.remove(key).is_some() {
+            self.evicted += 1;
+            self.dropped.push(key.to_owned());
+        }
+    }
+
     fn evict(&mut self) {
-        while self.map.len() > self.max_entries || self.total > self.max_bytes {
-            let Some(oldest) = self.order.pop_front() else {
-                break;
-            };
-            if self.map.remove(&oldest).is_some() {
-                self.evicted += 1;
-            }
-            if let Some(weight) = self.weights.remove(&oldest) {
+        // Pinned entries count towards `max_entries` but not towards the byte
+        // budget: the viewport must not evict its own pictures.
+        while self.map.len() > self.max_entries
+            || self.total.saturating_sub(self.pinned_total) > self.max_bytes
+        {
+            let victim = self.order.iter().position(|key| !self.pinned.contains(key));
+            let Some(pos) = victim else { break };
+            let key = self
+                .order
+                .remove(pos)
+                .expect("position came from the order");
+            self.map.remove(&key);
+            if let Some(weight) = self.weights.remove(&key) {
                 self.total = self.total.saturating_sub(weight);
             }
+            self.evicted += 1;
+            self.dropped.push(key);
         }
     }
 }
@@ -407,5 +527,61 @@ mod weighted_tests {
         }
         assert_eq!(cache.len(), 2, "the safety cap still bounds the map");
         assert_eq!(cache.bytes(), 2);
+    }
+
+    #[test]
+    fn pinned_entries_do_not_consume_the_prefetch_budget() {
+        let mut cache: WeightedCache<u32> = WeightedCache::new(usize::MAX, 4 << 20);
+        cache.pin("visible");
+        cache.insert("visible".into(), 1, 6 << 20);
+        assert!(cache.contains("visible"), "an on-screen picture is kept");
+        assert_eq!(cache.unpinned_bytes(), 0);
+        for i in 0..10 {
+            cache.insert(format!("prefetch-{i}"), i, 1 << 20);
+        }
+        assert!(cache.contains("visible"));
+        assert!(
+            cache.unpinned_bytes() <= 4 << 20,
+            "prefetch kept {} bytes",
+            cache.unpinned_bytes()
+        );
+        assert!(cache.bytes() > 4 << 20, "the pinned picture is on top");
+    }
+
+    #[test]
+    fn an_unpinned_drop_is_reported_once() {
+        let mut cache: WeightedCache<u32> = WeightedCache::new(usize::MAX, 2 << 20);
+        cache.insert("a".into(), 1, 1 << 20);
+        cache.insert("b".into(), 2, 1 << 20);
+        cache.insert("c".into(), 3, 1 << 20);
+        assert_eq!(cache.take_dropped(), vec!["a".to_string()]);
+        assert!(cache.take_dropped().is_empty(), "drained");
+        assert!(!cache.insert("huge".into(), 4, 3 << 20), "refused");
+        assert_eq!(cache.take_dropped(), vec!["huge".to_string()]);
+    }
+
+    #[test]
+    fn a_real_weight_replaces_the_estimate_and_evicts() {
+        let mut cache: WeightedCache<u32> = WeightedCache::new(usize::MAX, 4 << 20);
+        // A plan charges the requested 720 px size, but the server returned a
+        // much larger picture: the decoded weight is four times the estimate.
+        cache.insert("small".into(), 2, 1 << 20);
+        cache.insert("big".into(), 1, 1 << 20);
+        cache.reweigh("big", 4 << 20);
+        assert_eq!(cache.weight("big"), Some(4 << 20));
+        assert!(
+            !cache.contains("small"),
+            "the budget bounds the real decoded bytes"
+        );
+        assert!(cache.unpinned_bytes() <= 4 << 20);
+    }
+
+    #[test]
+    fn a_pinned_entry_heavier_than_the_budget_is_still_kept() {
+        let mut cache: WeightedCache<u32> = WeightedCache::new(usize::MAX, 1 << 20);
+        cache.pin("huge");
+        assert!(cache.insert("huge".into(), 1, 8 << 20));
+        assert!(cache.contains("huge"));
+        assert_eq!(cache.unpinned_bytes(), 0);
     }
 }
