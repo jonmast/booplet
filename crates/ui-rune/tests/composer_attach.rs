@@ -190,7 +190,12 @@ fn the_drop_hint_uses_its_typed_key_while_a_file_is_over_the_composer() {
         "a drag over the composer mounts the drop hint"
     );
     update(&mut rt, AppMsg::DropHover(false));
-    for i in 0..40 { rt.frame(1.0 / 60.0); if i%5==0 { eprintln!("f{i} presented={:?}", rt.presented(key.as_str())); } }
+    for i in 0..40 {
+        rt.frame(1.0 / 60.0);
+        if i % 5 == 0 {
+            eprintln!("f{i} presented={:?}", rt.presented(key.as_str()));
+        }
+    }
     assert!(rt.presented(key.as_str()).is_none());
 }
 

@@ -2408,8 +2408,7 @@ impl AppState {
                 if self.voice.is_playing() {
                     // The frame clock drives the waveform; pushing it into the
                     // sink corrects any drift in the audio callback.
-                    self.audio
-                        .tick(self.voice.position_ms(t).max(0.0) as u64);
+                    self.audio.tick(self.voice.position_ms(t).max(0.0) as u64);
                 } else if self.voice.ended {
                     self.audio.end();
                 }

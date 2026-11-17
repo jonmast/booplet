@@ -466,7 +466,10 @@ fn hover_is_paint_only_and_the_action_pill_rests_hidden() {
     let mut rt = runtime(AppState::with_mock(20));
     settle(&mut rt, 10);
     let ids = rt.state.visible_ids();
-    let id = ids.get(4).cloned().expect("the fifth row is above the fold");
+    let id = ids
+        .get(4)
+        .cloned()
+        .expect("the fifth row is above the fold");
     let pin = RowActionKey::new(format!("{id}-pin"));
     assert_eq!(opacity(&rt, pin.as_str()), 0.0, "the pill rests hidden");
 
@@ -479,7 +482,10 @@ fn hover_is_paint_only_and_the_action_pill_rests_hidden() {
     assert_eq!(opacity(&rt, pin.as_str()), 1.0, "hover reveals the pill");
 
     // Crossing to the next row is the same paint-only path in both directions.
-    let next = ids.get(5).cloned().expect("the sixth row is above the fold");
+    let next = ids
+        .get(5)
+        .cloned()
+        .expect("the sixth row is above the fold");
     let next_pin = RowActionKey::new(format!("{next}-pin"));
     let before = rt.stats.commits;
     hover_key(&mut rt, ChatRowKey::new(&next).as_str());

@@ -353,7 +353,8 @@ mod tests {
     #[test]
     fn the_fake_external_player_records_a_path_and_can_refuse() {
         let (fake, opened) = FakeExternal::recording();
-        fake.open(Path::new("/tmp/beeper-clip.mp4")).expect("recorded");
+        fake.open(Path::new("/tmp/beeper-clip.mp4"))
+            .expect("recorded");
         assert_eq!(
             opened.lock().map(|p| p.clone()).unwrap_or_default(),
             vec![PathBuf::from("/tmp/beeper-clip.mp4")]

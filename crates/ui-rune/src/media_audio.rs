@@ -193,7 +193,8 @@ pub fn decode(bytes: &[u8]) -> Result<Clip, String> {
     }
     // Ogg Opus ends at its last granule position, which counts the pre-skip
     // (RFC 7845 §4). Drop the padding so the reported duration is the clip's.
-    if let (Decoder::Opus(opus), Some(end), true) = (&decoder, params.n_frames, bytes.starts_with(b"OggS"))
+    if let (Decoder::Opus(opus), Some(end), true) =
+        (&decoder, params.n_frames, bytes.starts_with(b"OggS"))
     {
         let keep = end
             .saturating_sub(opus.pre_skip as u64)
@@ -506,38 +507,18 @@ mod system {
             let step = self.rate as f64 / rate as f64;
             let step_q = (step * ONE as f64).round() as u64;
             let stream = match format {
-                cpal::SampleFormat::F32 => build_stream::<f32>(
-                    &device,
-                    &config,
-                    shared,
-                    clip,
-                    out_channels,
-                    step_q,
-                ),
-                cpal::SampleFormat::I16 => build_stream::<i16>(
-                    &device,
-                    &config,
-                    shared,
-                    clip,
-                    out_channels,
-                    step_q,
-                ),
-                cpal::SampleFormat::U16 => build_stream::<u16>(
-                    &device,
-                    &config,
-                    shared,
-                    clip,
-                    out_channels,
-                    step_q,
-                ),
-                cpal::SampleFormat::I32 => build_stream::<i32>(
-                    &device,
-                    &config,
-                    shared,
-                    clip,
-                    out_channels,
-                    step_q,
-                ),
+                cpal::SampleFormat::F32 => {
+                    build_stream::<f32>(&device, &config, shared, clip, out_channels, step_q)
+                }
+                cpal::SampleFormat::I16 => {
+                    build_stream::<i16>(&device, &config, shared, clip, out_channels, step_q)
+                }
+                cpal::SampleFormat::U16 => {
+                    build_stream::<u16>(&device, &config, shared, clip, out_channels, step_q)
+                }
+                cpal::SampleFormat::I32 => {
+                    build_stream::<i32>(&device, &config, shared, clip, out_channels, step_q)
+                }
                 other => Err(format!("Unsupported audio sample format {other}")),
             }?;
             self.stream = Some(stream);
@@ -618,7 +599,9 @@ mod system {
 
         fn seek(&mut self, ms: u64) {
             let frame = (u128::from(ms) * u128::from(self.rate.max(1)) / 1000) as u64;
-            self.shared.pos.store(frame.min(self.frames) << 16, Ordering::Relaxed);
+            self.shared
+                .pos
+                .store(frame.min(self.frames) << 16, Ordering::Relaxed);
             self.shared.ended.store(false, Ordering::Relaxed);
         }
 
@@ -820,7 +803,9 @@ impl AudioEngine {
     }
 
     fn ensure_sink(&mut self) -> Result<(), String> {
-        if self.sink.is_none() && let Some(factory) = &self.factory {
+        if self.sink.is_none()
+            && let Some(factory) = &self.factory
+        {
             self.sink = Some(factory());
         }
         if self.sink.is_none() {
@@ -878,7 +863,10 @@ impl AudioEngine {
     }
 
     pub fn position_ms(&self) -> u64 {
-        self.sink.as_ref().map(|sink| sink.position_ms()).unwrap_or(0)
+        self.sink
+            .as_ref()
+            .map(|sink| sink.position_ms())
+            .unwrap_or(0)
     }
 
     pub fn is_open(&self) -> bool {
@@ -921,7 +909,9 @@ mod tests {
 
     fn rms(clip: &Clip) -> f64 {
         let mid = &clip.samples[clip.samples.len() / 4..clip.samples.len() * 3 / 4];
-        (mid.iter().map(|&s| (f64::from(s) / 32768.0).powi(2)).sum::<f64>()
+        (mid.iter()
+            .map(|&s| (f64::from(s) / 32768.0).powi(2))
+            .sum::<f64>()
             / mid.len().max(1) as f64)
             .sqrt()
     }
@@ -940,7 +930,11 @@ mod tests {
             assert_eq!(clip.channels, 1, "{name}");
             let duration = clip.duration_ms() as f64 / 1000.0;
             assert!((duration - seconds).abs() < 0.08, "{name}: {duration}");
-            assert!((0.03..0.9).contains(&rms(&clip)), "{name}: rms {}", rms(&clip));
+            assert!(
+                (0.03..0.9).contains(&rms(&clip)),
+                "{name}: rms {}",
+                rms(&clip)
+            );
         }
     }
 

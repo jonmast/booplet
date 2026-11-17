@@ -35,8 +35,7 @@ pub fn badge_text(net: Network, base: f32, color: Color) -> El {
 }
 
 fn network_badge(size: f32, net: Network, sk: &Skin) -> El {
-    el()
-        .absolute(size - 15.0, size - 15.0)
+    el().absolute(size - 15.0, size - 15.0)
         .size(15.0, 15.0)
         .radius(7.5)
         .fill(tok::accent(net.accent_slot(), sk.dark))
