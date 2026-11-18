@@ -123,7 +123,7 @@ fn header(s: &AppState, sk: &Skin, cw: f32) -> El {
         .gap(12.0)
         .items_center()
         .child(title)
-        .child(version_pill(sk))
+        .child(version_pill(s, sk))
         .child(
             icon_button(icon_close(sk.dim), "Close settings", sk)
                 .key(SettingsCloseKey::raw())
@@ -133,28 +133,50 @@ fn header(s: &AppState, sk: &Skin, cw: f32) -> El {
         )
 }
 
-fn version_pill(sk: &Skin) -> El {
+fn version_pill(s: &AppState, sk: &Skin) -> El {
+    #[cfg(not(feature = "live"))]
+    let (label, name, help) = if !s.backend.is_live() {
+        ("MOCK", "Mock build", "This build never opens a live login")
+    } else if s.backend.can_send() {
+        (
+            "LIVE",
+            "Live build",
+            "Sends only what you type; the rest of the account stays untouched",
+        )
+    } else {
+        (
+            "READ-ONLY",
+            "Read-only build",
+            "This build never writes to the account",
+        )
+    };
+    #[cfg(feature = "live")]
+    let (label, name, help) = if s.backend.can_send() {
+        (
+            "LIVE",
+            "Live build",
+            "Sends only what you type; the rest of the account stays untouched",
+        )
+    } else {
+        (
+            "READ-ONLY",
+            "Read-only build",
+            "This build never writes to the account",
+        )
+    };
     el().h(22.0)
         .px(8.0)
         .radius(11.0)
         .fill(sk.hover)
         .center()
         .child(
-            text(if cfg!(feature = "live") {
-                "READ-ONLY"
-            } else {
-                "MOCK"
-            })
-            .font(TextStyle::new(9.5, 700.0))
-            .color(sk.faint)
-            .a11y_hidden(),
+            text(label)
+                .font(TextStyle::new(9.5, 700.0))
+                .color(sk.faint)
+                .a11y_hidden(),
         )
-        .label(if cfg!(feature = "live") {
-            "Read-only build"
-        } else {
-            "Mock build"
-        })
-        .help("This build never writes to the account")
+        .label(name)
+        .help(help)
 }
 
 fn body(s: &AppState, sk: &Skin, cw: f32) -> El {
@@ -702,18 +724,26 @@ fn notifications(s: &AppState, sk: &Skin, inner: f32) -> El {
 
 fn accounts(s: &AppState, sk: &Skin, inner: f32) -> El {
     let density = s.settings.density;
+    let live = s.backend.is_live();
+    #[cfg(feature = "live")]
+    let _ = live;
+    #[cfg(feature = "live")]
+    let accounts_note = "Networks linked to this Beeper account. Linking and deleting happen in \
+                         Beeper itself; this build only signs in.";
+    #[cfg(not(feature = "live"))]
+    let accounts_note = if live {
+        "Networks linked to this Beeper account. Linking and deleting happen in \
+         Beeper itself; this build only signs in."
+    } else {
+        "Networks linked to this device. Deleting one here is a mock action: \
+         nothing is unlinked on the server."
+    };
     let mut list = col()
         .w_full()
         .gap(density.gap())
-        .child(section_title(
-            "ACCOUNTS",
-            "Networks linked to this device. Deleting one here is a mock action: \
-             nothing is unlinked on the server.",
-            sk,
-            inner,
-        ))
+        .child(section_title("ACCOUNTS", accounts_note, sk, inner))
         .child(signed_in(s, sk))
-        .child(manage_row(sk));
+        .child(manage_row(s, sk));
     if s.accounts.is_empty() {
         list = list.child(
             col()
@@ -736,15 +766,25 @@ fn accounts(s: &AppState, sk: &Skin, inner: f32) -> El {
     for account in &s.accounts {
         list = list.child(account_card(s, account, sk, inner));
     }
-    list.child(note(
-        if s.backend.is_live() {
-            "The live account is read-only: delete and notification switches are disabled."
+    #[cfg(feature = "live")]
+    let accounts_footnote = if s.backend.can_send() {
+        "This build sends only text and replies that you type. Account and network \
+         changes stay in Beeper itself."
+    } else {
+        "The live account is read-only: delete and notification switches are disabled."
+    };
+    #[cfg(not(feature = "live"))]
+    let accounts_footnote = if live {
+        if s.backend.can_send() {
+            "This build sends only text and replies that you type. Account and network \
+             changes stay in Beeper itself."
         } else {
-            "Mock accounts only. The real client unlinks through the bridge, not here."
-        },
-        sk,
-        inner,
-    ))
+            "The live account is read-only: delete and notification switches are disabled."
+        }
+    } else {
+        "Mock accounts only. The real client unlinks through the bridge, not here."
+    };
+    list.child(note(accounts_footnote, sk, inner))
 }
 
 /// Who is signed in to Beeper, and the way into P4's account surface.
@@ -757,6 +797,7 @@ fn signed_in(s: &AppState, sk: &Skin) -> El {
     let detail = match &s.live_error {
         Some(error) => error.clone(),
         None if s.account_name.is_empty() => "Sign in to Beeper to sync your networks.".into(),
+        None if s.backend.can_send() => "Signed in".to_string(),
         None => "Signed in · read-only build".to_string(),
     };
     row()
@@ -769,7 +810,7 @@ fn signed_in(s: &AppState, sk: &Skin) -> El {
         .fill(sk.hover)
         .border(1.0, sk.border)
         .child(avatar(
-            beeper_lite_ui_model::mock::hash64(&name),
+            crate::util::hash64(&name),
             &name,
             30.0,
             Network::IMessage,
@@ -795,7 +836,27 @@ fn signed_in(s: &AppState, sk: &Skin) -> El {
         )
 }
 
-fn manage_row(sk: &Skin) -> El {
+fn manage_row(s: &AppState, sk: &Skin) -> El {
+    let live = s.backend.is_live();
+    #[cfg(feature = "live")]
+    let _ = live;
+    #[cfg(feature = "live")]
+    let (title, hint) = (
+        "Sign in or unlock",
+        "Opens the accounts surface: sign-in, the recovery code and state.",
+    );
+    #[cfg(not(feature = "live"))]
+    let (title, hint) = if live {
+        (
+            "Sign in or unlock",
+            "Opens the accounts surface: sign-in, the recovery code and state.",
+        )
+    } else {
+        (
+            "Add, sign in or reconnect",
+            "Opens the accounts surface: add-account flows, sign-in and recovery.",
+        )
+    };
     row()
         .w_full()
         .px(12.0)
@@ -810,13 +871,9 @@ fn manage_row(sk: &Skin) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(1.0)
+                .child(text(title).font(TextStyle::new(12.0, 550.0)).color(sk.text))
                 .child(
-                    text("Add, sign in or reconnect")
-                        .font(TextStyle::new(12.0, 550.0))
-                        .color(sk.text),
-                )
-                .child(
-                    text("Opens the accounts surface: add-account flows, sign-in and recovery.")
+                    text(hint)
                         .font(TextStyle::new(11.0, 400.0))
                         .color(sk.faint)
                         .truncate(),
@@ -829,6 +886,16 @@ fn manage_row(sk: &Skin) -> El {
                     s.update(AppMsg::Settings(SettingsMsg::ManageAccounts), tx)
                 }),
         )
+}
+
+#[cfg(feature = "live")]
+fn remove_prompt(name: &str) -> String {
+    format!("Remove {name}? Account changes are made in Beeper itself.")
+}
+
+#[cfg(not(feature = "live"))]
+fn remove_prompt(name: &str) -> String {
+    format!("Remove {name}? This only unlinks the mock account on this device.")
 }
 
 fn account_card(s: &AppState, account: &Account, sk: &Skin, _inner: f32) -> El {
@@ -856,10 +923,8 @@ fn account_card(s: &AppState, account: &Account, sk: &Skin, _inner: f32) -> El {
                     account
                         .username
                         .as_deref()
-                        .map(beeper_lite_ui_model::mock::hash64)
-                        .unwrap_or_else(|| {
-                            beeper_lite_ui_model::mock::hash64(&account.display_name)
-                        }),
+                        .map(crate::util::hash64)
+                        .unwrap_or_else(|| crate::util::hash64(&account.display_name)),
                     &account.display_name,
                     26.0,
                     account.network,
@@ -913,12 +978,10 @@ fn account_card(s: &AppState, account: &Account, sk: &Skin, _inner: f32) -> El {
                 .border(1.0, sk.danger.alpha(0.32))
                 .transition(motion::enter_smooth())
                 .child(
-                    text(format!(
-                        "Remove {name}? This only unlinks the mock account on this device."
-                    ))
-                    .font(TextStyle::new(11.0, 500.0))
-                    .color(sk.text)
-                    .wrap(),
+                    text(remove_prompt(&name))
+                        .font(TextStyle::new(11.0, 500.0))
+                        .color(sk.text)
+                        .wrap(),
                 )
                 .child(
                     row()
@@ -990,7 +1053,30 @@ fn account_card(s: &AppState, account: &Account, sk: &Skin, _inner: f32) -> El {
 fn privacy(s: &AppState, sk: &Skin, inner: f32) -> El {
     let density = s.settings.density;
     let live = s.backend.is_live();
-    let (badge, detail) = if live {
+    #[cfg(feature = "live")]
+    let _ = live;
+    #[cfg(feature = "live")]
+    let (badge, detail) = if s.backend.can_send() {
+        (
+            "LIVE",
+            "This build opened your account and sends only text and replies you type. \
+             Reactions, edits, receipts and account changes stay off.",
+        )
+    } else {
+        (
+            "READ-ONLY",
+            "This build opened your stored session and will not write to it: no sends, \
+             edits, reactions or receipts.",
+        )
+    };
+    #[cfg(not(feature = "live"))]
+    let (badge, detail) = if live && s.backend.can_send() {
+        (
+            "LIVE",
+            "This build opened your account and sends only text and replies you type. \
+             Reactions, edits, receipts and account changes stay off.",
+        )
+    } else if live {
         (
             "READ-ONLY",
             "This build opened your stored session and will not write to it: no sends, \
@@ -1100,11 +1186,32 @@ fn privacy(s: &AppState, sk: &Skin, inner: f32) -> El {
 
 fn about(s: &AppState, sk: &Skin, inner: f32) -> El {
     let density = s.settings.density;
+    #[cfg(feature = "live")]
+    let store = s
+        .settings
+        .store_path()
+        .map(|path| path.display().to_string())
+        .unwrap_or_else(|| "in memory".to_string());
+    #[cfg(not(feature = "live"))]
     let store = s
         .settings
         .store_path()
         .map(|path| path.display().to_string())
         .unwrap_or_else(|| "in memory (fixture/test)".to_string());
+    #[cfg(feature = "live")]
+    let build_kind = if s.backend.can_send() {
+        "live"
+    } else {
+        "live, read-only"
+    };
+    #[cfg(not(feature = "live"))]
+    let build_kind = if !s.backend.is_live() {
+        "mock"
+    } else if s.backend.can_send() {
+        "live"
+    } else {
+        "live, read-only"
+    };
     col()
         .w_full()
         .gap(density.gap())
@@ -1132,11 +1239,7 @@ fn about(s: &AppState, sk: &Skin, inner: f32) -> El {
                     text(format!(
                         "Version {} · {} build",
                         env!("CARGO_PKG_VERSION"),
-                        if cfg!(feature = "live") {
-                            "live, read-only"
-                        } else {
-                            "mock"
-                        }
+                        build_kind
                     ))
                     .font(TextStyle::new(11.0, 400.0))
                     .color(sk.faint),

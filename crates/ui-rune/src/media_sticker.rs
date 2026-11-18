@@ -53,9 +53,18 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin) -> El {
     };
 
     if pictographic(s, msg) {
-        let ratio = match msg.photo {
-            Some(index) => crate::photos::aspect(index),
-            None => crate::timeline_media::aspect_of(msg),
+        let ratio = {
+            #[cfg(not(feature = "live"))]
+            {
+                match msg.photo {
+                    Some(index) => crate::photos::aspect(index),
+                    None => crate::timeline_media::aspect_of(msg),
+                }
+            }
+            #[cfg(feature = "live")]
+            {
+                crate::timeline_media::aspect_of(msg)
+            }
         }
         .max(0.6);
         let (w, h) = crate::timeline_media::single_box(ratio.min(1.6), STICKER_BOX + 16.0);
@@ -176,7 +185,7 @@ pub fn is_sticker(msg: &Msg) -> bool {
     msg.media == Media::Sticker
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "live")))]
 mod tests {
     use super::*;
 

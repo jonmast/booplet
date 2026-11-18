@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! P11 — the chat info surface: its two shapes, the breakpoint between them, the
 //! actions (and the read-only refusal), and the lists.
 //!

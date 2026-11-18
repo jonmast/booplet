@@ -1,4 +1,4 @@
-//! Accounts, sign-in and the add-account wizard: one state machine, mock only.
+//! Accounts, sign-in and the add-account wizard: one state machine.
 //!
 //! The GTK app kept this in two GTK windows with a key controller on each and a
 //! `RefCell<Option<LoginSession>>` in between, which is where the probe's worst
@@ -11,22 +11,35 @@
 //! layer per press; every layer draws its own close button; toasts are drawn by
 //! the root view after every layer, so nothing can cover them.
 //!
-//! Everything is mock. No network, no `beeper_lite_core::provision` session, no
-//! token, no code that did not come from [`crate::wizard_flows`]. The scripts
-//! are walked in-process and the QR step is confirmed by a 1 Hz mock poll, so a
-//! snapshot at a fixed virtual time is reproducible.
+//! Two modes, chosen at compile time. A `live` build has only the real sign-in
+//! sheet: it hands Email/Code/Recovery to [`Effect::Auth`] and waits for the
+//! backend's [`AuthEvent`]; nothing is decided locally, and the add-account
+//! scripts do not exist. A non-live build keeps the deterministic in-process
+//! mock (add-account scripts, QR poll, mock email step) used by tests and
+//! snapshots.
 
-use beeper_lite_ui_model::model::{Account, AccountAction, Network};
-use rune::{Pixels, TextEdit};
+use beeper_lite_ui_model::model::Account;
+#[cfg(not(feature = "live"))]
+use beeper_lite_ui_model::model::{AccountAction, Network};
+use beeper_lite_ui_model::{AuthEvent, AuthRequest};
+#[cfg(not(feature = "live"))]
+use rune::Pixels;
+use rune::TextEdit;
 
-use crate::wizard_flows::{self as flows, Display, FieldKind, FieldSpec, StepSpec};
+#[cfg(not(feature = "live"))]
+use crate::wizard_fields::FieldKind;
+use crate::wizard_fields::FieldSpec;
+#[cfg(not(feature = "live"))]
+use crate::wizard_flows::{self as flows, Display, StepSpec};
 use crate::wizard_login::SignIn;
 pub use crate::wizard_login::SignInStage;
+#[cfg(not(feature = "live"))]
 use crate::wizard_qr;
 
 /// How many 1 Hz mock polls stand in for "the phone confirmed". Eight
 /// seconds of waiting is long enough to see the state and press Cancel (the
 /// GTK mock advanced in ~4 s, which hid the screen entirely).
+#[cfg(not(feature = "live"))]
 pub const MOCK_SCAN_POLLS: u32 = 8;
 
 /// Which layer of ours is open, if any.
@@ -53,12 +66,17 @@ pub enum Effect {
     #[default]
     None,
     Toast(String),
-    /// A mock login finished: add the row and tell the user.
+    /// A mock login finished: add the row and tell the user. The add flows do
+    /// not exist in a live build.
+    #[cfg(not(feature = "live"))]
     Connected {
         network: Network,
         label: String,
         name: String,
     },
+    /// Hand one live sign-in step to the backend; its answer arrives as
+    /// [`AuthEvent`] through [`Wizard::auth_event`].
+    Auth(AuthRequest),
 }
 
 /// Everything the wizard can be told. One variant per user action, so the
@@ -78,13 +96,19 @@ pub enum WizardMsg {
         recovery: bool,
     },
     SignInSubmit,
+    /// Finish a live sign-in without the recovery code.
+    SkipRecovery,
     SignInChanged,
     SignInBack,
-    /// "+ Add account" — open the network chooser.
+    /// "+ Add account" — open the network chooser. Mock-only.
+    #[cfg(not(feature = "live"))]
     AddAccount,
+    #[cfg(not(feature = "live"))]
     ChooseNetwork(&'static str),
+    #[cfg(not(feature = "live"))]
     ChooseFlow(&'static str),
-    /// A row's Reconnect / Set up, already bound to its network.
+    /// A row's Reconnect / Set up, already bound to its network. Mock-only.
+    #[cfg(not(feature = "live"))]
     Reconnect {
         network: &'static str,
     },
@@ -92,12 +116,15 @@ pub enum WizardMsg {
     /// A form field was edited: clear a stale error (probe P2-3).
     FieldChanged,
     Submit,
-    /// Cancel the in-progress flow and return to the chooser.
+    /// Cancel the in-progress flow and return to the chooser. Mock-only.
+    #[cfg(not(feature = "live"))]
     CancelFlow,
-    /// The complete step's Done.
+    /// The complete step's Done. Mock-only.
+    #[cfg(not(feature = "live"))]
     Done,
 }
 
+#[cfg(not(feature = "live"))]
 pub fn action_for(account: &Account) -> Option<AccountAction> {
     account.state.action()
 }
@@ -144,8 +171,32 @@ pub(crate) fn fields_for(specs: &'static [FieldSpec]) -> Vec<Field> {
         .collect()
 }
 
-// -- add account ------------------------------------------------------------
+// -- add account (mock only) -------------------------------------------------
 
+/// Cookie specs are a different struct in the wire model; the port's form only
+/// needs id/label/kind, so this maps them once per step. The values themselves
+/// are masked and never rendered.
+#[cfg(not(feature = "live"))]
+fn fields_for_cookies(specs: &'static [flows::CookieSpec]) -> Vec<Field> {
+    specs
+        .iter()
+        .enumerate()
+        .map(|(i, spec)| {
+            Field::new(
+                FieldSpec {
+                    id: spec.id,
+                    label: spec.label,
+                    placeholder: "Paste the cookie value",
+                    kind: FieldKind::Cookie,
+                    hint: "",
+                },
+                i == 0,
+            )
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "live"))]
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AddStage {
     Networks,
@@ -159,6 +210,7 @@ pub enum AddStage {
 /// A place Back can return to, with the values typed there. Cloning the fields
 /// is what makes "2FA → Back → Apple ID" show the Apple ID again (the GTK app
 /// got this right; it is easy to lose in a rewrite).
+#[cfg(not(feature = "live"))]
 #[derive(Clone)]
 struct Snapshot {
     network: &'static str,
@@ -167,6 +219,7 @@ struct Snapshot {
     fields: Vec<Field>,
 }
 
+#[cfg(not(feature = "live"))]
 pub struct Add {
     pub network: &'static str,
     pub flow: Option<&'static str>,
@@ -178,6 +231,7 @@ pub struct Add {
     history: Vec<Snapshot>,
 }
 
+#[cfg(not(feature = "live"))]
 impl Add {
     fn new() -> Add {
         Add {
@@ -281,33 +335,13 @@ impl Add {
     }
 }
 
-/// Cookie specs are a different struct in the wire model; the port's form only
-/// needs id/label/kind, so this maps them once per step. The values themselves
-/// are masked and never rendered.
-fn fields_for_cookies(specs: &'static [flows::CookieSpec]) -> Vec<Field> {
-    specs
-        .iter()
-        .enumerate()
-        .map(|(i, spec)| {
-            Field::new(
-                FieldSpec {
-                    id: spec.id,
-                    label: spec.label,
-                    placeholder: "Paste the cookie value",
-                    kind: FieldKind::Cookie,
-                    hint: "",
-                },
-                i == 0,
-            )
-        })
-        .collect()
-}
-
 // -- the wizard -------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SheetKind {
     SignIn,
+    /// The add-account sheet is a mock script; the variant does not exist live.
+    #[cfg(not(feature = "live"))]
     Add,
 }
 
@@ -315,17 +349,27 @@ pub struct Wizard {
     pub layer: Layer,
     pub sheet: Option<SheetKind>,
     pub sign_in: SignIn,
+    #[cfg(not(feature = "live"))]
     pub add: Add,
     pub dir: Dir,
+    /// The backend is the real one, so the sign-in sheet talks to it and the
+    /// add-account scripts are refused. Set from `Backend::is_live` before each
+    /// apply, so a state built before the backend was replaced cannot stale.
+    pub live: bool,
     /// Bumped on every screen change; it is the wizard body's key, so a new
     /// screen mounts and the old one leaves on the step transition.
     pub seq: u64,
+    /// The mock QR panel and its 1 Hz poll. Mock-only.
+    #[cfg(not(feature = "live"))]
     pub qr: Option<Pixels>,
+    #[cfg(not(feature = "live"))]
     pub qr_key: String,
     /// Wakes the mock scan poll at 1 Hz; `None` when no step is waiting.
+    #[cfg(not(feature = "live"))]
     wait_next: Option<f64>,
     /// The mock "phone" confirms the scan after [`MOCK_SCAN_POLLS`] polls.
     /// Scenes and tests turn it off to sit on the waiting screen.
+    #[cfg(not(feature = "live"))]
     pub auto_scan: bool,
 }
 
@@ -335,17 +379,24 @@ impl Wizard {
             layer: Layer::Closed,
             sheet: None,
             sign_in: SignIn::new(false),
+            #[cfg(not(feature = "live"))]
             add: Add::new(),
             dir: Dir::Forward,
+            live: cfg!(feature = "live"),
             seq: 0,
+            #[cfg(not(feature = "live"))]
             qr: None,
+            #[cfg(not(feature = "live"))]
             qr_key: String::new(),
+            #[cfg(not(feature = "live"))]
             wait_next: None,
+            #[cfg(not(feature = "live"))]
             auto_scan: true,
         }
     }
 
     /// A wizard that stays on the waiting step: for snapshots and tests.
+    #[cfg(not(feature = "live"))]
     pub fn still() -> Wizard {
         Wizard {
             auto_scan: false,
@@ -360,16 +411,21 @@ impl Wizard {
     fn bump(&mut self, dir: Dir) {
         self.dir = dir;
         self.seq = self.seq.wrapping_add(1);
-        self.wait_next = None;
+        #[cfg(not(feature = "live"))]
+        {
+            self.wait_next = None;
+        }
     }
 
     // -- derived state ------------------------------------------------------
 
+    #[cfg(not(feature = "live"))]
     pub fn add_step(&self) -> Option<StepSpec> {
         self.add.step()
     }
 
-    /// The add-account sheet is on a `display_and_wait` step.
+    /// The add-account sheet is on a `display_and_wait` step. Mock-only.
+    #[cfg(not(feature = "live"))]
     pub fn waiting(&self) -> bool {
         matches!(self.sheet, Some(SheetKind::Add))
             && matches!(self.add_step(), Some(StepSpec::Wait { .. }))
@@ -378,6 +434,7 @@ impl Wizard {
     /// When the mock poll should next run, or `None` when nothing is waiting —
     /// and nothing at all when the mock scan is off, so a still QR screen asks
     /// for no frames (scenes, tests and the trace lint rely on that).
+    #[cfg(not(feature = "live"))]
     pub fn wake_at(&self, t: f64) -> Option<f64> {
         if !self.waiting() || !self.auto_scan {
             return None;
@@ -386,6 +443,7 @@ impl Wizard {
     }
 
     /// One mock poll. Returns true when the screen changed.
+    #[cfg(not(feature = "live"))]
     pub fn tick(&mut self, t: f64) -> bool {
         if !self.waiting() {
             return false;
@@ -416,6 +474,7 @@ impl Wizard {
         true
     }
 
+    #[cfg(not(feature = "live"))]
     fn refresh_qr(&mut self) {
         let Some(StepSpec::Wait { id, display, .. }) = self.add_step() else {
             self.qr = None;
@@ -442,6 +501,8 @@ impl Wizard {
     /// Apply one message. `accounts` is read only for Reconnect, which needs the
     /// login behind the network (the same handoff the GTK app's `Reconnect` did).
     pub fn apply(&mut self, msg: WizardMsg, accounts: &[Account]) -> Effect {
+        #[cfg(feature = "live")]
+        let _ = accounts;
         match msg {
             WizardMsg::Open => {
                 self.layer = Layer::Accounts;
@@ -450,13 +511,12 @@ impl Wizard {
             }
             WizardMsg::Escape => {
                 if self.sheet.is_some() {
-                    self.close_sheet();
-                } else {
-                    self.close_layer();
+                    return self.close_sheet();
                 }
+                self.close_layer();
             }
             WizardMsg::CloseLayer => self.close_layer(),
-            WizardMsg::CloseSheet => self.close_sheet(),
+            WizardMsg::CloseSheet => return self.close_sheet(),
             WizardMsg::OpenSignIn { recovery } => {
                 self.sign_in = SignIn::new(recovery);
                 self.open_sheet(SheetKind::SignIn);
@@ -465,18 +525,38 @@ impl Wizard {
                 self.sign_in.issue = None;
                 self.sign_in.issue_field = None;
             }
-            WizardMsg::SignInBack => match self.sign_in.stage {
-                SignInStage::Email => return Effect::None,
-                _ => {
-                    self.sign_in.set_stage(SignInStage::Email);
-                    self.bump(Dir::Back);
+            WizardMsg::SignInBack => {
+                if self.live && self.sign_in.after_login {
+                    return Effect::None;
                 }
-            },
+                match self.sign_in.stage {
+                    SignInStage::Email => return Effect::None,
+                    _ => {
+                        self.sign_in.set_stage(SignInStage::Email);
+                        self.sign_in.busy = false;
+                        self.bump(Dir::Back);
+                    }
+                }
+            }
             WizardMsg::SignInSubmit => return self.submit_sign_in(),
+            WizardMsg::SkipRecovery => {
+                if !self.live {
+                    return Effect::None;
+                }
+                // Clear the flag first: closing the sheet must not send the
+                // skip a second time.
+                self.sign_in.after_login = false;
+                self.sign_in.busy = true;
+                let effect = self.close_sheet();
+                debug_assert_eq!(effect, Effect::None);
+                return Effect::Auth(AuthRequest::SkipRecovery);
+            }
+            #[cfg(not(feature = "live"))]
             WizardMsg::AddAccount => {
                 self.add = Add::new();
                 self.open_sheet(SheetKind::Add);
             }
+            #[cfg(not(feature = "live"))]
             WizardMsg::ChooseNetwork(key) => {
                 let Some(spec) = flows::network(key) else {
                     return Effect::Toast("That network isn't available in this build.".into());
@@ -495,6 +575,7 @@ impl Wizard {
                 }
                 self.refresh_qr();
             }
+            #[cfg(not(feature = "live"))]
             WizardMsg::ChooseFlow(id) => {
                 if !flows::flows(self.add.network).iter().any(|f| f.id == id) {
                     return Effect::None;
@@ -507,6 +588,7 @@ impl Wizard {
                 self.add.goto_step(0);
                 self.refresh_qr();
             }
+            #[cfg(not(feature = "live"))]
             WizardMsg::Reconnect { network } => {
                 let Some(spec) = flows::network(network) else {
                     return Effect::None;
@@ -531,6 +613,7 @@ impl Wizard {
                 if matches!(self.sheet, Some(SheetKind::SignIn)) {
                     return self.apply(WizardMsg::SignInBack, accounts);
                 }
+                #[cfg(not(feature = "live"))]
                 if let Some(snap) = self.add.history.pop() {
                     self.add.restore(snap);
                     self.bump(Dir::Back);
@@ -538,11 +621,27 @@ impl Wizard {
                 }
             }
             WizardMsg::FieldChanged => {
+                #[cfg(not(feature = "live"))]
                 self.add.clear_issue();
                 self.sign_in.issue = None;
                 self.sign_in.issue_field = None;
             }
-            WizardMsg::Submit => return self.submit_add(),
+            WizardMsg::Submit => {
+                // Enter in a field: the sign-in sheet's own submit when it is
+                // the open sheet (the bug was this always going to the add flow).
+                if matches!(self.sheet, Some(SheetKind::SignIn)) {
+                    return self.submit_sign_in();
+                }
+                #[cfg(not(feature = "live"))]
+                {
+                    return self.submit_add();
+                }
+                #[cfg(feature = "live")]
+                {
+                    return Effect::None;
+                }
+            }
+            #[cfg(not(feature = "live"))]
             WizardMsg::CancelFlow => {
                 // Cancel abandons the flow and returns to the chooser, keeping
                 // the sheet open (the GTK Cancel closed the whole wizard; the
@@ -552,13 +651,14 @@ impl Wizard {
                 self.bump(Dir::Back);
                 self.refresh_qr();
             }
+            #[cfg(not(feature = "live"))]
             WizardMsg::Done => {
                 if self.add.stage != AddStage::Complete {
                     return Effect::None;
                 }
                 let label = flows::label(self.add.network).to_string();
                 let network = Network::from_bridge_id(self.add.network);
-                self.close_sheet();
+                let _ = self.close_sheet();
                 return Effect::Connected {
                     network,
                     name: label.clone(),
@@ -569,54 +669,156 @@ impl Wizard {
         Effect::None
     }
 
+    /// Open the accounts surface with the sign-in sheet on top: the live
+    /// build's response to `NeedsLogin`, before there is an account at all.
+    pub fn prompt_sign_in(&mut self) {
+        self.layer = Layer::Accounts;
+        self.sign_in = SignIn::new(false);
+        self.open_sheet(SheetKind::SignIn);
+    }
+
     fn open_sheet(&mut self, kind: SheetKind) {
         self.sheet = Some(kind);
         self.bump(Dir::Forward);
     }
 
-    fn close_sheet(&mut self) {
+    /// Close the sheet, returning the one effect a close can mean: a live
+    /// recovery step that follows a successful sign-in closes as "skip".
+    fn close_sheet(&mut self) -> Effect {
+        let skip =
+            self.live && self.sign_in.after_login && self.sign_in.stage == SignInStage::Recovery;
         self.sheet = None;
-        self.qr = None;
-        self.qr_key.clear();
-        self.wait_next = None;
+        #[cfg(not(feature = "live"))]
+        {
+            self.qr = None;
+            self.qr_key.clear();
+            self.wait_next = None;
+        }
         self.bump(Dir::Back);
+        if skip {
+            self.sign_in.after_login = false;
+            self.sign_in.busy = true;
+            return Effect::Auth(AuthRequest::SkipRecovery);
+        }
+        Effect::None
     }
 
     fn close_layer(&mut self) {
         self.sheet = None;
         self.layer = Layer::Closed;
-        self.qr = None;
-        self.qr_key.clear();
-        self.wait_next = None;
+        #[cfg(not(feature = "live"))]
+        {
+            self.qr = None;
+            self.qr_key.clear();
+            self.wait_next = None;
+        }
         self.bump(Dir::Back);
     }
 
     fn submit_sign_in(&mut self) -> Effect {
+        if self.sign_in.busy {
+            return Effect::None;
+        }
         if let Some(issue) = validate_fields(&self.sign_in.fields).err() {
             self.sign_in.issue = Some(issue.0);
             self.sign_in.issue_field = Some(issue.1);
             return Effect::None;
         }
+        let value = self
+            .sign_in
+            .fields
+            .first()
+            .map(|f| f.value().trim().to_string())
+            .unwrap_or_default();
         match self.sign_in.stage {
             SignInStage::Email => {
-                let email = self
-                    .sign_in
-                    .fields
-                    .first()
-                    .map(|f| f.value().trim().to_string())
-                    .unwrap_or_default();
-                self.sign_in.email = email;
-                self.sign_in.set_stage(SignInStage::Code);
-                self.bump(Dir::Forward);
-                Effect::None
+                self.sign_in.email = value.clone();
+                #[cfg(not(feature = "live"))]
+                if !self.live {
+                    self.sign_in.set_stage(SignInStage::Code);
+                    self.bump(Dir::Forward);
+                    return Effect::None;
+                }
+                self.sign_in.busy = true;
+                Effect::Auth(AuthRequest::Email(value))
             }
-            SignInStage::Code | SignInStage::Recovery => {
-                self.close_sheet();
-                Effect::Toast("Signed in (mock). No live session was opened.".into())
+            SignInStage::Code => {
+                #[cfg(not(feature = "live"))]
+                if !self.live {
+                    let _ = self.close_sheet();
+                    return Effect::Toast("Signed in (mock). No live session was opened.".into());
+                }
+                self.sign_in.busy = true;
+                Effect::Auth(AuthRequest::Code(value))
+            }
+            SignInStage::Recovery => {
+                #[cfg(not(feature = "live"))]
+                if !self.live {
+                    let _ = self.close_sheet();
+                    return Effect::Toast("Signed in (mock). No live session was opened.".into());
+                }
+                self.sign_in.busy = true;
+                Effect::Auth(AuthRequest::Recovery(value))
             }
         }
     }
 
+    /// Apply one answer from a live backend. The code and the recovery code are
+    /// only ever in the request/event; this never formats them.
+    pub fn auth_event(&mut self, event: AuthEvent) -> Effect {
+        match event {
+            AuthEvent::CodeSent => {
+                self.sign_in.busy = false;
+                self.sign_in.set_stage(SignInStage::Code);
+                self.bump(Dir::Forward);
+                Effect::None
+            }
+            AuthEvent::CodeRejected { retries } => {
+                self.sign_in.busy = false;
+                let mut issue = "Beeper did not accept that code.".to_string();
+                if let Some(retries) = retries.filter(|r| !r.is_empty()) {
+                    issue.push_str(&format!(" {retries} tries left."));
+                }
+                self.issue_on_current_field(issue);
+                Effect::None
+            }
+            AuthEvent::Failed(error) => {
+                self.sign_in.busy = false;
+                self.issue_on_current_field(error);
+                Effect::None
+            }
+            AuthEvent::NeedsRecovery { recovery_enabled } => {
+                // The account is signed in; the session still needs the
+                // recovery code (or a skip) before encrypted messages open.
+                self.layer = Layer::Accounts;
+                self.sign_in.busy = false;
+                self.sign_in.after_login = true;
+                self.sign_in.recovery_enabled = recovery_enabled;
+                self.sign_in.set_stage(SignInStage::Recovery);
+                self.open_sheet(SheetKind::SignIn);
+                Effect::None
+            }
+            AuthEvent::SignedIn { message } => {
+                self.sign_in.busy = false;
+                self.sign_in.after_login = false;
+                self.close_layer();
+                Effect::Toast(message.unwrap_or_else(|| "Signed in".into()))
+            }
+        }
+    }
+
+    fn issue_on_current_field(&mut self, issue: String) {
+        let id = self
+            .sign_in
+            .fields
+            .first()
+            .map(|f| f.spec.id)
+            .unwrap_or("email");
+        self.sign_in.issue = Some(issue);
+        self.sign_in.issue_field = Some(id);
+    }
+
+    #[cfg(not(feature = "live"))]
     fn submit_add(&mut self) -> Effect {
         let AddStage::Step(_) = self.add.stage else {
             return Effect::None;
@@ -637,6 +839,16 @@ impl Wizard {
     // -- presentation helpers ----------------------------------------------
 
     /// The sheet's title, for the header and the snapshot.
+    #[cfg(feature = "live")]
+    pub fn title(&self) -> String {
+        match self.sheet {
+            Some(SheetKind::SignIn) => self.sign_in.stage.title().to_string(),
+            None => "Accounts".into(),
+        }
+    }
+
+    /// The sheet's title, for the header and the snapshot.
+    #[cfg(not(feature = "live"))]
     pub fn title(&self) -> String {
         match (self.layer, self.sheet) {
             (_, Some(SheetKind::SignIn)) => self.sign_in.stage.title().to_string(),
@@ -658,6 +870,20 @@ impl Wizard {
     }
 
     /// The subtle second line under the title.
+    #[cfg(feature = "live")]
+    pub fn subtitle(&self) -> String {
+        match self.sheet {
+            Some(SheetKind::SignIn) => match self.sign_in.stage {
+                SignInStage::Email => "Beeper emails a 6-digit code.".into(),
+                SignInStage::Code => format!("Sent to {}", mask_email(&self.sign_in.email)),
+                SignInStage::Recovery => "Unlock with the recovery code, no email needed.".into(),
+            },
+            None => String::new(),
+        }
+    }
+
+    /// The subtle second line under the title.
+    #[cfg(not(feature = "live"))]
     pub fn subtitle(&self) -> String {
         match (self.sheet, self.add.stage.clone()) {
             (Some(SheetKind::SignIn), _) => match self.sign_in.stage {
@@ -682,9 +908,12 @@ impl Wizard {
 
     pub fn can_go_back(&self) -> bool {
         match self.sheet {
-            Some(SheetKind::SignIn) => self.sign_in.stage != SignInStage::Email,
+            Some(SheetKind::SignIn) => {
+                self.sign_in.stage != SignInStage::Email && !(self.live && self.sign_in.after_login)
+            }
             // Done is the only way off the complete screen: Back would re-open
             // a login that already succeeded.
+            #[cfg(not(feature = "live"))]
             Some(SheetKind::Add) => {
                 self.add.stage != AddStage::Complete && !self.add.history.is_empty()
             }
@@ -701,7 +930,7 @@ impl Default for Wizard {
 
 fn validate_fields(fields: &[Field]) -> Result<(), (String, &'static str)> {
     for field in fields {
-        if let Err(issue) = flows::validate(&field.spec, field.value()) {
+        if let Err(issue) = crate::wizard_fields::validate(&field.spec, field.value()) {
             return Err((issue, field.spec.id));
         }
     }
@@ -727,11 +956,12 @@ mod tests {
     }
 
     fn opened() -> Wizard {
-        let mut w = Wizard::still();
+        let mut w = Wizard::new();
         w.apply(WizardMsg::Open, &accounts());
         w
     }
 
+    #[cfg(not(feature = "live"))]
     #[test]
     fn escape_pops_exactly_one_layer() {
         let mut w = opened();
@@ -746,6 +976,7 @@ mod tests {
         assert!(!w.any_layer());
     }
 
+    #[cfg(not(feature = "live"))]
     #[test]
     fn back_walks_the_flow_chooser_to_the_network_list() {
         let mut w = opened();
@@ -763,6 +994,7 @@ mod tests {
         assert_eq!(w.add.network, "");
     }
 
+    #[cfg(not(feature = "live"))]
     #[test]
     fn back_keeps_what_was_typed() {
         let mut w = opened();
@@ -789,6 +1021,7 @@ mod tests {
         );
     }
 
+    #[cfg(not(feature = "live"))]
     #[test]
     fn an_empty_form_reports_a_friendly_issue_and_clears_it_on_typing() {
         let mut w = opened();
@@ -803,6 +1036,7 @@ mod tests {
         assert!(w.add.issue.is_none(), "typing clears the stale error");
     }
 
+    #[cfg(not(feature = "live"))]
     #[test]
     fn a_single_flow_network_goes_straight_to_its_step_and_back_to_the_list() {
         let mut w = opened();
@@ -813,6 +1047,7 @@ mod tests {
         assert_eq!(w.add.stage, AddStage::Networks);
     }
 
+    #[cfg(not(feature = "live"))]
     #[test]
     fn the_mock_scan_advances_after_three_polls_and_then_stops_asking() {
         let mut w = opened();
@@ -835,6 +1070,7 @@ mod tests {
         assert!(!w.tick(t + 30.0));
     }
 
+    #[cfg(not(feature = "live"))]
     #[test]
     fn sign_in_walks_email_then_code_and_never_echoes_the_code() {
         let mut w = opened();
@@ -872,6 +1108,7 @@ mod tests {
         assert_eq!(w.sign_in.stage, SignInStage::Email);
     }
 
+    #[cfg(not(feature = "live"))]
     #[test]
     fn msgs_that_need_a_sheet_do_nothing_without_one() {
         let mut w = Wizard::new();
@@ -879,5 +1116,168 @@ mod tests {
         assert_eq!(w.apply(WizardMsg::Submit, &accounts()), Effect::None);
         assert_eq!(w.apply(WizardMsg::Done, &accounts()), Effect::None);
         assert!(!w.any_layer());
+    }
+
+    // -- live sign-in -------------------------------------------------------
+
+    fn live_wizard() -> Wizard {
+        let mut w = opened();
+        w.live = true;
+        w
+    }
+
+    fn type_sign_in(w: &mut Wizard, text: &str) {
+        if let Some(field) = w.sign_in.fields.first_mut() {
+            field.edit.text = text.into();
+        }
+    }
+
+    #[cfg(not(feature = "live"))]
+    #[test]
+    fn enter_in_a_sign_in_field_routes_to_the_sign_in_submit() {
+        // The bug: `Submit` (Enter in a field) always ran the add-account
+        // submit, so Enter on the sign-in sheet did nothing.
+        let mut w = opened();
+        w.apply(WizardMsg::OpenSignIn { recovery: false }, &accounts());
+        type_sign_in(&mut w, "you@example.com");
+        assert_eq!(w.apply(WizardMsg::Submit, &accounts()), Effect::None);
+        assert_eq!(w.sign_in.stage, SignInStage::Code);
+        w.apply(WizardMsg::SignInSubmit, &accounts());
+        assert_eq!(w.sign_in.stage, SignInStage::Code);
+    }
+
+    #[test]
+    fn a_live_sign_in_is_driven_by_backend_events() {
+        let mut w = live_wizard();
+        w.apply(WizardMsg::OpenSignIn { recovery: false }, &accounts());
+        type_sign_in(&mut w, "you@example.com");
+        assert_eq!(
+            w.apply(WizardMsg::SignInSubmit, &accounts()),
+            Effect::Auth(AuthRequest::Email("you@example.com".into()))
+        );
+        assert!(w.sign_in.busy, "the sheet waits for the backend");
+        assert_eq!(
+            w.apply(WizardMsg::SignInSubmit, &accounts()),
+            Effect::None,
+            "a second submit while busy is ignored"
+        );
+
+        assert_eq!(w.auth_event(AuthEvent::CodeSent), Effect::None);
+        assert_eq!(w.sign_in.stage, SignInStage::Code);
+        assert!(!w.sign_in.busy);
+
+        type_sign_in(&mut w, "123456");
+        assert_eq!(
+            w.apply(WizardMsg::SignInSubmit, &accounts()),
+            Effect::Auth(AuthRequest::Code("123456".into()))
+        );
+        assert!(w.sign_in.busy);
+
+        assert_eq!(
+            w.auth_event(AuthEvent::NeedsRecovery {
+                recovery_enabled: true
+            }),
+            Effect::None
+        );
+        assert_eq!(w.layer, Layer::Accounts);
+        assert_eq!(w.sheet, Some(SheetKind::SignIn));
+        assert_eq!(w.sign_in.stage, SignInStage::Recovery);
+        assert!(w.sign_in.after_login);
+        assert!(!w.sign_in.busy);
+        assert!(
+            !w.can_go_back(),
+            "Back would re-open a login that already succeeded"
+        );
+
+        type_sign_in(&mut w, "the-recovery-code");
+        assert_eq!(
+            w.apply(WizardMsg::SignInSubmit, &accounts()),
+            Effect::Auth(AuthRequest::Recovery("the-recovery-code".into()))
+        );
+        assert_eq!(
+            w.auth_event(AuthEvent::SignedIn {
+                message: Some("Welcome back".into())
+            }),
+            Effect::Toast("Welcome back".into())
+        );
+        assert!(!w.any_layer(), "a finished sign-in closes every layer");
+    }
+
+    #[test]
+    fn a_rejected_code_clears_busy_and_names_the_retries_in_place() {
+        let mut w = live_wizard();
+        w.apply(WizardMsg::OpenSignIn { recovery: false }, &accounts());
+        type_sign_in(&mut w, "you@example.com");
+        w.apply(WizardMsg::SignInSubmit, &accounts());
+        w.auth_event(AuthEvent::CodeSent);
+        type_sign_in(&mut w, "123456");
+        w.apply(WizardMsg::SignInSubmit, &accounts());
+        assert!(w.sign_in.busy);
+
+        w.auth_event(AuthEvent::CodeRejected {
+            retries: Some("2".into()),
+        });
+        assert!(!w.sign_in.busy);
+        assert_eq!(w.sign_in.stage, SignInStage::Code);
+        let issue = w.sign_in.issue.clone().unwrap_or_default();
+        assert!(issue.contains("2 tries left"), "issue was {issue:?}");
+        assert_eq!(w.sign_in.issue_field, Some("code"));
+    }
+
+    #[test]
+    fn a_live_failure_clears_busy_and_stays_on_the_current_field() {
+        let mut w = live_wizard();
+        w.apply(WizardMsg::OpenSignIn { recovery: false }, &accounts());
+        type_sign_in(&mut w, "you@example.com");
+        w.apply(WizardMsg::SignInSubmit, &accounts());
+        w.auth_event(AuthEvent::Failed("Beeper is unreachable".into()));
+        assert!(!w.sign_in.busy);
+        assert_eq!(w.sign_in.issue.as_deref(), Some("Beeper is unreachable"));
+        assert_eq!(w.sign_in.issue_field, Some("email"));
+        assert_eq!(w.sign_in.stage, SignInStage::Email);
+    }
+
+    #[test]
+    fn closing_a_live_recovery_after_login_skips_it() {
+        let mut w = live_wizard();
+        w.apply(WizardMsg::OpenSignIn { recovery: false }, &accounts());
+        type_sign_in(&mut w, "you@example.com");
+        w.apply(WizardMsg::SignInSubmit, &accounts());
+        w.auth_event(AuthEvent::CodeSent);
+        type_sign_in(&mut w, "123456");
+        w.apply(WizardMsg::SignInSubmit, &accounts());
+        w.auth_event(AuthEvent::NeedsRecovery {
+            recovery_enabled: true,
+        });
+
+        // The sheet's ✕ and Escape both mean "finish without the code".
+        assert_eq!(
+            w.apply(WizardMsg::Escape, &accounts()),
+            Effect::Auth(AuthRequest::SkipRecovery)
+        );
+        assert_eq!(w.sheet, None);
+        assert_eq!(w.layer, Layer::Accounts);
+        assert!(!w.sign_in.after_login);
+    }
+
+    #[test]
+    fn the_skip_button_also_finishes_the_sign_in() {
+        let mut w = live_wizard();
+        w.apply(WizardMsg::OpenSignIn { recovery: false }, &accounts());
+        type_sign_in(&mut w, "you@example.com");
+        w.apply(WizardMsg::SignInSubmit, &accounts());
+        w.auth_event(AuthEvent::CodeSent);
+        type_sign_in(&mut w, "123456");
+        w.apply(WizardMsg::SignInSubmit, &accounts());
+        w.auth_event(AuthEvent::NeedsRecovery {
+            recovery_enabled: false,
+        });
+        assert_eq!(
+            w.apply(WizardMsg::SkipRecovery, &accounts()),
+            Effect::Auth(AuthRequest::SkipRecovery)
+        );
+        assert_eq!(w.sheet, None, "the sheet closes while the backend finishes");
+        assert_eq!(w.layer, Layer::Accounts);
+        assert!(!w.sign_in.after_login);
     }
 }

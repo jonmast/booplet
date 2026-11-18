@@ -34,3 +34,5 @@ tracing = { workspace = true, optional = true }
 # by the feature-gated live-send tests. Nothing here talks to a real server.
 matrix-sdk = { workspace = true, features = ["testing"] }
 matrix-sdk-test = "0.19.1"
+# The sign-in tests run the two Beeper API steps against a local fake API.
+wiremock = "0.6"

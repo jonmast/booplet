@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! Batch D2: the message menu, reaction picker, who-reacted list, source sheet
 //! and the received typing row — driven through Rune's own `Runtime`.
 //!

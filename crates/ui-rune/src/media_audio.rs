@@ -55,6 +55,7 @@ use symphonia::core::probe::Hint;
 
 /// The mock's voice note. It is the same fixture the tests decode, embedded so
 /// the binary's mock inbox is audible without a source tree or a backend.
+#[cfg(not(feature = "live"))]
 pub const MOCK_VOICE: &[u8] = include_bytes!("../tests/fixtures/voice-opus.ogg");
 
 /// The longest clip decoded into memory. A 30-minute stereo note is ~340 MB of
@@ -773,6 +774,7 @@ impl AudioEngine {
     /// The mock's note: the embedded fixture, decoded once per process. Mock
     /// rows carry no bytes and the mock backend fetches nothing, so this is what
     /// makes the demo audible.
+    #[cfg(not(feature = "live"))]
     pub fn load_mock(&mut self, id: &str) -> Result<u64, String> {
         if let Some(duration) = self.duration_ms(id) {
             return Ok(duration);
@@ -894,7 +896,7 @@ impl AudioEngine {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "live")))]
 mod tests {
     use super::*;
 

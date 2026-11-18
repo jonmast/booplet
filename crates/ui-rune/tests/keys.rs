@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! Every key the view creates must resolve.
 //!
 //! Rune's key lookups are by string and a miss is silent (`id_index` returns 0

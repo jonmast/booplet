@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! P6: the lightbox, galleries, voice notes, stickers and video, driven in
 //! process on the real `Runtime`.
 //!

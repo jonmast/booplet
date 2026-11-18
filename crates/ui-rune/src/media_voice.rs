@@ -209,7 +209,7 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
     } else {
         0.0
     };
-    let amps = crate::timeline_media::waveform(beeper_lite_ui_model::mock::hash64(&msg.id), BARS);
+    let amps = crate::timeline_media::waveform(crate::util::hash64(&msg.id), BARS);
     let played_bars = (progress * BARS as f32).round() as usize;
 
     let play_id = msg.id.clone();

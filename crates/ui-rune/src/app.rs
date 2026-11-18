@@ -14,18 +14,23 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 
 use beeper_lite_core::roomlist::preview_line;
+use beeper_lite_ui_model::AuthEvent;
 use beeper_lite_ui_model::backend::{Backend, BackendEvent, ChatDiff, DEFAULT_MAX_UPLOAD};
 use beeper_lite_ui_model::fuzzy::fuzzy;
 use beeper_lite_ui_model::live_diff::TimelineChange;
+#[cfg(not(feature = "live"))]
 use beeper_lite_ui_model::mock::{self, MockBackend};
 use beeper_lite_ui_model::model::{
     Account, Chat, InboxFilter, LinkPreview, MediaSpec, Msg, ReplyRef, Tick, inbox_order,
 };
-use rune::{Live, Pixels, TextEdit, Tx};
+#[cfg(not(feature = "live"))]
+use rune::Pixels;
+use rune::{Live, TextEdit, Tx};
 
 use crate::attachment::{self, FilePicker, PickedFile};
 use crate::compose_mode::{AttachKind, Staged};
 use crate::keys::{ChatRowKey, ComposerKey, TimelineKey};
+#[cfg(not(feature = "live"))]
 use crate::photos;
 use crate::wizard::{Effect as WizardEffect, Wizard, WizardMsg};
 
@@ -110,6 +115,8 @@ pub enum AppMsg {
         msg_id: String,
         emoji: String,
     },
+    /// The mock stream's simulated incoming message. Mock-only.
+    #[cfg(not(feature = "live"))]
     StreamTick,
     Backend(BackendEvent),
     /// A live media blob arrived and is now decoded (P8): `key` is the texture
@@ -280,6 +287,9 @@ pub struct AppState {
     /// the set is never pruned, because a chat at the edge stays in the mounted
     /// window and a virtual row's remount on scroll does not replay a transition.
     pub fresh_rows: std::collections::HashSet<String>,
+    /// The mock's procedural photos. Mock-only: a live window draws media from
+    /// the backend's decoded blobs instead, and the field does not exist there.
+    #[cfg(not(feature = "live"))]
     pub photos: Vec<Pixels>,
     /// Live timeline media: the visible-row planner, the decoded-texture LRU and
     /// the requests in flight (P8). Private: the view reads it through
@@ -355,8 +365,13 @@ pub struct AppState {
     pub show_latest: bool,
     pub at_top: bool,
     last_prepend: f64,
+    /// The mock's simulated incoming traffic. Mock-only; a live window's rows
+    /// arrive as backend events.
+    #[cfg(not(feature = "live"))]
     pub stream: bool,
+    #[cfg(not(feature = "live"))]
     stream_at: f64,
+    #[cfg(not(feature = "live"))]
     stream_seq: u64,
     /// The just-sent message whose tick walks ✓ → ✓✓ → blue ✓✓.
     tick: Option<(String, f64)>,
@@ -451,7 +466,14 @@ impl AppState {
     /// the first frame; both are harmless a frame later (the live inbox is
     /// empty until `ChatsReset` anyway).
     fn binary(defer: bool) -> AppState {
-        let pending_live = defer && live_requested();
+        // A live build always opens the real backend — there is no mock branch
+        // to fall back to. The placeholder keeps frame 0 cheap until
+        // `warm_start` starts the session.
+        #[cfg(feature = "live")]
+        let pending_live = defer;
+        #[cfg(not(feature = "live"))]
+        let pending_live = false;
+        let mut live_error = None;
         let mut state = if pending_live {
             // The placeholder looks live (the composer stays read-only) and has
             // no rows: `set_chats` selects the remembered/first room when the
@@ -462,13 +484,26 @@ impl AppState {
                 !defer,
             )
         } else if defer {
+            let chosen = choose_backend();
+            live_error = chosen.live_error;
             // The mock inbox is needed for frame 0; the procedural photos are
             // not (every reader uses `.get(…)` and falls back to a tile).
-            Self::with_backend_and_store_photos(choose_backend(), ui_state_path(), false)
+            Self::with_backend_and_store_photos(
+                (chosen.backend, chosen.events),
+                ui_state_path(),
+                false,
+            )
         } else {
-            Self::with_backend(choose_backend())
+            let chosen = choose_backend();
+            live_error = chosen.live_error;
+            Self::with_backend((chosen.backend, chosen.events))
         };
         state.pending_live = pending_live;
+        if let Some(error) = live_error {
+            // Live was chosen and could not start: an empty inbox plus the
+            // sign-in sheet, never mock rows.
+            state.require_sign_in(Some(error));
+        }
         // The real binary is the only place the real picker exists. It spawns a
         // dialog only when the user presses Attach; constructing it launches
         // nothing, and under the test harness its constructor refuses.
@@ -491,26 +526,29 @@ impl AppState {
     /// `tx.instant()` keeps the second frame still: Rune animates nothing in the
     /// first second, and this state change is not a user gesture.
     pub fn warm_start(&mut self, tx: &mut Tx) {
+        #[cfg(feature = "live")]
         if self.pending_live {
             self.pending_live = false;
             match start_live() {
-                Some((backend, events)) => {
+                Ok((backend, events)) => {
                     if let Some(waker) = self.waker.clone() {
                         backend.set_waker(waker);
                     }
                     self.events = events;
                     self.backend = backend;
                 }
-                None => {
-                    // The old eager path fell back to the mock when the session
-                    // could not be opened; keep that, but still start read-only
-                    // (the placeholder's `is_live` is replaced by the mock's
-                    // writable one only because there is no account at all).
-                    let count = mock_chat_count();
-                    self.backend = Rc::new(MockBackend::new(count));
+                Err(error) => {
+                    // Live was chosen, so the fallback is the same empty inbox
+                    // and the sign-in sheet — never the mock's rows or accounts.
+                    self.backend = Rc::new(StartingLive);
+                    self.events = None;
+                    self.require_sign_in(Some(error));
                 }
             }
         }
+        // Procedural photos are mock data: the field does not exist in a live
+        // build, and a non-live window fills it once.
+        #[cfg(not(feature = "live"))]
         if self.photos.is_empty() {
             self.photos = photos::photos();
         }
@@ -551,6 +589,7 @@ impl AppState {
 
     /// The small, instant fixture used by tests and most snapshots. No ui-state
     /// store: a test or a golden must not open the developer's last chat.
+    #[cfg(not(feature = "live"))]
     pub fn fixture() -> AppState {
         attachment::picker::note_test_harness();
         let mut state = Self::with_backend_and_store((Rc::new(MockBackend::small()), None), None);
@@ -564,6 +603,7 @@ impl AppState {
     /// A deterministic mock state with `count` chats. `tests/inbox.rs` uses
     /// 1,000 rows: the inbox must stay id-addressed at that size, so filters,
     /// actions and the keyboard cursor cannot depend on an index.
+    #[cfg(not(feature = "live"))]
     pub fn with_mock(count: usize) -> AppState {
         attachment::picker::note_test_harness();
         let mut state =
@@ -592,6 +632,7 @@ impl AppState {
 
     /// A mock state that persists its last opened chat to `path`: the launch
     /// test uses it to restart the app against the same store.
+    #[cfg(not(feature = "live"))]
     pub fn with_mock_and_store(count: usize, path: std::path::PathBuf) -> AppState {
         attachment::picker::note_test_harness();
         let mut state =
@@ -603,6 +644,7 @@ impl AppState {
 
     /// A mock state whose versioned settings store lives at `path`: the restart
     /// test for P7's persisted MRU order loads a second state from the same file.
+    #[cfg(not(feature = "live"))]
     pub fn with_mock_and_settings(count: usize, path: std::path::PathBuf) -> AppState {
         let mut state = AppState::with_mock(count);
         state.settings = crate::settings::Settings::load_from(&path);
@@ -627,6 +669,12 @@ impl AppState {
         let chats = backend.chats();
         let accounts = backend.accounts();
         let account_name = backend.account_name();
+        #[cfg(feature = "live")]
+        let _ = photos;
+        // Procedural photos are mock data: the field does not exist in a live
+        // build, so the flag is only read here.
+        #[cfg(not(feature = "live"))]
+        let photos = photos && !backend.is_live();
         let last_chat = store.as_deref().and_then(load_last_chat_in);
         let selected = last_chat
             .as_ref()
@@ -643,8 +691,10 @@ impl AppState {
         // A read-only account must not open on a caret: the field is not
         // focused, so the "Read-only account" placeholder stays visible.
         composer.focused = live_can_compose(&backend);
-        let stream = std::env::var_os("BEEPER_STREAM").is_some();
-        let now = mock::now_secs();
+        // The mock stream is fixture traffic; a live build has no stream at all.
+        #[cfg(not(feature = "live"))]
+        let stream = std::env::var_os("BEEPER_STREAM").is_some() && !backend.is_live();
+        let now = crate::util::now_secs();
         let mut state = AppState {
             backend,
             events,
@@ -665,6 +715,7 @@ impl AppState {
             compact_list_viewed: false,
             cursor: None,
             fresh_rows: std::collections::HashSet::new(),
+            #[cfg(not(feature = "live"))]
             photos: if photos { photos::photos() } else { Vec::new() },
             media: crate::media_live::MediaState::new(),
             inbox_avatar_window: None,
@@ -696,8 +747,11 @@ impl AppState {
             show_latest: false,
             at_top: false,
             last_prepend: 0.0,
+            #[cfg(not(feature = "live"))]
             stream,
+            #[cfg(not(feature = "live"))]
             stream_at: 0.0,
+            #[cfg(not(feature = "live"))]
             stream_seq: 0,
             tick: None,
             lab: false,
@@ -964,6 +1018,7 @@ impl AppState {
                 msg_id,
                 emoji,
             } => self.react(&chat_id, &msg_id, &emoji),
+            #[cfg(not(feature = "live"))]
             AppMsg::StreamTick => self.stream_tick(),
             AppMsg::Backend(event) => self.backend_event(event, tx),
             AppMsg::MediaLoaded { key, bytes } => {
@@ -1210,24 +1265,40 @@ impl AppState {
             self.toast("Read-only account — accounts cannot be removed here".into());
             return;
         }
-        let Some(pos) = self
-            .accounts
-            .iter()
-            .position(|account| crate::view::accounts::row_id(account) == id)
-        else {
-            return;
-        };
-        let account = self.accounts.remove(pos);
-        let name = crate::view::accounts::network_label(&account);
-        self.toast(format!("Removed {name} (mock)"));
+        #[cfg(feature = "live")]
+        let _ = id;
+        #[cfg(not(feature = "live"))]
+        {
+            let Some(pos) = self
+                .accounts
+                .iter()
+                .position(|account| crate::view::accounts::row_id(account) == id)
+            else {
+                return;
+            };
+            let account = self.accounts.remove(pos);
+            let name = crate::view::accounts::network_label(&account);
+            self.toast(format!("Removed {name} (mock)"));
+        }
     }
 
     /// One place for the wizard's effects: the sheet changes its own state, the
-    /// app owns what a finished login means (a new row, a toast).
+    /// app owns what a finished login means (a new row, a toast) and how a
+    /// live sign-in step reaches the backend.
     fn apply_wizard(&mut self, msg: WizardMsg) {
-        match self.wizard.apply(msg, &self.accounts) {
+        // The sheet's mode follows the backend that is actually in place. Set
+        // before every apply, so a wizard built while the placeholder was up
+        // switches to live the moment the real backend lands.
+        self.wizard.live = self.backend.is_live();
+        let effect = self.wizard.apply(msg, &self.accounts);
+        self.apply_wizard_effect(effect);
+    }
+
+    fn apply_wizard_effect(&mut self, effect: WizardEffect) {
+        match effect {
             WizardEffect::None => {}
             WizardEffect::Toast(text) => self.toast(text),
+            #[cfg(not(feature = "live"))]
             WizardEffect::Connected {
                 network,
                 label,
@@ -1245,7 +1316,34 @@ impl AppState {
                 });
                 self.toast(format!("{label} connected (mock)"));
             }
+            WizardEffect::Auth(request) => {
+                if !self.backend.sign_in(request) {
+                    self.wizard.live = self.backend.is_live();
+                    let effect = self.wizard.auth_event(AuthEvent::Failed(
+                        "Sign-in isn't available in this build".into(),
+                    ));
+                    self.apply_wizard_effect(effect);
+                }
+            }
         }
+    }
+
+    /// There is no signed-in account: show the empty inbox and the sign-in
+    /// sheet, with `error` as its explanation. The live build's one failure
+    /// path (a session that could not open, a start that failed).
+    fn require_sign_in(&mut self, error: Option<String>) {
+        if self.backend.is_live() {
+            // Nothing from a previous session (or any fixture) may show behind
+            // the sheet.
+            self.chats.clear();
+            self.timeline.clear();
+            self.selected.clear();
+            self.account_name.clear();
+            self.fresh_rows.clear();
+        }
+        self.live_error = error;
+        self.wizard.live = self.backend.is_live();
+        self.wizard.prompt_sign_in();
     }
 
     fn select(&mut self, id: &str, tx: &mut Tx) {
@@ -1305,7 +1403,7 @@ impl AppState {
                 eprintln!(
                     "ui: opened chat #{} (room {:08x})",
                     self.opened_chats,
-                    (beeper_lite_ui_model::mock::hash64(id) >> 32) as u32
+                    (crate::util::hash64(id) >> 32) as u32
                 );
             }
             self.timeline = self.open_timeline(id);
@@ -1315,7 +1413,7 @@ impl AppState {
             if !self.backend.is_live()
                 && let Some(chat) = self.chats.iter().find(|c| c.id == id)
                 && chat.unread > 0
-                && beeper_lite_ui_model::mock::hash64(id) % 3 == 0
+                && crate::util::hash64(id) % 3 == 0
             {
                 let who = chat
                     .member_names
@@ -1327,7 +1425,7 @@ impl AppState {
             }
             // A page that was already there arrives still: only messages newer
             // than the moment the chat opened animate in.
-            self.fresh_after = mock::now_secs();
+            self.fresh_after = crate::util::now_secs();
             let draft = self.drafts.get(id).cloned().unwrap_or_default();
             self.composer = TextEdit::new(draft);
             self.composer.focused = self.can_compose();
@@ -1337,7 +1435,7 @@ impl AppState {
                 chat.unread = 0;
                 chat.mention = false;
             }
-            self.now = mock::now_secs();
+            self.now = crate::util::now_secs();
             // A fresh chat starts at its end; one viewport per chat means no
             // programmatic scroll that could cancel a held press.
             let _ = tx;
@@ -1665,7 +1763,7 @@ impl AppState {
             self.send_live(chat_id, body, reply, chat_type, tx);
             return;
         }
-        let now = mock::now_secs();
+        let now = crate::util::now_secs();
         let seq = self.sent.get(&chat_id).map(|v| v.len()).unwrap_or(0);
         let mut msg = Msg::new(
             format!("{chat_id}-local-{seq}"),
@@ -1730,7 +1828,7 @@ impl AppState {
             self.toast("This build cannot send".into());
             return;
         }
-        let now = mock::now_secs();
+        let now = crate::util::now_secs();
         let preview = crate::util::one_line(&preview_line(&body, None, true, chat_type), 120);
         if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
             chat.preview = preview;
@@ -2098,12 +2196,15 @@ impl AppState {
         }
     }
 
+    /// The mock stream's one simulated incoming message. Mock-only: a live
+    /// window's arrivals are backend events.
+    #[cfg(not(feature = "live"))]
     fn stream_tick(&mut self) {
         if self.chats.is_empty() {
             return;
         }
         self.stream_seq += 1;
-        let now = mock::now_secs();
+        let now = crate::util::now_secs();
         let n = self.chats.len().clamp(1, 40);
         let index = ((self.stream_seq as usize) * 13 + 3) % n;
         let chat = self.chats[index].clone();
@@ -2193,7 +2294,7 @@ impl AppState {
                 self.timeline = rows;
                 // A whole page arriving is not "new messages": nothing in it
                 // animates in.
-                self.fresh_after = mock::now_secs();
+                self.fresh_after = crate::util::now_secs();
                 self.loading_older = false;
             }
             BackendEvent::TimelineChanges { chat_id, changes } => {
@@ -2307,8 +2408,33 @@ impl AppState {
                 self.toast("Could not upload — the attachment is still staged".into());
             }
             BackendEvent::NeedsLogin(detail) => {
-                self.live_error = Some(detail.unwrap_or_else(|| "Sign in to Beeper".into()));
-                self.toast("Live session unavailable — using the mock".into());
+                if self.backend.is_live() {
+                    // Live was chosen: no mock behind the sheet. The empty
+                    // inbox plus the sign-in step is the whole fallback.
+                    self.require_sign_in(Some(
+                        detail.unwrap_or_else(|| "Sign in to Beeper".into()),
+                    ));
+                    return;
+                }
+                #[cfg(not(feature = "live"))]
+                {
+                    self.live_error = Some(detail.unwrap_or_else(|| "Sign in to Beeper".into()));
+                    self.toast("Live session unavailable — using the mock".into());
+                }
+            }
+            BackendEvent::Auth(event) => {
+                self.wizard.live = self.backend.is_live();
+                if matches!(event, AuthEvent::NeedsRecovery { .. }) {
+                    // Sign-in succeeded but the session starts on the recovery
+                    // step: nothing from the previous account may show behind it.
+                    self.chats.clear();
+                    self.timeline.clear();
+                    self.selected.clear();
+                    self.account_name.clear();
+                    self.live_error = None;
+                }
+                let effect = self.wizard.auth_event(event);
+                self.apply_wizard_effect(effect);
             }
         }
     }
@@ -2392,7 +2518,7 @@ impl AppState {
     pub fn poll(&mut self, t: f64, tx: &mut Tx) -> bool {
         let dt = (t - self.last_frame).clamp(0.0, 0.25);
         self.last_frame = t;
-        self.now = mock::now_secs();
+        self.now = crate::util::now_secs();
         let mut changed = false;
 
         // A decoded picture reports its real pixel size only after Rune's worker
@@ -2562,8 +2688,10 @@ impl AppState {
             self.pending_attach = None;
         }
 
-        // Mock stream: one incoming message every ~3 s while enabled.
-        if self.stream {
+        // Mock stream: one incoming message every ~3 s while enabled. A live
+        // build has no stream field and its messages arrive from the backend.
+        #[cfg(not(feature = "live"))]
+        if self.stream && !self.backend.is_live() {
             tx.wake_after(std::time::Duration::from_millis(500));
             if t - self.stream_at > 3.0 {
                 self.stream_at = t;
@@ -2595,7 +2723,8 @@ impl AppState {
 
         // The wizard's mock scan: one poll per second while a QR or code step
         // waits, and no timer at all otherwise. A complete step asks for
-        // nothing, so the window goes back to zero idle frames.
+        // nothing, so the window goes back to zero idle frames. Mock-only.
+        #[cfg(not(feature = "live"))]
         if let Some(due) = self.wizard.wake_at(t) {
             tx.wake_at(due);
             if self.wizard.tick(t) {
@@ -2895,9 +3024,13 @@ impl AppState {
             return;
         }
         self.attach_seq += 1;
-        let mut staged =
-            Staged::from_pasted(format!("pasted-image-{}.png", self.attach_seq), bytes);
-        staged.photo = Some((self.attach_seq + 2) % self.photos.len().max(1));
+        let staged = Staged::from_pasted(format!("pasted-image-{}.png", self.attach_seq), bytes);
+        #[cfg(not(feature = "live"))]
+        let mut staged = staged;
+        #[cfg(not(feature = "live"))]
+        {
+            staged.photo = Some((self.attach_seq + 2) % self.photos.len().max(1));
+        }
         self.staged = Some(staged);
         self.focus_composer(tx);
     }
@@ -2914,7 +3047,10 @@ impl AppState {
         if kind == AttachKind::Photo {
             // The mock scenes and unit tests keep a deterministic thumbnail; a
             // real window decodes the picked file on Rune's image worker.
-            staged.photo = Some((self.attach_seq + 2) % self.photos.len().max(1));
+            #[cfg(not(feature = "live"))]
+            {
+                staged.photo = Some((self.attach_seq + 2) % self.photos.len().max(1));
+            }
             if let Some(decoder) = &self.attach_decoder {
                 staged.preview = Some(decoder.file(&picked.path, 44.0, 2.0));
             }
@@ -2967,7 +3103,7 @@ impl AppState {
         };
         let chat_type = chat.chat_type();
         let chat_id = self.selected.clone();
-        let now = mock::now_secs();
+        let now = crate::util::now_secs();
         self.attach_seq += 1;
         let txn = format!("{chat_id}-attach-{}-{}", now, self.attach_seq);
 
@@ -2996,6 +3132,7 @@ impl AppState {
             return;
         }
 
+        #[cfg(not(feature = "live"))]
         let seq = self.sent.get(&chat_id).map(|v| v.len()).unwrap_or(0);
         let mut msg = Msg::new(
             txn.clone(),
@@ -3011,9 +3148,16 @@ impl AppState {
         msg.fresh = true;
         msg.tick = Tick::Sending;
         msg.media = staged.kind.media();
-        msg.photo = staged.photo.or_else(|| {
-            (staged.kind == AttachKind::Photo).then(|| (seq + 2) % self.photos.len().max(1))
-        });
+        #[cfg(not(feature = "live"))]
+        {
+            msg.photo = staged.photo.or_else(|| {
+                (staged.kind == AttachKind::Photo).then(|| (seq + 2) % self.photos.len().max(1))
+            });
+        }
+        #[cfg(feature = "live")]
+        {
+            msg.photo = None;
+        }
         msg.reply = reply;
         self.sent
             .entry(chat_id.clone())
@@ -3115,9 +3259,10 @@ pub fn save_last_chat_in(path: &std::path::Path, chat_id: &str) {
     }
 }
 
-/// Pick the backend once at startup. The default is the deterministic mock:
-/// snapshots, tests and CI never open a session. `BEEPER_LIVE=1` in a build with
-/// the `live` feature opens the stored read-only session instead.
+/// Pick the backend once at startup. A `live` build has exactly one backend:
+/// the real account. There is no mock branch and no environment opt-out. A
+/// start failure (only a runtime build error) gets an empty live backend plus
+/// the sign-in sheet — never mock rows (`Choice::live_error`).
 /// `AppState::can_compose` before there is an `AppState`: the same gate.
 fn live_can_compose(backend: &Rc<dyn Backend>) -> bool {
     if backend.is_live() {
@@ -3127,23 +3272,17 @@ fn live_can_compose(backend: &Rc<dyn Backend>) -> bool {
     }
 }
 
-/// Whether this process was asked for the read-only live account.
-fn live_requested() -> bool {
-    #[cfg(feature = "live")]
-    {
-        std::env::var_os("BEEPER_LIVE").is_some()
-    }
-    #[cfg(not(feature = "live"))]
-    {
-        false
-    }
-}
-
 /// Whether the real window should defer session/photo setup to `on_ready`.
 ///
 /// Headless QA runs warm synchronously: a golden must paint the same photos on
 /// frame 0 as it always did. `BEEPERLITE_DEFER_START=1` forces the deferred path
 /// in tooling so `--first-pixels` can measure it (QA round 2, Batch S).
+#[cfg(feature = "live")]
+fn defer_start() -> bool {
+    true
+}
+
+#[cfg(not(feature = "live"))]
 fn defer_start() -> bool {
     match std::env::var_os("BEEPERLITE_DEFER_START").as_deref() {
         // A/B switch for the QA harness: 1 forces the deferred path in a
@@ -3155,6 +3294,7 @@ fn defer_start() -> bool {
     !crate::settings::tooling_run()
 }
 
+#[cfg(not(feature = "live"))]
 fn mock_chat_count() -> usize {
     std::env::var("BEEPER_MOCK_CHATS")
         .ok()
@@ -3162,40 +3302,60 @@ fn mock_chat_count() -> usize {
         .unwrap_or(1000)
 }
 
-/// The live adapter, when it starts at all. `None` is the old eager path's
-/// "print why and fall back to the mock".
-fn start_live() -> Option<(Rc<dyn Backend>, Option<Receiver<BackendEvent>>)> {
-    #[cfg(feature = "live")]
-    {
-        match beeper_lite_ui_model::live::LiveBackend::start() {
-            Ok(backend) => {
-                let events = backend.take_events();
-                Some((Rc::new(backend), events))
-            }
-            Err(e) => {
-                eprintln!("beeper-lite-rune: live backend failed: {e:#}");
-                None
-            }
+/// The live adapter and its event channel, or the reason it could not start.
+/// The error is shown by the sign-in sheet; it never carries a token or a code.
+#[cfg(feature = "live")]
+fn start_live() -> Result<(Rc<dyn Backend>, Option<Receiver<BackendEvent>>), String> {
+    match beeper_lite_ui_model::live::LiveBackend::start() {
+        Ok(backend) => {
+            let events = backend.take_events();
+            Ok((Rc::new(backend), events))
+        }
+        Err(e) => {
+            eprintln!("beeper-lite-rune: live backend failed: {e:#}");
+            Err(format!("Could not open your Beeper account: {e:#}"))
         }
     }
-    #[cfg(not(feature = "live"))]
-    {
-        None
+}
+
+/// What startup picked, plus the error when live was chosen and failed.
+struct Choice {
+    backend: Rc<dyn Backend>,
+    events: Option<Receiver<BackendEvent>>,
+    live_error: Option<String>,
+}
+
+#[cfg(feature = "live")]
+fn choose_backend() -> Choice {
+    match start_live() {
+        Ok((backend, events)) => Choice {
+            backend,
+            events,
+            live_error: None,
+        },
+        // No mock fallback: an empty live backend keeps the read-only
+        // semantics, and `live_error` opens the sign-in sheet.
+        Err(error) => Choice {
+            backend: Rc::new(StartingLive),
+            events: None,
+            live_error: Some(error),
+        },
     }
 }
 
-fn choose_backend() -> (Rc<dyn Backend>, Option<Receiver<BackendEvent>>) {
-    if live_requested()
-        && let Some(live) = start_live()
-    {
-        return live;
+#[cfg(not(feature = "live"))]
+fn choose_backend() -> Choice {
+    Choice {
+        backend: Rc::new(MockBackend::new(mock_chat_count())),
+        events: None,
+        live_error: None,
     }
-    (Rc::new(MockBackend::new(mock_chat_count())), None)
 }
 
-/// The live adapter's stand-in before `warm_start` runs. It reports itself as
-/// live so a read-only build never flashes an enabled composer, and it has no
-/// rows: the deferred session's `ChatsReset` is the only inbox source.
+/// The live adapter's stand-in before `warm_start` runs, and the empty backend
+/// when the live session could not start. It reports itself as live so a
+/// read-only build never flashes an enabled composer, and it has no rows: the
+/// deferred session's `ChatsReset` is the only inbox source.
 struct StartingLive;
 
 impl Backend for StartingLive {
@@ -3216,7 +3376,7 @@ impl Backend for StartingLive {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "live")))]
 mod tests {
     use super::*;
 
@@ -3338,5 +3498,134 @@ mod tests {
             "a live backend must not send by default"
         );
         assert!(!cfg!(feature = "live-send"));
+    }
+}
+
+/// Live-mode behaviour: a fake backend, no mock data. These run only in a
+/// `live` build, where the mock constructors and fixtures do not exist.
+#[cfg(all(test, feature = "live"))]
+mod live_tests {
+    use super::*;
+    use crate::wizard::{Layer, SheetKind, SignInStage};
+    use beeper_lite_ui_model::backend::AuthRequest;
+    use beeper_lite_ui_model::model::Network;
+    use std::cell::RefCell;
+
+    fn tx() -> Tx {
+        Tx::default()
+    }
+
+    /// A live backend for tests: records every sign-in step, and can refuse one
+    /// to exercise the "no sign-in in this build" fallback. It has no chats:
+    /// the sign-in sheet is the live empty state.
+    struct FakeLive {
+        signed: RefCell<Vec<AuthRequest>>,
+        supports: bool,
+    }
+
+    impl FakeLive {
+        fn new(supports: bool) -> FakeLive {
+            FakeLive {
+                signed: RefCell::new(Vec::new()),
+                supports,
+            }
+        }
+    }
+
+    impl Backend for FakeLive {
+        fn label(&self) -> &str {
+            "fake-live"
+        }
+        fn is_live(&self) -> bool {
+            true
+        }
+        fn account_name(&self) -> String {
+            String::new()
+        }
+        fn chats(&self) -> Vec<Chat> {
+            Vec::new()
+        }
+        fn open_chat(&self, _: &str) -> Vec<Msg> {
+            Vec::new()
+        }
+        fn sign_in(&self, request: AuthRequest) -> bool {
+            self.signed.borrow_mut().push(request);
+            self.supports
+        }
+    }
+
+    #[test]
+    fn a_live_needs_login_opens_the_sign_in_sheet_not_the_mock() {
+        let backend = Rc::new(FakeLive::new(true));
+        let mut state = AppState::with_backend_for_test(backend, None);
+        state.backend_event(
+            BackendEvent::NeedsLogin(Some("The session expired".into())),
+            &mut tx(),
+        );
+        assert!(state.chats.is_empty(), "no mock rows behind the sheet");
+        assert!(state.accounts.is_empty(), "no mock accounts");
+        assert_eq!(state.wizard.layer, Layer::Accounts);
+        assert_eq!(state.wizard.sheet, Some(SheetKind::SignIn));
+        assert_eq!(state.wizard.sign_in.stage, SignInStage::Email);
+        assert!(state.wizard.live);
+        assert_eq!(state.live_error.as_deref(), Some("The session expired"));
+        assert!(state.toasts.is_empty(), "the mock fallback toast is gone");
+    }
+
+    #[test]
+    fn a_live_submit_reaches_the_backend_and_a_refusal_lands_on_the_field() {
+        let fake = Rc::new(FakeLive::new(true));
+        let backend: Rc<dyn Backend> = fake.clone();
+        let mut state = AppState::with_backend_for_test(backend, None);
+        state.update(
+            AppMsg::Wizard(WizardMsg::OpenSignIn { recovery: false }),
+            &mut tx(),
+        );
+        state.wizard.sign_in.fields[0].edit.text = "you@example.com".into();
+        // Enter in a field routes to the sign-in submit even though the add
+        // sheet does not exist in a live build.
+        state.update(AppMsg::Wizard(WizardMsg::Submit), &mut tx());
+        assert_eq!(
+            fake.signed.borrow().as_slice(),
+            &[AuthRequest::Email("you@example.com".into())]
+        );
+        assert!(state.wizard.sign_in.busy);
+
+        // A backend without a sign-in path answers as a failure, on the field.
+        let refusing = Rc::new(FakeLive::new(false));
+        let mut state = AppState::with_backend_for_test(refusing, None);
+        state.update(
+            AppMsg::Wizard(WizardMsg::OpenSignIn { recovery: false }),
+            &mut tx(),
+        );
+        state.wizard.sign_in.fields[0].edit.text = "you@example.com".into();
+        state.update(AppMsg::Wizard(WizardMsg::SignInSubmit), &mut tx());
+        let issue = state.wizard.sign_in.issue.clone().unwrap_or_default();
+        assert!(issue.contains("isn't available"), "issue was {issue:?}");
+        assert!(!state.wizard.sign_in.busy);
+    }
+
+    #[test]
+    fn needs_recovery_clears_the_previous_accounts_rows() {
+        let backend = Rc::new(FakeLive::new(true));
+        let mut state = AppState::with_backend_for_test(backend, None);
+        state.chats = vec![Chat::empty("old", "Old chat", Network::Other)];
+        state.selected = "old".into();
+        state.timeline = vec![Msg::new("m1", "You", "old message", true, 0)];
+        state.account_name = "Old account".into();
+
+        state.backend_event(
+            BackendEvent::Auth(AuthEvent::NeedsRecovery {
+                recovery_enabled: true,
+            }),
+            &mut tx(),
+        );
+        assert!(state.chats.is_empty());
+        assert!(state.timeline.is_empty());
+        assert!(state.selected.is_empty());
+        assert!(state.account_name.is_empty());
+        assert_eq!(state.wizard.sheet, Some(SheetKind::SignIn));
+        assert_eq!(state.wizard.sign_in.stage, SignInStage::Recovery);
+        assert!(state.wizard.sign_in.after_login);
     }
 }

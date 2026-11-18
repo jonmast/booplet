@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! P1 — the inbox: order, filters, previews, row actions, keyboard navigation,
 //! empty states, and the motion a reorder must have.
 //!

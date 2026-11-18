@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! The timeline's visible behaviour, driven in process: cross-bubble selection,
 //! reactions, edit/delete, reply jumps, the scrollbar, link cards, the tick
 //! walk, gallery collapsing and the variable-height row measurement.

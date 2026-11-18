@@ -52,6 +52,51 @@ pub struct AttachmentRequest {
     pub txn: String,
 }
 
+/// One step of the Beeper sign-in, handed from the sign-in sheet to a live
+/// backend: email → emailed code → recovery code (or skip).
+///
+/// The code and the recovery code are secrets: `Debug` never prints them, and
+/// the backend only forwards them to Beeper / the key store.
+#[derive(Clone, PartialEq, Eq)]
+pub enum AuthRequest {
+    /// Ask Beeper to email a 6-digit code to this address.
+    Email(String),
+    /// The emailed code. Success replaces any stored session.
+    Code(String),
+    /// Unlock encrypted messages: right after a sign-in, or for the session
+    /// that is already open.
+    Recovery(String),
+    /// Finish a sign-in without the recovery code.
+    SkipRecovery,
+}
+
+impl std::fmt::Debug for AuthRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AuthRequest::Email(_) => f.write_str("Email(…)"),
+            AuthRequest::Code(_) => f.write_str("Code(<redacted>)"),
+            AuthRequest::Recovery(_) => f.write_str("Recovery(<redacted>)"),
+            AuthRequest::SkipRecovery => f.write_str("SkipRecovery"),
+        }
+    }
+}
+
+/// What a live backend reports back about an [`AuthRequest`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthEvent {
+    /// Beeper sent the code; the sheet moves to the code step.
+    CodeSent,
+    /// Beeper refused the code; `retries` is Beeper's own count, when it sent one.
+    CodeRejected { retries: Option<String> },
+    /// The account is signed in and stored; encrypted messages need the
+    /// recovery code (or a skip) before the session starts.
+    NeedsRecovery { recovery_enabled: bool },
+    /// Signed in (or unlocked). The inbox arrives as the usual events.
+    SignedIn { message: Option<String> },
+    /// The current step failed; the sheet stays where it is and shows this.
+    Failed(String),
+}
+
 /// An incremental inbox change, so a sync does not rebuild 1,000 rows.
 #[derive(Clone, Debug)]
 pub enum ChatDiff {
@@ -118,6 +163,8 @@ pub enum BackendEvent {
     Notice(String),
     /// The stored session could not be opened; the UI should show onboarding.
     NeedsLogin(Option<String>),
+    /// Progress of a sign-in started with [`Backend::sign_in`].
+    Auth(AuthEvent),
     /// A composed message was refused before it reached the timeline (P12): no
     /// local echo exists, so the UI puts the text back in the composer instead
     /// of losing it. Only a live-send build can emit this.
@@ -255,6 +302,12 @@ pub trait Backend {
         false
     }
 
+    /// Run one sign-in step; the outcome arrives as [`BackendEvent::Auth`].
+    /// Returns false when this backend has no real sign-in (the mock).
+    fn sign_in(&self, _request: AuthRequest) -> bool {
+        false
+    }
+
     /// Take the event channel once (live only).
     fn take_events(&self) -> Option<Receiver<BackendEvent>> {
         None
@@ -288,4 +341,29 @@ pub trait Backend {
     /// Drop a request the UI no longer wants (its row scrolled out of view, or
     /// the chat was left). Cancelling a key that already finished is a no-op.
     fn cancel_media(&self, _key: &str) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sign-in sheet's own state can end up in a panic message or a trace:
+    /// `Debug` must never print the emailed code or the recovery code.
+    #[test]
+    fn auth_request_debug_redacts_secrets() {
+        let code = AuthRequest::Code("123456".into());
+        let recovery = AuthRequest::Recovery("recovery-code-abcdef".into());
+        let debug = format!("{code:?} {recovery:?}");
+        assert!(!debug.contains("123456"), "email code leaked: {debug}");
+        assert!(
+            !debug.contains("recovery-code-abcdef"),
+            "recovery code leaked: {debug}"
+        );
+        assert!(debug.contains("<redacted>"), "{debug}");
+        assert_eq!(
+            format!("{:?}", AuthRequest::Email("me@example.com".into())),
+            "Email(…)"
+        );
+        assert_eq!(format!("{:?}", AuthRequest::SkipRecovery), "SkipRecovery");
+    }
 }

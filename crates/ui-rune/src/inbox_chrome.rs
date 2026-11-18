@@ -117,7 +117,7 @@ pub fn header(s: &AppState, sk: &Skin) -> El {
         .items_center()
         .child(
             avatar(
-                beeper_lite_ui_model::mock::hash64("Jon"),
+                crate::util::hash64("Jon"),
                 "Jon",
                 28.0,
                 Network::IMessage,

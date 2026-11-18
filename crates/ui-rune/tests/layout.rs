@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! The responsive shell: one rule, no persisted mode.
 //!
 //! `WIDE_AT = sidebar min + chat min`. Above it the sidebar mounts; below it the

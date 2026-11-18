@@ -31,7 +31,7 @@ use anyhow::{Context, Result};
 use beeper_lite_core::bridges::{BridgeInventory, BridgeStateSource};
 use beeper_lite_core::matrix::build_client;
 use beeper_lite_core::roomlist::{ClassicRoomList, RoomDiff, RoomListEvent, RoomRow};
-use beeper_lite_core::{Config, session};
+use beeper_lite_core::{Config, SessionRecord, session};
 use futures_util::StreamExt;
 use matrix_sdk::RoomMemberships;
 use matrix_sdk::room::MessagesOptions;
@@ -47,7 +47,7 @@ use serde_json::Value;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
 
-use crate::backend::{Backend, BackendEvent, ChatDiff, MediaRequest, WakeFn};
+use crate::backend::{AuthRequest, Backend, BackendEvent, ChatDiff, MediaRequest, WakeFn};
 use crate::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
 use crate::live_map::{
     self, EventInput, Kind, MapContext, Membership, ReactionInput, ReplyInput, SendState,
@@ -66,14 +66,14 @@ const TAIL_PROBE_EVENTS: u32 = 20;
 /// The backend's side of the event channel: every send also wakes the UI, so a
 /// resting window runs `poll` only when there is something to drain.
 #[derive(Clone)]
-struct Events {
+pub(crate) struct Events {
     tx: Sender<BackendEvent>,
     wake: Arc<Mutex<Option<WakeFn>>>,
 }
 
 impl Events {
     /// Returns false when the UI has gone away (the receiver was dropped).
-    fn send(&self, event: BackendEvent) -> bool {
+    pub(crate) fn send(&self, event: BackendEvent) -> bool {
         let ok = self.tx.send(event).is_ok();
         self.wake_now();
         ok
@@ -89,36 +89,163 @@ impl Events {
     }
 }
 
-/// One live account, one session, one timeline. Dropping this stops the sync
-/// loop and the open timeline.
-pub struct LiveBackend {
-    events: Events,
-    rx: Mutex<Option<Receiver<BackendEvent>>>,
-    chats: Arc<Mutex<Vec<Chat>>>,
-    accounts: Arc<Mutex<Vec<Account>>>,
-    account_name: Arc<Mutex<String>>,
-    client: Arc<Mutex<Option<matrix_sdk::Client>>>,
-    me: Arc<Mutex<String>>,
+/// Everything one running session (and the sign-in flow that replaces it)
+/// shares: the event queue, the inbox snapshot and the one open timeline.
+///
+/// `pub(crate)` because [`crate::live_auth`] stops the old session, stores the
+/// new login and starts the new session on these same handles.
+#[derive(Clone)]
+pub(crate) struct SessionShared {
+    pub(crate) events: Events,
+    pub(crate) config: Config,
+    pub(crate) chats: Arc<Mutex<Vec<Chat>>>,
+    pub(crate) accounts: Arc<Mutex<Vec<Account>>>,
+    pub(crate) account_name: Arc<Mutex<String>>,
+    pub(crate) client: Arc<Mutex<Option<matrix_sdk::Client>>>,
+    pub(crate) me: Arc<Mutex<String>>,
     /// The one open timeline and its cancellation channel.
-    open: Arc<Mutex<Option<OpenTimeline>>>,
+    pub(crate) open: Arc<Mutex<Option<OpenTimeline>>>,
     /// Bumped for every `request_chat`. A build that finishes after a newer
     /// request must not publish: otherwise a slow older room would replace (and
     /// cancel) the timeline the user is actually looking at.
-    generation: Arc<AtomicU64>,
+    pub(crate) generation: Arc<AtomicU64>,
     /// The task building the requested chat, so a newer request can *abort* it
     /// instead of letting it run to completion against the shared client and
     /// event cache (which made the chat the user actually wanted wait behind).
-    build_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    pub(crate) build_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// Media fetches in flight, by texture-cache key. Aborted when the row that
     /// asked scrolls out of view or the chat is left.
-    media: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    pub(crate) media: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    /// The running session task (or the last one, while it is finishing). A
+    /// sign-in aborts it before it replaces the store the client holds open.
+    pub(crate) session_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// `room id -> avatar mxc`, from the room list rows (the row cache keeps it,
     /// the plain `Chat` shape does not).
-    avatars: Arc<Mutex<HashMap<String, String>>>,
+    pub(crate) avatars: Arc<Mutex<HashMap<String, String>>>,
+}
+
+impl SessionShared {
+    /// A backend's shared state with no session, for unit tests that only
+    /// exercise the plain-data side (validation, events, the step machine).
+    #[cfg(test)]
+    pub(crate) fn test_fixture(domain: &str) -> (Self, Receiver<BackendEvent>) {
+        let (tx, rx) = channel();
+        let shared = SessionShared {
+            events: Events {
+                tx,
+                wake: Arc::new(Mutex::new(None)),
+            },
+            config: Config {
+                data_dir: std::env::temp_dir().join("beeper-lite-test"),
+                domain: domain.to_owned(),
+            },
+            chats: Arc::new(Mutex::new(Vec::new())),
+            accounts: Arc::new(Mutex::new(Vec::new())),
+            account_name: Arc::new(Mutex::new("Beeper".to_string())),
+            client: Arc::new(Mutex::new(None)),
+            me: Arc::new(Mutex::new(String::new())),
+            open: Arc::new(Mutex::new(None)),
+            generation: Arc::new(AtomicU64::new(0)),
+            build_task: Arc::new(Mutex::new(None)),
+            media: Arc::new(Mutex::new(HashMap::new())),
+            avatars: Arc::new(Mutex::new(HashMap::new())),
+            session_task: Arc::new(Mutex::new(None)),
+        };
+        (shared, rx)
+    }
+
+    /// Run one session on the shared handles: the client is published, the room
+    /// list syncs, and this task keeps running until the client goes away, the
+    /// UI drops the backend, or a sign-in replaces the session.
+    pub(crate) fn start_session(
+        &self,
+        rt: &tokio::runtime::Handle,
+        record: SessionRecord,
+        client: matrix_sdk::Client,
+    ) {
+        let shared = self.clone();
+        let handle = rt.spawn(async move {
+            if let Err(e) = run_client(shared.clone(), record, client).await {
+                shared
+                    .events
+                    .send(BackendEvent::NeedsLogin(Some(format!("{e:#}"))));
+            }
+        });
+        if let Ok(mut slot) = self.session_task.lock()
+            && let Some(previous) = slot.replace(handle)
+        {
+            previous.abort();
+        }
+    }
+
+    /// Take the background tasks that hold this session's client: the session
+    /// task, the room-build task and every media fetch.
+    fn take_tasks(&self) -> Vec<tokio::task::JoinHandle<()>> {
+        let mut tasks = Vec::new();
+        if let Ok(mut slot) = self.session_task.lock()
+            && let Some(handle) = slot.take()
+        {
+            tasks.push(handle);
+        }
+        if let Ok(mut slot) = self.build_task.lock()
+            && let Some(handle) = slot.take()
+        {
+            tasks.push(handle);
+        }
+        if let Ok(mut map) = self.media.lock() {
+            tasks.extend(map.drain().map(|(_, handle)| handle));
+        }
+        tasks
+    }
+
+    /// Give up the session's UI-visible state: the open timeline ends and the
+    /// client slot is empty until a new session publishes its own client.
+    fn clear_session_state(&self) {
+        if let Ok(mut slot) = self.open.lock()
+            && let Some(old) = slot.take()
+        {
+            let _ = old.cancel.send(());
+        }
+        if let Ok(mut slot) = self.client.lock() {
+            *slot = None;
+        }
+    }
+
+    /// Stop whatever session is running without waiting.
+    ///
+    /// A sign-in must not replace the sqlite store while a Matrix client still
+    /// has it open: abort the session and room-build tasks, end the open
+    /// timeline, cancel media fetches and clear the client slot first. The
+    /// async [`Self::stop_session_and_wait`] is the variant a sign-in uses.
+    pub(crate) fn stop_session(&self) {
+        for task in self.take_tasks() {
+            task.abort();
+        }
+        self.clear_session_state();
+    }
+
+    /// Stop the session and wait until its tasks have actually finished, so a
+    /// sign-in can remove the store the old client held open.
+    pub(crate) async fn stop_session_and_wait(&self) {
+        for task in self.take_tasks() {
+            task.abort();
+            let _ = task.await;
+        }
+        self.clear_session_state();
+    }
+}
+
+/// One live account, one session, one timeline. Dropping this stops the sync
+/// loop and the open timeline.
+pub struct LiveBackend {
+    shared: SessionShared,
+    rx: Mutex<Option<Receiver<BackendEvent>>>,
+    /// The email → code → recovery step currently in flight.
+    auth: crate::live_auth::AuthFlow,
     rt: tokio::runtime::Runtime,
 }
 
-struct OpenTimeline {
+pub(crate) struct OpenTimeline {
     room_id: String,
     timeline: Arc<Timeline>,
     cancel: oneshot::Sender<()>,
@@ -131,24 +258,43 @@ struct OpenTimeline {
 impl LiveBackend {
     /// Start the read-only session in the background. Returns immediately; the
     /// inbox arrives as [`BackendEvent::ChatsReset`].
+    ///
+    /// A bad Config or a broken stored session is *not* an error here: the
+    /// backend still starts, reports [`BackendEvent::NeedsLogin`] and can run
+    /// [`Backend::sign_in`], which is the only way out of that state. Only a
+    /// runtime that cannot be built is fatal.
     pub fn start() -> Result<Self> {
-        let config = Config::from_env()?;
-        let (tx, rx) = channel();
-        let chats = Arc::new(Mutex::new(Vec::new()));
-        let accounts = Arc::new(Mutex::new(Vec::new()));
-        let account_name = Arc::new(Mutex::new("Beeper".to_string()));
-        let client = Arc::new(Mutex::new(None));
-        let me = Arc::new(Mutex::new(String::new()));
-        let open = Arc::new(Mutex::new(None));
-        let generation = Arc::new(AtomicU64::new(0));
-        let wake = Arc::new(Mutex::new(None::<WakeFn>));
-        let events = Events {
-            tx: tx.clone(),
-            wake,
+        // `Config::from_env` fails when there is no data directory at all (no
+        // HOME and no `BEEPERLITE_DATA_DIR`). Keep the backend constructible so
+        // the sign-in sheet is reachable; a login then reports the real error
+        // when it tries to store the session.
+        let (config, startup_error) = match Config::from_env() {
+            Ok(config) => (config, None),
+            Err(e) => (
+                Config {
+                    data_dir: std::env::temp_dir().join("beeper-lite"),
+                    domain: beeper_lite_core::config::DEFAULT_DOMAIN.to_owned(),
+                },
+                Some(format!("could not determine a data directory: {e:#}")),
+            ),
         };
-        let build_task = Arc::new(Mutex::new(None));
-        let media = Arc::new(Mutex::new(HashMap::new()));
-        let avatars = Arc::new(Mutex::new(HashMap::new()));
+        let (tx, rx) = channel();
+        let wake = Arc::new(Mutex::new(None::<WakeFn>));
+        let shared = SessionShared {
+            events: Events { tx, wake },
+            config,
+            chats: Arc::new(Mutex::new(Vec::new())),
+            accounts: Arc::new(Mutex::new(Vec::new())),
+            account_name: Arc::new(Mutex::new("Beeper".to_string())),
+            client: Arc::new(Mutex::new(None)),
+            me: Arc::new(Mutex::new(String::new())),
+            open: Arc::new(Mutex::new(None)),
+            generation: Arc::new(AtomicU64::new(0)),
+            build_task: Arc::new(Mutex::new(None)),
+            media: Arc::new(Mutex::new(HashMap::new())),
+            avatars: Arc::new(Mutex::new(HashMap::new())),
+            session_task: Arc::new(Mutex::new(None)),
+        };
         let rt = Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
@@ -156,39 +302,26 @@ impl LiveBackend {
             .build()
             .context("building the live runtime")?;
 
-        let backend = LiveBackend {
-            events: events.clone(),
-            rx: Mutex::new(Some(rx)),
-            chats: chats.clone(),
-            accounts: accounts.clone(),
-            account_name: account_name.clone(),
-            client: client.clone(),
-            me: me.clone(),
-            open,
-            generation,
-            build_task,
-            media,
-            avatars: avatars.clone(),
-            rt,
-        };
-
-        backend.rt.spawn(async move {
-            if let Err(e) = run_session(
-                config,
-                events.clone(),
-                chats,
-                accounts,
-                account_name,
-                client,
-                me,
-                avatars,
-            )
-            .await
-            {
-                events.send(BackendEvent::NeedsLogin(Some(format!("{e:#}"))));
+        let auth = crate::live_auth::AuthFlow::new(rt.handle().clone(), shared.clone());
+        let session = shared.clone();
+        let handle = rt.spawn(async move {
+            match startup_error {
+                Some(message) => {
+                    session.events.send(BackendEvent::NeedsLogin(Some(message)));
+                }
+                None => run_session(session).await,
             }
         });
-        Ok(backend)
+        if let Ok(mut slot) = shared.session_task.lock() {
+            *slot = Some(handle);
+        }
+
+        Ok(LiveBackend {
+            shared,
+            rx: Mutex::new(Some(rx)),
+            auth,
+            rt,
+        })
     }
 }
 
@@ -198,7 +331,7 @@ impl LiveBackend {
 impl LiveBackend {
     /// The one open timeline, labelled with its room id.
     fn open_room(&self) -> Option<(String, Arc<Timeline>)> {
-        self.open.lock().ok().and_then(|slot| {
+        self.shared.open.lock().ok().and_then(|slot| {
             slot.as_ref()
                 .map(|open| (open.room_id.clone(), open.timeline.clone()))
         })
@@ -220,7 +353,7 @@ impl LiveBackend {
         let body = body.to_owned();
         let chat_id = chat_id.to_owned();
         let reply = reply_to.map(str::to_owned);
-        let events = self.events.clone();
+        let events = self.shared.events.clone();
         self.rt.spawn(async move {
             let request = match reply.as_deref() {
                 Some(event_id) => crate::live_send::Request::Reply {
@@ -250,7 +383,7 @@ impl LiveBackend {
     /// `body`/`reply_to` come from the row the user pressed: they are only used
     /// by the fallback, never by the in-place retry.
     fn spawn_retry(&self, chat_id: &str, txn_id: &str, body: &str, reply_to: Option<&str>) -> bool {
-        let Some((timeline, handle)) = self.open.lock().ok().and_then(|mut slot| {
+        let Some((timeline, handle)) = self.shared.open.lock().ok().and_then(|mut slot| {
             let open = slot.as_mut()?;
             if open.room_id != chat_id {
                 return None;
@@ -263,7 +396,7 @@ impl LiveBackend {
         };
         let body = body.to_owned();
         let reply = reply_to.map(str::to_owned);
-        let events = self.events.clone();
+        let events = self.shared.events.clone();
         self.rt.spawn(async move {
             if let Err(e) = crate::live_send::retry(&timeline, &handle).await {
                 trace(format_args!("send: retry could not unwedge: {e}"));
@@ -300,7 +433,7 @@ impl LiveBackend {
         }
         let chat_id = request.chat_id.clone();
         let txn = request.txn.clone();
-        let events = self.events.clone();
+        let events = self.shared.events.clone();
         self.rt.spawn(async move {
             let upload = crate::live_send::Upload {
                 name: &request.name,
@@ -324,7 +457,7 @@ impl LiveBackend {
     /// Retry a failed upload's local echo in place. The queue holds the bytes and
     /// the caption, so unwedging needs no file and keeps the transaction id.
     fn spawn_retry_attachment(&self, chat_id: &str, txn_id: &str) -> bool {
-        let Some((timeline, handle)) = self.open.lock().ok().and_then(|mut slot| {
+        let Some((timeline, handle)) = self.shared.open.lock().ok().and_then(|mut slot| {
             let open = slot.as_mut()?;
             if open.room_id != chat_id {
                 return None;
@@ -335,7 +468,7 @@ impl LiveBackend {
         }) else {
             return false;
         };
-        let events = self.events.clone();
+        let events = self.shared.events.clone();
         self.rt.spawn(async move {
             if let Err(e) = crate::live_send::retry(&timeline, &handle).await {
                 trace(format_args!("send: attachment retry failed: {e}"));
@@ -349,42 +482,63 @@ impl LiveBackend {
     }
 }
 
-async fn run_session(
-    config: Config,
-    events: Events,
-    chats: Arc<Mutex<Vec<Chat>>>,
-    accounts: Arc<Mutex<Vec<Account>>>,
-    account_name: Arc<Mutex<String>>,
-    client_slot: Arc<Mutex<Option<matrix_sdk::Client>>>,
-    me: Arc<Mutex<String>>,
-    avatars: Arc<Mutex<HashMap<String, String>>>,
+/// Load the stored session and run it. A missing record is a plain
+/// [`BackendEvent::NeedsLogin`]; a broken record or store is one too (with the
+/// reason), because signing in is the way to replace it — the backend must not
+/// become unusable just because the local session is.
+async fn run_session(shared: SessionShared) {
+    let record = match session::load(&shared.config).await {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            shared.events.send(BackendEvent::NeedsLogin(None));
+            return;
+        }
+        Err(e) => {
+            shared.events.send(BackendEvent::NeedsLogin(Some(format!(
+                "could not read the stored session: {e:#}"
+            ))));
+            return;
+        }
+    };
+    let client = match build_client(&shared.config, &record).await {
+        Ok(client) => client,
+        Err(e) => {
+            shared.events.send(BackendEvent::NeedsLogin(Some(format!(
+                "could not open the stored session: {e:#}"
+            ))));
+            return;
+        }
+    };
+    if let Err(e) = run_client(shared.clone(), record, client).await {
+        shared
+            .events
+            .send(BackendEvent::NeedsLogin(Some(format!("{e:#}"))));
+    }
+}
+
+/// Publish one opened client and sync its inbox until the client goes away.
+/// Called for the stored session at startup and again after a sign-in.
+async fn run_client(
+    shared: SessionShared,
+    record: SessionRecord,
+    client: matrix_sdk::Client,
 ) -> Result<()> {
     let started = std::time::Instant::now();
-    let Some(record) = session::load(&config)
-        .await
-        .context("reading the stored session")?
-    else {
-        events.send(BackendEvent::NeedsLogin(None));
-        return Ok(());
-    };
-    let client = build_client(&config, &record)
-        .await
-        .context("opening the Matrix client")?;
     let _ = client.event_cache().subscribe();
     trace(format_args!(
         "inbox: session opened in {:?}",
         started.elapsed()
     ));
-    if let Some(user) = client.user_id() {
-        if let Ok(mut m) = me.lock() {
-            *m = user.to_string();
-        }
+    if let Some(user) = client.user_id()
+        && let Ok(mut m) = shared.me.lock()
+    {
+        *m = user.to_string();
     }
-    if let Ok(mut slot) = client_slot.lock() {
+    if let Ok(mut slot) = shared.client.lock() {
         *slot = Some(client.clone());
     }
     let name = account_label(&record.user_id);
-    if let Ok(mut n) = account_name.lock() {
+    if let Ok(mut n) = shared.account_name.lock() {
         *n = name.clone();
     }
 
@@ -393,16 +547,18 @@ async fn run_session(
         .map(|parsed| BridgeInventory::from_content(&parsed, BridgeStateSource::AccountData))
         .unwrap_or_default();
     let account_list = accounts_from_inventory(&inventory);
-    if let Ok(mut a) = accounts.lock() {
+    if let Ok(mut a) = shared.accounts.lock() {
         *a = account_list.clone();
     }
     let direct: HashSet<OwnedRoomId> = beeper_lite_core::report::load_direct_rooms(&client).await;
     let known = inventory.bridge_ids();
 
-    events.send(BackendEvent::SessionReady { account_name: name });
-    events.send(BackendEvent::Accounts(account_list));
+    shared
+        .events
+        .send(BackendEvent::SessionReady { account_name: name });
+    shared.events.send(BackendEvent::Accounts(account_list));
 
-    let mut list = ClassicRoomList::new(client, &config, known, direct);
+    let mut list = ClassicRoomList::new(client, &shared.config, known, direct);
     // Warm start: the row cache paints without a store or network read.
     let cached = list.load_cached();
     if !cached.is_empty() {
@@ -411,7 +567,12 @@ async fn run_session(
             diff_rows(&cached),
             started.elapsed()
         ));
-        publish(&events, chats.clone(), &avatars, cached);
+        publish(
+            &shared.events,
+            shared.chats.clone(),
+            &shared.avatars,
+            cached,
+        );
     }
     let reconciled = list.reconcile_store().await;
     if !reconciled.is_empty() {
@@ -420,8 +581,16 @@ async fn run_session(
             diff_rows(&reconciled),
             started.elapsed()
         ));
-        publish(&events, chats.clone(), &avatars, reconciled);
+        publish(
+            &shared.events,
+            shared.chats.clone(),
+            &shared.avatars,
+            reconciled,
+        );
     }
+    let events = shared.events.clone();
+    let chats = shared.chats.clone();
+    let avatars = shared.avatars.clone();
     list.run(move |event| match event {
         RoomListEvent::Diffs(diffs) => {
             publish(&events, chats.clone(), &avatars, diffs);
@@ -530,7 +699,7 @@ fn chat_from_row(row: &RoomRow) -> Chat {
     chat.is_dm = row.chat_type == beeper_lite_core::classify::ChatType::Dm;
     chat.members = row.members.max(2);
     chat.member_names = row.member_names.clone();
-    chat.avatar_seed = crate::mock::hash64(&row.name);
+    chat.avatar_seed = crate::seed::hash64(&row.name);
     chat.ts = row.ts_ms.max(0) / 1000;
     chat.unread = row.unread_messages.max(u32::from(row.marked_unread));
     chat.mention = row.highlights > 0;
@@ -676,18 +845,27 @@ impl Backend for LiveBackend {
     }
 
     fn account_name(&self) -> String {
-        self.account_name
+        self.shared
+            .account_name
             .lock()
             .map(|n| n.clone())
             .unwrap_or_else(|_| "Beeper".to_string())
     }
 
     fn chats(&self) -> Vec<Chat> {
-        self.chats.lock().map(|c| c.clone()).unwrap_or_default()
+        self.shared
+            .chats
+            .lock()
+            .map(|c| c.clone())
+            .unwrap_or_default()
     }
 
     fn accounts(&self) -> Vec<Account> {
-        self.accounts.lock().map(|a| a.clone()).unwrap_or_default()
+        self.shared
+            .accounts
+            .lock()
+            .map(|a| a.clone())
+            .unwrap_or_default()
     }
 
     fn open_chat(&self, _chat_id: &str) -> Vec<Msg> {
@@ -696,17 +874,18 @@ impl Backend for LiveBackend {
     }
 
     fn request_chat(&self, chat_id: &str) {
-        let Some(client) = self.client.lock().ok().and_then(|c| c.clone()) else {
+        let Some(client) = self.shared.client.lock().ok().and_then(|c| c.clone()) else {
             return;
         };
-        let events = self.events.clone();
-        let open_slot = self.open.clone();
-        let generation = self.generation.clone();
-        let build_task = self.build_task.clone();
-        let media = self.media.clone();
-        let me = self.me.lock().map(|m| m.clone()).unwrap_or_default();
+        let events = self.shared.events.clone();
+        let open_slot = self.shared.open.clone();
+        let generation = self.shared.generation.clone();
+        let build_task = self.shared.build_task.clone();
+        let media = self.shared.media.clone();
+        let me = self.shared.me.lock().map(|m| m.clone()).unwrap_or_default();
         let room_id = chat_id.to_string();
         let network = self
+            .shared
             .chats
             .lock()
             .ok()
@@ -717,6 +896,7 @@ impl Backend for LiveBackend {
         // rather than tearing it down and building it again. Dropping the
         // open slot's cancel sender here would have ended its stream.
         let open_now = self
+            .shared
             .open
             .lock()
             .ok()
@@ -765,7 +945,7 @@ impl Backend for LiveBackend {
     }
 
     fn request_older(&self, chat_id: &str, limit: usize) {
-        let Some(timeline) = self.open.lock().ok().and_then(|o| {
+        let Some(timeline) = self.shared.open.lock().ok().and_then(|o| {
             o.as_ref()
                 .filter(|o| o.room_id == chat_id)
                 .map(|o| o.timeline.clone())
@@ -783,13 +963,21 @@ impl Backend for LiveBackend {
     }
 
     fn set_waker(&self, waker: WakeFn) {
-        if let Ok(mut slot) = self.events.wake.lock() {
+        if let Ok(mut slot) = self.shared.events.wake.lock() {
             *slot = Some(waker);
         }
     }
 
+    fn sign_in(&self, request: AuthRequest) -> bool {
+        // The step runs on the live runtime; its outcome arrives as
+        // `BackendEvent::Auth`. One step at a time is enough for the sheet.
+        self.auth.handle(request);
+        true
+    }
+
     fn avatar_mxc(&self, chat_id: &str) -> Option<String> {
-        self.avatars
+        self.shared
+            .avatars
             .lock()
             .ok()
             .and_then(|map| map.get(chat_id).cloned())
@@ -807,12 +995,13 @@ impl Backend for LiveBackend {
     }
 
     fn request_media(&self, request: MediaRequest) {
-        let Some(client) = self.client.lock().ok().and_then(|c| c.clone()) else {
+        let Some(client) = self.shared.client.lock().ok().and_then(|c| c.clone()) else {
             return;
         };
         // One fetch per key: a second request for a key already in flight is a
         // no-op, and the UI's planner de-duplicates before it gets here.
         if self
+            .shared
             .media
             .lock()
             .map(|map| map.contains_key(&request.key))
@@ -820,12 +1009,12 @@ impl Backend for LiveBackend {
         {
             return;
         }
-        let events = self.events.clone();
+        let events = self.shared.events.clone();
         let key = request.key.clone();
         let spec = request.spec;
         let px = request.px;
         let started = std::time::Instant::now();
-        let in_flight = self.media.clone();
+        let in_flight = self.shared.media.clone();
         let fetched = key.clone();
         let kind = spec.kind;
         let avatar = spec.avatar;
@@ -871,16 +1060,16 @@ impl Backend for LiveBackend {
                 }
             }
         });
-        if let Ok(mut map) = self.media.lock() {
+        if let Ok(mut map) = self.shared.media.lock() {
             map.insert(request.key, handle);
         }
     }
 
     fn cancel_media(&self, key: &str) {
-        if let Ok(mut map) = self.media.lock() {
+        if let Ok(mut map) = self.shared.media.lock() {
             if let Some(handle) = map.remove(key) {
                 handle.abort();
-                self.events.wake_now();
+                self.shared.events.wake_now();
                 trace(format_args!(
                     "media: cancel {} ({} still in flight)",
                     key_label(key),
@@ -913,27 +1102,19 @@ fn cancel_media(media: &Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>
 /// A cache key in the trace without the mxc (a media id is account data; the
 /// trace carries hashes, sizes and times only).
 fn key_label(key: &str) -> String {
-    format!("{:08x}", (crate::mock::hash64(key) >> 32) as u32)
+    format!("{:08x}", (crate::seed::hash64(key) >> 32) as u32)
 }
 
 /// An event id in the trace, hashed: ids are account data and never printed.
 fn id_label(id: &str) -> String {
-    format!("{:08x}", (crate::mock::hash64(id) >> 32) as u32)
+    format!("{:08x}", (crate::seed::hash64(id) >> 32) as u32)
 }
 
 impl Drop for LiveBackend {
     fn drop(&mut self) {
-        if let Ok(mut slot) = self.open.lock() {
-            if let Some(old) = slot.take() {
-                let _ = old.cancel.send(());
-            }
-        }
-        if let Ok(mut task) = self.build_task.lock() {
-            if let Some(previous) = task.take() {
-                previous.abort();
-            }
-        }
-        cancel_media(&self.media);
+        // Abort the session and room builds, end the open timeline and cancel
+        // media fetches. The runtime is dropped right after this.
+        self.shared.stop_session();
     }
 }
 
@@ -1992,7 +2173,7 @@ fn trace(args: std::fmt::Arguments<'_>) {
 }
 
 fn room_label(room_id: &str) -> String {
-    format!("{:08x}", (crate::mock::hash64(room_id) >> 32) as u32)
+    format!("{:08x}", (crate::seed::hash64(room_id) >> 32) as u32)
 }
 
 fn clock(ms: i64) -> String {

@@ -19,9 +19,11 @@ use beeper_lite_ui_model::model::{Account, AccountAction, AccountState, Network}
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, oklch, row, text};
 
 use crate::app::{AppMsg, AppState};
+#[cfg(not(feature = "live"))]
+use crate::keys::AccountAddKey;
 use crate::keys::{
-    AccountActionKey, AccountAddKey, AccountChipKey, AccountGearKey, AccountRowKey,
-    AccountsCardKey, AccountsCloseKey, AccountsKey,
+    AccountActionKey, AccountChipKey, AccountGearKey, AccountRowKey, AccountsCardKey,
+    AccountsCloseKey, AccountsKey,
 };
 use crate::motion;
 use crate::theme::Skin;
@@ -101,7 +103,8 @@ fn header(s: &AppState, sk: &Skin) -> El {
     } else if !s.accounts.is_empty() {
         summary = format!("{summary} · all syncing");
     }
-    row()
+    #[cfg_attr(feature = "live", allow(unused_mut))]
+    let mut head = row()
         .w_full()
         .px(18.0)
         .py(14.0)
@@ -123,8 +126,12 @@ fn header(s: &AppState, sk: &Skin) -> El {
                         .color(sk.faint)
                         .truncate(),
                 ),
-        )
-        .child(
+        );
+    #[cfg(not(feature = "live"))]
+    if !s.backend.is_live() {
+        // A live window signs in to the real account: the fixture badge would
+        // be a lie there. The whole badge is compiled out of a live build.
+        head = head.child(
             el().h(22.0)
                 .px(8.0)
                 .radius(11.0)
@@ -138,14 +145,15 @@ fn header(s: &AppState, sk: &Skin) -> El {
                 )
                 .label("Mock logins only")
                 .help("This build never opens a live login"),
-        )
-        .child(
-            icon_button(icon_close(sk.dim), "Close accounts", sk)
-                .key(AccountsCloseKey::raw())
-                .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
-                    s.update(AppMsg::Wizard(WizardMsg::CloseLayer), tx)
-                }),
-        )
+        );
+    }
+    head.child(
+        icon_button(icon_close(sk.dim), "Close accounts", sk)
+            .key(AccountsCloseKey::raw())
+            .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                s.update(AppMsg::Wizard(WizardMsg::CloseLayer), tx)
+            }),
+    )
 }
 
 fn body(s: &AppState, sk: &Skin, cw: f32) -> El {
@@ -190,7 +198,7 @@ fn body(s: &AppState, sk: &Skin, cw: f32) -> El {
         }
     }
     if s.accounts.is_empty() {
-        list = list.child(empty_state(sk));
+        list = list.child(empty_state(s, sk));
     }
     col()
         .w_full()
@@ -213,6 +221,7 @@ fn signed_in_card(s: &AppState, sk: &Skin, narrow: bool) -> El {
     let detail = match &s.live_error {
         Some(error) => error.clone(),
         None if s.account_name.is_empty() => "Sign in to Beeper to sync your networks.".into(),
+        None if s.backend.can_send() => "Signed in".to_string(),
         None => "Signed in · read-only build".to_string(),
     };
     let needs_sign_in = s.account_name.is_empty() || s.live_error.is_some();
@@ -297,43 +306,49 @@ fn banner(s: &AppState, sk: &Skin) -> Option<El> {
         "Messages from these networks are paused until they reconnect.".to_string()
     };
     let network = first.network.id();
-    Some(
-        row()
-            .w_full()
-            .px(12.0)
-            .py(10.0)
-            .mb(6.0)
-            .gap(10.0)
-            .items_center()
-            .radius(12.0)
-            .fill(sk.danger.alpha(0.10))
-            .border(1.0, sk.danger.alpha(0.32))
-            .transition(motion::enter_smooth())
-            .child(dot(sk.danger, 8.0))
-            .child(
-                col()
-                    .gap(1.0)
-                    .grow(1.0)
-                    .min_w(0.0)
-                    .child(
-                        text(title)
-                            .font(TextStyle::new(12.5, 600.0))
-                            .color(sk.text)
-                            .truncate(),
-                    )
-                    .child(
-                        text(detail)
-                            .font(TextStyle::new(11.0, 400.0))
-                            .color(sk.faint)
-                            .truncate(),
-                    ),
-            )
-            .child(accent_button("Reconnect", sk).on_press_tx(
-                move |s: &mut AppState, tx: &mut Tx| {
-                    s.update(AppMsg::Wizard(WizardMsg::Reconnect { network }), tx)
-                },
-            )),
-    )
+    let _ = network;
+    #[cfg_attr(feature = "live", allow(unused_mut))]
+    let mut banner = row()
+        .w_full()
+        .px(12.0)
+        .py(10.0)
+        .mb(6.0)
+        .gap(10.0)
+        .items_center()
+        .radius(12.0)
+        .fill(sk.danger.alpha(0.10))
+        .border(1.0, sk.danger.alpha(0.32))
+        .transition(motion::enter_smooth())
+        .child(dot(sk.danger, 8.0))
+        .child(
+            col()
+                .gap(1.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(title)
+                        .font(TextStyle::new(12.5, 600.0))
+                        .color(sk.text)
+                        .truncate(),
+                )
+                .child(
+                    text(detail)
+                        .font(TextStyle::new(11.0, 400.0))
+                        .color(sk.faint)
+                        .truncate(),
+                ),
+        );
+    // Reconnect is a mock provisioning flow; a live build leaves the fix to
+    // Beeper itself and does not compile the button.
+    #[cfg(not(feature = "live"))]
+    {
+        banner = banner.child(accent_button("Reconnect", sk).on_press_tx(
+            move |s: &mut AppState, tx: &mut Tx| {
+                s.update(AppMsg::Wizard(WizardMsg::Reconnect { network }), tx)
+            },
+        ));
+    }
+    Some(banner)
 }
 
 fn row_view(account: &Account, sk: &Skin, narrow: bool, first: bool) -> El {
@@ -361,8 +376,8 @@ fn row_view(account: &Account, sk: &Skin, narrow: bool, first: bool) -> El {
         account
             .username
             .as_deref()
-            .map(beeper_lite_ui_model::mock::hash64)
-            .unwrap_or_else(|| beeper_lite_ui_model::mock::hash64(&account.display_name)),
+            .map(crate::util::hash64)
+            .unwrap_or_else(|| crate::util::hash64(&account.display_name)),
         &account.display_name,
         30.0,
         account.network,
@@ -479,16 +494,29 @@ fn action_button(account: &Account, action: AccountAction, sk: &Skin) -> El {
         AccountAction::Reconnect | AccountAction::SetUp => accent_button(label, sk),
         _ => quiet_button(label, sk),
     };
+    let _ = network;
     button
         .key(AccountActionKey::new(&id))
         .on_press_tx(move |s: &mut AppState, tx: &mut Tx| match action {
+            #[cfg(not(feature = "live"))]
             AccountAction::Reconnect | AccountAction::SetUp => {
                 s.update(AppMsg::Wizard(WizardMsg::Reconnect { network }), tx)
             }
+            #[cfg(feature = "live")]
+            AccountAction::Reconnect | AccountAction::SetUp => s.update(
+                AppMsg::Toast("Reconnect this network in Beeper itself".into()),
+                tx,
+            ),
+            #[cfg(not(feature = "live"))]
             AccountAction::Restart => s.update(
                 AppMsg::Toast(
                     "Restart requested (mock) — the bridge restarts in the real build".into(),
                 ),
+                tx,
+            ),
+            #[cfg(feature = "live")]
+            AccountAction::Restart => s.update(
+                AppMsg::Toast("Beeper restarts the bridge; this build only reads its state".into()),
                 tx,
             ),
             AccountAction::OpenNative => s.update(
@@ -510,7 +538,7 @@ fn identity_row(name: &str, detail: &str, needs_sign_in: bool, sk: &Skin, grow: 
     }
     identity
         .child(avatar(
-            beeper_lite_ui_model::mock::hash64(name),
+            crate::util::hash64(name),
             name,
             30.0,
             Network::IMessage,
@@ -536,8 +564,9 @@ fn identity_row(name: &str, detail: &str, needs_sign_in: bool, sk: &Skin, grow: 
         )
 }
 
-fn empty_state(sk: &Skin) -> El {
-    col()
+fn empty_state(s: &AppState, sk: &Skin) -> El {
+    #[cfg_attr(feature = "live", allow(unused_mut))]
+    let mut c = col()
         .w_full()
         .py(36.0)
         .gap(10.0)
@@ -556,13 +585,23 @@ fn empty_state(sk: &Skin) -> El {
                 .color(sk.text),
         )
         .child(
-            text("Link a network to bring its chats into the inbox.")
-                .font(TextStyle::new(11.5, 400.0))
-                .color(sk.faint),
-        )
-        .child(accent_button("Add your first account", sk).on_press_tx(
+            text(if s.backend.is_live() {
+                "Sign in to Beeper; its networks arrive with the session."
+            } else {
+                "Link a network to bring its chats into the inbox."
+            })
+            .font(TextStyle::new(11.5, 400.0))
+            .color(sk.faint),
+        );
+    // Add-account flows are mock scripts: a live build links networks in
+    // Beeper itself and does not compile a button that would walk one here.
+    #[cfg(not(feature = "live"))]
+    if !s.backend.is_live() {
+        c = c.child(accent_button("Add your first account", sk).on_press_tx(
             |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Wizard(WizardMsg::AddAccount), tx),
-        ))
+        ));
+    }
+    c
 }
 
 fn icon_plus_large(color: Color) -> El {
@@ -582,32 +621,44 @@ fn icon_plus_large(color: Color) -> El {
 }
 
 fn footer(s: &AppState, sk: &Skin) -> El {
-    let _ = s;
-    row()
+    let live = s.backend.is_live();
+    #[cfg_attr(feature = "live", allow(unused_mut))]
+    let mut foot = row()
         .w_full()
         .px(16.0)
         .py(12.0)
         .gap(10.0)
         .items_center()
-        .border_sides([1.0, 0.0, 0.0, 0.0], sk.border)
-        .child(
+        .border_sides([1.0, 0.0, 0.0, 0.0], sk.border);
+    #[cfg(not(feature = "live"))]
+    if !live {
+        foot = foot.child(
             accent_button("Add account", sk)
                 .key(AccountAddKey::raw())
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                     s.update(AppMsg::Wizard(WizardMsg::AddAccount), tx)
                 }),
+        );
+    }
+    #[cfg(not(feature = "live"))]
+    let note = if live {
+        "Signed in to Beeper · networks are linked there".to_string()
+    } else {
+        format!(
+            "{} mock flows · never opens a live session",
+            crate::wizard_flows::NETWORKS.len()
         )
-        .child(el().grow(1.0))
-        .child(
-            text(format!(
-                "{} mock flows · never opens a live session",
-                crate::wizard_flows::NETWORKS.len()
-            ))
+    };
+    #[cfg(feature = "live")]
+    let note = "Signed in to Beeper · networks are linked there".to_string();
+    let _ = live;
+    foot.child(el().grow(1.0)).child(
+        text(note)
             .font(TextStyle::new(10.0, 400.0))
             .color(sk.faint)
             .truncate()
             .max_w(260.0),
-        )
+    )
 }
 
 // -- small pieces -----------------------------------------------------------
@@ -729,6 +780,7 @@ pub(crate) fn icon_close(color: Color) -> El {
         )
 }
 
+#[cfg(not(feature = "live"))]
 pub(crate) fn icon_chevron(color: Color) -> El {
     el().size(8.0, 12.0)
         .child(

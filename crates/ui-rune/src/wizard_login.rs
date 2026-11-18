@@ -2,14 +2,15 @@
 //!
 //! Split out from the add-account wizard because it is a different credential:
 //! this signs *this client* in to Beeper, while [`crate::wizard`] links a chat
-//! network. Both are layers above the accounts surface and both are mock-only.
+//! network. The sign-in is real when the backend is live (`Wizard::live`);
+//! network linking stays mock-only.
 //!
 //! The code field is a secure `TextEdit`: Rune masks it, refuses copy, redacts
 //! its `Debug`, and zeroes the buffer. Nothing here formats a code into a log,
 //! a toast or a title — the only place a code appears is the shielded field.
 
 use crate::wizard::{Field, fields_for};
-use crate::wizard_flows::{FieldKind, FieldSpec};
+use crate::wizard_fields::{FieldKind, FieldSpec};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SignInStage {
@@ -61,6 +62,15 @@ pub struct SignIn {
     pub fields: Vec<Field>,
     pub issue: Option<String>,
     pub issue_field: Option<&'static str>,
+    /// A live sign-in step is in flight: the sheet ignores another submit and
+    /// the primary button says what it is waiting for.
+    pub busy: bool,
+    /// This recovery step follows a successful sign-in. Closing the sheet (or
+    /// Escape) then means "skip the recovery code", not "cancel".
+    pub after_login: bool,
+    /// Beeper reports whether the account has a recovery code set up. When it
+    /// does not, the sheet says that skipping is the only way through.
+    pub recovery_enabled: bool,
 }
 
 impl SignIn {
@@ -80,6 +90,9 @@ impl SignIn {
             }),
             issue: None,
             issue_field: None,
+            busy: false,
+            after_login: false,
+            recovery_enabled: true,
         }
     }
 

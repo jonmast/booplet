@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! Batch A: live inbox room avatars.
 //!
 //! One fetch per visible row, cancelled when the row scrolls away, painted from

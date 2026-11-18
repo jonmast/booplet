@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! P7 — the shortcut table, pressed.
 //!
 //! `shortcuts::ROWS` is the only place a binding is written: `input::on_key`

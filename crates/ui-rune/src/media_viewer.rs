@@ -38,6 +38,7 @@ use crate::keys::{LightboxKey, TimelineKey};
 use crate::media_cache::TextureCache;
 use crate::media_heic::{self, Still};
 use crate::media_save;
+#[cfg(not(feature = "live"))]
 use crate::photos;
 
 /// The size the viewer asks the backend for. 1280 px is sharp on a 2× display
@@ -119,9 +120,18 @@ impl Item {
         // reads `mock::PHOTO_RATIO`, which is width / height, so its box is the
         // bubble's (a photo bubbles crop to it). The full-size view boxes the
         // picture to the photo itself, so nothing is letterboxed in a wrong frame.
-        let aspect = match msg.photo {
-            Some(index) => photos::aspect(index),
-            None => crate::timeline_media::aspect_of(msg),
+        let aspect = {
+            #[cfg(not(feature = "live"))]
+            {
+                match msg.photo {
+                    Some(index) => photos::aspect(index),
+                    None => crate::timeline_media::aspect_of(msg),
+                }
+            }
+            #[cfg(feature = "live")]
+            {
+                crate::timeline_media::aspect_of(msg)
+            }
         };
         Some(Item {
             id: msg.id.clone(),
@@ -164,7 +174,8 @@ impl Item {
 
     /// The texture key of a mock photo's full-size copy: it is generated here, so
     /// there is no blob to fetch and the key names the message. A video carries a
-    /// mock photo as its poster as well as a spec for the clip.
+    /// mock photo as its poster as well as a spec for the clip. Mock-only.
+    #[cfg(not(feature = "live"))]
     pub fn mock_key(&self) -> Option<String> {
         self.photo
             .is_some()
@@ -270,7 +281,13 @@ impl Viewer {
         {
             return Some(pixels);
         }
-        item.mock_key().and_then(|key| self.textures.peek(&key))
+        #[cfg(not(feature = "live"))]
+        if let Some(key) = item.mock_key()
+            && let Some(pixels) = self.textures.peek(&key)
+        {
+            return Some(pixels);
+        }
+        None
     }
 
     pub fn player(&self) -> Option<&Player> {
@@ -374,12 +391,14 @@ impl Viewer {
             let ext = media_save::extension(item.spec.as_ref().and_then(|s| s.mimetype.as_deref()));
             return Ok((blob.to_vec(), ext));
         }
+        #[cfg(not(feature = "live"))]
         if let Some(index) = item.photo {
             let (w, h, rgba) = photos::save_rgba(index);
             return media_save::encode_png(w, h, &rgba)
                 .map(|png| (png, "png"))
                 .map_err(|why| format!("Could not prepare the photo: {why}"));
         }
+        let _ = item;
         Err("The bytes have not arrived yet".into())
     }
 
@@ -455,6 +474,7 @@ fn begin(s: &mut AppState, tx: &mut rune::Tx) {
     let Some(item) = s.viewer.current().cloned() else {
         return;
     };
+    #[cfg(not(feature = "live"))]
     if let Some(index) = item.photo {
         // A mock photo has no blob: generate its full-size copy and put it in the
         // same bounded cache, so opening and closing a viewer accounts for it.
@@ -618,19 +638,22 @@ pub fn apply(s: &mut AppState, msg: MediaMsg, tx: &mut rune::Tx) {
                 return;
             }
             // Mock rows carry no bytes; the mock's note is the embedded fixture.
-            match s.audio.load_mock(&id) {
-                Ok(decoded) => {
-                    let duration = spec_duration(s, &id).unwrap_or(decoded);
-                    s.voice.toggle(&id, duration);
-                    if s.voice.is_playing()
-                        && let Err(why) = s.audio.start(&id, 0)
-                    {
-                        s.toast(why);
+            #[cfg(not(feature = "live"))]
+            {
+                match s.audio.load_mock(&id) {
+                    Ok(decoded) => {
+                        let duration = spec_duration(s, &id).unwrap_or(decoded);
+                        s.voice.toggle(&id, duration);
+                        if s.voice.is_playing()
+                            && let Err(why) = s.audio.start(&id, 0)
+                        {
+                            s.toast(why);
+                        }
                     }
+                    Err(why) => s.toast(why),
                 }
-                Err(why) => s.toast(why),
+                tx.animated();
             }
-            tx.animated();
         }
         MediaMsg::VoiceSeek { id, fraction } => {
             if !s.voice.is_current(&id) {

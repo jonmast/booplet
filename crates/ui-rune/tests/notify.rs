@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! P11 — the notification policy and the in-app toast.
 //!
 //! The policy is one pure function, so most of this is table-driven. The last

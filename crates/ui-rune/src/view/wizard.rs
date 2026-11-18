@@ -13,19 +13,32 @@
 //! not a loop, so a QR left open costs no frames — and the mock scan asks for
 //! one frame a second only while it is actually waiting.
 
+#[cfg(not(feature = "live"))]
 use beeper_lite_ui_model::model::Network;
-use rune::{Color, El, SurfaceFit, TextStyle, Tx, col, el, row, text};
+#[cfg(not(feature = "live"))]
+use rune::SurfaceFit;
+use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
+#[cfg(not(feature = "live"))]
+use crate::keys::WizardPrimaryKey;
 use crate::keys::{
-    WizardBackKey, WizardCancelKey, WizardCardKey, WizardCloseKey, WizardFieldKey, WizardFlowKey,
-    WizardKey, WizardNetworkKey, WizardPrimaryKey, WizardPulseKey, WizardStepKey, WizardWaitKey,
+    WizardBackKey, WizardCardKey, WizardCloseKey, WizardFieldKey, WizardKey, WizardStepKey,
+};
+#[cfg(not(feature = "live"))]
+use crate::keys::{
+    WizardCancelKey, WizardFlowKey, WizardNetworkKey, WizardPulseKey, WizardWaitKey,
 };
 use crate::motion;
 use crate::theme::Skin;
-use crate::view::accounts::{dot, icon_button, icon_chevron, icon_close, quiet_button};
+#[cfg(not(feature = "live"))]
+use crate::view::accounts::{dot, icon_chevron, quiet_button};
+use crate::view::accounts::{icon_button, icon_close};
 use crate::view::widgets;
-use crate::wizard::{AddStage, Dir, Field, SheetKind, WizardMsg};
+#[cfg(not(feature = "live"))]
+use crate::wizard::AddStage;
+use crate::wizard::{Dir, Field, SheetKind, WizardMsg};
+#[cfg(not(feature = "live"))]
 use crate::wizard_flows::{self as flows, Display, StepSpec};
 
 const SHEET_MIN_W: f32 = 340.0;
@@ -114,6 +127,7 @@ fn body(s: &AppState, sk: &Skin, cw: f32) -> El {
     let narrow = cw < 420.0;
     let content = match s.wizard.sheet {
         Some(SheetKind::SignIn) => crate::view::wizard_login::sign_in(s, sk, narrow),
+        #[cfg(not(feature = "live"))]
         Some(SheetKind::Add) => add(s, sk, narrow),
         None => col().w_full(),
     };
@@ -128,6 +142,7 @@ fn body(s: &AppState, sk: &Skin, cw: f32) -> El {
 
 // -- add account ------------------------------------------------------------
 
+#[cfg(not(feature = "live"))]
 fn add(s: &AppState, sk: &Skin, narrow: bool) -> El {
     match s.wizard.add.stage.clone() {
         AddStage::Networks => networks(sk, narrow),
@@ -146,6 +161,7 @@ fn add(s: &AppState, sk: &Skin, narrow: bool) -> El {
     }
 }
 
+#[cfg(not(feature = "live"))]
 fn networks(sk: &Skin, narrow: bool) -> El {
     let mut c = col().w_full().px(16.0).py(16.0).gap(6.0).child(
         text("Beeper links the network as a device, so you keep using the app on your phone.")
@@ -199,6 +215,7 @@ fn networks(sk: &Skin, narrow: bool) -> El {
     c
 }
 
+#[cfg(not(feature = "live"))]
 fn flow_choice(s: &AppState, sk: &Skin) -> El {
     let mut c = col().w_full().px(16.0).py(16.0).gap(8.0).child(
         text("Choose how you want to link this account.")
@@ -250,6 +267,7 @@ fn flow_choice(s: &AppState, sk: &Skin) -> El {
     c
 }
 
+#[cfg(not(feature = "live"))]
 fn form(s: &AppState, sk: &Skin, narrow: bool, instructions: &str) -> El {
     let mut c = col().w_full().px(16.0).py(16.0).gap(12.0);
     if !instructions.is_empty() {
@@ -278,6 +296,7 @@ fn form(s: &AppState, sk: &Skin, narrow: bool, instructions: &str) -> El {
     .child(cancel_row(sk))
 }
 
+#[cfg(not(feature = "live"))]
 fn cookies(s: &AppState, sk: &Skin, narrow: bool, url: &str) -> El {
     let mut c = col()
         .w_full()
@@ -329,6 +348,7 @@ fn cookies(s: &AppState, sk: &Skin, narrow: bool, url: &str) -> El {
     .child(cancel_row(sk))
 }
 
+#[cfg(not(feature = "live"))]
 fn wait(s: &AppState, sk: &Skin, instructions: &str, display: Display) -> El {
     let mut c = col().w_full().px(16.0).py(16.0).gap(12.0).child(
         text(instructions.to_string())
@@ -417,6 +437,7 @@ fn wait(s: &AppState, sk: &Skin, instructions: &str, display: Display) -> El {
         )
 }
 
+#[cfg(not(feature = "live"))]
 fn waiting_row(sk: &Skin) -> El {
     row()
         .key(WizardWaitKey::raw())
@@ -441,6 +462,7 @@ fn waiting_row(sk: &Skin) -> El {
         .busy(true)
 }
 
+#[cfg(not(feature = "live"))]
 fn complete(s: &AppState, sk: &Skin) -> El {
     let network = flows::label(s.wizard.add.network);
     col()
@@ -492,8 +514,22 @@ fn footer(s: &AppState, sk: &Skin) -> El {
     let Some(kind) = s.wizard.sheet else {
         return el();
     };
+    let live = s.backend.is_live();
+    #[cfg(feature = "live")]
+    let _ = live;
+    #[cfg(feature = "live")]
     let note = match kind {
+        SheetKind::SignIn => {
+            "Your code is sent to Beeper only; just the session is kept, in the Keychain."
+        }
+    };
+    #[cfg(not(feature = "live"))]
+    let note = match kind {
+        SheetKind::SignIn if live => {
+            "Your code is sent to Beeper only; just the session is kept, in the Keychain."
+        }
         SheetKind::SignIn => "Mock sign-in: no session is opened and no code is stored.",
+        SheetKind::Add if live => "Networks are linked in Beeper itself; this build only signs in.",
         SheetKind::Add => "Mock provisioning: no live login is started by this build.",
     };
     row()
@@ -541,6 +577,7 @@ pub(super) fn primary(label: &str, sk: &Skin) -> El {
         )
 }
 
+#[cfg(not(feature = "live"))]
 pub(super) fn cancel_row(sk: &Skin) -> El {
     row()
         .w_full()
@@ -564,6 +601,7 @@ pub(super) fn cancel_row(sk: &Skin) -> El {
 /// focused and drop every keystroke.
 pub(super) enum FieldTarget {
     SignIn(usize),
+    #[cfg(not(feature = "live"))]
     Add(usize),
 }
 
@@ -598,6 +636,7 @@ pub(super) fn field_view(
         FieldTarget::SignIn(i) => {
             input.on_edit(move |s: &mut AppState| &mut s.wizard.sign_in.fields[i].edit)
         }
+        #[cfg(not(feature = "live"))]
         FieldTarget::Add(i) => {
             input.on_edit(move |s: &mut AppState| &mut s.wizard.add.fields[i].edit)
         }
@@ -652,6 +691,7 @@ pub(super) fn field_view(
     outer
 }
 
+#[cfg(not(feature = "live"))]
 fn network_badge(net: Network, label: &str, sk: &Skin, size: f32) -> El {
     let accent = rune::tok::accent(net.accent_slot(), sk.dark);
     // `Network::Other` has a bullet for a badge; a Slack row reads better with
@@ -684,6 +724,7 @@ fn network_badge(net: Network, label: &str, sk: &Skin, size: f32) -> El {
         )
 }
 
+#[cfg(not(feature = "live"))]
 fn check_glyph(color: Color) -> El {
     el().size(22.0, 22.0)
         .child(
@@ -723,6 +764,7 @@ fn icon_chevron_back(color: Color) -> El {
 
 /// "DEMO-7H3K" → "DEMO–7H3K": an en dash spaces the two groups without the
 /// hyphen reading as a minus at 26 pt.
+#[cfg(not(feature = "live"))]
 fn space_code(code: &str) -> String {
     code.replace('-', "–")
 }

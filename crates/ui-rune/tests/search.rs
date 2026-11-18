@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! P11 — in-chat search and the global search layer.
 //!
 //! The claims worth proving are the ones a screenshot cannot make:

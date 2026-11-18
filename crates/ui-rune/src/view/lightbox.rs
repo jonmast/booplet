@@ -370,9 +370,7 @@ fn picture(s: &AppState, sk: &Skin, item: &Item, pw: f32, ph: f32, max_bubble: f
         .as_ref()
         .and_then(|spec| spec.blurhash.as_deref())
         .and_then(crate::timeline_blurhash::average)
-        .unwrap_or_else(|| {
-            crate::theme::avatar_color(beeper_lite_ui_model::mock::hash64(&item.id), sk.dark)
-        });
+        .unwrap_or_else(|| crate::theme::avatar_color(crate::util::hash64(&item.id), sk.dark));
     let mut plate = el()
         .w(pw)
         .h(ph)
@@ -514,14 +512,16 @@ fn filmstrip(s: &AppState, total: usize, window_w: f32) -> El {
             .as_ref()
             .and_then(|spec| spec.blurhash.as_deref())
             .and_then(crate::timeline_blurhash::average)
-            .unwrap_or_else(|| {
-                crate::theme::avatar_color(beeper_lite_ui_model::mock::hash64(&item.id), true)
-            });
+            .unwrap_or_else(|| crate::theme::avatar_color(crate::util::hash64(&item.id), true));
         // A mock photo has pixels already (the bubble's own 600 px copy): showing
         // the picture beats a coloured rectangle, and it costs no new texture.
+        // Mock-only: a live row's thumbnail is the decoded bubble texture.
+        #[cfg(not(feature = "live"))]
         let thumb_pixels = item
             .photo
             .and_then(|index| s.photos.get(index.min(s.photos.len().saturating_sub(1))));
+        #[cfg(feature = "live")]
+        let thumb_pixels: Option<&rune::Pixels> = None;
         thumb = thumb.child(match thumb_pixels {
             Some(pixels) => el()
                 .size(THUMB_W, THUMB_H)

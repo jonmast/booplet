@@ -446,6 +446,7 @@ fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
             .pixels_fit(image.pixels(), SurfaceFit::Fill)
     } else {
         match (staged.kind, staged.photo) {
+            #[cfg(not(feature = "live"))]
             (AttachKind::Photo, Some(index)) => match s.photos.get(index) {
                 Some(pixels) => el()
                     .key(StagedThumbKey::raw())

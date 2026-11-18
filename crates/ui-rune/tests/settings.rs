@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! Settings, driven through Rune's own `Runtime` and through the store.
 //!
 //! The two things this file exists to prove:

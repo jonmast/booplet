@@ -1,7 +1,41 @@
-//! Clock and text formatting for the inbox and the timeline. Pure functions of
-//! `(ts, now)` so they are testable at a fixed time.
+//! Clock, hashing and text formatting for the inbox and the timeline. Pure
+//! functions of `(ts, now)` so they are testable at a fixed time.
+//!
+//! The clock and hash live here, not in `beeper_lite_ui_model::mock`: a live
+//! build must not reference the mock module at all, and both are real UI needs
+//! (timestamps and stable avatar/colour seeds), not fixtures.
 
-use beeper_lite_ui_model::mock::DAY;
+pub const DAY: i64 = 86_400;
+
+/// fxhash-style, the same function the fixtures use, so moving it here cannot
+/// change a colour, an avatar or a test seed.
+pub fn hash64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+/// Wall-clock seconds, frozen at `BEEPER_NOW` when the tooling asks for a fixed
+/// still. `OnceLock` matches the fixtures' behaviour: one process, one clock.
+pub fn now_secs() -> i64 {
+    use std::sync::OnceLock;
+    static FROZEN: OnceLock<Option<i64>> = OnceLock::new();
+    let frozen = FROZEN.get_or_init(|| {
+        std::env::var("BEEPER_NOW")
+            .ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+    });
+    if let Some(t) = frozen {
+        return *t;
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
 
 pub fn local_hm(ts: i64) -> (i64, i64) {
     use chrono::{Local, TimeZone, Timelike};
@@ -93,5 +127,12 @@ mod tests {
         let long = one_line(&"x".repeat(200), 20);
         assert_eq!(long.chars().count(), 20);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn the_hash_is_stable() {
+        // The fixture generator's own value for "example.com"; moving the
+        // function here must not reseed a single avatar or colour.
+        assert_eq!(hash64("example.com"), 0x5768_4663_4e27_14c6);
     }
 }

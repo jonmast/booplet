@@ -1,13 +1,17 @@
 //! `beeper-lite-rune` — the Rune binary.
 //!
-//! Mock by default; `BEEPER_LIVE=1` in a `--features live` build opens the
-//! stored read-only session. Headless runs (`--snap`, `--strip`, `--trace`,
-//! `--script`) never need a display or a compositor.
+//! The backend is chosen at compile time. With `--features live` this binary is
+//! the real app: it opens the stored Beeper account, or shows the in-app sign-in
+//! sheet when there is no session; the mock backend, fixtures and scenes are not
+//! compiled in, and headless tooling flags are refused. Without `live` it is the
+//! deterministic mock used by the scenes, snapshots and tests.
 //!
 //! Scenes: `wide`, `switcher`, `history`, `typing`, `stream`, `lightbox`,
-//! `group`, `lab`.
+//! `group`, `lab` (non-live builds only).
 
-use beeper_lite_rune::app::{AppMsg, AppState};
+#[cfg(not(feature = "live"))]
+use beeper_lite_rune::app::AppMsg;
+use beeper_lite_rune::app::AppState;
 use beeper_lite_rune::input::{on_key, poll};
 use beeper_lite_rune::view;
 use rune::AppSpec;
@@ -16,446 +20,476 @@ use rune::AppSpec;
 // Scenes
 // ---------------------------------------------------------------------------
 
-fn scene_none(_: &mut AppState) {}
+#[cfg(not(feature = "live"))]
+mod scenes {
+    use super::*;
 
-fn scene_switcher(s: &mut AppState) {
-    s.quiet(AppMsg::OpenSwitcher);
-    s.switcher.text = "des".into();
-    s.switcher.focus = s.switcher.text.len();
-    s.switcher.anchor = s.switcher.focus;
-    s.switcher_active = 0;
-}
+    pub(super) fn scene_none(_: &mut AppState) {}
 
-fn scene_history(s: &mut AppState) {
-    for _ in 0..3 {
-        s.quiet(AppMsg::LoadOlder);
+    pub(super) fn scene_switcher(s: &mut AppState) {
+        s.quiet(AppMsg::OpenSwitcher);
+        s.switcher.text = "des".into();
+        s.switcher.focus = s.switcher.text.len();
+        s.switcher.anchor = s.switcher.focus;
+        s.switcher_active = 0;
     }
-}
 
-fn scene_typing(s: &mut AppState) {
-    s.composer.text =
-        "So: balcony until four, smaller kitchen — I say we take it.\nWhat do you think?".into();
-    s.composer.focus = s.composer.text.len();
-    s.composer.anchor = s.composer.focus;
-}
-
-fn scene_stream(s: &mut AppState) {
-    s.stream = true;
-}
-
-fn scene_lightbox(s: &mut AppState) {
-    let pick = s
-        .timeline
-        .iter()
-        .find(|m| m.id == "cur-5")
-        .or_else(|| s.timeline.iter().find(|m| m.photo.is_some()))
-        .map(|m| m.id.clone());
-    if let Some(id) = pick {
-        s.quiet(AppMsg::OpenLightbox(id));
-    }
-}
-
-fn scene_group(s: &mut AppState) {
-    let pick = s
-        .chats
-        .iter()
-        .find(|c| !c.is_dm && c.name.contains("Family"))
-        .or_else(|| s.chats.iter().find(|c| !c.is_dm))
-        .map(|c| c.id.clone());
-    if let Some(id) = pick {
-        s.quiet(AppMsg::Select(id));
-    }
-}
-
-fn scene_lab(s: &mut AppState) {
-    s.lab = true;
-}
-
-// P7 — the keyboard shortcut sheet. It is rendered from `shortcuts::ROWS`, so the
-// still is the table at this platform's spelling, not a second copy.
-fn scene_shortcuts(s: &mut AppState) {
-    s.quiet(AppMsg::Help(true));
-}
-
-// P1 — inbox states. There is no icon rail; the sidebar needs
-// `width >= WIDE_AT` (700 after the rail was removed), so 400 is the compact
-// inbox and 700/1000/1400 show the pane with its chips and counts.
-
-fn scene_inbox_unread(s: &mut AppState) {
-    s.quiet(AppMsg::Filter(
-        beeper_lite_ui_model::model::InboxFilter::Unread,
-    ));
-}
-
-fn scene_inbox_pinned(s: &mut AppState) {
-    s.quiet(AppMsg::Filter(
-        beeper_lite_ui_model::model::InboxFilter::Pinned,
-    ));
-}
-
-fn scene_inbox_network(s: &mut AppState) {
-    s.quiet(AppMsg::Filter(
-        beeper_lite_ui_model::model::InboxFilter::Network(
-            beeper_lite_ui_model::model::Network::WhatsApp,
-        ),
-    ));
-}
-
-fn scene_inbox_archive(s: &mut AppState) {
-    // A plausible Archive: every seventh chat, some still unread. Requests are
-    // sorted by the same pin/recency rule as the inbox.
-    for (i, chat) in s.chats.iter_mut().enumerate() {
-        if i % 7 == 0 {
-            chat.archived = true;
-            chat.pinned = false;
-            chat.unread = (i % 4) as u32;
-            chat.mention = i % 21 == 0;
+    pub(super) fn scene_history(s: &mut AppState) {
+        for _ in 0..3 {
+            s.quiet(AppMsg::LoadOlder);
         }
     }
-    s.chats.sort_by(beeper_lite_ui_model::model::inbox_order);
-    s.quiet(AppMsg::Filter(
-        beeper_lite_ui_model::model::InboxFilter::Archived,
-    ));
-}
 
-fn scene_inbox_zero(s: &mut AppState) {
-    // Inbox zero: everything archived, so All is empty and the empty state
-    // offers the Archive.
-    for chat in s.chats.iter_mut() {
-        chat.archived = true;
+    pub(super) fn scene_typing(s: &mut AppState) {
+        s.composer.text =
+            "So: balcony until four, smaller kitchen — I say we take it.\nWhat do you think?"
+                .into();
+        s.composer.focus = s.composer.text.len();
+        s.composer.anchor = s.composer.focus;
     }
-    s.quiet(AppMsg::Filter(
-        beeper_lite_ui_model::model::InboxFilter::All,
-    ));
-}
 
-/// E — the compact shell's inbox root page. The chat covers it at a narrow
-/// width; this scene is the list underneath (Back, Escape, Alt+Left and Ctrl+0
-/// all land here).
-fn scene_inbox_compact(s: &mut AppState) {
-    s.compact_list_viewed = true;
-}
-
-fn scene_inbox_disconnected(s: &mut AppState) {
-    if let Some(account) = s
-        .accounts
-        .iter_mut()
-        .find(|a| a.network == beeper_lite_ui_model::model::Network::Signal)
-    {
-        account.state = beeper_lite_ui_model::model::AccountState::Disconnected;
-        account.message = Some("Reconnect Signal on your phone".into());
+    pub(super) fn scene_stream(s: &mut AppState) {
+        s.stream = true;
     }
-}
 
-/// The favourites grid (D1): nine unarchived pins across both lines, with an
-/// unread, a mention, a muted chat and the open chat's ring, so the still shows
-/// every cell state at once.
-fn scene_inbox_favourites(s: &mut AppState) {
-    let ids: Vec<String> = s.visible_ids();
-    for (i, id) in ids.iter().take(9).enumerate() {
-        if let Some(chat) = s.chats.iter_mut().find(|c| &c.id == id) {
-            chat.pinned = true;
-            chat.archived = false;
-            match i {
-                1 => chat.unread = 2,
-                2 => {
-                    chat.unread = 1;
-                    chat.mention = true;
-                }
-                3 => {
-                    chat.unread = 4;
-                    chat.muted = true;
-                }
-                4 => chat.unread = 1,
-                _ => {}
+    pub(super) fn scene_lightbox(s: &mut AppState) {
+        let pick = s
+            .timeline
+            .iter()
+            .find(|m| m.id == "cur-5")
+            .or_else(|| s.timeline.iter().find(|m| m.photo.is_some()))
+            .map(|m| m.id.clone());
+        if let Some(id) = pick {
+            s.quiet(AppMsg::OpenLightbox(id));
+        }
+    }
+
+    pub(super) fn scene_group(s: &mut AppState) {
+        let pick = s
+            .chats
+            .iter()
+            .find(|c| !c.is_dm && c.name.contains("Family"))
+            .or_else(|| s.chats.iter().find(|c| !c.is_dm))
+            .map(|c| c.id.clone());
+        if let Some(id) = pick {
+            s.quiet(AppMsg::Select(id));
+        }
+    }
+
+    pub(super) fn scene_lab(s: &mut AppState) {
+        s.lab = true;
+    }
+
+    // P7 — the keyboard shortcut sheet. It is rendered from `shortcuts::ROWS`, so the
+    // still is the table at this platform's spelling, not a second copy.
+    pub(super) fn scene_shortcuts(s: &mut AppState) {
+        s.quiet(AppMsg::Help(true));
+    }
+
+    // P1 — inbox states. There is no icon rail; the sidebar needs
+    // `width >= WIDE_AT` (700 after the rail was removed), so 400 is the compact
+    // inbox and 700/1000/1400 show the pane with its chips and counts.
+
+    pub(super) fn scene_inbox_unread(s: &mut AppState) {
+        s.quiet(AppMsg::Filter(
+            beeper_lite_ui_model::model::InboxFilter::Unread,
+        ));
+    }
+
+    pub(super) fn scene_inbox_pinned(s: &mut AppState) {
+        s.quiet(AppMsg::Filter(
+            beeper_lite_ui_model::model::InboxFilter::Pinned,
+        ));
+    }
+
+    pub(super) fn scene_inbox_network(s: &mut AppState) {
+        s.quiet(AppMsg::Filter(
+            beeper_lite_ui_model::model::InboxFilter::Network(
+                beeper_lite_ui_model::model::Network::WhatsApp,
+            ),
+        ));
+    }
+
+    pub(super) fn scene_inbox_archive(s: &mut AppState) {
+        // A plausible Archive: every seventh chat, some still unread. Requests are
+        // sorted by the same pin/recency rule as the inbox.
+        for (i, chat) in s.chats.iter_mut().enumerate() {
+            if i % 7 == 0 {
+                chat.archived = true;
+                chat.pinned = false;
+                chat.unread = (i % 4) as u32;
+                chat.mention = i % 21 == 0;
             }
         }
+        s.chats.sort_by(beeper_lite_ui_model::model::inbox_order);
+        s.quiet(AppMsg::Filter(
+            beeper_lite_ui_model::model::InboxFilter::Archived,
+        ));
     }
-    // Open a middle favourite, so the accent ring is not on the first cell.
-    if let Some(open) = ids.get(2) {
-        s.quiet(AppMsg::Select(open.clone()));
+
+    pub(super) fn scene_inbox_zero(s: &mut AppState) {
+        // Inbox zero: everything archived, so All is empty and the empty state
+        // offers the Archive.
+        for chat in s.chats.iter_mut() {
+            chat.archived = true;
+        }
+        s.quiet(AppMsg::Filter(
+            beeper_lite_ui_model::model::InboxFilter::All,
+        ));
     }
-}
 
-// P3 — the composer's emoji surfaces. The picker is open in the stills so the panel, its
-// attachment to the composer and the filtered grid are reviewable; the strip/trace scripts
-// exercise the same states over time.
+    /// E — the compact shell's inbox root page. The chat covers it at a narrow
+    /// width; this scene is the list underneath (Back, Escape, Alt+Left and Ctrl+0
+    /// all land here).
+    pub(super) fn scene_inbox_compact(s: &mut AppState) {
+        s.compact_list_viewed = true;
+    }
 
-fn scene_emoji(s: &mut AppState) {
-    s.quiet(AppMsg::TogglePicker);
-}
+    pub(super) fn scene_inbox_disconnected(s: &mut AppState) {
+        if let Some(account) = s
+            .accounts
+            .iter_mut()
+            .find(|a| a.network == beeper_lite_ui_model::model::Network::Signal)
+        {
+            account.state = beeper_lite_ui_model::model::AccountState::Disconnected;
+            account.message = Some("Reconnect Signal on your phone".into());
+        }
+    }
 
-fn scene_emoji_search(s: &mut AppState) {
-    // The draft keeps its text while the picker filters: typing goes to the panel, not the
-    // message.
-    s.composer.text = "see you at 7, bring".into();
-    s.composer.focus = s.composer.text.len();
-    s.composer.anchor = s.composer.focus;
-    s.quiet(AppMsg::TogglePicker);
-    s.quiet(AppMsg::PickerText("fire".into()));
-}
+    /// The favourites grid (D1): nine unarchived pins across both lines, with an
+    /// unread, a mention, a muted chat and the open chat's ring, so the still shows
+    /// every cell state at once.
+    pub(super) fn scene_inbox_favourites(s: &mut AppState) {
+        let ids: Vec<String> = s.visible_ids();
+        for (i, id) in ids.iter().take(9).enumerate() {
+            if let Some(chat) = s.chats.iter_mut().find(|c| &c.id == id) {
+                chat.pinned = true;
+                chat.archived = false;
+                match i {
+                    1 => chat.unread = 2,
+                    2 => {
+                        chat.unread = 1;
+                        chat.mention = true;
+                    }
+                    3 => {
+                        chat.unread = 4;
+                        chat.muted = true;
+                    }
+                    4 => chat.unread = 1,
+                    _ => {}
+                }
+            }
+        }
+        // Open a middle favourite, so the accent ring is not on the first cell.
+        if let Some(open) = ids.get(2) {
+            s.quiet(AppMsg::Select(open.clone()));
+        }
+    }
 
-fn scene_emoji_tone(s: &mut AppState) {
-    s.quiet(AppMsg::TogglePicker);
-    s.quiet(AppMsg::PickerTone(3));
-    s.quiet(AppMsg::PickerCategory(Some(1))); // People
-}
+    // P3 — the composer's emoji surfaces. The picker is open in the stills so the panel, its
+    // attachment to the composer and the filtered grid are reviewable; the strip/trace scripts
+    // exercise the same states over time.
 
-fn scene_shortcode(s: &mut AppState) {
-    s.composer.text = "dinner was great — now :thu".into();
-    s.composer.focus = s.composer.text.len();
-    s.composer.anchor = s.composer.focus;
-    s.quiet(AppMsg::ComposeChanged);
-}
+    pub(super) fn scene_emoji(s: &mut AppState) {
+        s.quiet(AppMsg::TogglePicker);
+    }
 
-fn scene_reply(s: &mut AppState) {
-    let target = s
-        .timeline
-        .iter()
-        .rev()
-        .find(|m| !m.notice && !m.mine)
-        .map(|m| {
-            (
-                m.sender.clone(),
-                beeper_lite_rune::util::one_line(&m.body, 72),
-                Some(m.id.clone()),
-            )
-        });
-    if let Some((sender, excerpt, msg_id)) = target {
-        s.quiet(AppMsg::ReplyTo {
-            sender,
-            excerpt,
-            msg_id,
-        });
-        s.composer.text = "on my way".into();
+    pub(super) fn scene_emoji_search(s: &mut AppState) {
+        // The draft keeps its text while the picker filters: typing goes to the panel, not the
+        // message.
+        s.composer.text = "see you at 7, bring".into();
+        s.composer.focus = s.composer.text.len();
+        s.composer.anchor = s.composer.focus;
+        s.quiet(AppMsg::TogglePicker);
+        s.quiet(AppMsg::PickerText("fire".into()));
+    }
+
+    pub(super) fn scene_emoji_tone(s: &mut AppState) {
+        s.quiet(AppMsg::TogglePicker);
+        s.quiet(AppMsg::PickerTone(3));
+        s.quiet(AppMsg::PickerCategory(Some(1))); // People
+    }
+
+    pub(super) fn scene_shortcode(s: &mut AppState) {
+        s.composer.text = "dinner was great — now :thu".into();
+        s.composer.focus = s.composer.text.len();
+        s.composer.anchor = s.composer.focus;
+        s.quiet(AppMsg::ComposeChanged);
+    }
+
+    pub(super) fn scene_reply(s: &mut AppState) {
+        let target = s
+            .timeline
+            .iter()
+            .rev()
+            .find(|m| !m.notice && !m.mine)
+            .map(|m| {
+                (
+                    m.sender.clone(),
+                    beeper_lite_rune::util::one_line(&m.body, 72),
+                    Some(m.id.clone()),
+                )
+            });
+        if let Some((sender, excerpt, msg_id)) = target {
+            s.quiet(AppMsg::ReplyTo {
+                sender,
+                excerpt,
+                msg_id,
+            });
+            s.composer.text = "on my way".into();
+            s.composer.focus = s.composer.text.len();
+            s.composer.anchor = s.composer.focus;
+        }
+    }
+
+    pub(super) fn scene_edit(s: &mut AppState) {
+        let target = s
+            .timeline
+            .iter()
+            .rev()
+            .find(|m| m.mine && !m.notice && !m.redacted && !m.body.trim().is_empty())
+            .map(|m| m.id.clone());
+        if let Some(id) = target {
+            s.quiet(AppMsg::EditMessage(id));
+        }
+    }
+
+    pub(super) fn scene_attach(s: &mut AppState) {
+        s.quiet(AppMsg::ToggleAttach);
+    }
+
+    pub(super) fn scene_attach_staged(s: &mut AppState) {
+        s.quiet(AppMsg::ToggleAttach);
+        s.quiet(AppMsg::StageAttach(
+            beeper_lite_rune::compose_mode::AttachKind::Photo,
+        ));
+        s.composer.text = "from the roof".into();
+        s.composer.focus = s.composer.text.len();
+        s.composer.anchor = s.composer.focus;
+    }
+
+    /// Batch B: a picked image staged with a caption (the attach row's thumbnail,
+    /// name and size). The tooling run installs the fixture picker, so no dialog is
+    /// ever opened.
+    pub(super) fn scene_attach_photo(s: &mut AppState) {
+        s.quiet(AppMsg::ToggleAttach);
+        s.quiet(AppMsg::StageAttach(
+            beeper_lite_rune::compose_mode::AttachKind::Photo,
+        ));
+        s.composer.text = "from the roof".into();
+        s.composer.focus = s.composer.text.len();
+        s.composer.anchor = s.composer.focus;
+    }
+
+    /// Batch B: a picked file, showing the kind, the real name and its size.
+    pub(super) fn scene_attach_file(s: &mut AppState) {
+        s.quiet(AppMsg::ToggleAttach);
+        s.quiet(AppMsg::StageAttach(
+            beeper_lite_rune::compose_mode::AttachKind::File,
+        ));
+        s.composer.text = "the notes you asked for".into();
+        s.composer.focus = s.composer.text.len();
+        s.composer.anchor = s.composer.focus;
+    }
+
+    pub(super) fn scene_counter(s: &mut AppState) {
+        // Past `compose_mode::COUNT_AT`, so the counter is on screen; the body is a plausible
+        // long message, not a wall of one character.
+        s.composer.text = "Long story short: the plumber came back, the boiler is fine, and the \
+leak was the radiator valve. "
+            .repeat(9);
         s.composer.focus = s.composer.text.len();
         s.composer.anchor = s.composer.focus;
     }
 }
 
-fn scene_edit(s: &mut AppState) {
-    let target = s
-        .timeline
-        .iter()
-        .rev()
-        .find(|m| m.mine && !m.notice && !m.redacted && !m.body.trim().is_empty())
-        .map(|m| m.id.clone());
-    if let Some(id) = target {
-        s.quiet(AppMsg::EditMessage(id));
-    }
+#[cfg(not(feature = "live"))]
+use scenes::*;
+
+#[cfg(not(feature = "live"))]
+fn scene_table() -> &'static [(&'static str, fn(&mut AppState))] {
+    &[
+        ("wide", scene_none),
+        ("switcher", scene_switcher),
+        ("history", scene_history),
+        ("typing", scene_typing),
+        ("stream", scene_stream),
+        ("lightbox", scene_lightbox),
+        ("group", scene_group),
+        ("lab", scene_lab),
+        ("shortcuts", scene_shortcuts),
+        // P5 — the settings surface. One still per section, plus a light
+        // palette on a dark window, compact density, an armed delete and the
+        // recovered-store banner.
+        ("settings", beeper_lite_rune::settings_scenes::appearance),
+        (
+            "settings-notifications",
+            beeper_lite_rune::settings_scenes::notifications,
+        ),
+        (
+            "settings-accounts",
+            beeper_lite_rune::settings_scenes::accounts,
+        ),
+        (
+            "settings-privacy",
+            beeper_lite_rune::settings_scenes::privacy,
+        ),
+        ("settings-about", beeper_lite_rune::settings_scenes::about),
+        ("settings-accent", beeper_lite_rune::settings_scenes::accent),
+        ("settings-light", beeper_lite_rune::settings_scenes::light),
+        (
+            "settings-compact",
+            beeper_lite_rune::settings_scenes::compact,
+        ),
+        ("settings-delete", beeper_lite_rune::settings_scenes::delete),
+        ("settings-notice", beeper_lite_rune::settings_scenes::notice),
+        ("settings-narrow", beeper_lite_rune::settings_scenes::narrow),
+        ("inbox-unread", scene_inbox_unread),
+        ("inbox-pinned", scene_inbox_pinned),
+        ("inbox-network", scene_inbox_network),
+        ("inbox-archive", scene_inbox_archive),
+        ("inbox-zero", scene_inbox_zero),
+        ("inbox-disconnected", scene_inbox_disconnected),
+        ("inbox-favourites", scene_inbox_favourites),
+        ("inbox-compact", scene_inbox_compact),
+        ("accounts", beeper_lite_rune::wizard_scenes::accounts),
+        (
+            "accounts-attention",
+            beeper_lite_rune::wizard_scenes::accounts_attention,
+        ),
+        (
+            "accounts-empty",
+            beeper_lite_rune::wizard_scenes::accounts_empty,
+        ),
+        ("wizard-networks", beeper_lite_rune::wizard_scenes::networks),
+        ("wizard-flows", beeper_lite_rune::wizard_scenes::flows),
+        ("wizard-qr", beeper_lite_rune::wizard_scenes::qr),
+        ("wizard-code", beeper_lite_rune::wizard_scenes::code),
+        ("wizard-form", beeper_lite_rune::wizard_scenes::form),
+        (
+            "wizard-invalid",
+            beeper_lite_rune::wizard_scenes::form_invalid,
+        ),
+        ("wizard-cookies", beeper_lite_rune::wizard_scenes::cookies),
+        ("wizard-complete", beeper_lite_rune::wizard_scenes::complete),
+        ("wizard-signin", beeper_lite_rune::wizard_scenes::signin),
+        (
+            "wizard-signin-code",
+            beeper_lite_rune::wizard_scenes::signin_code,
+        ),
+        ("wizard-recovery", beeper_lite_rune::wizard_scenes::recovery),
+        ("emoji", scene_emoji),
+        ("emoji-search", scene_emoji_search),
+        ("emoji-tone", scene_emoji_tone),
+        ("shortcode", scene_shortcode),
+        ("reply", scene_reply),
+        ("edit", scene_edit),
+        // P2 — the timeline bubble matrix. One close-up fixture per variant.
+        ("timeline-media", beeper_lite_rune::timeline_scenes::media),
+        (
+            "timeline-replies",
+            beeper_lite_rune::timeline_scenes::replies,
+        ),
+        (
+            "timeline-reactions",
+            beeper_lite_rune::timeline_scenes::reactions,
+        ),
+        ("timeline-links", beeper_lite_rune::timeline_scenes::links),
+        ("timeline-states", beeper_lite_rune::timeline_scenes::states),
+        ("timeline-group", beeper_lite_rune::timeline_scenes::group),
+        ("timeline-heic", beeper_lite_rune::timeline_scenes::heic),
+        ("timeline-text", beeper_lite_rune::timeline_scenes::text),
+        // D2 — the message menu, reaction picker, who-reacted, source sheet
+        // and the received typing indicator.
+        (
+            "context-menu",
+            beeper_lite_rune::timeline_menu_scenes::context_menu,
+        ),
+        (
+            "context-menu-mine",
+            beeper_lite_rune::timeline_menu_scenes::context_menu_mine,
+        ),
+        (
+            "reaction-picker",
+            beeper_lite_rune::timeline_menu_scenes::reaction_picker,
+        ),
+        (
+            "reaction-picker-mine",
+            beeper_lite_rune::timeline_menu_scenes::reaction_picker_mine,
+        ),
+        ("reactors", beeper_lite_rune::timeline_menu_scenes::reactors),
+        ("source", beeper_lite_rune::timeline_menu_scenes::source),
+        (
+            "typing-indicator",
+            beeper_lite_rune::timeline_menu_scenes::typing,
+        ),
+        (
+            "typing-expire",
+            beeper_lite_rune::timeline_menu_scenes::typing_expire,
+        ),
+        ("attach", scene_attach),
+        ("attach-staged", scene_attach_staged),
+        ("attach-photo", scene_attach_photo),
+        ("attach-file", scene_attach_file),
+        ("counter", scene_counter),
+        // P11 — chat info, the find bar, global search and the toast policy.
+        ("info", beeper_lite_rune::info_scenes::docked),
+        ("info-group", beeper_lite_rune::info_scenes::group),
+        ("info-empty", beeper_lite_rune::info_scenes::empty),
+        ("find", beeper_lite_rune::search_scenes::find_hits),
+        ("find-none", beeper_lite_rune::search_scenes::find_none),
+        (
+            "find-snippet",
+            beeper_lite_rune::search_scenes::find_snippet,
+        ),
+        ("search", beeper_lite_rune::search_scenes::search_all),
+        (
+            "search-messages",
+            beeper_lite_rune::search_scenes::search_messages,
+        ),
+        ("notify", beeper_lite_rune::search_scenes::notify),
+        (
+            "notify-muted",
+            beeper_lite_rune::search_scenes::notify_muted,
+        ),
+        // P6 — the lightbox, galleries, voice, stickers, HEIC and video.
+        ("media-photo", beeper_lite_rune::media_scenes::photo),
+        ("media-gallery", beeper_lite_rune::media_scenes::gallery),
+        ("media-zoom", beeper_lite_rune::media_scenes::zoom),
+        ("media-video", beeper_lite_rune::media_scenes::video),
+        (
+            "media-video-open",
+            beeper_lite_rune::media_scenes::video_open,
+        ),
+        ("media-voice", beeper_lite_rune::media_scenes::voice),
+        ("media-stickers", beeper_lite_rune::media_scenes::stickers),
+        ("media-heic", beeper_lite_rune::media_scenes::heic),
+        (
+            "media-sticker-full",
+            beeper_lite_rune::media_scenes::sticker_full,
+        ),
+    ]
 }
 
-fn scene_attach(s: &mut AppState) {
-    s.quiet(AppMsg::ToggleAttach);
-}
-
-fn scene_attach_staged(s: &mut AppState) {
-    s.quiet(AppMsg::ToggleAttach);
-    s.quiet(AppMsg::StageAttach(
-        beeper_lite_rune::compose_mode::AttachKind::Photo,
-    ));
-    s.composer.text = "from the roof".into();
-    s.composer.focus = s.composer.text.len();
-    s.composer.anchor = s.composer.focus;
-}
-
-/// Batch B: a picked image staged with a caption (the attach row's thumbnail,
-/// name and size). The tooling run installs the fixture picker, so no dialog is
-/// ever opened.
-fn scene_attach_photo(s: &mut AppState) {
-    s.quiet(AppMsg::ToggleAttach);
-    s.quiet(AppMsg::StageAttach(
-        beeper_lite_rune::compose_mode::AttachKind::Photo,
-    ));
-    s.composer.text = "from the roof".into();
-    s.composer.focus = s.composer.text.len();
-    s.composer.anchor = s.composer.focus;
-}
-
-/// Batch B: a picked file, showing the kind, the real name and its size.
-fn scene_attach_file(s: &mut AppState) {
-    s.quiet(AppMsg::ToggleAttach);
-    s.quiet(AppMsg::StageAttach(
-        beeper_lite_rune::compose_mode::AttachKind::File,
-    ));
-    s.composer.text = "the notes you asked for".into();
-    s.composer.focus = s.composer.text.len();
-    s.composer.anchor = s.composer.focus;
-}
-
-fn scene_counter(s: &mut AppState) {
-    // Past `compose_mode::COUNT_AT`, so the counter is on screen; the body is a plausible
-    // long message, not a wall of one character.
-    s.composer.text = "Long story short: the plumber came back, the boiler is fine, and the \
-leak was the radiator valve. "
-        .repeat(9);
-    s.composer.focus = s.composer.text.len();
-    s.composer.anchor = s.composer.focus;
+#[cfg(feature = "live")]
+fn scene_table() -> &'static [(&'static str, fn(&mut AppState))] {
+    &[]
 }
 
 fn main() {
+    // Headless tooling is built around mock scenes; a live build must never run
+    // one, because it would open the real session instead. Refuse before the
+    // window (and the backend) exists.
+    #[cfg(feature = "live")]
+    if beeper_lite_rune::settings::tooling_run() {
+        eprintln!(
+            "beeper-lite-rune: headless tooling runs need a non-live build (build without \
+             --features live)"
+        );
+        std::process::exit(2);
+    }
     beeper_lite_rune::mac::run(AppSpec::<AppState> {
-        scenes: &[
-            ("wide", scene_none),
-            ("switcher", scene_switcher),
-            ("history", scene_history),
-            ("typing", scene_typing),
-            ("stream", scene_stream),
-            ("lightbox", scene_lightbox),
-            ("group", scene_group),
-            ("lab", scene_lab),
-            ("shortcuts", scene_shortcuts),
-            // P5 — the settings surface. One still per section, plus a light
-            // palette on a dark window, compact density, an armed delete and the
-            // recovered-store banner.
-            ("settings", beeper_lite_rune::settings_scenes::appearance),
-            (
-                "settings-notifications",
-                beeper_lite_rune::settings_scenes::notifications,
-            ),
-            (
-                "settings-accounts",
-                beeper_lite_rune::settings_scenes::accounts,
-            ),
-            (
-                "settings-privacy",
-                beeper_lite_rune::settings_scenes::privacy,
-            ),
-            ("settings-about", beeper_lite_rune::settings_scenes::about),
-            ("settings-accent", beeper_lite_rune::settings_scenes::accent),
-            ("settings-light", beeper_lite_rune::settings_scenes::light),
-            (
-                "settings-compact",
-                beeper_lite_rune::settings_scenes::compact,
-            ),
-            ("settings-delete", beeper_lite_rune::settings_scenes::delete),
-            ("settings-notice", beeper_lite_rune::settings_scenes::notice),
-            ("settings-narrow", beeper_lite_rune::settings_scenes::narrow),
-            ("inbox-unread", scene_inbox_unread),
-            ("inbox-pinned", scene_inbox_pinned),
-            ("inbox-network", scene_inbox_network),
-            ("inbox-archive", scene_inbox_archive),
-            ("inbox-zero", scene_inbox_zero),
-            ("inbox-disconnected", scene_inbox_disconnected),
-            ("inbox-favourites", scene_inbox_favourites),
-            ("inbox-compact", scene_inbox_compact),
-            ("accounts", beeper_lite_rune::wizard_scenes::accounts),
-            (
-                "accounts-attention",
-                beeper_lite_rune::wizard_scenes::accounts_attention,
-            ),
-            (
-                "accounts-empty",
-                beeper_lite_rune::wizard_scenes::accounts_empty,
-            ),
-            ("wizard-networks", beeper_lite_rune::wizard_scenes::networks),
-            ("wizard-flows", beeper_lite_rune::wizard_scenes::flows),
-            ("wizard-qr", beeper_lite_rune::wizard_scenes::qr),
-            ("wizard-code", beeper_lite_rune::wizard_scenes::code),
-            ("wizard-form", beeper_lite_rune::wizard_scenes::form),
-            (
-                "wizard-invalid",
-                beeper_lite_rune::wizard_scenes::form_invalid,
-            ),
-            ("wizard-cookies", beeper_lite_rune::wizard_scenes::cookies),
-            ("wizard-complete", beeper_lite_rune::wizard_scenes::complete),
-            ("wizard-signin", beeper_lite_rune::wizard_scenes::signin),
-            (
-                "wizard-signin-code",
-                beeper_lite_rune::wizard_scenes::signin_code,
-            ),
-            ("wizard-recovery", beeper_lite_rune::wizard_scenes::recovery),
-            ("emoji", scene_emoji),
-            ("emoji-search", scene_emoji_search),
-            ("emoji-tone", scene_emoji_tone),
-            ("shortcode", scene_shortcode),
-            ("reply", scene_reply),
-            ("edit", scene_edit),
-            // P2 — the timeline bubble matrix. One close-up fixture per variant.
-            ("timeline-media", beeper_lite_rune::timeline_scenes::media),
-            (
-                "timeline-replies",
-                beeper_lite_rune::timeline_scenes::replies,
-            ),
-            (
-                "timeline-reactions",
-                beeper_lite_rune::timeline_scenes::reactions,
-            ),
-            ("timeline-links", beeper_lite_rune::timeline_scenes::links),
-            ("timeline-states", beeper_lite_rune::timeline_scenes::states),
-            ("timeline-group", beeper_lite_rune::timeline_scenes::group),
-            ("timeline-heic", beeper_lite_rune::timeline_scenes::heic),
-            ("timeline-text", beeper_lite_rune::timeline_scenes::text),
-            // D2 — the message menu, reaction picker, who-reacted, source sheet
-            // and the received typing indicator.
-            (
-                "context-menu",
-                beeper_lite_rune::timeline_menu_scenes::context_menu,
-            ),
-            (
-                "context-menu-mine",
-                beeper_lite_rune::timeline_menu_scenes::context_menu_mine,
-            ),
-            (
-                "reaction-picker",
-                beeper_lite_rune::timeline_menu_scenes::reaction_picker,
-            ),
-            (
-                "reaction-picker-mine",
-                beeper_lite_rune::timeline_menu_scenes::reaction_picker_mine,
-            ),
-            ("reactors", beeper_lite_rune::timeline_menu_scenes::reactors),
-            ("source", beeper_lite_rune::timeline_menu_scenes::source),
-            (
-                "typing-indicator",
-                beeper_lite_rune::timeline_menu_scenes::typing,
-            ),
-            (
-                "typing-expire",
-                beeper_lite_rune::timeline_menu_scenes::typing_expire,
-            ),
-            ("attach", scene_attach),
-            ("attach-staged", scene_attach_staged),
-            ("attach-photo", scene_attach_photo),
-            ("attach-file", scene_attach_file),
-            ("counter", scene_counter),
-            // P11 — chat info, the find bar, global search and the toast policy.
-            ("info", beeper_lite_rune::info_scenes::docked),
-            ("info-group", beeper_lite_rune::info_scenes::group),
-            ("info-empty", beeper_lite_rune::info_scenes::empty),
-            ("find", beeper_lite_rune::search_scenes::find_hits),
-            ("find-none", beeper_lite_rune::search_scenes::find_none),
-            (
-                "find-snippet",
-                beeper_lite_rune::search_scenes::find_snippet,
-            ),
-            ("search", beeper_lite_rune::search_scenes::search_all),
-            (
-                "search-messages",
-                beeper_lite_rune::search_scenes::search_messages,
-            ),
-            ("notify", beeper_lite_rune::search_scenes::notify),
-            (
-                "notify-muted",
-                beeper_lite_rune::search_scenes::notify_muted,
-            ),
-            // P6 — the lightbox, galleries, voice, stickers, HEIC and video.
-            ("media-photo", beeper_lite_rune::media_scenes::photo),
-            ("media-gallery", beeper_lite_rune::media_scenes::gallery),
-            ("media-zoom", beeper_lite_rune::media_scenes::zoom),
-            ("media-video", beeper_lite_rune::media_scenes::video),
-            (
-                "media-video-open",
-                beeper_lite_rune::media_scenes::video_open,
-            ),
-            ("media-voice", beeper_lite_rune::media_scenes::voice),
-            ("media-stickers", beeper_lite_rune::media_scenes::stickers),
-            ("media-heic", beeper_lite_rune::media_scenes::heic),
-            (
-                "media-sticker-full",
-                beeper_lite_rune::media_scenes::sticker_full,
-            ),
-        ],
+        scenes: scene_table(),
         on_key: Some(on_key),
         poll: Some(poll),
         // P8: the window's wake handle goes to the live backend (event-driven

@@ -301,7 +301,7 @@ pub fn links(now: i64) -> Vec<Msg> {
             .into(),
         url: "https://example.com/balcony-guide".into(),
         image: Some(MediaSpec::avatar("mxc://mock/og-image")),
-        seed: beeper_lite_ui_model::mock::hash64("example.com"),
+        seed: crate::util::hash64("example.com"),
     });
     rows.push(with_image);
     let mut without = at("link-2", TOM, "and the listing itself", false, now - 800);

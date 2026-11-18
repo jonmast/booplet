@@ -272,7 +272,7 @@ pub fn reactor_names(
     out
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "live")))]
 mod tests {
     use super::*;
 

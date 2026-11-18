@@ -463,7 +463,7 @@ pub fn link_preview(content: &Value) -> Option<LinkPreview> {
     if title.is_empty() && description.is_empty() && domain.is_empty() {
         return None;
     }
-    let seed = crate::mock::hash64(&format!("{title}{domain}"));
+    let seed = crate::seed::hash64(&format!("{title}{domain}"));
     Some(LinkPreview {
         title,
         domain,

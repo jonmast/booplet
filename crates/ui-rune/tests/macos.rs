@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! The macOS seam that can be proved without a Mac (P10).
 //!
 //! A command chord is written once, as `mod+…`, and resolved by Rune against the

@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! Back-pagination and `scroll_anchor`: loading older messages must not move
 //! the reader's row.
 //!

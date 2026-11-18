@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! P8: the live-media pipeline and the idle-wake contract.
 //!
 //! The fetch itself (`beeper_lite_ui_model::live_media`) needs a Matrix client,

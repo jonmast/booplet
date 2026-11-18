@@ -12,7 +12,7 @@
 
 use rune::Pixels;
 
-use beeper_lite_ui_model::mock::hash64;
+use crate::util::hash64;
 
 const MODULES: usize = 25;
 const QUIET: usize = 4;

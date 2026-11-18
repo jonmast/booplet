@@ -8,6 +8,7 @@
 //! leaves a hole. Sizes come from the aspect, capped so a tall portrait or a
 //! panorama cannot take the whole window.
 
+#[cfg(not(feature = "live"))]
 use beeper_lite_ui_model::mock::PHOTO_RATIO;
 use beeper_lite_ui_model::model::{Media, Msg};
 use rune::{Color, El, SurfaceFit, TextStyle, col, el, row, text};
@@ -30,12 +31,13 @@ pub fn aspect_of(msg: &Msg) -> f32 {
         return spec.aspect.clamp(0.2, 2.5);
     }
     match msg.photo {
+        #[cfg(not(feature = "live"))]
         Some(index) => PHOTO_RATIO
             .get(index)
             .copied()
             .unwrap_or(1.0)
             .clamp(0.2, 2.5),
-        None => 1.0,
+        _ => 1.0,
     }
 }
 
@@ -104,7 +106,7 @@ pub fn waveform(seed: u64, n: usize) -> Vec<f32> {
 }
 
 fn seed_of(id: &str) -> u64 {
-    beeper_lite_ui_model::mock::hash64(id)
+    crate::util::hash64(id)
 }
 
 /// A photo, or the same box painted as a placeholder while the bytes load.
@@ -139,16 +141,19 @@ pub(crate) fn picture(
             .clip_rounded(radius)
             .pixels_fit(image.pixels(), SurfaceFit::Fill);
     }
-    let index = msg.photo.unwrap_or(0).min(s.photos.len().saturating_sub(1));
-    if msg.photo.is_some()
-        && let Some(pixels) = s.photos.get(index)
+    #[cfg(not(feature = "live"))]
     {
-        return el()
-            .w(w)
-            .h(h)
-            .radius(radius)
-            .clip_rounded(radius)
-            .pixels_fit(pixels, SurfaceFit::Fill);
+        let index = msg.photo.unwrap_or(0).min(s.photos.len().saturating_sub(1));
+        if msg.photo.is_some()
+            && let Some(pixels) = s.photos.get(index)
+        {
+            return el()
+                .w(w)
+                .h(h)
+                .radius(radius)
+                .clip_rounded(radius)
+                .pixels_fit(pixels, SurfaceFit::Fill);
+        }
     }
     let hash = msg
         .media_spec

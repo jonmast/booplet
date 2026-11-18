@@ -383,11 +383,20 @@ impl AppState {
     /// live backend: the mock's bodies would be a fabrication there, and a live
     /// build's message results come from the open chat's real timeline.
     fn build_index(&mut self) {
-        self.search.index = if self.backend.is_live() {
-            Vec::new()
-        } else {
-            search_hits::index(&self.chats, GLOBAL_CHATS)
-        };
+        #[cfg(feature = "live")]
+        {
+            // No mock bodies exist in a live build; message results come from
+            // the open chat's loaded timeline only.
+            self.search.index = Vec::new();
+        }
+        #[cfg(not(feature = "live"))]
+        {
+            self.search.index = if self.backend.is_live() {
+                Vec::new()
+            } else {
+                search_hits::index(&self.chats, GLOBAL_CHATS)
+            };
+        }
     }
 
     fn run_global(&mut self) {

@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! The emoji gate: the picker belongs to the composer.
 //!
 //! The GTK picker opened in the middle of the message pane, so it read as a window over the

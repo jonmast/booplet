@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! Accounts and the login/add-account wizard, driven through Rune's own
 //! `Runtime` — not screenshots.
 //!

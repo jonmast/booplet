@@ -464,10 +464,27 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                 )
                 .child(el().grow(1.0))
                 .child(
-                    text(if s.backend.is_live() {
-                        "read-only"
-                    } else {
-                        "mock"
+                    text({
+                        #[cfg(feature = "live")]
+                        {
+                            if s.backend.can_send() {
+                                "live"
+                            } else {
+                                "read-only"
+                            }
+                        }
+                        #[cfg(not(feature = "live"))]
+                        {
+                            if s.backend.is_live() {
+                                if s.backend.can_send() {
+                                    "live"
+                                } else {
+                                    "read-only"
+                                }
+                            } else {
+                                "mock"
+                            }
+                        }
                     })
                     .font(TextStyle::new(10.0, 500.0))
                     .color(sk.faint),

@@ -1107,7 +1107,7 @@ pub fn key_event(binding: &Binding, platform: KeyPlatform) -> KeyEvent {
     event_for_chord(chord, platform)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(feature = "live")))]
 mod tests {
     use super::*;
 

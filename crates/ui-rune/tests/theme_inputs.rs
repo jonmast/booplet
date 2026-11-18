@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! QA round 1 (P1-2): every text field's ink comes from the palette.
 //!
 //! Rune's `text_input` defaults to white, which made the light palette's white

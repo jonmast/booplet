@@ -1,4 +1,5 @@
-//! The add-account flows, as data.
+//! The add-account flows, as data. Mock-only: this module is not compiled in a
+//! `live` build (network linking happens in Beeper itself).
 //!
 //! bridgev2 describes a login as a small step machine: pick a flow, then answer
 //! `user_input` / `cookies` steps and show `display_and_wait` ones until
@@ -14,37 +15,9 @@
 //! every time. Live provisioning stays behind the same gate as the rest of the
 //! read-only port; nothing in this module can start a login.
 
-/// What the user types into one field.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum FieldKind {
-    Text,
-    Email,
-    Password,
-    Phone,
-    /// A one-time code from the phone or authenticator. Rendered masked and
-    /// never echoed: the view shows bullets, and the value never leaves state.
-    Code,
-    Cookie,
-}
-
-impl FieldKind {
-    pub fn is_secret(self) -> bool {
-        matches!(
-            self,
-            FieldKind::Password | FieldKind::Code | FieldKind::Cookie
-        )
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct FieldSpec {
-    pub id: &'static str,
-    pub label: &'static str,
-    pub placeholder: &'static str,
-    pub kind: FieldKind,
-    /// An always-visible hint under the field ("Digits only · 6 numbers").
-    pub hint: &'static str,
-}
+/// The field vocabulary is shared with the (real) sign-in sheet, so it lives in
+/// [`crate::wizard_fields`] and is re-exported here for the flow code.
+pub use crate::wizard_fields::{FieldKind, FieldSpec, validate};
 
 #[derive(Clone, Copy, Debug)]
 pub struct CookieSpec {
@@ -437,74 +410,9 @@ pub fn script(network: &str, flow: &str) -> &'static [StepSpec] {
 }
 
 // -- validation -------------------------------------------------------------
-
-/// A friendly, field-attached validation result. The GTK probe's P2-3 filed
-/// `provisioning protocol error: field Apple ID is required` as the bug; these
-/// strings never mention the protocol, never echo the value and never name a
-/// cookie's contents.
-pub fn validate(field: &FieldSpec, value: &str) -> Result<(), String> {
-    let value = value.trim();
-    match field.kind {
-        FieldKind::Text => {
-            if value.is_empty() {
-                return Err(format!("Enter {}.", field.label.to_lowercase()));
-            }
-        }
-        FieldKind::Email => {
-            if value.is_empty() {
-                return Err("Enter your email address.".into());
-            }
-            // Deliberately loose: one @ with something on both sides and a dot
-            // in the domain. Bridges accept more than a strict RFC parser.
-            let mut parts = value.split('@');
-            let (local, domain) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-            let shaped = !local.is_empty()
-                && domain.contains('.')
-                && !domain.starts_with('.')
-                && !domain.ends_with('.')
-                && !value.contains(char::is_whitespace)
-                && parts.next().is_none();
-            if !shaped {
-                return Err("That doesn't look like an email address — check for a typo.".into());
-            }
-        }
-        FieldKind::Password => {
-            if value.is_empty() {
-                return Err("Enter your password.".into());
-            }
-        }
-        FieldKind::Phone => {
-            let digits = value.chars().filter(|c| c.is_ascii_digit()).count();
-            if digits < 7 {
-                return Err("Enter your phone number, including the country code.".into());
-            }
-            if digits > 15 {
-                return Err("That number is too long — check the country code.".into());
-            }
-        }
-        FieldKind::Code => {
-            if value.is_empty() {
-                return Err("Enter the 6-digit code from your phone.".into());
-            }
-            let digits = value.chars().filter(|c| c.is_ascii_digit()).count();
-            if digits != 6 || digits != value.len() {
-                return Err("The code is 6 digits — numbers only.".into());
-            }
-        }
-        FieldKind::Cookie => {
-            if value.is_empty() {
-                return Err(format!(
-                    "Paste the {} cookie to continue.",
-                    field.label.to_lowercase()
-                ));
-            }
-            if value.chars().any(char::is_whitespace) {
-                return Err("A cookie value has no spaces — check the paste.".into());
-            }
-        }
-    }
-    Ok(())
-}
+//
+// `validate` lives in `crate::wizard_fields` (shared with the live sign-in
+// sheet) and is re-exported at the top of this module.
 
 #[cfg(test)]
 mod tests {
@@ -538,43 +446,5 @@ mod tests {
             script("whatsapp", "pairing")[0],
             StepSpec::Form { .. }
         ));
-    }
-
-    #[test]
-    fn validation_is_friendly_and_never_mentions_the_protocol() {
-        let email = APPLE_ID[0];
-        assert_eq!(
-            validate(&email, "").unwrap_err(),
-            "Enter your email address."
-        );
-        assert!(validate(&email, "not-an-email").is_err());
-        assert!(validate(&email, "you@example.com").is_ok());
-        // The GTK bug: "provisioning protocol error: field Apple ID is required".
-        for bad in ["", "nope", "a@b", "a b@c.d"] {
-            let msg = validate(&email, bad).unwrap_err();
-            assert!(!msg.contains("protocol"), "{msg}");
-            assert!(!msg.contains("field"), "{msg}");
-            assert!(
-                !msg.contains(bad) || bad.is_empty(),
-                "{msg} echoes the value"
-            );
-        }
-        let code = CODE_6[0];
-        assert!(validate(&code, "12345").is_err());
-        assert!(validate(&code, "1234567").is_err());
-        assert!(validate(&code, "12a456").is_err());
-        assert!(validate(&code, "123456").is_ok());
-        let phone = PHONE[0];
-        assert!(validate(&phone, "555").is_err());
-        assert!(validate(&phone, "+1 415 555 0100").is_ok());
-    }
-
-    #[test]
-    fn secret_fields_are_marked_secret() {
-        assert!(FieldKind::Password.is_secret());
-        assert!(FieldKind::Code.is_secret());
-        assert!(FieldKind::Cookie.is_secret());
-        assert!(!FieldKind::Email.is_secret());
-        assert!(!FieldKind::Phone.is_secret());
     }
 }

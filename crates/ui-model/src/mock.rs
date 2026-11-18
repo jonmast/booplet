@@ -13,6 +13,7 @@ use beeper_lite_core::util::preview_body;
 
 use crate::backend::Backend;
 use crate::model::{Account, Chat, Media, Msg, Network, Reaction, ReplyRef, Tick, inbox_order};
+use crate::seed::hash64;
 
 // ---------------------------------------------------------------------------
 // Deterministic PRNG (identical to crates/app/src/backend.rs)
@@ -48,16 +49,6 @@ impl Rng {
     fn pick<'a, T>(&mut self, v: &'a [T]) -> &'a T {
         &v[self.below(v.len() as u64) as usize]
     }
-}
-
-pub fn hash64(s: &str) -> u64 {
-    // fxhash-style, as crates/app/src/util.rs
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in s.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
 }
 
 pub const DAY: i64 = 86_400;

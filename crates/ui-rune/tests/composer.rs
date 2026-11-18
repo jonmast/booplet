@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! The composer gate, as tests rather than screenshots.
 //!
 //! The bake-off shipped three byte-identical composer PNGs: `wtype` modifier

@@ -127,10 +127,7 @@ fn key_bytes(key: &str) -> usize {
 /// A room id in `BEEPER_MEDIA_TRACE`, hashed: ids are account data and never
 /// printed.
 fn id_label(id: &str) -> String {
-    format!(
-        "{:08x}",
-        (beeper_lite_ui_model::mock::hash64(id) >> 32) as u32
-    )
+    format!("{:08x}", (crate::util::hash64(id) >> 32) as u32)
 }
 
 /// Pixels to request for a bubble picture. The arguments are kept because

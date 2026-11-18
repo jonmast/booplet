@@ -136,10 +136,7 @@ fn reply_quote(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
                                     .color(if mine {
                                         Color::WHITE.alpha(0.92)
                                     } else {
-                                        sender_color(
-                                            beeper_lite_ui_model::mock::hash64(&reply.sender),
-                                            sk.dark,
-                                        )
+                                        sender_color(crate::util::hash64(&reply.sender), sk.dark)
                                     })
                                     .truncate(),
                             )
@@ -659,8 +656,8 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
         let seed = msg
             .sender_id
             .as_deref()
-            .map(beeper_lite_ui_model::mock::hash64)
-            .unwrap_or_else(|| beeper_lite_ui_model::mock::hash64(&msg.sender));
+            .map(crate::util::hash64)
+            .unwrap_or_else(|| crate::util::hash64(&msg.sender));
         let mut body = col().gap(2.0).max_w(max_w + AVATAR_W + AVATAR_GAP);
         if plan.first {
             body = body.child(
@@ -754,7 +751,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
 
 /// A redacted message: it keeps its slot and its meta, and loses everything else.
 pub fn deleted_row(msg: &Msg, sk: &Skin) -> El {
-    let seed = beeper_lite_ui_model::mock::hash64(&msg.sender);
+    let seed = crate::util::hash64(&msg.sender);
     let line = row()
         .w_full()
         .gap(8.0)
@@ -883,10 +880,7 @@ fn sticker_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin) -> El {
                     .child(if plan.first {
                         text(msg.sender.clone())
                             .font(TextStyle::new(11.0, 650.0))
-                            .color(sender_color(
-                                beeper_lite_ui_model::mock::hash64(&msg.sender),
-                                sk.dark,
-                            ))
+                            .color(sender_color(crate::util::hash64(&msg.sender), sk.dark))
                             .px(4.0)
                     } else {
                         el()

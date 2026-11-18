@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! P8: incremental live timeline changes reach the Rune timeline.
 //!
 //! The mapping itself is tested over recorded JSON in

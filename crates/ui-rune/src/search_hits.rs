@@ -191,6 +191,7 @@ pub struct Indexed {
 /// `chats` chats, in inbox order. Mock only — a live build has no local body
 /// store, so its message results come from the open chat's loaded timeline
 /// (`AppState::search` composes both, and says so on screen).
+#[cfg(not(feature = "live"))]
 pub fn index(chats: &[Chat], limit: usize) -> Vec<Indexed> {
     let mut out = Vec::new();
     for chat in chats.iter().take(limit) {
@@ -400,6 +401,7 @@ mod tests {
         assert_eq!(hits.first().map(|h| h.msg_id.as_str()), Some("m1"));
     }
 
+    #[cfg(not(feature = "live"))]
     #[test]
     fn the_index_holds_one_page_per_chat_and_messages_sort_newest_first() {
         let chats = beeper_lite_ui_model::mock::chats(3);

@@ -1,3 +1,5 @@
+#![cfg(not(feature = "live"))]
+
 //! Batch B: attachments through the picker seam, the staged row, the size gate
 //! and the caption.
 //!

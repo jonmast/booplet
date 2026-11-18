@@ -288,7 +288,7 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
         ));
     } else {
         for name in &people.names {
-            let seed = beeper_lite_ui_model::mock::hash64(name);
+            let seed = crate::util::hash64(name);
             list = list.child(
                 row()
                     .key(InfoPersonKey::new(name))
@@ -493,10 +493,13 @@ fn switch_pill(on: bool, disabled: bool, sk: &Skin) -> El {
 fn tile_of(s: &AppState, sk: &Skin, item: &info_panel::MediaTile, size: f32) -> El {
     let msg_id = item.msg_id.clone();
     let row = s.timeline.iter().find(|m| m.id == msg_id);
+    #[cfg(not(feature = "live"))]
     let mock_photo = item
         .photo
         .map(|i| i.min(s.photos.len().saturating_sub(1)))
         .and_then(|i| s.photos.get(i));
+    #[cfg(feature = "live")]
+    let mock_photo: Option<&rune::Pixels> = None;
     let live = row.and_then(|m| s.bubble_image(m, size));
     let mut tile = el()
         .key(InfoMediaKey::new(&msg_id))
@@ -518,7 +521,7 @@ fn tile_of(s: &AppState, sk: &Skin, item: &info_panel::MediaTile, size: f32) -> 
         (None, None) => {
             // No poster (a clip the page did not thumbnail, or a sticker): a tint
             // of its own instead of a grey hole, so the grid still reads as media.
-            let seed = beeper_lite_ui_model::mock::hash64(&msg_id);
+            let seed = crate::util::hash64(&msg_id);
             let tint = crate::theme::avatar_color(seed, sk.dark);
             tile.gradient(tint.alpha(0.75), tint.mix(Color::BLACK, 0.35).alpha(0.75))
         }

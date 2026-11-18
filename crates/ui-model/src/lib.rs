@@ -14,9 +14,12 @@ pub mod live_diff;
 pub mod live_map;
 pub mod mock;
 pub mod model;
+pub mod seed;
 
 #[cfg(feature = "live")]
 pub mod live;
+#[cfg(feature = "live")]
+mod live_auth;
 #[cfg(feature = "live")]
 pub mod live_media;
 // The only outgoing path in the port: text and replies, compiled only with the
@@ -24,5 +27,5 @@ pub mod live_media;
 #[cfg(feature = "live-send")]
 pub mod live_send;
 
-pub use backend::{Backend, BackendEvent, ChatDiff, MediaRequest, WakeFn};
+pub use backend::{AuthEvent, AuthRequest, Backend, BackendEvent, ChatDiff, MediaRequest, WakeFn};
 pub use model::*;
