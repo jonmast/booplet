@@ -1,7 +1,7 @@
 //! Clock, hashing and text formatting for the inbox and the timeline. Pure
 //! functions of `(ts, now)` so they are testable at a fixed time.
 //!
-//! The clock and hash live here, not in `beeper_lite_ui_model::mock`: a live
+//! The clock and hash live here, not in `booplet_ui_model::mock`: a live
 //! build must not reference the mock module at all, and both are real UI needs
 //! (timestamps and stable avatar/colour seeds), not fixtures.
 
@@ -18,13 +18,13 @@ pub fn hash64(s: &str) -> u64 {
     h
 }
 
-/// Wall-clock seconds, frozen at `BEEPER_NOW` when the tooling asks for a fixed
+/// Wall-clock seconds, frozen at `BOOPLET_NOW` when the tooling asks for a fixed
 /// still. `OnceLock` matches the fixtures' behaviour: one process, one clock.
 pub fn now_secs() -> i64 {
     use std::sync::OnceLock;
     static FROZEN: OnceLock<Option<i64>> = OnceLock::new();
     let frozen = FROZEN.get_or_init(|| {
-        std::env::var("BEEPER_NOW")
+        std::env::var("BOOPLET_NOW")
             .ok()
             .and_then(|v| v.trim().parse::<i64>().ok())
     });

@@ -1738,7 +1738,7 @@ mod preview_retry_tests {
 
     #[test]
     fn v2_cache_migrates_to_message_timestamps() {
-        let dir = std::env::temp_dir().join(format!("bl-cache-v2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("booplet-cache-v2-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("inbox-rows-v1.json");
 
@@ -1882,7 +1882,7 @@ mod preview_retry_tests {
 
     #[test]
     fn a_v3_cache_sender_id_is_moved_out_of_the_display_name() {
-        let dir = std::env::temp_dir().join(format!("bl-cache-v3-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("booplet-cache-v3-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("temp dir");
         let path = dir.join("inbox-rows-v1.json");
 

@@ -7,7 +7,7 @@
 
 use rune::Pixels;
 
-use beeper_lite_ui_model::mock::PHOTO_RATIO;
+use booplet_ui_model::mock::PHOTO_RATIO;
 
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     let t = t.clamp(0.0, 1.0);

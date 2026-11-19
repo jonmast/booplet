@@ -18,7 +18,7 @@
 use std::borrow::Cow;
 use std::rc::Rc;
 
-use beeper_lite_ui_model::model::{Chat, inbox_order};
+use booplet_ui_model::model::{Chat, inbox_order};
 use rune::{El, GrowthSpec, ScrollSpec, col, el};
 
 use crate::app::AppState;

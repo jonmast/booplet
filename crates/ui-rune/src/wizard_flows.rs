@@ -3,7 +3,7 @@
 //!
 //! bridgev2 describes a login as a small step machine: pick a flow, then answer
 //! `user_input` / `cookies` steps and show `display_and_wait` ones until
-//! `complete`. `beeper_lite_core::provision` implements that machine for the
+//! `complete`. `booplet_core::provision` implements that machine for the
 //! real client, but its mock is wall-clock driven and advances a QR step after
 //! two two-second polls — which makes a snapshot or a test depend on when it
 //! ran (the GTK probe's P3-5: the QR screen self-completed before anyone could

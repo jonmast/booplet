@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared helpers for the beeper-lite headless-Wayland QA harness.
+# Shared helpers for the booplet headless-Wayland QA harness.
 # Sourced by snapshot-bin.sh / session.sh. Not meant to be run directly.
 
 set -euo pipefail
@@ -7,7 +7,7 @@ set -euo pipefail
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 BLQA_ROOT=${BLQA_ROOT:-/tmp/blqa}
 BLQA_BIN="$BLQA_ROOT/bin"
-BLQA_APP_ID="io.github.beeperlite.BeeperLite"
+BLQA_APP_ID="io.github.booplet.Booplet"
 
 msg() { printf 'blqa: %s\n' "$*" >&2; }
 die() { printf 'blqa: error: %s\n' "$*" >&2; exit 1; }

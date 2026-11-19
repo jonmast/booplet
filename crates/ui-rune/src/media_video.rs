@@ -25,7 +25,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use beeper_lite_ui_model::model::Media;
+use booplet_ui_model::model::Media;
 use rune::{Color, El, TextStyle, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};

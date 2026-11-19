@@ -24,7 +24,7 @@
 //! the same messages the inbox row's actions use, so the read-only gate (a toast
 //! on a live account) cannot drift between the two surfaces.
 
-use beeper_lite_ui_model::model::{Chat, Media, Msg};
+use booplet_ui_model::model::{Chat, Media, Msg};
 use rune::Tx;
 
 use crate::app::{AppMsg, AppState, WIDE_AT};
@@ -205,7 +205,7 @@ pub fn media(timeline: &[Msg]) -> MediaList {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beeper_lite_ui_model::model::Network;
+    use booplet_ui_model::model::Network;
 
     #[test]
     fn the_breakpoint_keeps_the_chat_at_its_minimum() {

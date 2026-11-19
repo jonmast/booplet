@@ -2,7 +2,7 @@
 
 //! P8: the live-media pipeline and the idle-wake contract.
 //!
-//! The fetch itself (`beeper_lite_ui_model::live_media`) needs a Matrix client,
+//! The fetch itself (`booplet_ui_model::live_media`) needs a Matrix client,
 //! so these tests script the *backend* and prove the UI half end to end:
 //!
 //! * only the rows the viewport calls visible are planned, newest first, with a
@@ -20,10 +20,10 @@ use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
-use beeper_lite_rune::app::{AppMsg, AppState, load_last_chat_in, save_last_chat_in};
-use beeper_lite_rune::media_live::{MAX_INFLIGHT, REQUEST_SCALE, avatar_px, bubble_px};
-use beeper_lite_ui_model::backend::{Backend, BackendEvent, MediaRequest};
-use beeper_lite_ui_model::model::{Chat, Media, MediaSpec, Msg, Network};
+use booplet_rune::app::{AppMsg, AppState, load_last_chat_in, save_last_chat_in};
+use booplet_rune::media_live::{MAX_INFLIGHT, REQUEST_SCALE, avatar_px, bubble_px};
+use booplet_ui_model::backend::{Backend, BackendEvent, MediaRequest};
+use booplet_ui_model::model::{Chat, Media, MediaSpec, Msg, Network};
 use rune::{Env, Runtime, Tx};
 
 // ---------------------------------------------------------------------------
@@ -277,12 +277,12 @@ fn a_late_bubble_texture_fades_in_over_its_placeholder() {
     state.timeline = vec![image("$a", "mxc://beeper.com/a")];
     let mut rt = Runtime::new(
         state,
-        beeper_lite_rune::view::view,
+        booplet_rune::view::view,
         (1000.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     let key = requests
@@ -296,7 +296,7 @@ fn a_late_bubble_texture_fades_in_over_its_placeholder() {
         bytes: Arc::from(PNG_1X1),
     });
     rt.frame(2.0 / 60.0);
-    let element = beeper_lite_rune::keys::BubbleImageKey::new("$a");
+    let element = booplet_rune::keys::BubbleImageKey::new("$a");
     let fade = rt
         .elements()
         .into_iter()
@@ -461,10 +461,7 @@ fn a_sticker_paints_the_texture_the_planner_fetched() {
     let mut tx = Tx::default();
     assert!(state.poll(0.1, &mut tx));
     let image = state
-        .bubble_image(
-            &sticker,
-            beeper_lite_rune::media_sticker::STICKER_BOX + 16.0,
-        )
+        .bubble_image(&sticker, booplet_rune::media_sticker::STICKER_BOX + 16.0)
         .expect("the sticker's 148 pt box finds the 720 px texture");
     assert_eq!(image.wait(), Ok([1, 1]));
 }
@@ -582,11 +579,11 @@ fn a_resting_live_window_asks_for_no_frames() {
     state.composer.focused = false;
     let mut rt = Runtime::new(
         state,
-        beeper_lite_rune::view::view,
+        booplet_rune::view::view,
         (1000.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.poll = Some(booplet_rune::input::poll);
     // Boot and settle: the initial layout and composer focus.
     for i in 0..8 {
         rt.frame(f64::from(i) / 60.0);
@@ -614,10 +611,7 @@ fn a_resting_live_window_asks_for_no_frames() {
 // ---------------------------------------------------------------------------
 
 fn temp_state(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "beeper-lite-ui-state-{}-{name}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("booplet-ui-state-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir.join("ui-state.json")
 }

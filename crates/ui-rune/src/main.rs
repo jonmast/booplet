@@ -1,4 +1,4 @@
-//! `beeper-lite-rune` — the Rune binary.
+//! `booplet-rune` — the Rune binary.
 //!
 //! The backend is chosen at compile time. With `--features live` this binary is
 //! the real app: it opens the stored Beeper account, or shows the in-app sign-in
@@ -10,10 +10,10 @@
 //! `group`, `lab` (non-live builds only).
 
 #[cfg(not(feature = "live"))]
-use beeper_lite_rune::app::AppMsg;
-use beeper_lite_rune::app::AppState;
-use beeper_lite_rune::input::{on_key, poll};
-use beeper_lite_rune::view;
+use booplet_rune::app::AppMsg;
+use booplet_rune::app::AppState;
+use booplet_rune::input::{on_key, poll};
+use booplet_rune::view;
 use rune::AppSpec;
 
 // ---------------------------------------------------------------------------
@@ -91,21 +91,17 @@ mod scenes {
     // inbox and 700/1000/1400 show the pane with its chips and counts.
 
     pub(super) fn scene_inbox_unread(s: &mut AppState) {
-        s.quiet(AppMsg::Filter(
-            beeper_lite_ui_model::model::InboxFilter::Unread,
-        ));
+        s.quiet(AppMsg::Filter(booplet_ui_model::model::InboxFilter::Unread));
     }
 
     pub(super) fn scene_inbox_pinned(s: &mut AppState) {
-        s.quiet(AppMsg::Filter(
-            beeper_lite_ui_model::model::InboxFilter::Pinned,
-        ));
+        s.quiet(AppMsg::Filter(booplet_ui_model::model::InboxFilter::Pinned));
     }
 
     pub(super) fn scene_inbox_network(s: &mut AppState) {
         s.quiet(AppMsg::Filter(
-            beeper_lite_ui_model::model::InboxFilter::Network(
-                beeper_lite_ui_model::model::Network::WhatsApp,
+            booplet_ui_model::model::InboxFilter::Network(
+                booplet_ui_model::model::Network::WhatsApp,
             ),
         ));
     }
@@ -121,9 +117,9 @@ mod scenes {
                 chat.mention = i % 21 == 0;
             }
         }
-        s.chats.sort_by(beeper_lite_ui_model::model::inbox_order);
+        s.chats.sort_by(booplet_ui_model::model::inbox_order);
         s.quiet(AppMsg::Filter(
-            beeper_lite_ui_model::model::InboxFilter::Archived,
+            booplet_ui_model::model::InboxFilter::Archived,
         ));
     }
 
@@ -133,9 +129,7 @@ mod scenes {
         for chat in s.chats.iter_mut() {
             chat.archived = true;
         }
-        s.quiet(AppMsg::Filter(
-            beeper_lite_ui_model::model::InboxFilter::All,
-        ));
+        s.quiet(AppMsg::Filter(booplet_ui_model::model::InboxFilter::All));
     }
 
     /// E — the compact shell's inbox root page. The chat covers it at a narrow
@@ -149,9 +143,9 @@ mod scenes {
         if let Some(account) = s
             .accounts
             .iter_mut()
-            .find(|a| a.network == beeper_lite_ui_model::model::Network::Signal)
+            .find(|a| a.network == booplet_ui_model::model::Network::Signal)
         {
-            account.state = beeper_lite_ui_model::model::AccountState::Disconnected;
+            account.state = booplet_ui_model::model::AccountState::Disconnected;
             account.message = Some("Reconnect Signal on your phone".into());
         }
     }
@@ -226,7 +220,7 @@ mod scenes {
             .map(|m| {
                 (
                     m.sender.clone(),
-                    beeper_lite_rune::util::one_line(&m.body, 72),
+                    booplet_rune::util::one_line(&m.body, 72),
                     Some(m.id.clone()),
                 )
             });
@@ -261,7 +255,7 @@ mod scenes {
     pub(super) fn scene_attach_staged(s: &mut AppState) {
         s.quiet(AppMsg::ToggleAttach);
         s.quiet(AppMsg::StageAttach(
-            beeper_lite_rune::compose_mode::AttachKind::Photo,
+            booplet_rune::compose_mode::AttachKind::Photo,
         ));
         s.composer.text = "from the roof".into();
         s.composer.focus = s.composer.text.len();
@@ -274,7 +268,7 @@ mod scenes {
     pub(super) fn scene_attach_photo(s: &mut AppState) {
         s.quiet(AppMsg::ToggleAttach);
         s.quiet(AppMsg::StageAttach(
-            beeper_lite_rune::compose_mode::AttachKind::Photo,
+            booplet_rune::compose_mode::AttachKind::Photo,
         ));
         s.composer.text = "from the roof".into();
         s.composer.focus = s.composer.text.len();
@@ -285,7 +279,7 @@ mod scenes {
     pub(super) fn scene_attach_file(s: &mut AppState) {
         s.quiet(AppMsg::ToggleAttach);
         s.quiet(AppMsg::StageAttach(
-            beeper_lite_rune::compose_mode::AttachKind::File,
+            booplet_rune::compose_mode::AttachKind::File,
         ));
         s.composer.text = "the notes you asked for".into();
         s.composer.focus = s.composer.text.len();
@@ -321,29 +315,20 @@ fn scene_table() -> &'static [(&'static str, fn(&mut AppState))] {
         // P5 — the settings surface. One still per section, plus a light
         // palette on a dark window, compact density, an armed delete and the
         // recovered-store banner.
-        ("settings", beeper_lite_rune::settings_scenes::appearance),
+        ("settings", booplet_rune::settings_scenes::appearance),
         (
             "settings-notifications",
-            beeper_lite_rune::settings_scenes::notifications,
+            booplet_rune::settings_scenes::notifications,
         ),
-        (
-            "settings-accounts",
-            beeper_lite_rune::settings_scenes::accounts,
-        ),
-        (
-            "settings-privacy",
-            beeper_lite_rune::settings_scenes::privacy,
-        ),
-        ("settings-about", beeper_lite_rune::settings_scenes::about),
-        ("settings-accent", beeper_lite_rune::settings_scenes::accent),
-        ("settings-light", beeper_lite_rune::settings_scenes::light),
-        (
-            "settings-compact",
-            beeper_lite_rune::settings_scenes::compact,
-        ),
-        ("settings-delete", beeper_lite_rune::settings_scenes::delete),
-        ("settings-notice", beeper_lite_rune::settings_scenes::notice),
-        ("settings-narrow", beeper_lite_rune::settings_scenes::narrow),
+        ("settings-accounts", booplet_rune::settings_scenes::accounts),
+        ("settings-privacy", booplet_rune::settings_scenes::privacy),
+        ("settings-about", booplet_rune::settings_scenes::about),
+        ("settings-accent", booplet_rune::settings_scenes::accent),
+        ("settings-light", booplet_rune::settings_scenes::light),
+        ("settings-compact", booplet_rune::settings_scenes::compact),
+        ("settings-delete", booplet_rune::settings_scenes::delete),
+        ("settings-notice", booplet_rune::settings_scenes::notice),
+        ("settings-narrow", booplet_rune::settings_scenes::narrow),
         ("inbox-unread", scene_inbox_unread),
         ("inbox-pinned", scene_inbox_pinned),
         ("inbox-network", scene_inbox_network),
@@ -352,32 +337,29 @@ fn scene_table() -> &'static [(&'static str, fn(&mut AppState))] {
         ("inbox-disconnected", scene_inbox_disconnected),
         ("inbox-favourites", scene_inbox_favourites),
         ("inbox-compact", scene_inbox_compact),
-        ("accounts", beeper_lite_rune::wizard_scenes::accounts),
+        ("accounts", booplet_rune::wizard_scenes::accounts),
         (
             "accounts-attention",
-            beeper_lite_rune::wizard_scenes::accounts_attention,
+            booplet_rune::wizard_scenes::accounts_attention,
         ),
         (
             "accounts-empty",
-            beeper_lite_rune::wizard_scenes::accounts_empty,
+            booplet_rune::wizard_scenes::accounts_empty,
         ),
-        ("wizard-networks", beeper_lite_rune::wizard_scenes::networks),
-        ("wizard-flows", beeper_lite_rune::wizard_scenes::flows),
-        ("wizard-qr", beeper_lite_rune::wizard_scenes::qr),
-        ("wizard-code", beeper_lite_rune::wizard_scenes::code),
-        ("wizard-form", beeper_lite_rune::wizard_scenes::form),
-        (
-            "wizard-invalid",
-            beeper_lite_rune::wizard_scenes::form_invalid,
-        ),
-        ("wizard-cookies", beeper_lite_rune::wizard_scenes::cookies),
-        ("wizard-complete", beeper_lite_rune::wizard_scenes::complete),
-        ("wizard-signin", beeper_lite_rune::wizard_scenes::signin),
+        ("wizard-networks", booplet_rune::wizard_scenes::networks),
+        ("wizard-flows", booplet_rune::wizard_scenes::flows),
+        ("wizard-qr", booplet_rune::wizard_scenes::qr),
+        ("wizard-code", booplet_rune::wizard_scenes::code),
+        ("wizard-form", booplet_rune::wizard_scenes::form),
+        ("wizard-invalid", booplet_rune::wizard_scenes::form_invalid),
+        ("wizard-cookies", booplet_rune::wizard_scenes::cookies),
+        ("wizard-complete", booplet_rune::wizard_scenes::complete),
+        ("wizard-signin", booplet_rune::wizard_scenes::signin),
         (
             "wizard-signin-code",
-            beeper_lite_rune::wizard_scenes::signin_code,
+            booplet_rune::wizard_scenes::signin_code,
         ),
-        ("wizard-recovery", beeper_lite_rune::wizard_scenes::recovery),
+        ("wizard-recovery", booplet_rune::wizard_scenes::recovery),
         ("emoji", scene_emoji),
         ("emoji-search", scene_emoji_search),
         ("emoji-tone", scene_emoji_tone),
@@ -385,47 +367,44 @@ fn scene_table() -> &'static [(&'static str, fn(&mut AppState))] {
         ("reply", scene_reply),
         ("edit", scene_edit),
         // P2 — the timeline bubble matrix. One close-up fixture per variant.
-        ("timeline-media", beeper_lite_rune::timeline_scenes::media),
-        (
-            "timeline-replies",
-            beeper_lite_rune::timeline_scenes::replies,
-        ),
+        ("timeline-media", booplet_rune::timeline_scenes::media),
+        ("timeline-replies", booplet_rune::timeline_scenes::replies),
         (
             "timeline-reactions",
-            beeper_lite_rune::timeline_scenes::reactions,
+            booplet_rune::timeline_scenes::reactions,
         ),
-        ("timeline-links", beeper_lite_rune::timeline_scenes::links),
-        ("timeline-states", beeper_lite_rune::timeline_scenes::states),
-        ("timeline-group", beeper_lite_rune::timeline_scenes::group),
-        ("timeline-heic", beeper_lite_rune::timeline_scenes::heic),
-        ("timeline-text", beeper_lite_rune::timeline_scenes::text),
+        ("timeline-links", booplet_rune::timeline_scenes::links),
+        ("timeline-states", booplet_rune::timeline_scenes::states),
+        ("timeline-group", booplet_rune::timeline_scenes::group),
+        ("timeline-heic", booplet_rune::timeline_scenes::heic),
+        ("timeline-text", booplet_rune::timeline_scenes::text),
         // D2 — the message menu, reaction picker, who-reacted, source sheet
         // and the received typing indicator.
         (
             "context-menu",
-            beeper_lite_rune::timeline_menu_scenes::context_menu,
+            booplet_rune::timeline_menu_scenes::context_menu,
         ),
         (
             "context-menu-mine",
-            beeper_lite_rune::timeline_menu_scenes::context_menu_mine,
+            booplet_rune::timeline_menu_scenes::context_menu_mine,
         ),
         (
             "reaction-picker",
-            beeper_lite_rune::timeline_menu_scenes::reaction_picker,
+            booplet_rune::timeline_menu_scenes::reaction_picker,
         ),
         (
             "reaction-picker-mine",
-            beeper_lite_rune::timeline_menu_scenes::reaction_picker_mine,
+            booplet_rune::timeline_menu_scenes::reaction_picker_mine,
         ),
-        ("reactors", beeper_lite_rune::timeline_menu_scenes::reactors),
-        ("source", beeper_lite_rune::timeline_menu_scenes::source),
+        ("reactors", booplet_rune::timeline_menu_scenes::reactors),
+        ("source", booplet_rune::timeline_menu_scenes::source),
         (
             "typing-indicator",
-            beeper_lite_rune::timeline_menu_scenes::typing,
+            booplet_rune::timeline_menu_scenes::typing,
         ),
         (
             "typing-expire",
-            beeper_lite_rune::timeline_menu_scenes::typing_expire,
+            booplet_rune::timeline_menu_scenes::typing_expire,
         ),
         ("attach", scene_attach),
         ("attach-staged", scene_attach_staged),
@@ -433,40 +412,31 @@ fn scene_table() -> &'static [(&'static str, fn(&mut AppState))] {
         ("attach-file", scene_attach_file),
         ("counter", scene_counter),
         // P11 — chat info, the find bar, global search and the toast policy.
-        ("info", beeper_lite_rune::info_scenes::docked),
-        ("info-group", beeper_lite_rune::info_scenes::group),
-        ("info-empty", beeper_lite_rune::info_scenes::empty),
-        ("find", beeper_lite_rune::search_scenes::find_hits),
-        ("find-none", beeper_lite_rune::search_scenes::find_none),
-        (
-            "find-snippet",
-            beeper_lite_rune::search_scenes::find_snippet,
-        ),
-        ("search", beeper_lite_rune::search_scenes::search_all),
+        ("info", booplet_rune::info_scenes::docked),
+        ("info-group", booplet_rune::info_scenes::group),
+        ("info-empty", booplet_rune::info_scenes::empty),
+        ("find", booplet_rune::search_scenes::find_hits),
+        ("find-none", booplet_rune::search_scenes::find_none),
+        ("find-snippet", booplet_rune::search_scenes::find_snippet),
+        ("search", booplet_rune::search_scenes::search_all),
         (
             "search-messages",
-            beeper_lite_rune::search_scenes::search_messages,
+            booplet_rune::search_scenes::search_messages,
         ),
-        ("notify", beeper_lite_rune::search_scenes::notify),
-        (
-            "notify-muted",
-            beeper_lite_rune::search_scenes::notify_muted,
-        ),
+        ("notify", booplet_rune::search_scenes::notify),
+        ("notify-muted", booplet_rune::search_scenes::notify_muted),
         // P6 — the lightbox, galleries, voice, stickers, HEIC and video.
-        ("media-photo", beeper_lite_rune::media_scenes::photo),
-        ("media-gallery", beeper_lite_rune::media_scenes::gallery),
-        ("media-zoom", beeper_lite_rune::media_scenes::zoom),
-        ("media-video", beeper_lite_rune::media_scenes::video),
-        (
-            "media-video-open",
-            beeper_lite_rune::media_scenes::video_open,
-        ),
-        ("media-voice", beeper_lite_rune::media_scenes::voice),
-        ("media-stickers", beeper_lite_rune::media_scenes::stickers),
-        ("media-heic", beeper_lite_rune::media_scenes::heic),
+        ("media-photo", booplet_rune::media_scenes::photo),
+        ("media-gallery", booplet_rune::media_scenes::gallery),
+        ("media-zoom", booplet_rune::media_scenes::zoom),
+        ("media-video", booplet_rune::media_scenes::video),
+        ("media-video-open", booplet_rune::media_scenes::video_open),
+        ("media-voice", booplet_rune::media_scenes::voice),
+        ("media-stickers", booplet_rune::media_scenes::stickers),
+        ("media-heic", booplet_rune::media_scenes::heic),
         (
             "media-sticker-full",
-            beeper_lite_rune::media_scenes::sticker_full,
+            booplet_rune::media_scenes::sticker_full,
         ),
     ]
 }
@@ -481,14 +451,14 @@ fn main() {
     // one, because it would open the real session instead. Refuse before the
     // window (and the backend) exists.
     #[cfg(feature = "live")]
-    if beeper_lite_rune::settings::tooling_run() {
+    if booplet_rune::settings::tooling_run() {
         eprintln!(
-            "beeper-lite-rune: headless tooling runs need a non-live build (build without \
+            "booplet-rune: headless tooling runs need a non-live build (build without \
              --features live)"
         );
         std::process::exit(2);
     }
-    beeper_lite_rune::mac::run(AppSpec::<AppState> {
+    booplet_rune::mac::run(AppSpec::<AppState> {
         scenes: scene_table(),
         on_key: Some(on_key),
         poll: Some(poll),
@@ -497,11 +467,6 @@ fn main() {
         // media blob paints without a further request).
         setup: Some(|s: &mut AppState, waker: rune::Waker| s.attach_waker(waker)),
         min_size: Some((360.0, 480.0)),
-        ..AppSpec::new(
-            "beeper-lite · Rune",
-            (1340.0, 900.0),
-            AppState::app,
-            view::view,
-        )
+        ..AppSpec::new("Booplet · Rune", (1340.0, 900.0), AppState::app, view::view)
     });
 }

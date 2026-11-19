@@ -1,4 +1,4 @@
-//! `bl` — beeper-lite spike/testing CLI.
+//! `booplet` — Booplet spike/testing CLI.
 //!
 //! It is deliberately small: login (interactive prompts), recovery-code unlock,
 //! a read-only sync report, status, logout and an unauthenticated probe.
@@ -11,7 +11,7 @@ use std::io::{self, Write};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use beeper_lite_core::{
+use booplet_core::{
     Config,
     api::{ApiError, BeeperApi, classic_sync_probe, matrix_http_probe, matrix_login, probe},
     matrix::{
@@ -33,9 +33,9 @@ use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "bl",
+    name = "booplet",
     version,
-    about = "beeper-lite spike CLI — read-only Beeper/Matrix client"
+    about = "Booplet spike CLI — read-only Beeper/Matrix client"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -102,7 +102,7 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Import an Element/Fractal room-key export (`bl import-keys <file>`).
+    /// Import an Element/Fractal room-key export (`booplet import-keys <file>`).
     /// Prompts for the export passphrase (hidden) and imports the room keys into
     /// the local crypto store (and Beeper's key backup, as matrix-sdk does for
     /// every imported key).
@@ -197,7 +197,7 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("warn,beeper_lite_core=info")),
+                .unwrap_or_else(|_| EnvFilter::new("warn,booplet_core=info")),
         )
         .with_writer(io::stderr)
         .without_time()
@@ -294,7 +294,7 @@ async fn cmd_login(email: Option<String>) -> Result<()> {
             Ok(token) => break token,
             Err(ApiError::CodeRejected { retries }) => {
                 if retries.trim() == "0" || attempts >= 5 {
-                    bail!("too many failed code attempts; run `bl login` again later");
+                    bail!("too many failed code attempts; run `booplet login` again later");
                 }
                 eprintln!("That code was not accepted ({retries} retries). Try again.");
             }
@@ -307,7 +307,7 @@ async fn cmd_login(email: Option<String>) -> Result<()> {
         &config.homeserver(),
         &token.jwt,
         &device_id,
-        "beeper-lite on Linux",
+        "Booplet on Linux",
     )
     .await
     .context("exchanging the Beeper JWT for a Matrix session")?;
@@ -316,7 +316,7 @@ async fn cmd_login(email: Option<String>) -> Result<()> {
     let backend = session::save(&config, &record).await?;
     println!("Session stored in {backend}.");
     println!("user:   {}", record.user_id);
-    println!("device: {} (beeper-lite on Linux)", record.device_id);
+    println!("device: {} (Booplet on Linux)", record.device_id);
 
     // Open the freshly stored session once and let E2EE setup finish before
     // reading state (otherwise it is Unknown and the runtime drop aborts setup).
@@ -326,7 +326,9 @@ async fn cmd_login(email: Option<String>) -> Result<()> {
     println!("device verification: {}", status.device_verification);
     if status.recovery_state != "Enabled" {
         println!();
-        println!("Next: run `bl recover` and enter your Beeper recovery code (12 groups of 4).");
+        println!(
+            "Next: run `booplet recover` and enter your Beeper recovery code (12 groups of 4)."
+        );
         println!("That unlocks cross-signing + the key backup so old messages can be decrypted.");
     }
     println!("No messages have been sent: this client is read-only.");
@@ -345,7 +347,7 @@ async fn cmd_recover() -> Result<()> {
     println!("Unlocking secret storage and downloading room keys…");
     let report = unlock_with_recovery_code(&opened.client, &code).await?;
     // Let any remaining setup/backup tasks finish before the runtime is dropped;
-    // this is the same shutdown-race fix as `bl login`.
+    // this is the same shutdown-race fix as `booplet login`.
     let status = settle_e2ee(&opened.client).await;
 
     println!("recovery: {}", status.recovery_state);
@@ -381,18 +383,15 @@ async fn cmd_recover() -> Result<()> {
     Ok(())
 }
 
-/// `bl verify` — interactive emoji (SAS) verification against another device.
+/// `booplet verify` — interactive emoji (SAS) verification against another device.
 async fn cmd_verify(timeout: u64, incoming: bool) -> Result<()> {
     let config = Config::from_env()?;
     let opened = open_session(config).await?;
     let status = settle_e2ee(&opened.client).await;
 
-    println!("beeper-lite session verification");
+    println!("Booplet session verification");
     println!("user:    {}", opened.record.user_id);
-    println!(
-        "device:  {} (beeper-lite on Linux)",
-        opened.record.device_id
-    );
+    println!("device:  {} (Booplet on Linux)", opened.record.device_id);
     println!(
         "now:     device {} / recovery {} / backup {}",
         status.device_verification, status.recovery_state, status.backup_state
@@ -414,7 +413,7 @@ async fn cmd_verify(timeout: u64, incoming: bool) -> Result<()> {
              server ed25519: {server}\n\n\
              The server-side keys for this device were replaced by another client, so \
              emoji verification and E2EE cannot work from this device.\n\
-             Run `bl logout`, then `bl login`, then `bl verify` again."
+             Run `booplet logout`, then `booplet login`, then `booplet verify` again."
         ),
         Ok(None) => {}
         Err(e) => eprintln!("warning: could not compare device keys with the homeserver: {e}"),
@@ -595,12 +594,12 @@ fn print_verify_outcome(outcome: &verify::VerifyOutcome) {
         );
     } else {
         println!(
-            "This session is still not verified. Re-run `bl verify` when the other device is online."
+            "This session is still not verified. Re-run `booplet verify` when the other device is online."
         );
         if !outcome.status.backup_enabled {
             println!(
                 "If the other device also cannot provide the secrets, the Beeper recovery code \
-                 (`bl recover`) is the fallback."
+                 (`booplet recover`) is the fallback."
             );
         }
     }
@@ -734,12 +733,12 @@ async fn cmd_key_report(try_backup: bool, json: bool) -> Result<()> {
     // Rooms only expose a latest event after at least one sync has populated the
     // room info; this is the same read-only classic /sync the app uses, and it
     // retains the events so the next process still sees them.
-    let _ = beeper_lite_core::eventcache::sync_once_retaining(
+    let _ = booplet_core::eventcache::sync_once_retaining(
         &opened.client,
         matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
     )
     .await;
-    let report = beeper_lite_core::diagnose::utd_report(&opened.client, try_backup).await?;
+    let report = booplet_core::diagnose::utd_report(&opened.client, try_backup).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
@@ -825,20 +824,20 @@ async fn cmd_timeline_report(rooms: usize, json: bool) -> Result<()> {
     use matrix_sdk_ui::eyeball_im::Vector;
 
     let config = Config::from_env()?;
-    let cache = beeper_lite_core::roomlist::cache_path(&config);
-    let rows = beeper_lite_core::roomlist::load_cache(&cache);
+    let cache = booplet_core::roomlist::cache_path(&config);
+    let rows = booplet_core::roomlist::load_cache(&cache);
     let opened = open_session(config).await?;
     let _ = settle_e2ee(&opened.client).await;
     // The app must do this too: without an event-cache subscription, classic
     // sync events are not retained for timelines. Syncing through the retaining
     // helper also keeps them for the next process.
-    let _ = beeper_lite_core::eventcache::sync_once_retaining(
+    let _ = booplet_core::eventcache::sync_once_retaining(
         &opened.client,
         matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
     )
     .await;
 
-    let mut selected: Vec<beeper_lite_core::roomlist::RoomRow> = Vec::new();
+    let mut selected: Vec<booplet_core::roomlist::RoomRow> = Vec::new();
     for network in ["gmessages", "whatsapp", "signal"] {
         if let Some(row) = rows
             .iter()
@@ -1095,13 +1094,13 @@ async fn cmd_import_keys(file: std::path::PathBuf) -> Result<()> {
     }
     // Flush any pending to-device work (the import may trigger a backup upload)
     // before the runtime is dropped.
-    let _ = beeper_lite_core::eventcache::sync_once_retaining(
+    let _ = booplet_core::eventcache::sync_once_retaining(
         &opened.client,
         matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(5)),
     )
     .await;
     let _ = settle_e2ee(&opened.client).await;
-    println!("Done. Open the app (or run `bl inbox-report`) to see decrypted history.");
+    println!("Done. Open the app (or run `booplet inbox-report`) to see decrypted history.");
     Ok(())
 }
 
@@ -1114,7 +1113,7 @@ async fn cmd_media_report(room_id: String, limit: u32) -> Result<()> {
     let config = Config::from_env()?;
     let opened = open_session(config).await?;
     let _ = settle_e2ee(&opened.client).await;
-    let _ = beeper_lite_core::eventcache::sync_once_retaining(
+    let _ = booplet_core::eventcache::sync_once_retaining(
         &opened.client,
         matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
     )
@@ -1376,11 +1375,11 @@ async fn cmd_utd_watch(
     raw: bool,
 ) -> Result<()> {
     let config = Config::from_env()?;
-    let cache = beeper_lite_core::roomlist::cache_path(&config);
-    let rows = beeper_lite_core::roomlist::load_cache(&cache);
+    let cache = booplet_core::roomlist::cache_path(&config);
+    let rows = booplet_core::roomlist::load_cache(&cache);
     let opened = open_session(config).await?;
     let _ = settle_e2ee(&opened.client).await;
-    let _ = beeper_lite_core::eventcache::sync_once_retaining(
+    let _ = booplet_core::eventcache::sync_once_retaining(
         &opened.client,
         matrix_sdk::config::SyncSettings::default().timeout(std::time::Duration::from_secs(10)),
     )
@@ -1443,7 +1442,7 @@ async fn cmd_utd_watch(
                 next = futures_util::StreamExt::next(&mut stream) => {
                     match next {
                         Some(Ok(response)) => {
-                            beeper_lite_core::eventcache::retain_events(&opened.client, &response)
+                            booplet_core::eventcache::retain_events(&opened.client, &response)
                                 .await;
                         }
                         Some(Err(_)) | None => break,
@@ -1480,7 +1479,7 @@ async fn cmd_logout() -> Result<()> {
             .expect("session checked above");
         let client = build_client(&config, &record).await.context(
             "could not open the session to log this device out on the server; \
-             stop any running `bl verify` / beeper-lite instance and try again",
+             stop any running `booplet verify` / booplet instance and try again",
         )?;
         logout(&client).await?;
         drop(client);
@@ -1492,7 +1491,7 @@ async fn cmd_logout() -> Result<()> {
             "Logged out; this device was removed on the server and the local session and \
              encrypted stores are gone."
         );
-        println!("Next: run `bl login`, then `bl verify`.");
+        println!("Next: run `booplet login`, then `booplet verify`.");
     } else {
         println!("No local session; removed any leftover encrypted stores.");
     }
@@ -1549,10 +1548,10 @@ async fn cmd_inspect(dump_rooms: bool) -> Result<()> {
     }
 
     if dump_rooms {
-        for line in beeper_lite_core::report::account_data_stats(&opened.client).await {
+        for line in booplet_core::report::account_data_stats(&opened.client).await {
             println!("  {line}");
         }
-        for line in beeper_lite_core::report::dump_rooms(&opened.client, 300).await {
+        for line in booplet_core::report::dump_rooms(&opened.client, 300).await {
             println!("  {line}");
         }
     }
@@ -1654,8 +1653,8 @@ async fn cmd_inbox_report(
     timeline_check: bool,
     json: bool,
 ) -> Result<()> {
-    use beeper_lite_core::roomlist::{ClassicRoomList, RoomDiff, RoomRow};
-    use beeper_lite_core::util::{proc_rss_kb, truncate_chars};
+    use booplet_core::roomlist::{ClassicRoomList, RoomDiff, RoomRow};
+    use booplet_core::util::{proc_rss_kb, truncate_chars};
 
     let config = Config::from_env()?;
     let opened = open_session(config).await?;
@@ -1668,9 +1667,9 @@ async fn cmd_inbox_report(
         reset_classic_sync_token(&opened.client).await?;
     }
     let (inventory, _) =
-        beeper_lite_core::report::load_bridge_inventory_for_client(&opened.client, &opened.record)
+        booplet_core::report::load_bridge_inventory_for_client(&opened.client, &opened.record)
             .await;
-    let direct_rooms = beeper_lite_core::report::load_direct_rooms(&opened.client).await;
+    let direct_rooms = booplet_core::report::load_direct_rooms(&opened.client).await;
     let known_bridges = inventory.bridge_ids();
 
     // A smoke report should not sit in a 30 s long poll when nothing changed.
@@ -1680,7 +1679,7 @@ async fn cmd_inbox_report(
         known_bridges,
         direct_rooms,
     )
-    .with_options(beeper_lite_core::roomlist::ClassicOptions {
+    .with_options(booplet_core::roomlist::ClassicOptions {
         sync_timeout: std::time::Duration::from_secs(5),
         force_initial_sync: fresh,
         ..Default::default()
@@ -1710,7 +1709,7 @@ async fn cmd_inbox_report(
     //    `GET /rooms/{id}/messages`, bounded concurrency.
     let preview_started = Instant::now();
     let mut preview_changes = 0usize;
-    let batch = sample.max(beeper_lite_core::roomlist::FIRST_SCREEN_ROWS);
+    let batch = sample.max(booplet_core::roomlist::FIRST_SCREEN_ROWS);
     loop {
         let diffs = list.prefetch_previews(batch).await;
         if diffs.is_empty() {
@@ -1738,7 +1737,7 @@ async fn cmd_inbox_report(
     let utd = visible.iter().filter(|row| row.preview_utd).count();
     let with_preview = visible.iter().filter(|row| row.preview.is_some()).count();
     let missing_preview = visible.iter().filter(|row| !row.has_preview()).count();
-    let networks = beeper_lite_core::roomlist::network_counts(&rows);
+    let networks = booplet_core::roomlist::network_counts(&rows);
 
     let mut samples: Vec<&RoomRow> = visible.clone();
     samples.sort_by_key(|row| {
@@ -1840,7 +1839,7 @@ async fn cmd_inbox_report(
         });
         println!("{}", serde_json::to_string_pretty(&value)?);
     } else {
-        println!("beeper-lite inbox report (classic /sync, presence offline)");
+        println!("Booplet inbox report (classic /sync, presence offline)");
         println!("user:        {}", opened.record.user_id);
         println!("recovery:    {}", status.recovery_state);
         let bridges = inventory
@@ -2026,7 +2025,7 @@ fn inbox_latest_event(client: &matrix_sdk::Client, room_id: &str) -> (String, i6
     }
 }
 
-fn preview_state(row: &beeper_lite_core::roomlist::RoomRow) -> &'static str {
+fn preview_state(row: &booplet_core::roomlist::RoomRow) -> &'static str {
     if row.preview_utd {
         "utd"
     } else if row.preview.is_some() {

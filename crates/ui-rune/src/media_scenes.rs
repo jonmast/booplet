@@ -9,7 +9,7 @@
 //! `ispe`), which is enough for the container probe and for the decoder to say
 //! what this build can do with it. No real photo is embedded.
 
-use beeper_lite_ui_model::model::{Media, MediaSpec, Msg, Reaction};
+use booplet_ui_model::model::{Media, MediaSpec, Msg, Reaction};
 use rune::El;
 
 use crate::app::{AppMsg, AppState};

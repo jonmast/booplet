@@ -8,13 +8,13 @@ use gtk::glib;
 
 static START: OnceLock<Instant> = OnceLock::new();
 
-/// Start the startup trace clock (no-op unless `BEEPER_STARTUP_TRACE` is set).
+/// Start the startup trace clock (no-op unless `BOOPLET_STARTUP_TRACE` is set).
 pub fn trace_start() {
     let _ = START.set(Instant::now());
 }
 
 pub fn trace(label: &str) {
-    if std::env::var_os("BEEPER_STARTUP_TRACE").is_none() {
+    if std::env::var_os("BOOPLET_STARTUP_TRACE").is_none() {
         return;
     }
     if let Some(start) = START.get() {

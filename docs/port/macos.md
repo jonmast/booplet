@@ -121,8 +121,8 @@ the `macos-check` shell only used Zig because this host has no Darwin compiler.
 
 ```sh
 git checkout ui/rune && git pull --ff-only
-scripts/mac-app                     # cargo build --release, then dist/beeper-lite.app
-open dist/beeper-lite.app
+scripts/mac-app                     # cargo build --release, then dist/Booplet.app
+open dist/Booplet.app
 ```
 
 Other invocations:
@@ -141,15 +141,15 @@ For a universal app, build `--target x86_64-apple-darwin` and
 Bundle layout:
 
 ```
-dist/beeper-lite.app/Contents/
+dist/Booplet.app/Contents/
   Info.plist
-  MacOS/beeper-lite-rune
+  MacOS/booplet-rune
   Resources/AppIcon.icns        # from crates/ui-rune/assets/AppIcon.png
   _CodeSignature/                # ad-hoc signature
 ```
 
 Info.plist keys the script writes: `CFBundleIdentifier` (default
-`com.beeperlite.rune`; keep it stable — TCC/notarization/updates key on it),
+`com.booplet.rune`; keep it stable — TCC/notarization/updates key on it),
 `CFBundleExecutable`, `CFBundleName`/`DisplayName`, `CFBundleShortVersionString`
 (from `git describe`, numeric-only) and `CFBundleVersion` (commit count),
 `CFBundlePackageType=APPL`, `CFBundleIconFile=AppIcon`,
@@ -182,15 +182,15 @@ machine) before you can distribute it; the script does not bundle Homebrew dylib
 
 ```sh
 nix develop .#macos-check -c \
-  cargo check -p beeper-lite-rune --target aarch64-apple-darwin
+  cargo check -p booplet-rune --target aarch64-apple-darwin
 #    Finished `dev` profile ... in 1m 54s (exit 0, first run from an empty tree)
 
 nix develop .#macos-check -c \
-  cargo check -p beeper-lite-rune --features live --target aarch64-apple-darwin
+  cargo check -p booplet-rune --features live --target aarch64-apple-darwin
 #    Finished `dev` profile ... (exit 0; 14 matrix-sdk crates in the Darwin tree)
 
 nix develop .#macos-check -c \
-  cargo check -p beeper-lite-rune --features heic --target aarch64-apple-darwin
+  cargo check -p booplet-rune --features heic --target aarch64-apple-darwin
 #    Finished `dev` profile ... (exit 0; check does not link libheif)
 ```
 
@@ -230,11 +230,11 @@ after copying, and notarization does not accept it.
 4. Notarize and staple:
 
    ```sh
-   ditto -c -k --keepParent dist/beeper-lite.app dist/beeper-lite.zip
-   xcrun notarytool submit dist/beeper-lite.zip \
+   ditto -c -k --keepParent dist/Booplet.app dist/Booplet.zip
+   xcrun notarytool submit dist/Booplet.zip \
      --keychain-profile "beeper-notary" --wait
-   xcrun stapler staple dist/beeper-lite.app
-   spctl -a -vvv dist/beeper-lite.app     # accepted, source=Notarized Developer ID
+   xcrun stapler staple dist/Booplet.app
+   spctl -a -vvv dist/Booplet.app     # accepted, source=Notarized Developer ID
    ```
 
    `notarytool` credentials live in a keychain profile
@@ -248,10 +248,12 @@ Notes:
 
 * The bundle id and the Developer ID team must stay the same across releases;
   changing either resets TCC permissions and notarization history.
-* Keychain items use service `beeper-lite` and account `{key}|{canonical data
+* Keychain items use service `booplet` and account `{key}|{canonical data
   dir}` (see `docs/research/macos-port.md`). They are **not** keyed by bundle id,
-  so the data dir matters: a different `BEEPERLITE_DATA_DIR` is a different
-  item.
+  so the data dir matters: a different `BOOPLET_DATA_DIR` is a different
+  item. On the first start of a Booplet build, `core::migrate` moves the
+  `beeper-lite` data dir to `booplet` and copies the Keychain item from the old
+  service to the new one (then deletes the old item).
 * Auto-update (Sparkle) and a login item are not implemented; both need their own
   signing/plist decisions.
 
@@ -261,9 +263,9 @@ Build with `scripts/mac-app` first. Tick each item; failures are the first real
 data this port gets on AppKit.
 
 1. **It builds and opens.** `scripts/mac-app` exits 0 and prints the bundle; the
-   ad-hoc `codesign --verify` passes. `open dist/beeper-lite.app` shows one window
+   ad-hoc `codesign --verify` passes. `open dist/Booplet.app` shows one window
    (about 1340×900, minimum 360×480), the Dock icon, and no log noise in Console
-   for `beeper-lite-rune`.
+   for `booplet-rune`.
 2. **Titlebar.** The traffic lights sit in the 28 pt band, clear of the inbox and
    the chat; dragging the band moves the window; double-clicking it zooms (per
    System Settings). Resize to 360 pt wide and back. Full screen (⌃⌘F) removes
@@ -288,7 +290,7 @@ data this port gets on AppKit.
    from Terminal so the env var reaches the process:
 
    ```sh
-   BEEPER_LIVE=1 dist/beeper-lite.app/Contents/MacOS/beeper-lite-rune
+   BEEPER_LIVE=1 dist/Booplet.app/Contents/MacOS/booplet-rune
    ```
 
    Expected: one Keychain prompt ("… wants to access key … in your keychain") or
@@ -302,14 +304,14 @@ data this port gets on AppKit.
    1400 pt wide; open the chat info panel (i) at both widths (dock vs sheet).
 8. **Emoji and text at Retina.** On a 2x display check text, emoji and the
    emoji picker are crisp (no half-pixel hairlines); optionally compare with
-   `target/release/beeper-lite-rune --snap` — the offscreen renderer is not a
+   `target/release/booplet-rune --snap` — the offscreen renderer is not a
    compositor, so treat the screenshot as reference, not proof.
 9. **Quit/relaunch keeps the last chat.** Open a chat that is not the first row,
    ⌘Q, relaunch: the same chat opens. `~/Library/Application
-   Support/beeper-lite/ui-state.json` contains `last_chat` for it.
+   Support/booplet/ui-state.json` contains `last_chat` for it.
 10. **Settings persist.** Change theme (Light/Dark), accent and density, quit,
     relaunch: they are restored and there is no width/mode in
-    `~/Library/Application Support/beeper-lite/ui-settings.json`.
+    `~/Library/Application Support/booplet/ui-settings.json`.
 11. **No crash on the media surfaces.** Open a photo in the lightbox, zoom, close;
     play a voice note and a video if the mock offers the controls; the window
     stays responsive and idle CPU drops to zero after the close (Activity
@@ -319,7 +321,7 @@ data this port gets on AppKit.
     AppKit observations; none of them can be produced on the Linux host.
 
 If a step fails, the smallest useful artefact is a Console excerpt for
-`beeper-lite-rune` plus the exact window size — not a screenshot of the whole
+`booplet-rune` plus the exact window size — not a screenshot of the whole
 desktop.
 
 ## Unverified / known gaps

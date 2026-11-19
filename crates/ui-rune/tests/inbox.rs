@@ -8,23 +8,23 @@
 //! reads every row's y on every frame and asserts there is no step and that the
 //! rows land where Beeper's order says they should.
 
-use beeper_lite_rune::inbox_chrome::{FAV_MAX, FavKey, favourite_chats};
-use beeper_lite_rune::keys::{
+use booplet_rune::inbox_chrome::{FAV_MAX, FavKey, favourite_chats};
+use booplet_rune::keys::{
     ChatListKey, ChatRowKey, InboxChipKey, InboxNewChatKey, InboxSearchKey, InboxSettingsKey,
     InboxUnreadKey, RowActionKey,
 };
-use beeper_lite_rune::shortcuts::{self, Action};
-use beeper_lite_rune::view::inbox::rows;
-use beeper_lite_rune::{AppMsg, AppState, view};
-use beeper_lite_ui_model::backend::{Backend, BackendEvent, ChatDiff};
-use beeper_lite_ui_model::model::{Chat, InboxFilter, Network, Tick, inbox_order};
+use booplet_rune::shortcuts::{self, Action};
+use booplet_rune::view::inbox::rows;
+use booplet_rune::{AppMsg, AppState, view};
+use booplet_ui_model::backend::{Backend, BackendEvent, ChatDiff};
+use booplet_ui_model::model::{Chat, InboxFilter, Network, Tick, inbox_order};
 use rune::{Env, Key, KeyEvent, Mods, PointerButton, Runtime, Tx};
 use std::rc::Rc;
 
 fn runtime(state: AppState) -> Runtime<AppState> {
     let mut rt = Runtime::new(state, view, (1200.0, 900.0), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -205,7 +205,7 @@ fn every_beeper_filter_works_over_a_thousand_rows() {
         s.update(AppMsg::Filter(filter), &mut tx);
         assert_eq!(
             s.visible_ids().len(),
-            beeper_lite_rune::inbox_chrome::total(&s.chats, filter),
+            booplet_rune::inbox_chrome::total(&s.chats, filter),
             "the count and the rows agree under {filter:?}"
         );
     }
@@ -285,8 +285,8 @@ fn pin_mute_and_mark_unread_change_state_and_order() {
 
 #[test]
 fn previews_follow_core_beeper_rules() {
-    use beeper_lite_core::classify::ChatType;
-    use beeper_lite_core::roomlist::preview_line;
+    use booplet_core::classify::ChatType;
+    use booplet_core::roomlist::preview_line;
 
     let case = |body: &str, sender: Option<&str>, own: bool, kind: ChatType| {
         let mut c = Chat::empty("c", "Chat", Network::WhatsApp);
@@ -350,7 +350,7 @@ fn a_draft_preview_carries_the_live_text() {
     assert!(s.chat(&id).map(|c| c.draft).unwrap_or(false));
     // The row shows the live draft, not the last message.
     assert_eq!(
-        beeper_lite_rune::inbox_row::preview_line(&s, s.chat(&id).expect("the chat")),
+        booplet_rune::inbox_row::preview_line(&s, s.chat(&id).expect("the chat")),
         "Draft: half a thought"
     );
 }
@@ -1153,7 +1153,7 @@ fn favourites_are_a_sidebar_surface_not_a_compact_one() {
 
 #[test]
 fn the_favourites_grid_reflows_with_the_pane_and_caps_at_nine() {
-    use beeper_lite_rune::inbox_chrome::{favourite_cell_w, favourite_columns};
+    use booplet_rune::inbox_chrome::{favourite_cell_w, favourite_columns};
     assert_eq!(favourite_columns(320.0), 5, "the sidebar's five columns");
     assert_eq!(favourite_columns(400.0), 6, "a wider pane gains a column");
     assert_eq!(favourite_columns(240.0), 3, "a narrow pane loses one");
@@ -1270,8 +1270,8 @@ fn the_header_badge_carries_the_inbox_unread_total() {
         c.archived = i % 3 == 0;
         c.unread = 1;
     }
-    let inbox = beeper_lite_rune::inbox_chrome::space_unread(&s.chats, false);
-    let archive = beeper_lite_rune::inbox_chrome::space_unread(&s.chats, true);
+    let inbox = booplet_rune::inbox_chrome::space_unread(&s.chats, false);
+    let archive = booplet_rune::inbox_chrome::space_unread(&s.chats, true);
     assert!(inbox > 0 && archive > 0, "the fixture has both spaces");
     let rt = runtime(s);
     let texts = texts_under(&rt, InboxUnreadKey::raw().as_str());
@@ -1336,12 +1336,12 @@ fn a_mention_badge_is_not_the_unread_pill() {
     let badge = elements
         .iter()
         .find(|e| {
-            e.fill.hex() == beeper_lite_rune::theme::mention_fill(true).hex()
+            e.fill.hex() == booplet_rune::theme::mention_fill(true).hex()
                 && (e.radius - 5.0).abs() < 0.01
         })
         .expect("the @ sits in a mention-filled squircle");
     assert!(
-        beeper_lite_rune::theme::contrast(badge.fill, rune::Color::WHITE) >= 4.5,
+        booplet_rune::theme::contrast(badge.fill, rune::Color::WHITE) >= 4.5,
         "white @ on the mention fill clears 4.5:1"
     );
 }
@@ -1376,7 +1376,7 @@ impl Backend for Live {
     fn chats(&self) -> Vec<Chat> {
         self.chats.clone()
     }
-    fn open_chat(&self, _id: &str) -> Vec<beeper_lite_ui_model::model::Msg> {
+    fn open_chat(&self, _id: &str) -> Vec<booplet_ui_model::model::Msg> {
         Vec::new()
     }
 }

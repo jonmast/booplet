@@ -1,4 +1,4 @@
-//! beeper-lite core: Beeper login, Matrix session, sync, classification, inbox.
+//! Booplet core: Beeper login, Matrix session, sync, classification, inbox.
 //!
 //! The crate is UI-agnostic and STRICTLY READ-ONLY against the live account:
 //! no message sends, reactions, typing, receipts/read markers, redactions,
@@ -17,6 +17,7 @@ pub mod eventcache;
 pub mod features;
 pub mod inbox;
 pub mod matrix;
+pub mod migrate;
 pub mod provision;
 pub mod report;
 pub mod roomlist;

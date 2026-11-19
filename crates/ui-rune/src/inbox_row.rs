@@ -15,7 +15,7 @@
 //! stay quiet (a grey dot only for a mention), and the row's own message carries
 //! read-status checks.
 
-use beeper_lite_ui_model::model::{Chat, Tick};
+use booplet_ui_model::model::{Chat, Tick};
 use rune::{Color, El, Key, KeyEvent, TextStyle, Tx, col, el, row, text, tok};
 
 use crate::app::{AppMsg, AppState};

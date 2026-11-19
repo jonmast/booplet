@@ -31,7 +31,10 @@ use linux::LinuxStore as Platform;
 #[cfg(target_os = "macos")]
 use macos::MacStore as Platform;
 
-const APP_ATTR: &str = "beeper-lite";
+const APP_ATTR: &str = "booplet";
+/// Service name used by builds before the Booplet rename. Only the migration
+/// reads it (see [`crate::migrate`]).
+pub(crate) const LEGACY_APP_ATTR: &str = "beeper-lite";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Storage {
@@ -60,6 +63,10 @@ impl std::fmt::Display for Storage {
 #[allow(async_fn_in_trait)]
 pub trait SecretStore {
     async fn load(&self, key: &str) -> Result<Option<Vec<u8>>>;
+    /// Load only from the platform service, never from the file fallback.
+    /// The migration uses this to answer "does the new service already hold
+    /// an item?", which must not be confused with a fallback file.
+    async fn load_service(&self, key: &str) -> Result<Option<Vec<u8>>>;
     /// Save a secret. Returns which backend was used.
     async fn save(&self, key: &str, secret: &[u8]) -> Result<Storage>;
     async fn delete(&self, key: &str) -> Result<()>;
@@ -72,11 +79,22 @@ impl PlatformStore {
     pub fn new(config: &Config) -> Self {
         Self(Platform::new(config))
     }
+
+    /// A store pointed at the pre-rename service and data-dir scope. Only the
+    /// migration constructs one, and it is never written to.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn legacy(config: &Config, scope: String) -> Self {
+        Self(Platform::legacy(config, scope))
+    }
 }
 
 impl SecretStore for PlatformStore {
     async fn load(&self, key: &str) -> Result<Option<Vec<u8>>> {
         self.0.load(key).await
+    }
+
+    async fn load_service(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        self.0.load_service(key).await
     }
 
     async fn save(&self, key: &str, secret: &[u8]) -> Result<Storage> {
@@ -86,6 +104,66 @@ impl SecretStore for PlatformStore {
     async fn delete(&self, key: &str) -> Result<()> {
         self.0.delete(key).await
     }
+}
+
+/// Copy a secret from the pre-rename service to the Booplet one.
+///
+/// * If the new service already has an item, nothing is read or written.
+/// * Otherwise the legacy item (scoped first, then the unscoped form on Linux,
+///   then the file fallback) is copied to the new service.
+/// * The legacy item is deleted only after a copy that really used the
+///   platform service. If the service was unavailable and [`save`] fell back
+///   to a 0600 file, the old item is kept.
+///
+/// [`save`]: SecretStore::save
+pub(crate) async fn migrate_secret<N, L>(
+    new: &N,
+    legacy: &L,
+    key: &str,
+) -> Result<crate::migrate::SecretMigration>
+where
+    N: SecretStore,
+    L: SecretStore,
+{
+    use crate::migrate::SecretMigration;
+
+    if new.load_service(key).await?.is_some() {
+        return Ok(SecretMigration::AlreadyPresent);
+    }
+    let Some(secret) = legacy.load(key).await? else {
+        return Ok(SecretMigration::NothingToDo);
+    };
+    // The data-dir migration may already have brought a file fallback to the
+    // new location. Never replace a *different* value. If it is the same
+    // secret, move it into the new service (the backends drop the stale file)
+    // before removing the legacy entry.
+    if let Some(existing) = new.load(key).await? {
+        if existing != secret {
+            warn!(
+                "the new secret location already has a different item; \
+                 kept it and the pre-rename entry"
+            );
+            return Ok(SecretMigration::KeptNewLocation);
+        }
+        let storage = new.save(key, &secret).await?;
+        if storage == Storage::File {
+            warn!("the platform secret store is unavailable; kept the pre-rename entry");
+            return Ok(SecretMigration::CopiedLegacyKept);
+        }
+        if let Err(e) = legacy.delete(key).await {
+            warn!(%e, "could not delete the duplicate pre-rename secret");
+        }
+        return Ok(SecretMigration::Copied);
+    }
+    let storage = new.save(key, &secret).await?;
+    if storage == Storage::File {
+        warn!("the platform secret store is unavailable; kept the pre-rename entry");
+        return Ok(SecretMigration::CopiedLegacyKept);
+    }
+    if let Err(e) = legacy.delete(key).await {
+        warn!(%e, "could not delete the pre-rename secret after copying it");
+    }
+    Ok(SecretMigration::Copied)
 }
 
 /// 0600 JSON files in the data dir, used when the platform store is
@@ -152,6 +230,11 @@ impl SecretStore for FileStore {
         FileStore::load(self, key)
     }
 
+    async fn load_service(&self, _key: &str) -> Result<Option<Vec<u8>>> {
+        // There is no platform service on these targets.
+        Ok(None)
+    }
+
     async fn save(&self, key: &str, secret: &[u8]) -> Result<Storage> {
         FileStore::save(self, key, secret)?;
         Ok(Storage::File)
@@ -205,4 +288,189 @@ fn check_file_mode(path: &Path) -> Result<()> {
 #[cfg(not(unix))]
 fn check_file_mode(_path: &Path) -> Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// In-memory [`SecretStore`]. Nothing here talks to the real Secret
+    /// Service or Keychain.
+    #[derive(Default)]
+    struct FakeStore {
+        service: Mutex<HashMap<String, Vec<u8>>>,
+        file: Mutex<HashMap<String, Vec<u8>>>,
+        /// `false` makes `save` fall back to the file map, like an unavailable
+        /// platform service.
+        service_available: bool,
+    }
+
+    impl FakeStore {
+        fn with_service() -> Self {
+            Self {
+                service_available: true,
+                ..Self::default()
+            }
+        }
+
+        fn put_service(&self, key: &str, value: &[u8]) {
+            self.service
+                .lock()
+                .unwrap()
+                .insert(key.to_owned(), value.to_vec());
+        }
+
+        fn put_file(&self, key: &str, value: &[u8]) {
+            self.file
+                .lock()
+                .unwrap()
+                .insert(key.to_owned(), value.to_vec());
+        }
+
+        fn service_value(&self, key: &str) -> Option<Vec<u8>> {
+            self.service.lock().unwrap().get(key).cloned()
+        }
+
+        fn file_value(&self, key: &str) -> Option<Vec<u8>> {
+            self.file.lock().unwrap().get(key).cloned()
+        }
+    }
+
+    impl SecretStore for FakeStore {
+        async fn load(&self, key: &str) -> Result<Option<Vec<u8>>> {
+            Ok(self.service_value(key).or_else(|| self.file_value(key)))
+        }
+
+        async fn load_service(&self, key: &str) -> Result<Option<Vec<u8>>> {
+            Ok(self.service_value(key))
+        }
+
+        async fn save(&self, key: &str, secret: &[u8]) -> Result<Storage> {
+            if self.service_available {
+                self.put_service(key, secret);
+                // The platform backends drop a stale file fallback.
+                self.file.lock().unwrap().remove(key);
+                Ok(Storage::SecretService)
+            } else {
+                self.put_file(key, secret);
+                Ok(Storage::File)
+            }
+        }
+
+        async fn delete(&self, key: &str) -> Result<()> {
+            self.service.lock().unwrap().remove(key);
+            self.file.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn copies_then_deletes_the_legacy_secret() {
+        let new = FakeStore::with_service();
+        let legacy = FakeStore::with_service();
+        legacy.put_service("session", b"old-secret");
+
+        let result = migrate_secret(&new, &legacy, "session").await.unwrap();
+        assert_eq!(result, crate::migrate::SecretMigration::Copied);
+        assert_eq!(
+            new.service_value("session").as_deref(),
+            Some(&b"old-secret"[..])
+        );
+        assert_eq!(legacy.service_value("session"), None);
+    }
+
+    #[tokio::test]
+    async fn migration_is_idempotent() {
+        let new = FakeStore::with_service();
+        let legacy = FakeStore::with_service();
+        legacy.put_service("session", b"old-secret");
+
+        migrate_secret(&new, &legacy, "session").await.unwrap();
+        let again = migrate_secret(&new, &legacy, "session").await.unwrap();
+        assert_eq!(again, crate::migrate::SecretMigration::AlreadyPresent);
+        assert_eq!(
+            new.service_value("session").as_deref(),
+            Some(&b"old-secret"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn never_overwrites_a_secret_at_the_new_location() {
+        let new = FakeStore::with_service();
+        let legacy = FakeStore::with_service();
+        new.put_service("session", b"new-secret");
+        legacy.put_service("session", b"old-secret");
+
+        let result = migrate_secret(&new, &legacy, "session").await.unwrap();
+        assert_eq!(result, crate::migrate::SecretMigration::AlreadyPresent);
+        assert_eq!(
+            new.service_value("session").as_deref(),
+            Some(&b"new-secret"[..])
+        );
+        assert_eq!(
+            legacy.service_value("session").as_deref(),
+            Some(&b"old-secret"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_a_different_file_fallback_at_the_new_location() {
+        let new = FakeStore::with_service();
+        let legacy = FakeStore::with_service();
+        new.put_file("session", b"new-file");
+        legacy.put_service("session", b"old-secret");
+
+        let result = migrate_secret(&new, &legacy, "session").await.unwrap();
+        assert_eq!(result, crate::migrate::SecretMigration::KeptNewLocation);
+        assert_eq!(new.file_value("session").as_deref(), Some(&b"new-file"[..]));
+        assert_eq!(new.service_value("session"), None);
+        assert_eq!(
+            legacy.service_value("session").as_deref(),
+            Some(&b"old-secret"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn deletes_a_duplicate_when_the_file_already_holds_the_same_secret() {
+        let new = FakeStore::with_service();
+        let legacy = FakeStore::with_service();
+        new.put_file("session", b"same");
+        legacy.put_service("session", b"same");
+
+        let result = migrate_secret(&new, &legacy, "session").await.unwrap();
+        assert_eq!(result, crate::migrate::SecretMigration::Copied);
+        assert_eq!(new.file_value("session"), None);
+        assert_eq!(new.service_value("session").as_deref(), Some(&b"same"[..]));
+        assert_eq!(legacy.service_value("session"), None);
+    }
+
+    #[tokio::test]
+    async fn keeps_the_legacy_entry_when_only_the_file_fallback_works() {
+        let new = FakeStore::default();
+        let legacy = FakeStore::with_service();
+        legacy.put_service("session", b"old-secret");
+
+        let result = migrate_secret(&new, &legacy, "session").await.unwrap();
+        assert_eq!(result, crate::migrate::SecretMigration::CopiedLegacyKept);
+        assert_eq!(
+            new.file_value("session").as_deref(),
+            Some(&b"old-secret"[..])
+        );
+        assert_eq!(
+            legacy.service_value("session").as_deref(),
+            Some(&b"old-secret"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn nothing_to_migrate_is_a_no_op() {
+        let new = FakeStore::with_service();
+        let legacy = FakeStore::with_service();
+
+        let result = migrate_secret(&new, &legacy, "session").await.unwrap();
+        assert_eq!(result, crate::migrate::SecretMigration::NothingToDo);
+        assert_eq!(new.service_value("session"), None);
+    }
 }

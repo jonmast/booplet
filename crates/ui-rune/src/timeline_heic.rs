@@ -19,7 +19,7 @@
 //! ```sh
 //! # libheif's dev output must be on the linker path
 //! LIBRARY_PATH=/path/to/libheif/lib \
-//!   cargo test -p beeper-lite-rune --features heic
+//!   cargo test -p booplet-rune --features heic
 //! ```
 //!
 //! The `heic` feature is off by default: no snapshots, no CI job and no other

@@ -1,4 +1,4 @@
-# Release builds for the Rune app (`beeper-lite-rune`).
+# Release builds for the Rune app (`booplet-rune`).
 #
 # Triggers:
 #   * a `v*` tag push (the normal path), and
@@ -98,28 +98,28 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-linux
-      - name: Build beeper-lite-rune (release, live + live-send)
+      - name: Build booplet-rune (release, live + live-send)
         run: |
-          cargo build --release --locked -p beeper-lite-rune --features live,live-send
+          cargo build --release --locked -p booplet-rune --features live,live-send
       - name: Package the Linux tarball
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          stage="dist/beeper-lite-${VERSION}-linux-x86_64"
+          stage="dist/booplet-${VERSION}-linux-x86_64"
           mkdir -p "$stage"
-          cp target/release/beeper-lite-rune "$stage/"
+          cp target/release/booplet-rune "$stage/"
           cp README.md LICENSE "$stage/"
-          tar -C dist -czf "dist/beeper-lite-${VERSION}-linux-x86_64.tar.gz" \
-            "beeper-lite-${VERSION}-linux-x86_64"
-          (cd dist && sha256sum "beeper-lite-${VERSION}-linux-x86_64.tar.gz" \
-            > "beeper-lite-${VERSION}-linux-x86_64.tar.gz.sha256")
+          tar -C dist -czf "dist/booplet-${VERSION}-linux-x86_64.tar.gz" \
+            "booplet-${VERSION}-linux-x86_64"
+          (cd dist && sha256sum "booplet-${VERSION}-linux-x86_64.tar.gz" \
+            > "booplet-${VERSION}-linux-x86_64.tar.gz.sha256")
       - uses: actions/upload-artifact@v4
         with:
-          name: beeper-lite-linux-x86_64
+          name: booplet-linux-x86_64
           path: |
-            dist/beeper-lite-*-linux-x86_64.tar.gz
-            dist/beeper-lite-*-linux-x86_64.tar.gz.sha256
+            dist/booplet-*-linux-x86_64.tar.gz
+            dist/booplet-*-linux-x86_64.tar.gz.sha256
           if-no-files-found: error
 
   macos:
@@ -140,16 +140,16 @@ jobs:
       - name: Build and package the .app (ad-hoc signed)
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
-          BEEPER_VERSION: ${{ needs.prepare.outputs.version }}
+          BOOPLET_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           scripts/mac-app --features live,live-send
-          ditto -c -k --keepParent dist/beeper-lite.app \
-            "dist/beeper-lite-${VERSION}-macos-aarch64.zip"
+          ditto -c -k --keepParent dist/Booplet.app \
+            "dist/booplet-${VERSION}-macos-aarch64.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: beeper-lite-macos-aarch64
-          path: dist/beeper-lite-*-macos-aarch64.zip
+          name: booplet-macos-aarch64
+          path: dist/booplet-*-macos-aarch64.zip
           if-no-files-found: error
 
   release:

@@ -1,7 +1,7 @@
 //! Emoji picker + `:shortcode:` completion popup.
 //!
 //! Both widgets are plain `GtkPopover`s anchored by the composer. They share a
-//! [`beeper_lite_core::emoji::Store`] (recents, skin tone) and the same ranking code, so a
+//! [`booplet_core::emoji::Store`] (recents, skin tone) and the same ranking code, so a
 //! pick in either place shows up in the other.
 //!
 //! The picker is a searchable, category-filtered flow grid. The completion
@@ -15,7 +15,7 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 
-use beeper_lite_core::emoji::{self, Emoji, Group, SkinTone, Store};
+use booplet_core::emoji::{self, Emoji, Group, SkinTone, Store};
 
 // ---------------------------------------------------------------------------
 // Picker

@@ -14,18 +14,18 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::keys::{
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::keys::{
     MatchedPhotoKey, MediaFilmKey, MediaKey, MediaNextKey, MediaOpenKey, MediaPrevKey,
     MediaSaveKey, MediaThumbKey, MediaTitleKey, MediaZoomLabelKey, TimelineKey, VoicePlayKey,
     VoiceTimeKey,
 };
-use beeper_lite_rune::media_audio::FakeLog;
-use beeper_lite_rune::media_video::FakeExternal;
-use beeper_lite_rune::media_viewer::{MediaMsg, VIEW_PX};
-use beeper_lite_rune::timeline_fixtures as fx;
-use beeper_lite_ui_model::backend::{Backend, MediaRequest};
-use beeper_lite_ui_model::model::{Chat, Media, MediaSpec, Msg, Network};
+use booplet_rune::media_audio::FakeLog;
+use booplet_rune::media_video::FakeExternal;
+use booplet_rune::media_viewer::{MediaMsg, VIEW_PX};
+use booplet_rune::timeline_fixtures as fx;
+use booplet_ui_model::backend::{Backend, MediaRequest};
+use booplet_ui_model::model::{Chat, Media, MediaSpec, Msg, Network};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 const NOW: i64 = 1_763_251_200;
@@ -34,14 +34,9 @@ fn runtime(rows: Vec<Msg>, size: (f32, f32)) -> Runtime<AppState> {
     let mut state = AppState::fixture();
     state.timeline = rows;
     state.composer.focused = false;
-    let mut rt = Runtime::new(
-        state,
-        beeper_lite_rune::view::view,
-        size,
-        Env::new(true, 1.0),
-    );
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    let mut rt = Runtime::new(state, booplet_rune::view::view, size, Env::new(true, 1.0));
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -345,7 +340,7 @@ fn zoom_and_pan_move_the_picture_without_moving_the_stage() {
     let key = picture_key.as_str();
     let fit = rt.presented(key).expect("the picture").0;
     let stage = rt
-        .presented(beeper_lite_rune::keys::MediaStageKey::raw().as_str())
+        .presented(booplet_rune::keys::MediaStageKey::raw().as_str())
         .expect("the stage")
         .0;
     assert!(rt.state.viewer.zoom == 1.0);
@@ -363,7 +358,7 @@ fn zoom_and_pan_move_the_picture_without_moving_the_stage() {
         "scaled about its own centre: {zoom_centre:?} vs {fit_centre:?}"
     );
     let stage_after = rt
-        .presented(beeper_lite_rune::keys::MediaStageKey::raw().as_str())
+        .presented(booplet_rune::keys::MediaStageKey::raw().as_str())
         .expect("the stage")
         .0;
     assert_eq!(stage, stage_after, "the stage did not move");
@@ -651,12 +646,12 @@ fn a_live_voice_note_asks_for_the_file_then_starts_when_it_arrives() {
     state.timeline = vec![msg];
     let mut rt = Runtime::new(
         state,
-        beeper_lite_rune::view::view,
+        booplet_rune::view::view,
         (1000.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     let log = audio_log(&rt);
@@ -814,7 +809,7 @@ fn opening_a_clip_without_a_handoff_folder_is_refused() {
 // ---------------------------------------------------------------------------
 
 fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("beeper-lite-media-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("booplet-media-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("a temp folder");
     dir
@@ -841,7 +836,7 @@ fn save_writes_the_photo_to_the_downloads_folder_and_never_overwrites() {
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    assert!(name.starts_with("beeper-photo-media-9"), "{name}");
+    assert!(name.starts_with("booplet-photo-media-9"), "{name}");
     assert!(
         name.ends_with(".png"),
         "a mock photo is encoded as PNG: {name}"
@@ -906,7 +901,7 @@ fn a_heic_blob_becomes_a_note_instead_of_a_broken_picture() {
         .clone()
         .expect("the viewer asked for the still");
     assert!(key.starts_with("view:"), "{key}");
-    let bytes = beeper_lite_rune::media_scenes::synthetic_heif(3024, 4032);
+    let bytes = booplet_rune::media_scenes::synthetic_heif(3024, 4032);
     apply(
         &mut rt,
         AppMsg::MediaLoaded {
@@ -1054,12 +1049,12 @@ fn a_live_photo_is_requested_once_at_full_size_and_released_on_close() {
     state.timeline = vec![live_photo("mxc://beeper.com/big")];
     let mut rt = Runtime::new(
         state,
-        beeper_lite_rune::view::view,
+        booplet_rune::view::view,
         (1000.0, 800.0),
         Env::new(true, 1.0),
     );
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
 

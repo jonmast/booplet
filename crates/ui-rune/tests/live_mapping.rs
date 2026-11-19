@@ -7,13 +7,13 @@
 //! `TimelineReset` paints the first page and every later `TimelineChanges`
 //! batch is applied in place, so a sync never rebuilds the list.
 
-use beeper_lite_rune::AppState;
-use beeper_lite_rune::app::AppMsg;
-use beeper_lite_rune::timeline_rows;
-use beeper_lite_ui_model::backend::BackendEvent;
-use beeper_lite_ui_model::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
-use beeper_lite_ui_model::live_map::{EventInput, Kind, MapContext, SendState};
-use beeper_lite_ui_model::model::{Media, MediaSpec, Msg, Network, Tick};
+use booplet_rune::AppState;
+use booplet_rune::app::AppMsg;
+use booplet_rune::timeline_rows;
+use booplet_ui_model::backend::BackendEvent;
+use booplet_ui_model::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
+use booplet_ui_model::live_map::{EventInput, Kind, MapContext, SendState};
+use booplet_ui_model::model::{Media, MediaSpec, Msg, Network, Tick};
 use rune::Tx;
 
 fn text(id: &str, body: &str, sender: &str, own: bool) -> Msg {

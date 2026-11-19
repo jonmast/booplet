@@ -7,15 +7,15 @@
 //! leave the layout in a narrow state — the GTK app shipped a stale "compact"
 //! pin that did exactly that (8fcbd17).
 
-use beeper_lite_rune::app::WIDE_AT;
-use beeper_lite_rune::keys::{ChatListKey, ChatRowKey, CompactBackKey, TimelineKey};
-use beeper_lite_rune::{AppState, view};
+use booplet_rune::app::WIDE_AT;
+use booplet_rune::keys::{ChatListKey, ChatRowKey, CompactBackKey, TimelineKey};
+use booplet_rune::{AppState, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 fn runtime(w: f32, h: f32) -> Runtime<AppState> {
     let mut rt = Runtime::new(AppState::fixture(), view, (w, h), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -238,8 +238,7 @@ fn compact_has_no_rail_and_the_switcher_reaches_every_chat() {
     assert!(rt.presented("rail").is_none());
     assert!(rt.presented("chat-list").is_none());
     let mut tx = rune::Tx::default();
-    rt.state
-        .update(beeper_lite_rune::AppMsg::OpenSwitcher, &mut tx);
+    rt.state.update(booplet_rune::AppMsg::OpenSwitcher, &mut tx);
     rt.invalidate();
     rt.frame(1.0 / 60.0);
     assert!(rt.presented("switcher").is_some());

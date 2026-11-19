@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Isolated headless-Wayland sessions for beeper-lite UI QA.
+# Isolated headless-Wayland sessions for booplet UI QA.
 #
 #   scripts/qa/session.sh start <name> [options] [-- KEY=VAL ...]
 #   scripts/qa/session.sh shot|click|move|scroll|key|type|tree|rss|log|resize
@@ -263,8 +263,8 @@ EOF
         printf 'export WAYLAND_DISPLAY=%q\n' "$WD"
         printf 'export SWAYSOCK=%q\n' "$SOCK"
         printf 'export DBUS_SESSION_BUS_ADDRESS=%q\n' "$DBUS_ADDR"
-        printf 'export BEEPER_MOCK=1\n'
-        printf 'export BEEPER_THEME=%q\n' "$theme"
+        printf 'export BOOPLET_MOCK=1\n'
+        printf 'export BOOPLET_THEME=%q\n' "$theme"
         printf 'export PATH=%q\n' "$BLQA_TOOL_PATH:$PATH"
     } >"$DIR/env.sh"
 

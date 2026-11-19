@@ -1,17 +1,17 @@
 [package]
-name = "beeper-lite-cli"
-description = "beeper-lite spike/testing CLI (bl)"
+name = "booplet-cli"
+description = "Booplet spike/testing CLI (booplet)"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
 [[bin]]
-name = "bl"
+name = "booplet"
 path = "src/main.rs"
 
 [dependencies]
-beeper-lite-core = { path = "../core" }
+booplet-core = { path = "../core" }
 matrix-sdk.workspace = true
 matrix-sdk-base.workspace = true
 matrix-sdk-ui.workspace = true

@@ -41,7 +41,7 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use beeper_lite_ui_model::model::MediaSpec;
+use booplet_ui_model::model::MediaSpec;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{
     CODEC_TYPE_AAC, CODEC_TYPE_FLAC, CODEC_TYPE_MP3, CODEC_TYPE_OPUS, CODEC_TYPE_PCM_S16LE,

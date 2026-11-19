@@ -74,6 +74,9 @@ pub async fn save(config: &Config, record: &SessionRecord) -> Result<Storage> {
 }
 
 pub async fn load(config: &Config) -> Result<Option<SessionRecord>> {
+    // First read of the session on this start: copy a pre-rename secret into
+    // the Booplet service before looking for it. Best-effort and idempotent.
+    crate::migrate::secrets(config).await;
     let Some(bytes) = PlatformStore::new(config).load(SESSION_KEY).await? else {
         return Ok(None);
     };
@@ -81,7 +84,7 @@ pub async fn load(config: &Config) -> Result<Option<SessionRecord>> {
         serde_json::from_slice(&bytes).context("parsing stored session record")?;
     if record.version != SESSION_VERSION {
         anyhow::bail!(
-            "stored session has version {} (this build expects {SESSION_VERSION}); run `bl logout` and log in again",
+            "stored session has version {} (this build expects {SESSION_VERSION}); run `booplet logout` and log in again",
             record.version
         );
     }

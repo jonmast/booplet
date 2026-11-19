@@ -4,7 +4,7 @@
 //! Voice notes must be real playable files for GStreamer, so the mock
 //! synthesises a short tone once per process; the viewer's video path similarly
 //! asks GStreamer for a tiny VP8/WebM test clip. Everything lives under
-//! `/tmp/opencode/beeper-lite` and is regenerated only when missing.
+//! `/tmp/opencode/booplet` and is regenerated only when missing.
 
 use std::path::PathBuf;
 
@@ -12,7 +12,7 @@ use gstreamer as gst;
 use gstreamer::prelude::*;
 
 pub fn cache_dir() -> PathBuf {
-    let dir = PathBuf::from("/tmp/opencode/beeper-lite");
+    let dir = PathBuf::from("/tmp/opencode/booplet");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -82,7 +82,7 @@ pub fn mock_voice_file() -> Option<PathBuf> {
     Some(path)
 }
 
-/// Voice playback helper process (`beeper-lite --voice-player <file>`).
+/// Voice playback helper process (`booplet-gtk --voice-player <file>`).
 ///
 /// Runs `playbin` in a short-lived child so the client process never pays for
 /// GStreamer's plugin registry, audio backends and buffers. Position is printed
@@ -97,7 +97,7 @@ pub fn voice_player_main(path: &str) -> i32 {
     };
     let uri = format!("file://{}", std::path::Path::new(path).to_string_lossy());
     playbin.set_property("uri", &uri);
-    if std::env::var("BEEPER_AUDIO_SINK").as_deref() == Ok("fakesink")
+    if std::env::var("BOOPLET_AUDIO_SINK").as_deref() == Ok("fakesink")
         && let Ok(sink) = gst::ElementFactory::make("fakesink")
             .property("sync", true)
             .build()

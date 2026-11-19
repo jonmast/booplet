@@ -2,14 +2,14 @@
 //!
 //! The email and recovery codes are entered in the app UI (never logged or
 //! persisted). Only the resulting Matrix access token + encrypted-store
-//! passphrase are stored, exactly like `bl login`.
+//! passphrase are stored, exactly like `booplet login`.
 
 use std::sync::{Arc, Mutex};
 
-use beeper_lite_core::api::{ApiError, BeeperApi, matrix_login};
-use beeper_lite_core::matrix::{build_client, settle_e2ee, unlock_with_recovery_code};
-use beeper_lite_core::util::new_device_id;
-use beeper_lite_core::{SessionRecord, record_from_login, session};
+use booplet_core::api::{ApiError, BeeperApi, matrix_login};
+use booplet_core::matrix::{build_client, settle_e2ee, unlock_with_recovery_code};
+use booplet_core::util::new_device_id;
+use booplet_core::{SessionRecord, record_from_login, session};
 use matrix_sdk::Client;
 
 use super::proto::{AuthEvent, BackendEvent};
@@ -125,7 +125,7 @@ impl AuthFlow {
                 &this.shared.config.homeserver(),
                 &token.jwt,
                 &device_id,
-                "beeper-lite on Linux",
+                "Booplet on Linux",
             )
             .await
             {

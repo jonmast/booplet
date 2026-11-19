@@ -5,11 +5,11 @@
 //! shows the variant at a readable size instead of wherever it lands in a real
 //! conversation, and a test can find its row by id without scrolling.
 //!
-//! Every fixture is a pure function of `now`, so `BEEPER_NOW` makes the day
+//! Every fixture is a pure function of `now`, so `BOOPLET_NOW` makes the day
 //! dividers, clocks and "Today" label identical between runs.
 
-use beeper_lite_ui_model::mock::DAY;
-use beeper_lite_ui_model::model::{LinkPreview, Media, MediaSpec, Msg, Reaction, ReplyRef, Tick};
+use booplet_ui_model::mock::DAY;
+use booplet_ui_model::model::{LinkPreview, Media, MediaSpec, Msg, Reaction, ReplyRef, Tick};
 
 const ME: &str = "You";
 const MAYA: &str = "Maya Chen";

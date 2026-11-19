@@ -1,7 +1,7 @@
-//! beeper-lite on Rune: state, animation primitives, the responsive shell and
+//! Booplet on Rune: state, animation primitives, the responsive shell and
 //! the inbox/timeline/composer slice.
 //!
-//! The binary is `beeper-lite-rune`; this library exists so the in-process tests
+//! The binary is `booplet-rune`; this library exists so the in-process tests
 //! (`tests/`) can drive the same `AppState` and view the binary runs.
 //!
 //! ## Rules this crate follows

@@ -17,7 +17,7 @@
 //! clamped to the zoomed overflow so the picture cannot be dragged out of its
 //! stage.
 
-use beeper_lite_ui_model::model::Media;
+use booplet_ui_model::model::Media;
 use rune::{Color, El, Key, SurfaceFit, TextStyle, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};

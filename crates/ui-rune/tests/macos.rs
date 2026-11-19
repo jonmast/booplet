@@ -17,9 +17,9 @@
 //! What these cannot prove is a physical ⌘ press or a linked AppKit binary; the
 //! user's smoke run in `docs/port/macos.md` covers that.
 
-use beeper_lite_rune::app::AppState;
-use beeper_lite_rune::mac;
-use beeper_lite_rune::shortcuts::{self, Action};
+use booplet_rune::app::AppState;
+use booplet_rune::mac;
+use booplet_rune::shortcuts::{self, Action};
 use rune::{Env, KeyPlatform, Runtime, Shortcut, Tx};
 
 fn fixture() -> AppState {
@@ -182,7 +182,7 @@ fn a_menu_click_applies_the_same_action_as_its_chord() {
 #[test]
 fn the_titlebar_band_is_reserved_only_where_the_window_reports_one() {
     // Linux (and every snapshot run) has no full-size titlebar.
-    let skin = beeper_lite_rune::theme::Skin::new(true);
+    let skin = booplet_rune::theme::Skin::new(true);
     assert!(mac::titlebar_band(&skin, rune::ChromeInsets::default()).is_none());
 }
 
@@ -190,7 +190,7 @@ fn the_titlebar_band_is_reserved_only_where_the_window_reports_one() {
 fn a_reported_titlebar_pushes_the_shell_down_by_exactly_its_height() {
     let mut rt = Runtime::new(
         AppState::fixture(),
-        beeper_lite_rune::view,
+        booplet_rune::view,
         (1200.0, 800.0),
         Env::new(true, 1.0),
     );
@@ -214,7 +214,7 @@ fn a_reported_titlebar_pushes_the_shell_down_by_exactly_its_height() {
     );
     // The chat column stops at the window's bottom edge, not 28 pt below it.
     let (chat, _) = rt
-        .presented(beeper_lite_rune::keys::TimelineKey::new(&rt.state.selected).as_str())
+        .presented(booplet_rune::keys::TimelineKey::new(&rt.state.selected).as_str())
         .expect("the open chat is mounted");
     assert!(
         chat[3] > 0.0,

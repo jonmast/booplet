@@ -1,46 +1,46 @@
 [package]
-name = "beeper-lite-rune"
-description = "beeper-lite on Rune: the Rune UI port (inbox, timeline, composer, responsive shell)"
+name = "booplet-rune"
+description = "Booplet on Rune: the Rune UI port (inbox, timeline, composer, responsive shell)"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
 [[bin]]
-# A distinct name so the shared target dir never clobbers `beeper-lite`.
-name = "beeper-lite-rune"
+# The names are distinct so the shared target dir never clobbers the CLI or GTK app.
+name = "booplet-rune"
 path = "src/main.rs"
 
 [lib]
-name = "beeper_lite_rune"
+name = "booplet_rune"
 path = "src/lib.rs"
 
 [features]
 default = []
-# The read-only live backend (beeper-lite-core + matrix-sdk). Never on by
+# The read-only live backend (booplet-core + matrix-sdk). Never on by
 # default: mock builds, snapshots and tests must not open a session.
-live = ["beeper-lite-ui-model/live"]
+live = ["booplet-ui-model/live"]
 # Outgoing messages. The account is READ-ONLY by policy; this feature exists so
 # the GTK feature semantics carry over exactly. It must never be enabled by
 # default and no agent may run it against the live account.
-live-send = ["live", "beeper-lite-core/live-send", "beeper-lite-ui-model/live-send"]
+live-send = ["live", "booplet-core/live-send", "booplet-ui-model/live-send"]
 # HEIC/HEIF stills (the iPhone's default photo format), decoded through the
 # system libheif — the same C library the GTK app needs. Off by default: it is
 # the only dependency in this crate that links a C library, so mock builds,
 # snapshots and CI stay pure Rust. Without it a HEIC bubble keeps its
 # aspect-correct placeholder and reports "no decoder in this build"; the
 # container probe (sizes) is always compiled.
-#   LIBRARY_PATH=/path/to/libheif/lib cargo test -p beeper-lite-rune --features heic
+#   LIBRARY_PATH=/path/to/libheif/lib cargo test -p booplet-rune --features heic
 heic = []
 
 [dependencies]
 rune = { workspace = true }
-beeper-lite-core = { path = "../core" }
-beeper-lite-ui-model = { path = "../ui-model" }
+booplet-core = { path = "../core" }
+booplet-ui-model = { path = "../ui-model" }
 anyhow.workspace = true
 chrono.workspace = true
 # The versioned settings store (`src/settings.rs`). Both are already in the
-# workspace graph through `beeper-lite-ui-model`, so this adds no new package.
+# workspace graph through `booplet-ui-model`, so this adds no new package.
 serde.workspace = true
 serde_json.workspace = true
 # Voice notes (Batch C): pure-Rust decode, no C library and no GStreamer.

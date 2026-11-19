@@ -526,7 +526,7 @@ pub async fn collect_report(
             }
             // Feed the event cache so latest events can be resolved lazily, and
             // keep its events before the advanced token is left behind for the
-            // next process (`bl` must never eat an app's messages).
+            // next process (`booplet` must never eat an app's messages).
             let response = crate::eventcache::sync_once_retaining(client, settings).await?;
             let join = response.rooms.joined.len();
             let invite = response.rooms.invited.len();
@@ -1218,7 +1218,7 @@ pub fn render_text(report: &SyncReport) -> String {
     use std::fmt::Write;
 
     let mut out = String::new();
-    let _ = writeln!(out, "beeper-lite sync report");
+    let _ = writeln!(out, "Booplet sync report");
     let _ = writeln!(out, "user:       {}", report.user_id);
     let _ = writeln!(out, "device:     {}", report.device_id);
     let _ = writeln!(out, "homeserver: {}", report.homeserver);
@@ -1478,7 +1478,7 @@ pub async fn account_data_stats(client: &Client) -> Vec<String> {
 }
 
 /// Read-only diagnostic dump of the locally known rooms (name classification,
-/// timestamps, membership). Used by `bl inspect` to validate naming.
+/// timestamps, membership). Used by `booplet inspect` to validate naming.
 pub async fn dump_rooms(client: &Client, limit: usize) -> Vec<String> {
     let direct_rooms = load_direct_rooms(client).await;
     let known = load_cached_bridge_state(client)

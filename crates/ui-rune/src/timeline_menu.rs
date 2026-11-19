@@ -8,7 +8,7 @@
 //! Escape's layer stack, a chat switch and a missing message can close them all
 //! through one function.
 
-use beeper_lite_ui_model::model::{Chat, Media, Msg, Reaction, Tick};
+use booplet_ui_model::model::{Chat, Media, Msg, Reaction, Tick};
 
 use crate::app::AppState;
 
@@ -300,7 +300,7 @@ mod tests {
             Some("https://example.com/a")
         );
         let mut preview = Msg::new("m2", "Tom", "look", false, 10);
-        preview.link_preview = Some(beeper_lite_ui_model::model::LinkPreview {
+        preview.link_preview = Some(booplet_ui_model::model::LinkPreview {
             title: "Example".into(),
             domain: "example.com".into(),
             description: String::new(),

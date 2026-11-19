@@ -7,9 +7,9 @@
 
 use std::sync::mpsc::Receiver;
 
-use beeper_lite_core::classify::ChatType;
-use beeper_lite_core::roomlist::preview_line;
-use beeper_lite_core::util::preview_body;
+use booplet_core::classify::ChatType;
+use booplet_core::roomlist::preview_line;
+use booplet_core::util::preview_body;
 
 use crate::backend::Backend;
 use crate::model::{Account, Chat, Media, Msg, Network, Reaction, ReplyRef, Tick, inbox_order};
@@ -74,16 +74,16 @@ fn mock_senders(rng: &mut Rng, count: u32) -> Vec<String> {
 /// Aspect ratios (w / h) of the procedural photos the mock references by index.
 pub const PHOTO_RATIO: [f32; 3] = [3.0 / 2.0, 3.0 / 4.0, 16.0 / 9.0];
 
-/// Wall-clock seconds, or the frozen value from `BEEPER_NOW` when set.
+/// Wall-clock seconds, or the frozen value from `BOOPLET_NOW` when set.
 ///
 /// Goldens must not drift with the wall clock: the inbox's relative times ("6m",
 /// "14:22") and the day dividers are derived from `now`, so `rune-snap.sh` sets
-/// `BEEPER_NOW` to a fixed instant. The value is read once per process.
+/// `BOOPLET_NOW` to a fixed instant. The value is read once per process.
 pub fn now_secs() -> i64 {
     use std::sync::OnceLock;
     static FROZEN: OnceLock<Option<i64>> = OnceLock::new();
     let frozen = FROZEN.get_or_init(|| {
-        std::env::var("BEEPER_NOW")
+        std::env::var("BOOPLET_NOW")
             .ok()
             .and_then(|v| v.trim().parse::<i64>().ok())
     });

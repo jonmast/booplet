@@ -20,7 +20,7 @@
 //! not create a second copy; it only updates the inbox preview and lets the
 //! timeline row carry the state.
 
-use beeper_lite_ui_model::backend::Backend;
+use booplet_ui_model::backend::Backend;
 
 use crate::compose_mode::Staged;
 
@@ -87,7 +87,7 @@ pub fn submit_attachment(
 ) -> bool {
     #[cfg(feature = "live-send")]
     {
-        let request = beeper_lite_ui_model::backend::AttachmentRequest {
+        let request = booplet_ui_model::backend::AttachmentRequest {
             chat_id: chat_id.to_owned(),
             name: staged.name.clone(),
             mime: staged.mime().to_owned(),
@@ -125,8 +125,8 @@ mod tests {
     use std::rc::Rc;
     use std::sync::{Arc, Mutex};
 
-    use beeper_lite_ui_model::backend::{AttachmentRequest, Backend, BackendEvent};
-    use beeper_lite_ui_model::model::{Chat, Msg, Network};
+    use booplet_ui_model::backend::{AttachmentRequest, Backend, BackendEvent};
+    use booplet_ui_model::model::{Chat, Msg, Network};
     use rune::Tx;
 
     use super::{ENABLED, echo_from_timeline, retry, submit};
@@ -315,16 +315,16 @@ mod tests {
         let (mut state, _sent) = state_over(GateBackend::default());
         let mut tx = Tx::default();
         let mut failed = Msg::new("txn-1", "You", "nope", true, 0);
-        failed.tick = beeper_lite_ui_model::model::Tick::Failed;
+        failed.tick = booplet_ui_model::model::Tick::Failed;
         state.timeline = vec![failed];
         state.update(AppMsg::Retry("txn-1".into()), &mut tx);
         let tick = state.timeline.first().map(|m| m.tick);
         if ENABLED {
-            assert_eq!(tick, Some(beeper_lite_ui_model::model::Tick::Sending));
+            assert_eq!(tick, Some(booplet_ui_model::model::Tick::Sending));
         } else {
             assert_eq!(
                 tick,
-                Some(beeper_lite_ui_model::model::Tick::Failed),
+                Some(booplet_ui_model::model::Tick::Failed),
                 "a default build cannot retry a live send"
             );
         }

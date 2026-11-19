@@ -4,7 +4,7 @@
 //!
 //! **1. A `/sync` that advances the persisted token must also retain its events.**
 //! Classic `/sync` moves the sync token stored in the Matrix store. The token is
-//! shared with every process that opens this store (the app and any `bl`
+//! shared with every process that opens this store (the app and any `booplet`
 //! diagnostic command), while the events themselves only reach a timeline
 //! through matrix-sdk's **event cache**. A process that syncs and exits before
 //! the event cache's background room-updates task has handled the response
@@ -13,7 +13,7 @@
 //! the newest messages are missing from the chat until the cache is rebuilt.
 //! [`sync_once_retaining`] subscribes the event cache and waits until every
 //! room's events from the response are durably readable before returning, so a
-//! `bl` run can never eat an app's messages.
+//! `booplet` run can never eat an app's messages.
 //!
 //! **2. Back-pagination needs a token before it can start.** matrix-sdk starts a
 //! live timeline from the event cache and, for a room with no cached events,
@@ -42,7 +42,7 @@ pub const SEED_EVENTS: u32 = 30;
 
 /// How long [`retain_events`] waits for the event cache's background task to
 /// handle a sync response. The task normally finishes in milliseconds; the
-/// bound only exists so a `bl` command can never hang.
+/// bound only exists so a `booplet` command can never hang.
 pub const RETAIN_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// How many events of one room the event cache holds after a retaining sync.
@@ -86,7 +86,7 @@ pub async fn sync_once_retaining(client: &Client, settings: SyncSettings) -> Res
             "event cache did not retain every synced room"
         );
     }
-    // Visible by default in the CLI (`beeper_lite_core=info`) and greppable by
+    // Visible by default in the CLI (`booplet_core=info`) and greppable by
     // scripts that guard the "a diagnostic run must not eat sync batches"
     // invariant.
     info!(

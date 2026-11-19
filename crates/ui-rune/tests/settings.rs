@@ -16,23 +16,23 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use beeper_lite_core::config::{Config, DEFAULT_DOMAIN};
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::keys::{
+use booplet_core::config::{Config, DEFAULT_DOMAIN};
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::keys::{
     AccountAddKey, AccountsKey, ComposerKey, SettingsAccountRowKey, SettingsCancelDeleteKey,
     SettingsCardKey, SettingsChoiceKey, SettingsCloseKey, SettingsConfirmKey, SettingsDeleteKey,
     SettingsKey, SettingsManageKey, SettingsNavKey, SettingsNoticeDismissKey, SettingsNoticeKey,
     SettingsPaneKey, SettingsPreviewKey, SettingsResetKey, SettingsToggleKey, WizardKey,
 };
-use beeper_lite_rune::settings::{
+use booplet_rune::settings::{
     self, ACCENTS, Appearance, Density, Notice, Pref, STORE_FILE, STORE_VERSION, Section, Settings,
     SettingsMsg,
 };
-use beeper_lite_rune::theme::Skin;
-use beeper_lite_rune::view;
-use beeper_lite_rune::wizard::{Layer, WizardMsg};
-use beeper_lite_ui_model::backend::Backend;
-use beeper_lite_ui_model::model::{Account, AccountState, Chat, Msg, Network};
+use booplet_rune::theme::Skin;
+use booplet_rune::view;
+use booplet_rune::wizard::{Layer, WizardMsg};
+use booplet_ui_model::backend::Backend;
+use booplet_ui_model::model::{Account, AccountState, Chat, Msg, Network};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
 // ---------------------------------------------------------------------------
@@ -41,8 +41,8 @@ use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
 fn runtime(w: f32) -> Runtime<AppState> {
     let mut rt = Runtime::new(AppState::fixture(), view, (w, 800.0), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -110,7 +110,7 @@ fn shown(rt: &Runtime<AppState>, key: &str) -> bool {
 
 fn temp_dir(tag: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
-        "beeper-lite-rune-settings-{tag}-{}-{}",
+        "booplet-rune-settings-{tag}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -360,14 +360,14 @@ fn the_accent_reaches_every_colour_the_shell_uses() {
         assert!(
             shown(
                 &rt,
-                beeper_lite_rune::keys::SettingsAccentKey::new(slot.to_string()).as_str()
+                booplet_rune::keys::SettingsAccentKey::new(slot.to_string()).as_str()
             ),
             "accent {slot} is offered"
         );
     }
     tap(
         &mut rt,
-        beeper_lite_rune::keys::SettingsAccentKey::new("2").as_str(),
+        booplet_rune::keys::SettingsAccentKey::new("2").as_str(),
     );
     assert_eq!(rt.state.settings.accent, 2);
     assert_eq!(rt.state.settings.accent_name(), "pink");
@@ -416,11 +416,11 @@ fn preferences_round_trip_through_the_config() {
         &mut tx,
     );
     state.update(AppMsg::Settings(SettingsMsg::Pref(Pref::Sound)), &mut tx);
-    let id = beeper_lite_rune::view::accounts::row_id(&state.accounts[0]);
+    let id = booplet_rune::view::accounts::row_id(&state.accounts[0]);
     state.update(
         AppMsg::Settings(SettingsMsg::AccountSwitch {
             id: id.clone(),
-            which: beeper_lite_rune::settings::AccountSwitch::Notify,
+            which: booplet_rune::settings::AccountSwitch::Notify,
             on: false,
         }),
         &mut tx,
@@ -566,7 +566,7 @@ fn every_account_has_its_own_notification_switches() {
         .state
         .accounts
         .iter()
-        .map(beeper_lite_rune::view::accounts::row_id)
+        .map(booplet_rune::view::accounts::row_id)
         .collect();
     assert!(!ids.is_empty(), "the fixture has accounts");
     for id in &ids {
@@ -611,7 +611,7 @@ fn deleting_an_account_asks_once_then_removes_the_row() {
     let mut rt = runtime(1200.0);
     open(&mut rt, Section::Accounts);
     let before = rt.state.accounts.len();
-    let id = beeper_lite_rune::view::accounts::row_id(&rt.state.accounts[0]);
+    let id = booplet_rune::view::accounts::row_id(&rt.state.accounts[0]);
 
     tap(&mut rt, SettingsDeleteKey::new(&id).as_str());
     assert_eq!(
@@ -637,7 +637,7 @@ fn deleting_an_account_asks_once_then_removes_the_row() {
         !rt.state
             .accounts
             .iter()
-            .any(|a| beeper_lite_rune::view::accounts::row_id(a) == id),
+            .any(|a| booplet_rune::view::accounts::row_id(a) == id),
         "the row is gone"
     );
     assert!(!shown(&rt, SettingsAccountRowKey::new(&id).as_str()));
@@ -685,7 +685,7 @@ fn a_read_only_backend_refuses_to_delete_an_account() {
     rt.invalidate();
     settle(&mut rt);
     open(&mut rt, Section::Accounts);
-    let id = beeper_lite_rune::view::accounts::row_id(&rt.state.accounts[0]);
+    let id = booplet_rune::view::accounts::row_id(&rt.state.accounts[0]);
     tap(&mut rt, SettingsDeleteKey::new(&id).as_str());
     tap(&mut rt, SettingsConfirmKey::new(&id).as_str());
     assert_eq!(rt.state.accounts.len(), 1, "nothing is removed on live");

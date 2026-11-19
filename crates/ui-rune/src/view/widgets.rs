@@ -3,7 +3,7 @@
 //! Everything is hand-built: Rune has no widget library for Beeper idioms, and
 //! these are the pieces every package (inbox, timeline, switcher) needs.
 
-use beeper_lite_ui_model::model::{Chat, Network};
+use booplet_ui_model::model::{Chat, Network};
 use rune::{Color, El, TextEdit, TextStyle, col, el, row, text, tok};
 
 use crate::app::AppState;

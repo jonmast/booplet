@@ -390,7 +390,7 @@ async fn run_timeline(
     // invisible forever: the initial fill above asks for older pages, so the
     // pane shows old history up to the stale cache tail and never the newest
     // messages. That happens when a `/sync` batch was consumed without reaching
-    // this store (every `bl` command shares the session and its sync token, and
+    // this store (every `booplet` command shares the session and its sync token, and
     // a CLI that exits right after `sync_once` can lose the event-cache write
     // race) or when a sync dropped this room's events.
     //
@@ -521,14 +521,14 @@ const INITIAL_VISIBLE_TARGET: usize = 40;
 /// Events requested from `/messages` for the read-only tail check.
 const TAIL_PROBE_EVENTS: u32 = 20;
 
-/// `BEEPER_TIMELINE_TRACE=1` prints per-room timeline diagnostics: the event
+/// `BOOPLET_TIMELINE_TRACE=1` prints per-room timeline diagnostics: the event
 /// cache's chunk/gap structure, the newest cached event against the newest
 /// event on the server, every pagination call and every diff batch.
 ///
 /// Read-only and privacy-preserving: timestamps, counts and hashed room ids
 /// only — never message bodies, room names or user ids.
 pub fn timeline_trace_on() -> bool {
-    std::env::var_os("BEEPER_TIMELINE_TRACE").is_some()
+    std::env::var_os("BOOPLET_TIMELINE_TRACE").is_some()
 }
 
 pub fn timeline_trace(args: std::fmt::Arguments<'_>) {
@@ -686,7 +686,7 @@ where
 /// timeout plus a pagination request.
 async fn seed_history(client: &Client, room: &matrix_sdk::Room, label: &str) {
     let started = std::time::Instant::now();
-    match beeper_lite_core::eventcache::seed_from_history(client, room).await {
+    match booplet_core::eventcache::seed_from_history(client, room).await {
         Ok(true) => timeline_trace(format_args!(
             "{label}: seeded the room's newest history in {:?}",
             started.elapsed()
@@ -1852,8 +1852,8 @@ mod tests {
             .build()
             .expect("test runtime");
         Arc::new(Shared {
-            config: beeper_lite_core::Config {
-                data_dir: std::env::temp_dir().join("beeper-lite-timeline-test"),
+            config: booplet_core::Config {
+                data_dir: std::env::temp_dir().join("booplet-timeline-test"),
                 domain: "example.org".to_owned(),
             },
             tx,

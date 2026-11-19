@@ -83,7 +83,7 @@ pub fn file_name(kind: &str, id: &str, ext: &str) -> String {
         let start = chars.len().saturating_sub(32);
         chars[start..].iter().collect()
     };
-    format!("beeper-{kind}-{tail}.{ext}")
+    format!("booplet-{kind}-{tail}.{ext}")
 }
 
 /// `dir/name`, or `dir/name-1`, `-2`, … when the name is taken (up to 99, then a
@@ -133,7 +133,7 @@ pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, SaveError> 
 /// rather than inventing a path. `RUNE_DIRS_ROOT` redirects it, which is how a
 /// scripted QA run keeps its files out of the real folder.
 pub fn default_dir() -> Option<PathBuf> {
-    let dirs = rune::dirs::AppDirs::new("beeper-lite")?;
+    let dirs = rune::dirs::AppDirs::new("booplet")?;
     let downloads = dirs.downloads()?.to_path_buf();
     std::fs::create_dir_all(&downloads).ok()?;
     Some(downloads)
@@ -144,7 +144,7 @@ pub fn default_dir() -> Option<PathBuf> {
 /// did not ask for a download. `None` if the temp folder cannot be created.
 /// Leftovers from a previous run are swept here (see [`sweep_staged`]).
 pub fn handoff_dir() -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join("beeper-lite-clips");
+    let dir = std::env::temp_dir().join("booplet-clips");
     std::fs::create_dir_all(&dir).ok()?;
     sweep_staged(&dir);
     Some(dir)
@@ -280,8 +280,7 @@ mod tests {
     use super::*;
 
     fn tmpdir(name: &str) -> PathBuf {
-        let dir =
-            std::env::temp_dir().join(format!("beeper-lite-p6-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("booplet-p6-{name}-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         dir
     }
@@ -356,9 +355,9 @@ mod tests {
     fn names_are_flat_and_unique() {
         assert_eq!(
             file_name("photo", "$abc/def:3", "png"),
-            "beeper-photo-abc-def-3.png"
+            "booplet-photo-abc-def-3.png"
         );
-        assert_eq!(file_name("photo", "...", "png"), "beeper-photo-media.png");
+        assert_eq!(file_name("photo", "...", "png"), "booplet-photo-media.png");
         let dir = tmpdir("unique");
         let first = unique_path(&dir, "shot.png");
         std::fs::write(&first, b"x").expect("write");

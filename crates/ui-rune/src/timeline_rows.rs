@@ -9,7 +9,7 @@
 //! gap; a gallery is up to four back-to-back images/videos on one day, drawn by
 //! its first row while the rest collapse.
 
-use beeper_lite_ui_model::model::{Media, Msg};
+use booplet_ui_model::model::{Media, Msg};
 
 /// Beeper breaks a message run after a five-minute gap as well as on a sender
 /// or day change.
@@ -235,7 +235,7 @@ pub fn gallery_columns(n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beeper_lite_ui_model::model::ReplyRef;
+    use booplet_ui_model::model::ReplyRef;
 
     fn msg(id: &str, sender: &str, ts: i64, mine: bool) -> Msg {
         Msg::new(id, sender, "body", mine, ts)

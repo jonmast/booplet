@@ -7,7 +7,7 @@
 //! state lives in [`crate::timeline_menu`]; Escape's layer stack is
 //! [`crate::shortcuts::layers`].
 
-use beeper_lite_ui_model::model::Msg;
+use booplet_ui_model::model::Msg;
 use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
@@ -421,7 +421,7 @@ fn reaction_picker(s: &AppState, msg: &Msg, sk: &Skin) -> El {
     }
     let mut grid = col().w_full().equal_columns(8).gaps(3.0, 3.0);
     let mut seen: Vec<&'static str> = Vec::new();
-    for emoji in beeper_lite_core::emoji::popular() {
+    for emoji in booplet_core::emoji::popular() {
         if seen.len() >= 24 {
             break;
         }

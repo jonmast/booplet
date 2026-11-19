@@ -7,14 +7,14 @@
 //! unproven. These tests drive Rune's own `Runtime` with `KeyEvent`s — the same
 //! input path a window uses — and assert the text and the timeline afterwards.
 
-use beeper_lite_rune::{AppState, view};
+use booplet_rune::{AppState, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 fn runtime() -> Runtime<AppState> {
     let state = AppState::fixture();
     let mut rt = Runtime::new(state, view, (900.0, 700.0), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -132,6 +132,6 @@ fn a_read_only_backend_cannot_send() {
     assert!(state.can_compose());
     let before = state.timeline.len();
     let mut tx = rune::Tx::default();
-    state.update(beeper_lite_rune::AppMsg::Send, &mut tx);
+    state.update(booplet_rune::AppMsg::Send, &mut tx);
     assert_eq!(state.timeline.len(), before + 1);
 }

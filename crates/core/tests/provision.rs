@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use beeper_lite_core::provision::{
+use booplet_core::provision::{
     CompleteInfo, DisplayKind, LOGIN_TIMEOUT, LoginFlow, LoginSession, ProvisionStep, Provisioning,
     ProvisioningError, SessionStatus, StepType,
 };

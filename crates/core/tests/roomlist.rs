@@ -4,7 +4,7 @@
 //! `tests/fixtures/roomlist/rows.json` so classification/serialisation changes
 //! are caught.
 
-use beeper_lite_core::roomlist::{
+use booplet_core::roomlist::{
     RoomDiff, RoomListModel, RoomRow, message_preview_from_json, network_counts,
     per_message_displayname, preview_from_events,
 };
@@ -277,8 +277,8 @@ fn a_message_preview_carries_its_beeper_sender_name() {
 
 #[test]
 fn preview_lines_follow_beeper_prefix_rules() {
-    use beeper_lite_core::classify::ChatType;
-    use beeper_lite_core::roomlist::preview_line;
+    use booplet_core::classify::ChatType;
+    use booplet_core::roomlist::preview_line;
 
     assert_eq!(
         preview_line("Dinner at 7", Some("Alex"), false, ChatType::Dm),
@@ -338,7 +338,7 @@ fn message(ts: i64, body: &str) -> matrix_sdk::deserialized_responses::TimelineE
 
 #[test]
 fn state_and_membership_events_do_not_move_the_inbox() {
-    use beeper_lite_core::roomlist::{newest_message_ts, preview_from_events};
+    use booplet_core::roomlist::{newest_message_ts, preview_from_events};
 
     let events = [
         message(1_000, "hello"),
@@ -358,7 +358,7 @@ fn state_and_membership_events_do_not_move_the_inbox() {
 
 #[test]
 fn reactions_and_edits_do_not_move_the_inbox() {
-    use beeper_lite_core::roomlist::{newest_message_ts, preview_from_events};
+    use booplet_core::roomlist::{newest_message_ts, preview_from_events};
 
     let events = [
         message(1_000, "old"),
@@ -394,7 +394,7 @@ fn reactions_and_edits_do_not_move_the_inbox() {
 
 #[test]
 fn a_new_message_moves_the_chat() {
-    use beeper_lite_core::roomlist::{newest_message_ts, preview_from_events};
+    use booplet_core::roomlist::{newest_message_ts, preview_from_events};
 
     let events = [message(1_000, "one"), message(5_000, "two")];
     assert_eq!(newest_message_ts(&events), 5_000);
@@ -405,7 +405,7 @@ fn a_new_message_moves_the_chat() {
 
 #[test]
 fn redactions_and_bridge_notices_do_not_move_the_inbox() {
-    use beeper_lite_core::roomlist::newest_message_ts;
+    use booplet_core::roomlist::newest_message_ts;
 
     let events = [
         message(1_000, "hello"),
@@ -425,7 +425,7 @@ fn redactions_and_bridge_notices_do_not_move_the_inbox() {
 
 #[test]
 fn stickers_count_as_messages() {
-    use beeper_lite_core::roomlist::newest_message_ts;
+    use booplet_core::roomlist::newest_message_ts;
 
     let events = [
         message(1_000, "hello"),

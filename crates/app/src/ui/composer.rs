@@ -17,7 +17,7 @@ use gtk::prelude::*;
 use crate::model::Network;
 use crate::paint::{self, Glyph};
 use crate::ui::emoji::{EmojiAutocomplete, EmojiPicker};
-use beeper_lite_core::emoji as emoji_data;
+use booplet_core::emoji as emoji_data;
 
 /// Desktop cap for the growing input (~40 % of a 860 px chat pane, per spec).
 pub const MAX_INPUT_HEIGHT_DESKTOP: i32 = 260;

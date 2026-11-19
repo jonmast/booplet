@@ -6,7 +6,7 @@
 //! sprung); the motion script taps [`crate::keys::InfoToggleKey`] instead, so the
 //! entrance and the resize across the breakpoint are what the trace sees.
 
-use beeper_lite_ui_model::model::Network;
+use booplet_ui_model::model::Network;
 
 use crate::app::{AppMsg, AppState};
 use crate::info_panel::InfoMsg;

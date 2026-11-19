@@ -10,8 +10,8 @@
 #   * < 640 px is the compact single-chat layout;
 #   * only an explicit user action may persist a compact pin, a pin made while
 #     the window was already narrow expires when the window grows, and the
-#     BEEPER_PREVIEW hook never persists one;
-#   * a v1 ui-state.json (whose pin could be written by BEEPER_PREVIEW) is
+#     BOOPLET_PREVIEW hook never persists one;
+#   * a v1 ui-state.json (whose pin could be written by BOOPLET_PREVIEW) is
 #     migrated to automatic instead of keeping compact mode forever.
 #
 # The app is driven through scripts/qa/session.sh, so it always runs against
@@ -83,7 +83,7 @@ expect_seen() {
     fi
 }
 
-state_file() { printf '%s/%s/data/beeper-lite/ui-state.json' "$BLQA_ROOT" "$1"; }
+state_file() { printf '%s/%s/data/booplet/ui-state.json' "$BLQA_ROOT" "$1"; }
 state_field() {
     local file=$1 field=$2
     [ -f "$file" ] || { printf '<missing>'; return; }
@@ -106,7 +106,7 @@ chord() {
 start() {
     local name=$1 size=$2; shift 2
     q stop "$name" >/dev/null 2>&1 || true
-    q start "$name" --size "$size" --theme light --chats 40 -- BEEPER_LAYOUT_TRACE=1 "$@" >/dev/null
+    q start "$name" --size "$size" --theme light --chats 40 -- BOOPLET_LAYOUT_TRACE=1 "$@" >/dev/null
     sleep 2.5
 }
 
@@ -147,7 +147,7 @@ if swaymsg create_output >/dev/null 2>&1; then
         '[.[] | select(.name != "'"$BLQA_OUTPUT"'")][0].name // empty')
     if [ -n "$new" ]; then
         swaymsg output "$new" resolution 1920x1000 scale 1 >/dev/null 2>&1 || true
-        swaymsg '[app_id=io.github.beeperlite.BeeperLite] move to output '"$new" \
+        swaymsg '[app_id=io.github.booplet.Booplet] move to output '"$new" \
             >/dev/null 2>&1 || true
         sleep 1.5
         expect_compact "$name" false "moved to another output -> desktop layout"
@@ -170,20 +170,20 @@ q stop "$name" >/dev/null 2>&1 || true
 # --- 3. saved narrow size at startup, compositor tiles it wide --------------
 name="$SESSION-saved"
 preset="$PRESET-saved"
-rm -rf "$preset"; mkdir -p "$preset/beeper-lite"
+rm -rf "$preset"; mkdir -p "$preset/booplet"
 printf '{"version":2,"mode":"auto","last_chat":null,"mru":[],"width":420,"height":1000}\n' \
-    >"$preset/beeper-lite/ui-state.json"
-start "$name" 1920x1000 BEEPERLITE_DATA_DIR="$preset/beeper-lite"
+    >"$preset/booplet/ui-state.json"
+start "$name" 1920x1000 BOOPLET_DATA_DIR="$preset/booplet"
 expect_compact "$name" false "saved 420 px reopened at 1920 px -> desktop"
 q stop "$name" >/dev/null 2>&1 || true
 
 # --- 4. a pin made while narrow must not latch ------------------------------
-# BEEPER_PREVIEW=compact pins the layout with an explicit override at 420 px;
+# BOOPLET_PREVIEW=compact pins the layout with an explicit override at 420 px;
 # it is transient (never persisted) and must expire when the window grows.
 name="$SESSION-pin-narrow"
 q stop "$name" >/dev/null 2>&1 || true
 q start "$name" --size 420x1000 --theme light --chats 40 --preview compact \
-    -- BEEPER_LAYOUT_TRACE=1 >/dev/null
+    -- BOOPLET_LAYOUT_TRACE=1 >/dev/null
 sleep 3.2
 expect_compact "$name" true "preview pin at 420 px -> compact"
 if [ "$(state_field "$(state_file "$name")" mode)" = compact ]; then
@@ -225,13 +225,13 @@ q stop "$name" >/dev/null 2>&1 || true
 # --- 6. legacy v1 pin is migrated instead of keeping compact forever --------
 name="$SESSION-legacy"
 preset="$PRESET-legacy"
-rm -rf "$preset"; mkdir -p "$preset/beeper-lite"
+rm -rf "$preset"; mkdir -p "$preset/booplet"
 printf '{"height":901,"last_chat":null,"mode":"compact","mru":[],"width":1416}\n' \
-    >"$preset/beeper-lite/ui-state.json"
-start "$name" 1920x1000 BEEPERLITE_DATA_DIR="$preset/beeper-lite"
+    >"$preset/booplet/ui-state.json"
+start "$name" 1920x1000 BOOPLET_DATA_DIR="$preset/booplet"
 expect_compact "$name" false "v1 compact pin at 1920 px -> desktop layout"
-got_mode=$(state_field "$preset/beeper-lite/ui-state.json" mode)
-got_ver=$(state_field "$preset/beeper-lite/ui-state.json" version)
+got_mode=$(state_field "$preset/booplet/ui-state.json" mode)
+got_ver=$(state_field "$preset/booplet/ui-state.json" version)
 if [ "$got_mode" = auto ] && [ "$got_ver" = 2 ]; then
     pass "v1 pin reset and file rewritten" "mode=$got_mode version=$got_ver"
 else

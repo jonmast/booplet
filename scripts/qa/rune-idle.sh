@@ -11,14 +11,14 @@
 #
 #   window=yes seconds=60 cpu_ms=0 idle=%0.000
 #
-# Mock data only (BEEPER_MOCK=1 is forced by the session dir): a resting window
+# Mock data only (BOOPLET_MOCK=1 is forced by the session dir): a resting window
 # is the same poll + render path with or without a live backend, and this runs
 # no account code.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 SECONDS_IDLE=${1:-60}
-BIN=${2:-target/debug/beeper-lite-rune}
+BIN=${2:-target/debug/booplet-rune}
 [ -x "$BIN" ] || { echo "rune-idle: $BIN is not executable" >&2; exit 1; }
 
 . scripts/qa/lib.sh
@@ -50,8 +50,8 @@ export HOME="$DIR/home"
 unset WAYLAND_DISPLAY SWAYSOCK
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 export WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1
-export BEEPER_MOCK=1
-export BEEPER_NOW=1763251200
+export BOOPLET_MOCK=1
+export BOOPLET_NOW=1763251200
 
 "$BLQA_SWAY_DIR/bin/sway" -c "$DIR/sway.conf" >"$DIR/sway.log" 2>&1 &
 SWAY_PID=$!

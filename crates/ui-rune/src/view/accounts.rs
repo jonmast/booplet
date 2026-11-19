@@ -15,7 +15,7 @@
 //! Rows group by where the account lives (on-device vs cloud), as the ux-spec
 //! asks, rather than by network label (the probe's P3-4).
 
-use beeper_lite_ui_model::model::{Account, AccountAction, AccountState, Network};
+use booplet_ui_model::model::{Account, AccountAction, AccountState, Network};
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, oklch, row, text};
 
 use crate::app::{AppMsg, AppState};

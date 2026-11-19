@@ -1,6 +1,6 @@
 # Port agent brief (shared by all Rune port work-package agents)
 
-You are porting beeper-lite (a Rust Beeper/Matrix desktop client) from GTK to Rune. Coordinator
+You are porting Booplet (a Rust Beeper/Matrix desktop client) from GTK to Rune. Coordinator
 decided Rune (docs/decisions/ui-toolkit.md). Work happens on branch `ui/rune` in the worktree
 `/home/jon/beeper-lite-wt/ui-rune`. Read first: `docs/port/rune-port.md` (architecture, conventions
 §3, your work package in §4, cross-cutting gates), then the GTK reference files listed for your
@@ -14,7 +14,7 @@ package. Several package agents work **in this same worktree at the same time**.
   touch another package's files. Never rewrite `main` or `ui/rune` history.
 - Shared files (`app.rs`, `keys.rs`, `lib.rs`, `main.rs`, `theme.rs`, `motion.rs`, `anim.rs`,
   `ui-model/src/model.rs`, `scripts/qa/rune-snap.sh`, `docs/qa/rune/.gitignore`) carry several
-  packages' hunks. There is no separate integrator: whenever `cargo test -p beeper-lite-rune` and
+  packages' hunks. There is no separate integrator: whenever `cargo test -p booplet-rune` and
   `scripts/check-readonly.sh` are green, commit those shared files **in full** as
   `ui-rune: checkpoint shared files (<your package>)`. HEAD must never depend on uncommitted
   shared-file hunks for longer than your next green test run.

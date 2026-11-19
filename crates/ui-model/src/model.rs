@@ -149,17 +149,17 @@ pub struct Chat {
 
 impl Chat {
     /// The chat type core's preview rules need.
-    pub fn chat_type(&self) -> beeper_lite_core::classify::ChatType {
+    pub fn chat_type(&self) -> booplet_core::classify::ChatType {
         if self.is_dm {
-            beeper_lite_core::classify::ChatType::Dm
+            booplet_core::classify::ChatType::Dm
         } else {
-            beeper_lite_core::classify::ChatType::Group
+            booplet_core::classify::ChatType::Group
         }
     }
 
     /// Beeper's one-line inbox preview.
     ///
-    /// Backends format `preview` with `beeper_lite_core::roomlist::preview_line`
+    /// Backends format `preview` with `booplet_core::roomlist::preview_line`
     /// (the same rules as `RoomRow::preview_line`): own messages carry `You:`,
     /// 1:1 DMs carry no sender prefix, groups carry `Sender:`, and a sender that
     /// cannot be resolved is the neutral `Someone`. The inbox only adds the

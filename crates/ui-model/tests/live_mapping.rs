@@ -8,11 +8,11 @@
 //!
 //! Everything here runs without a session, a homeserver or a window.
 
-use beeper_lite_ui_model::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
-use beeper_lite_ui_model::live_map::{
+use booplet_ui_model::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
+use booplet_ui_model::live_map::{
     EventInput, Kind, MapContext, ReactionInput, ReplyInput, SendState, kind_from_json, map_event,
 };
-use beeper_lite_ui_model::model::{Media, Msg, Network, Tick};
+use booplet_ui_model::model::{Media, Msg, Network, Tick};
 use serde_json::Value;
 
 const RICH: &str = include_str!("fixtures/live/rich.json");

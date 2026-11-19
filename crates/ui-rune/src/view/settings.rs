@@ -18,7 +18,7 @@
 //!   The live account list is the server's bridge state; the read-only build
 //!   refuses with a toast instead of pretending.
 
-use beeper_lite_ui_model::model::{Account, Network};
+use booplet_ui_model::model::{Account, Network};
 use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, oklch, row, text};
 
 use crate::app::{AppMsg, AppState};
@@ -1175,7 +1175,7 @@ fn privacy(s: &AppState, sk: &Skin, inner: f32) -> El {
             |_| SettingsMsg::Pref(Pref::Typing),
         ))
         .child(note(
-            "The secret store and the session stay in beeper-lite-core; this surface \
+            "The secret store and the session stay in booplet-core; this surface \
              never reads a token.",
             sk,
             inner,
@@ -1217,7 +1217,7 @@ fn about(s: &AppState, sk: &Skin, inner: f32) -> El {
         .gap(density.gap())
         .child(section_title(
             "ABOUT",
-            "beeper-lite on Rune: the port's settings, and the build you are running.",
+            "Booplet on Rune: the port's settings, and the build you are running.",
             sk,
             inner,
         ))
@@ -1231,7 +1231,7 @@ fn about(s: &AppState, sk: &Skin, inner: f32) -> El {
                 .fill(sk.hover)
                 .border(1.0, sk.border)
                 .child(
-                    text("beeper-lite")
+                    text("Booplet")
                         .font(TextStyle::new(17.0, 700.0))
                         .color(sk.text),
                 )

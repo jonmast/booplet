@@ -6,7 +6,7 @@
 //! the pill's width eases on the layout spring. That is the same trick the
 //! inbox's unread pill uses, and it is what makes a reaction feel alive.
 
-use beeper_lite_ui_model::model::Msg;
+use booplet_ui_model::model::Msg;
 use rune::{El, TextStyle, el, row, text};
 
 use crate::app::{AppMsg, AppState};

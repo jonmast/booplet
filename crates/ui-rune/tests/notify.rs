@@ -8,16 +8,16 @@
 //! none. Desktop notifications stay behind the seam: the recorder here is the
 //! only thing that ever records, and the default build posts nothing.
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::notify::{self, Desktop, Note, Policy, Reason};
-use beeper_lite_rune::{view, view::view as root_view};
-use beeper_lite_ui_model::model::{Chat, Msg, Network};
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::notify::{self, Desktop, Note, Policy, Reason};
+use booplet_rune::{view, view::view as root_view};
+use booplet_ui_model::model::{Chat, Msg, Network};
 use rune::{Env, Runtime};
 
 fn runtime(state: AppState) -> Runtime<AppState> {
     let mut rt = Runtime::new(state, view, (1200.0, 900.0), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -219,8 +219,8 @@ fn the_desktop_seam_is_opt_in_and_records_what_it_is_given() {
 
     // The recorder is behind the trait: the app never names it.
     let mut rt = Runtime::new(state, root_view, (1000.0, 800.0), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     assert!(
@@ -236,7 +236,7 @@ fn the_notify_scene_puts_a_dm_toast_on_screen() {
     // The binary's own scene, over the 1,000-chat mock: a reviewer's still has
     // to show the toast the policy chose, or the scene proves nothing.
     let mut state = AppState::with_mock(1000);
-    beeper_lite_rune::search_scenes::notify(&mut state);
+    booplet_rune::search_scenes::notify(&mut state);
     assert_eq!(
         state.last_decision.map(|d| d.reason),
         Some(Reason::DirectMessage),

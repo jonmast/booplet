@@ -187,7 +187,7 @@ Have one of your other devices ready:
   • Or the Beeper app on your phone: it shows a \"Verify this session\" prompt.
 
 On that device: open the request and press \"Verify\". If it asks how to verify,
-choose \"Compare Emoji\". Beeper-lite then shows the same seven emoji here; compare
+choose \"Compare Emoji\". Booplet then shows the same seven emoji here; compare
 them, type `y` if they match, and press Enter."
     )
 }
@@ -202,7 +202,7 @@ If nothing appeared in Fractal 14.1, start the verification from Fractal instead
   3. Under \"Crypto Identity\", it says \"Crypto Identity Incomplete\";
      click \"Verify…\".
   4. On the verification screen click \"Compare Emoji\" (not \"Scan QR code\").
-Beeper-lite will accept that incoming request; keep this terminal open.
+Booplet will accept that incoming request; keep this terminal open.
 
 In the Beeper app (phone), accept the verification prompt (a banner or a
 notification) and choose the emoji comparison when asked.

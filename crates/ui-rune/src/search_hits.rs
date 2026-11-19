@@ -15,7 +15,7 @@
 
 use std::ops::Range;
 
-use beeper_lite_ui_model::model::{Chat, Msg};
+use booplet_ui_model::model::{Chat, Msg};
 
 /// Characters of context a snippet shows before the first hit.
 pub const LEAD: usize = 28;
@@ -195,7 +195,7 @@ pub struct Indexed {
 pub fn index(chats: &[Chat], limit: usize) -> Vec<Indexed> {
     let mut out = Vec::new();
     for chat in chats.iter().take(limit) {
-        for msg in beeper_lite_ui_model::mock::messages(chat)
+        for msg in booplet_ui_model::mock::messages(chat)
             .into_iter()
             .rev()
             .take(PER_CHAT)
@@ -276,7 +276,7 @@ pub fn chats(chats: &[Chat], needle: &str, limit: usize) -> Vec<ChatHit> {
         } else if let Some(first) = preview_hit.first() {
             500 - first.start as i32
         } else {
-            match beeper_lite_ui_model::fuzzy::fuzzy(needle, &chat.name) {
+            match booplet_ui_model::fuzzy::fuzzy(needle, &chat.name) {
                 Some(s) => s,
                 None if !network_hit.is_empty() => 40,
                 None => continue,
@@ -307,7 +307,7 @@ pub fn chats(chats: &[Chat], needle: &str, limit: usize) -> Vec<ChatHit> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beeper_lite_ui_model::model::Network;
+    use booplet_ui_model::model::Network;
 
     #[test]
     fn ranges_are_byte_exact_and_case_insensitive() {
@@ -404,7 +404,7 @@ mod tests {
     #[cfg(not(feature = "live"))]
     #[test]
     fn the_index_holds_one_page_per_chat_and_messages_sort_newest_first() {
-        let chats = beeper_lite_ui_model::mock::chats(3);
+        let chats = booplet_ui_model::mock::chats(3);
         let index = index(&chats, 3);
         assert!(!index.is_empty());
         assert!(index.len() <= 3 * PER_CHAT);

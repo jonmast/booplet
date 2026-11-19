@@ -349,7 +349,7 @@ pub fn group_glyph(group: Group) -> &'static str {
 // ---------------------------------------------------------------------------
 
 fn recents_path() -> Option<PathBuf> {
-    let dir = if let Some(dir) = std::env::var_os("BEEPERLITE_DATA_DIR") {
+    let dir = if let Some(dir) = std::env::var_os("BOOPLET_DATA_DIR") {
         PathBuf::from(dir)
     } else {
         crate::config::Config::default_data_dir()?

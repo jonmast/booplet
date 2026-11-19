@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build beeper-lite-rune on a Mac and assemble beeper-lite.app (P10).
+# Build booplet-rune on a Mac and assemble Booplet.app (P10).
 #
 # This is the packaging half of the macOS port: the same binary the gates
 # exercise on Linux, wrapped in an AppKit bundle with a stable identifier, a
@@ -9,26 +9,26 @@
 # required for this script. See docs/port/macos.md for the smoke checklist and
 # for Developer ID signing + notarization.
 #
-#   scripts/mac-app                       # release build + dist/beeper-lite.app
+#   scripts/mac-app                       # release build + dist/Booplet.app
 #   scripts/mac-app --features live       # read-only live backend
 #   scripts/mac-app --sign "Developer ID Application: …" --entitlements …
 #   scripts/mac-app --open                # build, sign, then open the bundle
 #
 # Options:
 #   --features LIST     cargo features (e.g. live; live-send is user-only)
-#   --bundle-id ID      CFBundleIdentifier (default com.beeperlite.rune)
+#   --bundle-id ID      CFBundleIdentifier (default com.booplet.rune)
 #   --version VERSION   marketing version (default: git describe, else 0.1.0)
 #   --icon FILE         .icns or .png app icon (default: crates/ui-rune/assets/AppIcon.png)
 #   --no-icon           omit the icon (AppKit's generic app icon)
 #   --sign IDENTITY     codesign identity; "-" is ad-hoc (default), "none" skips
 #   --entitlements FILE codesign entitlements (Developer ID + hardened runtime)
-#   --no-build          package the existing target/release/beeper-lite-rune
+#   --no-build          package the existing target/release/booplet-rune
 #   --open              open the finished bundle
 #   -h, --help          this text
 set -euo pipefail
 
-BUNDLE_ID="com.beeperlite.rune"
-VERSION="${BEEPER_VERSION:-}"
+BUNDLE_ID="com.booplet.rune"
+VERSION="${BOOPLET_VERSION:-}"
 ICON=""
 ICON_MODE="placeholder"
 SIGN_IDENTITY="-"
@@ -60,8 +60,8 @@ done
 [ "$(uname -s)" = "Darwin" ] || die "this packages a macOS app; run it on a Mac"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-BIN="$TARGET_DIR/release/beeper-lite-rune"
-APP="$ROOT/dist/beeper-lite.app"
+BIN="$TARGET_DIR/release/booplet-rune"
+APP="$ROOT/dist/Booplet.app"
 PLACEHOLDER_ICON="$ROOT/crates/ui-rune/assets/AppIcon.png"
 MIN_MACOS="11.0"
 
@@ -77,10 +77,10 @@ BUILD_VERSION="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || printf '1')
 [ -n "$BUILD_VERSION" ] || BUILD_VERSION=1
 
 if [ "$DO_BUILD" = 1 ]; then
-  echo "==> cargo build --release -p beeper-lite-rune${FEATURES:+ --features $FEATURES}"
+  echo "==> cargo build --release -p booplet-rune${FEATURES:+ --features $FEATURES}"
   FEATURE_ARGS=()
   [ -n "$FEATURES" ] && FEATURE_ARGS=(--features "$FEATURES")
-  CARGO_TARGET_DIR="$TARGET_DIR" cargo build --release --locked -p beeper-lite-rune \
+  CARGO_TARGET_DIR="$TARGET_DIR" cargo build --release --locked -p booplet-rune \
     "${FEATURE_ARGS[@]+"${FEATURE_ARGS[@]}"}" -j 3
 fi
 [ -x "$BIN" ] || die "no binary at $BIN (run without --no-build)"
@@ -88,8 +88,8 @@ fi
 echo "==> assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/beeper-lite-rune"
-chmod 755 "$APP/Contents/MacOS/beeper-lite-rune"
+cp "$BIN" "$APP/Contents/MacOS/booplet-rune"
+chmod 755 "$APP/Contents/MacOS/booplet-rune"
 
 ICON_KEY=""
 
@@ -137,15 +137,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleExecutable</key>
-    <string>beeper-lite-rune</string>
+    <string>booplet-rune</string>
     <key>CFBundleIdentifier</key>
     <string>$BUNDLE_ID</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>beeper-lite</string>
+    <string>Booplet</string>
     <key>CFBundleDisplayName</key>
-    <string>Beeper Lite</string>
+    <string>Booplet</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -185,7 +185,7 @@ fi
 
 echo
 echo "built $APP"
-echo "  beeper-lite-rune $SHORT_VERSION ($BUILD_VERSION)"
+echo "  booplet-rune $SHORT_VERSION ($BUILD_VERSION)"
 echo "  bundle id $BUNDLE_ID · macOS $MIN_MACOS or later"
 if [ "$DO_OPEN" = 1 ]; then open "$APP"; fi
 exit 0

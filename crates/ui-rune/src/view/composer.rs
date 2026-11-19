@@ -842,9 +842,9 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
                 })
                 .hover(sk.hover)
                 .press_scale(0.9)
-                .label(beeper_lite_core::emoji::group_label(*group))
+                .label(booplet_core::emoji::group_label(*group))
                 .child(
-                    text(beeper_lite_core::emoji::group_glyph(*group).to_string())
+                    text(booplet_core::emoji::group_glyph(*group).to_string())
                         .font(TextStyle::new(12.0, 400.0))
                         .a11y_hidden(),
                 )
@@ -861,7 +861,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
     }
 
     let mut tones = row().gap(3.0).items_center();
-    if let Some(wave) = beeper_lite_core::emoji::lookup("wave") {
+    if let Some(wave) = booplet_core::emoji::lookup("wave") {
         for (i, tone) in TONES.iter().enumerate() {
             let selected = s.picker.tone == *tone;
             let swatch = emoji::toned(wave, *tone);
@@ -987,7 +987,7 @@ fn completion(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) ->
     for (i, e) in s.completion.results.iter().enumerate() {
         let active = i == s.completion.active;
         let index = i;
-        let code = beeper_lite_core::emoji::display_shortcode(e, &s.completion.query);
+        let code = booplet_core::emoji::display_shortcode(e, &s.completion.query);
         list = list.child(
             row()
                 .key(CompletionRowKey::new(i.to_string()))

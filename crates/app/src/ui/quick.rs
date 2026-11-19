@@ -395,7 +395,7 @@ impl QuickSwitcher {
         {
             let weak = Rc::downgrade(&quick);
             entry.connect_activate(move |_| {
-                if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
+                if std::env::var_os("BOOPLET_KEYS_TRACE").is_some() {
                     eprintln!("KEYS entry activate");
                 }
                 if let Some(quick) = weak.upgrade() {
@@ -412,7 +412,7 @@ impl QuickSwitcher {
         let key = gtk::EventControllerKey::new();
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         key.connect_key_pressed(move |_, keyval, _, _| {
-            if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
+            if std::env::var_os("BOOPLET_KEYS_TRACE").is_some() {
                 eprintln!("KEYS switcher key={keyval:?}");
             }
             let Some(quick) = weak.upgrade() else {
@@ -562,7 +562,7 @@ impl QuickSwitcher {
     }
 
     pub fn show(&self) {
-        if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
+        if std::env::var_os("BOOPLET_KEYS_TRACE").is_some() {
             eprintln!(
                 "KEYS switcher show compact={}",
                 self.state.compact_mode.get()
@@ -592,7 +592,7 @@ impl QuickSwitcher {
     }
 
     pub fn hide(&self) {
-        if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
+        if std::env::var_os("BOOPLET_KEYS_TRACE").is_some() {
             eprintln!("KEYS switcher hide");
         }
         *self.visible.borrow_mut() = false;

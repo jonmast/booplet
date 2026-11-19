@@ -11,7 +11,7 @@
 //! breakdown of the space count rather than an additional badge (ux-spec §2),
 //! so the numbers can never add up to more than the inbox total.
 
-use beeper_lite_ui_model::model::{Chat, InboxFilter, Network, inbox_order};
+use booplet_ui_model::model::{Chat, InboxFilter, Network, inbox_order};
 use rune::{Color, El, GrowthSpec, Key, KeyEvent, TextStyle, Tx, col, el, row, text, tok};
 
 use crate::app::{AppMsg, AppState};
@@ -264,13 +264,13 @@ fn network_chip(s: &AppState, net: Network, sk: &Skin) -> El {
             )
         })
         .unwrap_or((
-            beeper_lite_ui_model::model::AccountState::Connected,
+            booplet_ui_model::model::AccountState::Connected,
             "Connected".into(),
         ));
     let broken = matches!(
         state,
-        beeper_lite_ui_model::model::AccountState::Disconnected
-            | beeper_lite_ui_model::model::AccountState::LoggedOut
+        booplet_ui_model::model::AccountState::Disconnected
+            | booplet_ui_model::model::AccountState::LoggedOut
     );
     let accent = tok::accent(net.accent_slot(), sk.dark);
 

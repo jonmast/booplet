@@ -3,14 +3,14 @@
 # What runs, and why it is split:
 #   gates       the cheap always-run checks: the vendored-Rune pin/integrity gate and the
 #               read-only/live-send gate. No build, no display.
-#   build       `cargo build --locked --offline -p beeper-lite-rune` in the repo's nix devshell,
+#   build       `cargo build --locked --offline -p booplet-rune` in the repo's nix devshell,
 #               plus proof that building Rune never touched the network: `cargo fetch` may fill
 #               the crates.io cache, and the build must leave `~/.cargo/git/checkouts/rune-*`
 #               absent (before P9 the six Rune entries were git dependencies and this directory
 #               was mandatory; now everything Rune comes from vendor/rune by path).
-#   tests       `cargo test -p beeper-lite-ui-model -p beeper-lite-rune` (mock backend, no display,
+#   tests       `cargo test -p booplet-ui-model -p booplet-rune` (mock backend, no display,
 #               no session, no network).
-#   clippy      `cargo fmt --check` on our crates, then `cargo clippy -p beeper-lite-rune --all-targets`
+#   clippy      `cargo fmt --check` on our crates, then `cargo clippy -p booplet-rune --all-targets`
 #               with the crate's own deny list
 #               (`unwrap_used`/`expect_used`/`panic` outside tests). QA round 2 found this gate red
 #               while `cargo test` stayed green; it is now a job.
@@ -19,7 +19,7 @@
 #               Strict fails if a committed PNG under docs/qa/rune/ changed. CI renders on
 #               lavapipe, so the comparison allows 0.2% of a frame's pixels to differ
 #               (`RUNE_SNAP_TOLERANCE`): driver antialiasing, not a visual change.
-#   gtk         `cargo check -p beeper-lite-app`: the port must not break the GTK daily driver.
+#   gtk         `cargo check -p booplet-app`: the port must not break the GTK daily driver.
 #
 # Environment: everything goes through `nix develop` (flake.nix), which is the only definition of
 # this project's toolchain. The default shell supplies, for the whole workspace:
@@ -111,7 +111,7 @@ jobs:
           # Fill the crates.io cache once, online. Everything Rune is a path dependency, so this
           # cannot download Rune; the next step proves that.
           nix develop -c cargo fetch --locked
-          nix develop -c cargo build --locked --offline -p beeper-lite-rune
+          nix develop -c cargo build --locked --offline -p booplet-rune
           # The proof the vendoring is real: a git build of Rune would have left a checkout here.
           if compgen -G "$HOME/.cargo/git/checkouts/rune-*" > /dev/null; then
             echo "::error::building Rune still fetched a git checkout; the vendored path deps are not in effect"
@@ -141,7 +141,7 @@ jobs:
       - name: cargo test (no display, no session, no network)
         run: |
           nix develop -c cargo fetch --locked
-          nix develop -c cargo test --locked --offline -p beeper-lite-ui-model -p beeper-lite-rune
+          nix develop -c cargo test --locked --offline -p booplet-ui-model -p booplet-rune
 
   clippy:
     name: clippy (crate lint denies)
@@ -161,12 +161,12 @@ jobs:
       # Our crates only: `--all` would also check the vendored Rune tree, which keeps upstream's style.
       - name: cargo fmt --check
         run: |
-          nix develop -c cargo fmt --check -p beeper-lite-app -p beeper-lite-cli -p beeper-lite-core \
-            -p beeper-lite-ui-model -p beeper-lite-rune
+          nix develop -c cargo fmt --check -p booplet-app -p booplet-cli -p booplet-core \
+            -p booplet-ui-model -p booplet-rune
       - name: "cargo clippy --all-targets (crate denies: unwrap/expect/panic)"
         run: |
           nix develop -c cargo fetch --locked
-          nix develop -c cargo clippy --locked --offline -p beeper-lite-rune --all-targets
+          nix develop -c cargo clippy --locked --offline -p booplet-rune --all-targets
 
   snapshots:
     name: snapshots strict + motion lint
@@ -189,7 +189,7 @@ jobs:
           nix develop -c cargo fetch --locked
           # A headless runner has no GPU driver stack: give wgpu a Vulkan ICD (Mesa lavapipe) and
           # keep every draw on the CPU. The devshell's FONTCONFIG_FILE keeps emoji/CJK/Arabic
-          # deterministic, and BEEPER_NOW is frozen inside rune-snap.sh.
+          # deterministic, and BOOPLET_NOW is frozen inside rune-snap.sh.
           ICD="$(nix build --no-link --print-out-paths nixpkgs#mesa | head -n1)/share/vulkan/icd.d"
           export VK_ICD_FILENAMES="$ICD/lvp_icd.x86_64.json"
           if [[ ! -f "$VK_ICD_FILENAMES" ]]; then
@@ -228,7 +228,7 @@ jobs:
           path: ~/.cargo/registry
           key: cargo-registry-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-registry-
-      - name: cargo check -p beeper-lite-app (GTK4 + libadwaita from the devshell)
+      - name: cargo check -p booplet-app (GTK4 + libadwaita from the devshell)
         run: |
           nix develop -c cargo fetch --locked
-          nix develop -c cargo check --locked --offline -p beeper-lite-app
+          nix develop -c cargo check --locked --offline -p booplet-app

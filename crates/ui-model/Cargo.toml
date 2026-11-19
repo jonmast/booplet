@@ -1,6 +1,6 @@
 [package]
-name = "beeper-lite-ui-model"
-description = "UI-agnostic view models, fixtures and backend adapters for the beeper-lite UIs"
+name = "booplet-ui-model"
+description = "UI-agnostic view models, fixtures and backend adapters for the Booplet UIs"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -8,7 +8,7 @@ version.workspace = true
 
 [features]
 default = []
-# The read-only live adapter (beeper-lite-core + matrix-sdk). Off by default so
+# The read-only live adapter (booplet-core + matrix-sdk). Off by default so
 # mock builds, snapshots and CI never touch a session, a store or the network.
 live = ["dep:matrix-sdk", "dep:matrix-sdk-ui", "dep:matrix-sdk-base", "dep:tokio", "dep:futures-util", "dep:tracing"]
 # Outgoing text and replies (P12). The account is READ-ONLY by policy; this
@@ -17,7 +17,7 @@ live = ["dep:matrix-sdk", "dep:matrix-sdk-ui", "dep:matrix-sdk-base", "dep:tokio
 live-send = ["live"]
 
 [dependencies]
-beeper-lite-core = { path = "../core" }
+booplet-core = { path = "../core" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -3,7 +3,7 @@
 //! Batch B: attachments through the picker seam, the staged row, the size gate
 //! and the caption.
 //!
-//! Every test here installs [`beeper_lite_rune::attachment::FakePicker`] (the
+//! Every test here installs [`booplet_rune::attachment::FakePicker`] (the
 //! `AppState` constructors do by default). No test can construct the real
 //! picker: its constructor asserts under the harness and `pick` returns before
 //! any subprocess (see `attachment/picker.rs`), and the in-process driver never
@@ -23,21 +23,21 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::attachment::{FakePicker, PickedFile};
-use beeper_lite_rune::compose_mode::AttachKind;
-use beeper_lite_rune::keys::{
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::attachment::{FakePicker, PickedFile};
+use booplet_rune::compose_mode::AttachKind;
+use booplet_rune::keys::{
     AttachMenuKey, ComposerDropHintKey, StagedChipKey, StagedSizeKey, StagedThumbKey,
 };
-use beeper_lite_rune::view;
-use beeper_lite_ui_model::model::{Media, Tick};
+use booplet_rune::view;
+use booplet_ui_model::model::{Media, Tick};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 fn runtime() -> Runtime<AppState> {
     let state = AppState::fixture();
     let mut rt = Runtime::new(state, view, (1000.0, 800.0), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt

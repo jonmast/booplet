@@ -1,5 +1,5 @@
 {
-  description = "beeper-lite — lightweight Beeper client (spike)";
+  description = "Booplet — lightweight Beeper client (spike)";
 
   # The ref must name a branch that actually exists on GitHub — pinning a
   # not-yet-cut release branch (e.g. `nixos-26.11`) makes `nix develop` fail
@@ -155,14 +155,14 @@
                 gst-plugins-good
               ])
             }"
-            # `bl` is a workspace binary in the shared target dir; build it on
-            # first entry so `nix develop -c bl ...` works from a fresh clone.
-            if [[ ! -x "$CARGO_TARGET_DIR/debug/bl" ]]; then
-              echo "beeper-lite devshell — building bl (first run)"
-              cargo build -p beeper-lite-cli || \
-                echo "beeper-lite devshell — bl build failed; run: cargo build -p beeper-lite-cli"
+            # `booplet` is a workspace binary in the shared target dir; build it on
+            # first entry so `nix develop -c booplet ...` works from a fresh clone.
+            if [[ ! -x "$CARGO_TARGET_DIR/debug/booplet" ]]; then
+              echo "booplet devshell — building booplet (first run)"
+              cargo build -p booplet-cli || \
+                echo "booplet devshell — booplet build failed; run: cargo build -p booplet-cli"
             fi
-            echo "beeper-lite devshell — $(rustc --version), cargo $(cargo --version)"
+            echo "booplet devshell — $(rustc --version), cargo $(cargo --version)"
             echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
           '';
       };
@@ -171,9 +171,9 @@
       # official rust toolchain (host + aarch64-apple-darwin std, ~1.4 GB
       # closure) and Zig as the Darwin C compiler for aws-lc-sys/blake3:
       #   nix develop .#macos-check -c \
-      #     cargo check -p beeper-lite-core --target aarch64-apple-darwin
+      #     cargo check -p booplet-core --target aarch64-apple-darwin
       #   nix develop .#macos-check -c \
-      #     cargo check -p beeper-lite-rune --features live --target aarch64-apple-darwin
+      #     cargo check -p booplet-rune --features live --target aarch64-apple-darwin
       # `cargo check` does not link, so no macOS SDK is needed. Building or
       # running the binary still requires a real Mac (or osxcross), and the
       # .app bundle is scripts/mac-app; see docs/port/macos.md (P10).
@@ -196,7 +196,7 @@
             export CXX_aarch64_apple_darwin=${zigCxx}/bin/zig-cxx-darwin
             export AR_aarch64_apple_darwin=${zigAr}/bin/zig-ar-darwin
             export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$CC_aarch64_apple_darwin"
-            echo "beeper-lite macos-check — $(${macToolchain}/bin/rustc --version), zig $(${macPkgs.zig}/bin/zig version)"
+            echo "booplet macos-check — $(${macToolchain}/bin/rustc --version), zig $(${macPkgs.zig}/bin/zig version)"
           '';
         };
       };

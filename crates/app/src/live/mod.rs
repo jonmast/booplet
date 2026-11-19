@@ -1,4 +1,4 @@
-//! Live backend: `beeper-lite-core` + matrix-sdk-ui on a tokio thread, with
+//! Live backend: `booplet-core` + matrix-sdk-ui on a tokio thread, with
 //! every cross-thread value kept as plain data (see `proto`).
 //!
 //! READ-ONLY: this module never sends messages, receipts/read markers, typing,
@@ -24,10 +24,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use beeper_lite_core::bridges::{BridgeInventory, BridgeStateSource};
-use beeper_lite_core::matrix::build_client;
-use beeper_lite_core::roomlist::ClassicRoomList;
-use beeper_lite_core::{Config, SessionRecord, session};
+use booplet_core::bridges::{BridgeInventory, BridgeStateSource};
+use booplet_core::matrix::build_client;
+use booplet_core::roomlist::ClassicRoomList;
+use booplet_core::{Config, SessionRecord, session};
 use matrix_sdk::Client;
 use tokio::runtime::{Builder, Runtime};
 use tracing::warn;
@@ -73,9 +73,9 @@ pub struct LiveState {
 /// The app installs no `tracing` subscriber, so `tracing::debug!` never reaches
 /// the terminal. Media rendering is hard to inspect from the UI alone (a failed
 /// fetch, a failed decode and a failed texture upload all end up as the same
-/// placeholder), so this prints one line per stage when `BEEPER_MEDIA_TRACE=1`.
+/// placeholder), so this prints one line per stage when `BOOPLET_MEDIA_TRACE=1`.
 pub fn media_trace(args: std::fmt::Arguments<'_>) {
-    if std::env::var_os("BEEPER_MEDIA_TRACE").is_some() {
+    if std::env::var_os("BOOPLET_MEDIA_TRACE").is_some() {
         eprintln!("[media] {args}");
     }
 }
@@ -158,15 +158,15 @@ impl MatrixBackend {
         // `Backend::live_badge`, so the window title is left alone. Read-only
         // builds keep the plain application name.
         #[cfg(feature = "live-send")]
-        gtk::glib::set_application_name("beeper-lite · live send");
+        gtk::glib::set_application_name("Booplet · live send");
         let config = Config::from_env().unwrap_or_else(|_| Config {
-            data_dir: std::env::temp_dir().join("beeper-lite"),
-            domain: beeper_lite_core::config::DEFAULT_DOMAIN.to_owned(),
+            data_dir: std::env::temp_dir().join("booplet"),
+            domain: booplet_core::config::DEFAULT_DOMAIN.to_owned(),
         });
         let (tx, rx) = channel();
         let rt = Builder::new_multi_thread()
             .worker_threads(2)
-            .thread_name("beeper-lite-sync")
+            .thread_name("booplet-sync")
             .enable_all()
             .build()
             .context("building the tokio runtime")?;
@@ -265,7 +265,7 @@ pub async fn begin_session(shared: Arc<Shared>, record: SessionRecord, client: C
     crate::util::trace("bridge inventory read");
     let accounts = accounts_from_inventory(&inventory);
     let account_name = account_label(&record);
-    let direct_rooms = beeper_lite_core::report::load_direct_rooms(&client).await;
+    let direct_rooms = booplet_core::report::load_direct_rooms(&client).await;
     let known_bridges = inventory.bridge_ids();
 
     {
@@ -305,7 +305,7 @@ pub async fn begin_session(shared: Arc<Shared>, record: SessionRecord, client: C
 
 /// `com.beeper.bridge_state` from the local store (no network fallback).
 async fn load_cached_inventory(client: &Client) -> BridgeInventory {
-    match beeper_lite_core::report::load_cached_bridge_state(client).await {
+    match booplet_core::report::load_cached_bridge_state(client).await {
         Some(parsed) => BridgeInventory::from_content(&parsed, BridgeStateSource::AccountData),
         None => BridgeInventory::default(),
     }
@@ -547,8 +547,8 @@ impl Backend for MatrixBackend {
     }
 
     fn request_avatar(&self, mxc: &str, px: u32) {
-        // Debug hook kept for RSS bisection (`BEEPER_NO_AVATARS=1`).
-        if mxc.is_empty() || std::env::var_os("BEEPER_NO_AVATARS").is_some() {
+        // Debug hook kept for RSS bisection (`BOOPLET_NO_AVATARS=1`).
+        if mxc.is_empty() || std::env::var_os("BOOPLET_NO_AVATARS").is_some() {
             return;
         }
         let key = format!("avatar:{mxc}@{}", px * 2);
@@ -630,7 +630,7 @@ impl Backend for MatrixBackend {
         true
     }
 
-    fn provisioner(&self) -> Option<Rc<dyn beeper_lite_core::provision::Provisioning>> {
+    fn provisioner(&self) -> Option<Rc<dyn booplet_core::provision::Provisioning>> {
         #[cfg(feature = "live-send")]
         {
             let (base, token) = {
@@ -639,8 +639,7 @@ impl Backend for MatrixBackend {
                 let base = std::env::var("BEEPER_PROVISION_BASE").ok()?;
                 (base, token)
             };
-            let provisioner =
-                beeper_lite_core::provision::HttpProvisioner::new(base, token).ok()?;
+            let provisioner = booplet_core::provision::HttpProvisioner::new(base, token).ok()?;
             return Some(Rc::new(provisioner));
         }
         #[cfg(not(feature = "live-send"))]

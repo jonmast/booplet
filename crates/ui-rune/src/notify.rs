@@ -21,7 +21,7 @@
 //! setting [`Policy::desktop`]; `tests/notify.rs` drives a recorder and proves
 //! the tests never post. Portal dialogs are banned in QA for the same reason.
 
-use beeper_lite_ui_model::model::Msg;
+use booplet_ui_model::model::Msg;
 
 /// Where a notification may go. `in_app` is the toast stack the shell draws;
 /// `desktop` is the OS, which a live build has to turn on deliberately.

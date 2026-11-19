@@ -9,15 +9,15 @@
 //! window uses (`pointer_move`/`pointer_down`/`pointer_up`), so a press that a
 //! person could not make cannot pass here either.
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::keys::{
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::keys::{
     LinkCardKey, MediaKey, MessageBodyKey, MessageRowKey, MsgActionKey, MsgActionsKey,
     ReactionPillKey, ReplyQuoteKey, ScrollThumbKey, ScrollTrackKey, TicksKey, TimelineKey,
     VoiceWaveKey,
 };
-use beeper_lite_rune::timeline_fixtures as fx;
-use beeper_lite_rune::{view, view::view as root_view};
-use beeper_lite_ui_model::model::{Media, Msg, Tick};
+use booplet_rune::timeline_fixtures as fx;
+use booplet_rune::{view, view::view as root_view};
+use booplet_ui_model::model::{Media, Msg, Tick};
 use rune::{Env, Runtime};
 
 const NOW: i64 = 1_763_251_200;
@@ -27,8 +27,8 @@ fn runtime(rows: Vec<Msg>, size: (f32, f32)) -> Runtime<AppState> {
     state.timeline = rows;
     state.composer.focused = false;
     let mut rt = Runtime::new(state, root_view, size, Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -170,7 +170,7 @@ fn a_reaction_toggles_its_count_and_stays_mounted() {
 #[test]
 fn the_reaction_overflow_chip_expands_and_folds() {
     let mut rt = runtime(fx::reactions(NOW), (1000.0, 800.0));
-    let more = beeper_lite_rune::keys::ReactionMoreKey::new("react-3");
+    let more = booplet_rune::keys::ReactionMoreKey::new("react-3");
     let hidden = ReactionPillKey::new("react-3-🚀"); // the seventh pill
     assert!(
         rt.presented(hidden.as_str()).is_none(),
@@ -306,7 +306,7 @@ fn rows_are_measured_from_their_content_not_a_fixed_height() {
     let mut media = runtime(fx::media(NOW), (1000.0, 900.0));
     settle(&mut media, 4);
     let image = media
-        .presented(beeper_lite_rune::keys::MatchedPhotoKey::new("media-9").as_str())
+        .presented(booplet_rune::keys::MatchedPhotoKey::new("media-9").as_str())
         .expect("the portrait tile")
         .0[3];
     assert!(image > 120.0, "an image tile reserves its height: {image}");
@@ -314,7 +314,7 @@ fn rows_are_measured_from_their_content_not_a_fixed_height() {
 
 #[test]
 fn a_reply_quote_jumps_to_its_original_and_rings_it() {
-    use beeper_lite_ui_model::model::ReplyRef;
+    use booplet_ui_model::model::ReplyRef;
     // Forty rows above the reply, so the original is far outside the mounted
     // window while the replying row sits at the bottom, where the timeline opens.
     let mut rows = Vec::new();
@@ -378,7 +378,7 @@ fn a_reply_to_something_unloaded_toasts_instead_of_jumping_wrong() {
     let mut rt = runtime(fx::replies(NOW), (1000.0, 800.0));
     // A quote whose excerpt matches nothing in the loaded page.
     let mut orphan = Msg::new("orphan", "You", "reply to the void", true, NOW);
-    orphan.reply = Some(beeper_lite_ui_model::model::ReplyRef {
+    orphan.reply = Some(booplet_ui_model::model::ReplyRef {
         sender: "Nobody".into(),
         excerpt: "not in this page".into(),
         event_id: None,
@@ -568,7 +568,7 @@ fn a_heic_row_reserves_its_container_aspect() {
     let mut rt = runtime(fx::heic(NOW), (1000.0, 1200.0));
     settle(&mut rt, 6);
     let tile = rt
-        .presented(beeper_lite_rune::keys::MatchedPhotoKey::new("heic-2").as_str())
+        .presented(booplet_rune::keys::MatchedPhotoKey::new("heic-2").as_str())
         .expect("the HEIC tile is mounted")
         .0;
     let aspect = tile[3] / tile[2];
@@ -578,7 +578,7 @@ fn a_heic_row_reserves_its_container_aspect() {
         "the placeholder keeps the photo's aspect: {aspect} vs {want}"
     );
     // The container probe reads the same size from the fixture's own bytes.
-    let probe = beeper_lite_rune::timeline_heic::probe(include_bytes!("fixtures/tiny.heic"))
+    let probe = booplet_rune::timeline_heic::probe(include_bytes!("fixtures/tiny.heic"))
         .expect("the fixture probes");
     assert_eq!((probe.width, probe.height), (24, 16));
 }
@@ -628,13 +628,13 @@ fn a_media_row_is_never_a_stray_bubble_for_a_voice_note() {
         .map(|m| m.id.clone())
         .expect("the fixture has a voice note");
     assert!(
-        rt.presented(beeper_lite_rune::keys::VoiceWaveKey::new(&voice).as_str())
+        rt.presented(booplet_rune::keys::VoiceWaveKey::new(&voice).as_str())
             .is_some(),
         "the waveform is drawn"
     );
     // A voice note has no photo tile, so neither tile key may claim it.
     assert!(
-        rt.presented(beeper_lite_rune::keys::MatchedPhotoKey::new(&voice).as_str())
+        rt.presented(booplet_rune::keys::MatchedPhotoKey::new(&voice).as_str())
             .is_none()
     );
     assert!(
@@ -655,7 +655,7 @@ fn every_key_the_timeline_creates_resolves() {
         MsgActionsKey::new("media-6").to_string(),
         MsgActionKey::new("media-6-react").to_string(),
         MsgActionKey::new("media-6-reply").to_string(),
-        beeper_lite_rune::keys::MatchedPhotoKey::new("media-9").to_string(),
+        booplet_rune::keys::MatchedPhotoKey::new("media-9").to_string(),
         VoiceWaveKey::new("media-6").to_string(),
     ];
     for key in keys {
@@ -683,7 +683,7 @@ fn a_live_row_without_a_texture_still_reserves_a_tile() {
     let mut rows = vec![Msg::new("live-1", "Maya Chen", "", false, NOW)];
     if let Some(row) = rows.first_mut() {
         row.media = Media::Image;
-        let mut spec = beeper_lite_ui_model::model::MediaSpec::avatar("mxc://mock/x");
+        let mut spec = booplet_ui_model::model::MediaSpec::avatar("mxc://mock/x");
         spec.avatar = false;
         spec.aspect = 0.6;
         row.media_spec = Some(spec);
@@ -691,7 +691,7 @@ fn a_live_row_without_a_texture_still_reserves_a_tile() {
     let mut rt = runtime(rows, (1000.0, 800.0));
     settle(&mut rt, 4);
     let tile = rt
-        .presented(beeper_lite_rune::keys::MatchedPhotoKey::new("live-1").as_str())
+        .presented(booplet_rune::keys::MatchedPhotoKey::new("live-1").as_str())
         .expect("the placeholder tile is mounted")
         .0;
     let aspect = tile[3] / tile[2];
@@ -851,9 +851,7 @@ fn the_conversation_key_has_one_owner() {
     let owners = rt
         .elements()
         .into_iter()
-        .filter(|e| {
-            e.key.as_deref() == Some(beeper_lite_rune::keys::ConversationKey::raw().as_str())
-        })
+        .filter(|e| e.key.as_deref() == Some(booplet_rune::keys::ConversationKey::raw().as_str()))
         .count();
     assert_eq!(owners, 1, "a key resolves to one element, not two");
 }
@@ -861,18 +859,18 @@ fn the_conversation_key_has_one_owner() {
 #[test]
 fn a_read_only_backend_opens_without_a_caret() {
     struct ReadOnly;
-    impl beeper_lite_ui_model::backend::Backend for ReadOnly {
+    impl booplet_ui_model::backend::Backend for ReadOnly {
         fn label(&self) -> &str {
             "test"
         }
         fn is_live(&self) -> bool {
             true
         }
-        fn chats(&self) -> Vec<beeper_lite_ui_model::model::Chat> {
-            vec![beeper_lite_ui_model::model::Chat::empty(
+        fn chats(&self) -> Vec<booplet_ui_model::model::Chat> {
+            vec![booplet_ui_model::model::Chat::empty(
                 "ro",
                 "Read only",
-                beeper_lite_ui_model::model::Network::Sms,
+                booplet_ui_model::model::Network::Sms,
             )]
         }
         fn open_chat(&self, _: &str) -> Vec<Msg> {
@@ -893,8 +891,8 @@ fn a_read_only_backend_opens_without_a_caret() {
         "a read-only composer must not open on a caret"
     );
     assert!(!rt.state.can_compose());
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     // P3-2: the boot poll used to focus the field unconditionally, so the
@@ -903,7 +901,7 @@ fn a_read_only_backend_opens_without_a_caret() {
     let composer = rt
         .elements()
         .into_iter()
-        .find(|e| e.key.as_deref() == Some(beeper_lite_rune::keys::ComposerKey::raw().as_str()))
+        .find(|e| e.key.as_deref() == Some(booplet_rune::keys::ComposerKey::raw().as_str()))
         .expect("the composer is mounted");
     assert!(!composer.focused, "the read-only field must not take focus");
     assert!(

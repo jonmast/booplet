@@ -29,8 +29,8 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use beeper_lite_ui_model::backend::MediaRequest;
-use beeper_lite_ui_model::model::{Media, MediaSpec, Msg};
+use booplet_ui_model::backend::MediaRequest;
+use booplet_ui_model::model::{Media, MediaSpec, Msg};
 use rune::{ImageCache, Pixels, Player, PlayerState};
 
 use crate::app::{AppMsg, AppState};
@@ -744,7 +744,7 @@ pub fn close(s: &mut AppState, tx: &mut rune::Tx) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beeper_lite_ui_model::model::Tick;
+    use booplet_ui_model::model::Tick;
 
     fn image(id: &str, at: i64) -> Msg {
         let mut msg = Msg::new(id, "Maya", "", false, at);

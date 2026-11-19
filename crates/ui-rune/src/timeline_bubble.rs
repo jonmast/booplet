@@ -5,7 +5,7 @@
 //! text, image, gallery, video, voice, file, sticker, an edited body, a
 //! redacted placeholder, an undecryptable placeholder and a failed send.
 
-use beeper_lite_ui_model::model::{Media, Msg, Tick};
+use booplet_ui_model::model::{Media, Msg, Tick};
 use rune::{Color, El, Link, Span, TextStyle, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
@@ -324,7 +324,7 @@ fn meta(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
             // fraction is the app's frame-clock estimate, the ring is the same
             // "working" signal the pending glyph is, and it unmounts the moment
             // the row leaves Sending.
-            let ring = (msg.media != beeper_lite_ui_model::model::Media::None
+            let ring = (msg.media != booplet_ui_model::model::Media::None
                 && msg.tick == Tick::Sending)
                 .then(|| s.upload_fraction(&msg.id))
                 .flatten()
@@ -673,7 +673,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
         let net = s
             .selected_chat()
             .map(|c| c.network)
-            .unwrap_or(beeper_lite_ui_model::model::Network::Other);
+            .unwrap_or(booplet_ui_model::model::Network::Other);
         // Bubble, actions and chips keep the old 3 pt rhythm; only the avatar
         // moves up to the bubble so a chip row cannot drag it down.
         let mut group = col().gap(3.0).child(

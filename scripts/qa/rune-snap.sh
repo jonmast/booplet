@@ -22,20 +22,20 @@ if [[ "${RUNE_SNAP_IN_SHELL:-0}" != "1" ]]; then
   # A pinned copy (RUNE_BIN=/tmp/…/rune-bin-<sha>) survives the re-exec; the
   # default is this worktree's debug build.
   exec nix develop -c env RUNE_SNAP_IN_SHELL=1 \
-    RUNE_BIN="${RUNE_BIN:-$PWD/target/debug/beeper-lite-rune}" "$0" "$@"
+    RUNE_BIN="${RUNE_BIN:-$PWD/target/debug/booplet-rune}" "$0" "$@"
 fi
 
 # Freeze the mock clock: inbox relative times and day dividers otherwise change
 # between runs, so not even a no-op run would produce identical goldens.
-export BEEPER_NOW=${BEEPER_NOW:-1763251200}
+export BOOPLET_NOW=${BOOPLET_NOW:-1763251200}
 
 OUT=${RUNE_SNAP_OUT:-docs/qa/rune}
 THEME=${RUNE_SNAP_THEME:-dark}
-BIN=${RUNE_BIN:-target/debug/beeper-lite-rune}
+BIN=${RUNE_BIN:-target/debug/booplet-rune}
 mkdir -p "$OUT"
 
 if [[ "${RUNE_SNAP_NO_BUILD:-0}" != "1" ]]; then
-  cargo build -p beeper-lite-rune
+  cargo build -p booplet-rune
 fi
 if [[ ! -x "$BIN" ]]; then
   echo "rune-snap: $BIN is not executable (build it or set RUNE_BIN)" >&2

@@ -9,9 +9,9 @@
 //! top is still at (nearly) the same y while 25 older rows were prepended above
 //! it.
 
-use beeper_lite_rune::app::PAGE;
-use beeper_lite_rune::keys::{MessageRowKey, TimelineKey};
-use beeper_lite_rune::{AppState, view};
+use booplet_rune::app::PAGE;
+use booplet_rune::keys::{MessageRowKey, TimelineKey};
+use booplet_rune::{AppState, view};
 use rune::{Env, Runtime};
 
 #[test]
@@ -22,8 +22,8 @@ fn reaching_the_top_loads_a_page_and_holds_the_reader() {
         (900.0, 620.0),
         Env::new(true, 1.0),
     );
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     let chat = rt.state.selected.clone();
@@ -82,7 +82,7 @@ fn reaching_the_top_loads_a_page_and_holds_the_reader() {
 
 #[test]
 fn page_up_down_and_home_end_are_bound() {
-    use beeper_lite_rune::keys::TimelineKey;
+    use booplet_rune::keys::TimelineKey;
     use rune::{Key, KeyEvent, Mods};
 
     let mut rt = Runtime::new(
@@ -91,8 +91,8 @@ fn page_up_down_and_home_end_are_bound() {
         (900.0, 620.0),
         Env::new(true, 1.0),
     );
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     // The composer starts focused; the timeline keys belong to the list, so
     // blur it first (a real window does this when the list is clicked).

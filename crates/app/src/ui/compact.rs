@@ -40,7 +40,7 @@ const STATE_FILE: &str = "ui-state.json";
 /// Schema version of `ui-state.json`.
 ///
 /// v1 had a width-blind `mode` pin that *any* caller could write, including the
-/// screenshot hooks (`BEEPER_PREVIEW=compact*`) and old builds that pinned from
+/// screenshot hooks (`BOOPLET_PREVIEW=compact*`) and old builds that pinned from
 /// a wide window where the resize could not take effect on Wayland. Such a pin
 /// could not be told apart from a deliberate user choice, so v1 pins are
 /// dropped on load (see [`migrate`]): a stale pin must never be able to make
@@ -143,12 +143,12 @@ impl Default for SavedUi {
 }
 
 fn data_path() -> Option<PathBuf> {
-    let dir = if let Some(dir) = std::env::var_os("BEEPERLITE_DATA_DIR") {
+    let dir = if let Some(dir) = std::env::var_os("BOOPLET_DATA_DIR") {
         PathBuf::from(dir)
     } else if let Some(base) = std::env::var_os("XDG_DATA_HOME") {
-        PathBuf::from(base).join("beeper-lite")
+        PathBuf::from(base).join("booplet")
     } else {
-        PathBuf::from(std::env::var_os("HOME")?).join(".local/share/beeper-lite")
+        PathBuf::from(std::env::var_os("HOME")?).join(".local/share/booplet")
     };
     Some(dir.join(STATE_FILE))
 }
@@ -556,7 +556,7 @@ impl CompactShell {
                 }
             });
         }
-        if std::env::var_os("BEEPER_LAYOUT_TRACE").is_some() {
+        if std::env::var_os("BOOPLET_LAYOUT_TRACE").is_some() {
             let weak = Rc::downgrade(self);
             glib::timeout_add_local_once(Duration::from_millis(1200), move || {
                 if let Some(shell) = weak.upgrade() {
@@ -691,7 +691,7 @@ impl CompactShell {
         self.header_menu.set_visible(narrow);
         self.recent.set_actions(narrow);
 
-        if std::env::var_os("BEEPER_LAYOUT_TRACE").is_some() {
+        if std::env::var_os("BOOPLET_LAYOUT_TRACE").is_some() {
             // One line per transition: the headless layout test (and bug
             // reports) need to see the mode resolution, not a screenshot.
             eprintln!(
@@ -1205,7 +1205,7 @@ impl CompactShell {
         box_.append(&accounts);
         box_.append(&info);
 
-        let quit = gtk::Button::with_label("Quit beeper-lite");
+        let quit = gtk::Button::with_label("Quit Booplet");
         quit.add_css_class("bp-menubtn");
         box_.append(&quit);
 
@@ -1308,7 +1308,7 @@ impl CompactShell {
     }
 
     /// Pin for a screenshot/preview run: applies the layout but never writes it
-    /// to the data dir. `BEEPER_PREVIEW=compact` used to persist a permanent,
+    /// to the data dir. `BOOPLET_PREVIEW=compact` used to persist a permanent,
     /// width-blind pin — the cause of a compact-only window on a wide monitor.
     fn set_preview_override(&self, mode: Mode) {
         self.set_override_inner(mode, false)
@@ -1668,7 +1668,7 @@ impl RecentPane {
 // Preview hooks for headless screenshots
 // ---------------------------------------------------------------------------
 
-/// `BEEPER_PREVIEW=compact*` hooks. Returns true when the key was handled.
+/// `BOOPLET_PREVIEW=compact*` hooks. Returns true when the key was handled.
 pub fn preview(state: &Rc<AppState>, key: &str) -> bool {
     let Some(shell) = state.compact.borrow().clone() else {
         return false;
@@ -1811,7 +1811,7 @@ mod tests {
 
     #[test]
     fn v1_pin_is_dropped_on_load() {
-        // v1 files were written by BEEPER_PREVIEW=compact runs as well as by
+        // v1 files were written by BOOPLET_PREVIEW=compact runs as well as by
         // the user, and the pin was honoured at any width: reset it once.
         assert_eq!(migrate(0, Mode::Compact), Mode::Auto);
         assert_eq!(migrate(1, Mode::Compact), Mode::Auto);

@@ -7,16 +7,16 @@
 //! a right-click, a long-press and the Menu key cannot pass here by calling a
 //! handler directly. Clipboard assertions use Rune's memory clipboard.
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::keys::{
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::keys::{
     MessageBodyKey, MessageBubbleKey, MessageMenuItemKey, MessageMenuKey, ReactionPickerCellKey,
     ReactionPickerKey, ReactionPillKey, ReactorsKey, SourceTextKey, TimelineKey, TypingKey,
 };
-use beeper_lite_rune::shortcuts::{self, Layer};
-use beeper_lite_rune::timeline_fixtures as fx;
-use beeper_lite_rune::view::view as root_view;
-use beeper_lite_ui_model::backend::Backend;
-use beeper_lite_ui_model::model::{Chat, Msg, Reaction};
+use booplet_rune::shortcuts::{self, Layer};
+use booplet_rune::timeline_fixtures as fx;
+use booplet_rune::view::view as root_view;
+use booplet_ui_model::backend::Backend;
+use booplet_ui_model::model::{Chat, Msg, Reaction};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use std::rc::Rc;
 
@@ -25,8 +25,8 @@ fn runtime(rows: Vec<Msg>, size: (f32, f32)) -> Runtime<AppState> {
     state.timeline = rows;
     state.composer.focused = false;
     let mut rt = Runtime::new(state, root_view, size, Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -229,7 +229,7 @@ fn copy_link_puts_exactly_the_first_url_on_the_clipboard() {
         .state
         .timeline
         .iter()
-        .find_map(|m| beeper_lite_rune::timeline_menu::first_link(m).map(|u| (m.id.clone(), u)))
+        .find_map(|m| booplet_rune::timeline_menu::first_link(m).map(|u| (m.id.clone(), u)))
         .expect("a fixture with a link");
     let (x, y) = centre(&rt, MessageBodyKey::new(&id).as_str()).expect("body");
     secondary(&mut rt, x, y);
@@ -582,11 +582,7 @@ impl Backend for ReadOnlySource {
 
 #[test]
 fn a_live_account_refuses_reaction_edit_and_delete_with_a_toast() {
-    let chat = Chat::empty(
-        "room",
-        "Maya",
-        beeper_lite_ui_model::model::Network::WhatsApp,
-    );
+    let chat = Chat::empty("room", "Maya", booplet_ui_model::model::Network::WhatsApp);
     let mut state =
         AppState::with_backend_for_test(Rc::new(ReadOnlySource { chats: vec![chat] }), None);
     let mut msg = Msg::new("m1", "Maya", "hello", false, 10);
@@ -599,8 +595,8 @@ fn a_live_account_refuses_reaction_edit_and_delete_with_a_toast() {
     state.timeline = vec![msg];
     state.selected = "room".into();
     let mut rt = Runtime::new(state, root_view, (800.0, 700.0), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
 

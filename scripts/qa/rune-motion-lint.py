@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Motion lint over `beeper-lite-rune --trace out.jsonl`.
+"""Motion lint over `booplet-rune --trace out.jsonl`.
 
 Rune's trace is a per-frame JSONL of keyed element geometry, opacity and the
 motion flags the runtime itself sets. The three rules a port can regress

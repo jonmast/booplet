@@ -18,10 +18,10 @@
 //! mock (add-account scripts, QR poll, mock email step) used by tests and
 //! snapshots.
 
-use beeper_lite_ui_model::model::Account;
+use booplet_ui_model::model::Account;
 #[cfg(not(feature = "live"))]
-use beeper_lite_ui_model::model::{AccountAction, Network};
-use beeper_lite_ui_model::{AuthEvent, AuthRequest};
+use booplet_ui_model::model::{AccountAction, Network};
+use booplet_ui_model::{AuthEvent, AuthRequest};
 #[cfg(not(feature = "live"))]
 use rune::Pixels;
 use rune::TextEdit;

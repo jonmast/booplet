@@ -36,7 +36,7 @@ pub fn random_hex(len: usize) -> String {
 
 /// A new stable-ish device ID for this client.
 pub fn new_device_id() -> String {
-    format!("beeperlite_{}", random_hex(4))
+    format!("booplet_{}", random_hex(4))
 }
 
 /// Truncate to `max` characters (not bytes), marking truncation with an ellipsis.

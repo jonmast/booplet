@@ -1,6 +1,6 @@
 //! The composer's emoji surfaces: picker results and `:shortcode:` completion.
 //!
-//! Data and ranking are not duplicated here: `beeper_lite_core::emoji` owns the dataset
+//! Data and ranking are not duplicated here: `booplet_core::emoji` owns the dataset
 //! (Unicode 18 / gemoji shortcodes), the trigger rules, the tier ranking and the recents
 //! algebra, and the GTK app reads the same code. This module is the UI seam the composer
 //! view needs:
@@ -13,7 +13,7 @@
 //! It has no Rune types, so the rules are unit-testable without a runtime and the view stays
 //! a pure function of `&AppState`.
 
-use beeper_lite_core::emoji::{self, Emoji, Group, SkinTone};
+use booplet_core::emoji::{self, Emoji, Group, SkinTone};
 
 /// Category tabs, in the order the picker shows them.
 pub const GROUPS: [Group; 9] = [

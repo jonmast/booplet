@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build beeper-lite-app and freeze the debug binary in /tmp/blqa/bin.
+# Build booplet-app and freeze the debug binary in /tmp/blqa/bin.
 #
 #   scripts/qa/snapshot-bin.sh
 #
 # Never runs `cargo clean` and never uses an ad-hoc nix-shell. The build always
 # goes through the workspace flake devshell, which owns the GTK stack and the
-# shared CARGO_TARGET_DIR. If target/debug/beeper-lite is already newer than
+# shared CARGO_TARGET_DIR. If target/debug/booplet-gtk is already newer than
 # every source input, the build is skipped and the existing binary is reused.
 set -euo pipefail
 
@@ -13,7 +13,7 @@ set -euo pipefail
 
 qa_root_init
 
-TARGET="$REPO_ROOT/target/debug/beeper-lite"
+TARGET="$REPO_ROOT/target/debug/booplet-gtk"
 SNAPSHOT_DIR="$BLQA_BIN"
 LOCK="$BLQA_ROOT/.snapshot.lock"
 
@@ -23,7 +23,7 @@ if [ -n "$(git -C "$REPO_ROOT" status --porcelain --untracked-files=normal -- \
             crates Cargo.toml Cargo.lock flake.nix flake.lock 2>/dev/null)" ]; then
     DIRTY="-dirty"
 fi
-SNAP_NAME="beeper-lite-${SHORT_SHA}${DIRTY}"
+SNAP_NAME="booplet-${SHORT_SHA}${DIRTY}"
 SNAP="$SNAPSHOT_DIR/$SNAP_NAME"
 
 newest_source() {
@@ -49,8 +49,8 @@ build_if_needed() {
         msg "target binary is up to date; skipping cargo build"
         return 0
     fi
-    msg "building beeper-lite-app via nix develop (never cargo clean)…"
-    if ! ( cd "$REPO_ROOT" && nix develop -c cargo build -p beeper-lite-app ); then
+    msg "building booplet-app via nix develop (never cargo clean)…"
+    if ! ( cd "$REPO_ROOT" && nix develop -c cargo build -p booplet-app ); then
         die "cargo build failed"
     fi
     [ -x "$TARGET" ] || die "build succeeded but $TARGET is missing"

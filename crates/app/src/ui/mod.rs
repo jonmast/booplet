@@ -72,12 +72,12 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
     let style_manager = adw::StyleManager::default();
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("beeper")
+        .title("Booplet")
         .default_width(1340)
         .default_height(860)
         .build();
     // A side window reopens the shape it was left in. QA can force a size.
-    if let Ok(size) = std::env::var("BEEPER_WINDOW_SIZE") {
+    if let Ok(size) = std::env::var("BOOPLET_WINDOW_SIZE") {
         if let Some((w, h)) = size
             .split_once('x')
             .and_then(|(w, h)| Some((w.trim().parse::<i32>().ok()?, h.trim().parse::<i32>().ok()?)))
@@ -101,7 +101,7 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
     *state.root_stack.borrow_mut() = Some(root.clone());
 
     // theme
-    match std::env::var("BEEPER_THEME").as_deref() {
+    match std::env::var("BOOPLET_THEME").as_deref() {
         Ok("dark") => style_manager.set_color_scheme(adw::ColorScheme::ForceDark),
         Ok("light") => style_manager.set_color_scheme(adw::ColorScheme::ForceLight),
         _ => style_manager.set_color_scheme(adw::ColorScheme::Default),
@@ -138,7 +138,7 @@ pub fn build(app: &adw::Application) -> Rc<AppState> {
 
     window.present();
 
-    if std::env::var("BEEPER_BENCH").is_ok() {
+    if std::env::var("BOOPLET_BENCH").is_ok() {
         // The bench hook lives in main.rs; nothing else to do here.
     }
     state
@@ -247,7 +247,7 @@ fn pump_events(state: &Rc<AppState>) -> glib::ControlFlow {
                         }
                         BackendEvent::Toast(text) => state.flash_toast(text),
                         BackendEvent::SyncWarning(text) => {
-                            eprintln!("beeper-lite: {text}");
+                            eprintln!("Booplet: {text}");
                             if state.shell_installed.get() {
                                 state.flash_toast(text);
                             }
@@ -339,7 +339,7 @@ fn show_onboarding(state: &Rc<AppState>, message: Option<String>) {
     if let Some(message) = message {
         onboarding.show_error(&message);
     }
-    if let Ok(step) = std::env::var("BEEPER_AUTH_PREVIEW") {
+    if let Ok(step) = std::env::var("BOOPLET_AUTH_PREVIEW") {
         onboarding.preview_step(&step);
     }
     *state.onboarding.borrow_mut() = Some(onboarding);
@@ -389,7 +389,7 @@ fn install_shell(state: &Rc<AppState>) {
         cr.restore();
     });
     let word = gtk::Label::new(None);
-    word.set_markup("<span weight=\"bold\">beeper</span> <span alpha=\"55%\">lite</span>");
+    word.set_markup("<span weight=\"bold\">Boop</span><span alpha=\"55%\">let</span>");
     word.add_css_class("bp-wordmark");
     brand.append(&rail_toggle);
     brand.append(&mark);
@@ -463,7 +463,7 @@ fn install_shell(state: &Rc<AppState>) {
     about.set_max_width_chars(30);
     menu_box.append(&about);
 
-    let quit_btn = gtk::Button::with_label("Quit beeper-lite");
+    let quit_btn = gtk::Button::with_label("Quit Booplet");
     quit_btn.add_css_class("bp-menubtn");
     menu_box.append(&quit_btn);
 
@@ -715,7 +715,7 @@ fn install_shell(state: &Rc<AppState>) {
         let ctrl = mods.contains(gtk::gdk::ModifierType::CONTROL_MASK);
         let shift = mods.contains(gtk::gdk::ModifierType::SHIFT_MASK);
         let alt = mods.contains(gtk::gdk::ModifierType::ALT_MASK);
-        if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
+        if std::env::var_os("BOOPLET_KEYS_TRACE").is_some() {
             eprintln!(
                 "KEYS key={key:?} ctrl={ctrl} shift={shift} alt={alt} quick={}",
                 q.is_visible()
@@ -768,14 +768,14 @@ fn install_shell(state: &Rc<AppState>) {
         }
         match (key, ctrl, shift) {
             (gtk::gdk::Key::k, true, _) | (gtk::gdk::Key::K, true, _) => {
-                if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
+                if std::env::var_os("BOOPLET_KEYS_TRACE").is_some() {
                     eprintln!("KEYS ctrl+k toggle");
                 }
                 q.toggle();
                 glib::Propagation::Stop
             }
             (gtk::gdk::Key::m, true, true) | (gtk::gdk::Key::M, true, true) => {
-                if std::env::var_os("BEEPER_KEYS_TRACE").is_some() {
+                if std::env::var_os("BOOPLET_KEYS_TRACE").is_some() {
                     eprintln!("KEYS ctrl+shift+m toggle compact");
                 }
                 cmp.toggle_manual();
@@ -962,9 +962,9 @@ pub(crate) fn open_first_chat(state: &Rc<AppState>) {
     }
 }
 
-/// Screenshot / dev hook (mirrors `BEEPER_AUTH_PREVIEW`).
+/// Screenshot / dev hook (mirrors `BOOPLET_AUTH_PREVIEW`).
 pub fn schedule_preview(state: &Rc<AppState>) {
-    let Ok(key) = std::env::var("BEEPER_PREVIEW") else {
+    let Ok(key) = std::env::var("BOOPLET_PREVIEW") else {
         return;
     };
     if key == "bench-media" || key.is_empty() {
@@ -1158,7 +1158,7 @@ pub fn bench_media(state: &Rc<AppState>, app: &adw::Application) {
 
         let voice_id = voices.first().cloned();
         let started = Rc::new(std::cell::Cell::new(false));
-        if std::env::var("BEEPER_BENCH_NO_VOICE").is_ok() {
+        if std::env::var("BOOPLET_BENCH_NO_VOICE").is_ok() {
             eprintln!("BENCH media: voice skipped");
         } else if let Some(id) = &voice_id
             && let Some(path) = state.media_file(id)

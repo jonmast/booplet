@@ -15,7 +15,7 @@
 //! stream. macOS stays silent (Rune's `Player` owns video there and this batch
 //! does not link CoreAudio); Linux plays through cpal/ALSA.
 
-use beeper_lite_ui_model::model::Msg;
+use booplet_ui_model::model::Msg;
 use rune::{Color, El, TextStyle, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};

@@ -1,4 +1,6 @@
-# beeper-lite
+# Booplet
+
+Booplet — a lightweight client for your Beeper inbox.
 
 A lightweight, Beeper-native Linux desktop client (Rust). Phase 1 is a
 **read-only spike**: prove Beeper login, recovery-code verification, Simplified
@@ -23,7 +25,7 @@ forbidden APIs.
 ```
 crates/core   UI-agnostic: login, session/secrets, Matrix client, sync, report,
               room classification (network / DM / infra) and inbox precedence
-crates/cli    `bl` testing CLI (login, recover, sync-report, status, logout, probe)
+crates/cli    `booplet` testing CLI (login, recover, sync-report, status, logout, probe)
 ```
 
 ## Development
@@ -41,15 +43,15 @@ Use the devshell's Rust toolchain (Nix-managed; rustup is not used). The shared
 ## CLI
 
 ```console
-bl login        # Beeper email + 6-digit code (interactive)
-bl recover      # Beeper recovery code, hidden input
-bl sync-report  # read-only sync + classification + timing/RSS report
-bl status       # local session/E2EE state
-bl logout
-bl probe        # unauthenticated endpoint reachability check
+booplet login        # Beeper email + 6-digit code (interactive)
+booplet recover      # Beeper recovery code, hidden input
+booplet sync-report  # read-only sync + classification + timing/RSS report
+booplet status       # local session/E2EE state
+booplet logout
+booplet probe        # unauthenticated endpoint reachability check
 ```
 
-`bl sync-report --json` prints machine-readable output.
+`booplet sync-report --json` prints machine-readable output.
 
 ## License
 

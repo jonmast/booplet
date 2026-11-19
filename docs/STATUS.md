@@ -1,17 +1,17 @@
-# STATUS — beeper-lite
+# STATUS — Booplet
 
 Last updated: 2026-11-14 (Phase 1 spike; Phase 2/3 live-backend section appended below)
 Agent: implementation agent (Phase 1), then integration agent (live backend + auth)
 
 > **Live go/no-go (2026-11-14):** native Simplified Sliding Sync returns only 12
-> of 245 rooms on this Beeper account. `bl sync-report` now uses classic `/sync`;
+> of 245 rooms on this Beeper account. `booplet sync-report` now uses classic `/sync`;
 > see the final section for evidence, measurements and the app impact.
 
 ## TL;DR
 
 Phase 1 is built and green up to the point where the user's secrets are needed.
 Login and recovery-code unlock are implemented; the user must run them in their
-own terminal. `bl sync-report` is implemented and will be run by the agent after
+own terminal. `booplet sync-report` is implemented and will be run by the agent after
 the user confirms login/recovery.
 
 Live unauthenticated probes pass:
@@ -30,7 +30,7 @@ api.beeper.com/whoami      401 without a token (reachable)
   forbidden APIs and passes.
   - The only writes are the user-initiated login/logout calls and the device-key
     upload/self-signature inherent in recovery-code verification.
-  - `bl sync-report` is observational: it reads rooms, state, account data and
+  - `booplet sync-report` is observational: it reads rooms, state, account data and
     latest events, and refetches at most `--sample` (default 10) latest events
     that are still undecryptable (read-only GETs).
 - **Disk**: one shared `CARGO_TARGET_DIR=/home/jon/beeper-lite/target`
@@ -49,8 +49,8 @@ api.beeper.com/whoami      401 without a token (reachable)
 ### Workspace
 
 ```
-crates/core   beeper-lite-core (UI-agnostic)
-crates/cli    beeper-lite-cli, binary `bl`
+crates/core   booplet-core (UI-agnostic)
+crates/cli    booplet-cli, binary `booplet`
 ```
 
 `flake.nix` devshell: rustc/cargo 1.99.1, clippy, rustfmt, pkg-config, cmake,
@@ -82,18 +82,18 @@ AGPL-3.0 LICENSE, .gitignore, git repo, `README.md`.
 - `bridges` — `com.beeper.bridge_state` parsing: only RUNNING bridges, skip
   DELETED/LOGGED_OUT logins, slack-style multi-workspace IDs, display names.
 
-### CLI `bl`
+### CLI `booplet`
 
-- `bl login` — interactive email + 6-digit code (retry loop with remaining
+- `booplet login` — interactive email + 6-digit code (retry loop with remaining
   attempts), stores session, reports encryption state.
-- `bl recover` — hidden recovery-code prompt, unlock + verify + backup download,
+- `booplet recover` — hidden recovery-code prompt, unlock + verify + backup download,
   prints recovery/cross-signing/device/backup state.
-- `bl sync-report [--timeout 180] [--sample 10] [--json]` — read-only full sync
+- `booplet sync-report [--timeout 180] [--sample 10] [--json]` — read-only full sync
   report: cache-ready / first-batch / all-rooms / metadata timings, peak RSS,
   room counts by network and DM/group/hidden, archived/pinned/muted/marked-unread
   counts, bridge accounts + states, 10 inbox rooms with decrypted-or-not latest
   body previews (40 chars).
-- `bl status [--json]`, `bl logout`, `bl probe`.
+- `booplet status [--json]`, `booplet logout`, `booplet probe`.
 
 ## Tests / checks
 
@@ -102,7 +102,7 @@ cargo test --workspace                     25 passed, 0 failed
 cargo clippy --workspace --all-targets     clean
 cargo fmt --all                            applied
 scripts/check-readonly.sh                  OK
-cargo test -p beeper-lite-core --test secrets -- --ignored
+cargo test -p booplet-core --test secrets -- --ignored
                                            Secret Service round-trip passed
 ```
 
@@ -119,23 +119,23 @@ The agent cannot type the email/recovery codes.
 ```console
 cd /home/jon/beeper-lite
 nix develop
-bl login             # prompts for Beeper email, then the 6-digit code
-bl recover           # prompts for the Beeper recovery code (hidden input)
+booplet login             # prompts for Beeper email, then the 6-digit code
+booplet recover           # prompts for the Beeper recovery code (hidden input)
 ```
 
-(The binary is already built at `target/debug/bl` and the devshell puts it on
-`PATH`. If you need to rebuild, use `cargo build -p beeper-lite-cli`; don't build
+(The binary is already built at `target/debug/booplet` and the devshell puts it on
+`PATH`. If you need to rebuild, use `cargo build -p booplet-cli`; don't build
 the whole workspace, which now includes the concurrently developed GTK app.)
 
-Send back only the **non-secret** output of `bl login` and `bl recover` (user
+Send back only the **non-secret** output of `booplet login` and `booplet recover` (user
 ID, device ID, recovery/cross-signing/backup states, any error text). Do **not**
 send the email code or recovery code.
 
 After that the agent will run:
 
 ```console
-bl sync-report --json > /tmp/opencode/sync-report-1.json
-bl sync-report           # second (warm-start) run for cache timing
+booplet sync-report --json > /tmp/opencode/sync-report-1.json
+booplet sync-report           # second (warm-start) run for cache timing
 ```
 
 ## Open risks / things to verify live
@@ -273,9 +273,9 @@ devshell, debug build):
 | RSS after scrolling the whole inbox | **127.2 MB** (peak 127.2 MB) |
 | Full-inbox scroll (866 visible chats) | 159 half-page steps, 3.29 s |
 
-`BEEPER_BENCH=1` runs the scroll measurement and prints the RSS line (the app
-quits after it, useful for CI). `BEEPER_MOCK_CHATS=N` changes the dataset size;
-`BEEPER_THEME=light|dark` forces a palette.
+`BOOPLET_BENCH=1` runs the scroll measurement and prints the RSS line (the app
+quits after it, useful for CI). `BOOPLET_MOCK_CHATS=N` changes the dataset size;
+`BOOPLET_THEME=light|dark` forces a palette.
 
 For reference, Fractal 14.1 on the real 923-room account idles at 0.8–1.1 GB;
 this shell is ~7–8× lighter with an equivalent chat count (it has no sync/media
@@ -301,12 +301,12 @@ the devshell) and makes the shared target dir flip back and forth, forcing full
 rebuilds for every agent.
 
 ```console
-nix develop -c cargo build -p beeper-lite-app
-nix develop -c ./target/debug/beeper-lite
+nix develop -c cargo build -p booplet-app
+nix develop -c ./target/debug/booplet-gtk
 
 # screenshot / measurement hooks
-BEEPER_THEME=dark nix develop -c ./target/debug/beeper-lite
-BEEPER_BENCH=1 nix develop -c ./target/debug/beeper-lite   # scroll + RSS line
+BOOPLET_THEME=dark nix develop -c ./target/debug/booplet-gtk
+BOOPLET_BENCH=1 nix develop -c ./target/debug/booplet-gtk   # scroll + RSS line
 ```
 
 The crate targets GTK ≥ 4.12 APIs (gtk4-rs 0.11 with `v4_10`+`v4_12` for
@@ -322,7 +322,7 @@ this crate.
 
 ## Known gaps / next steps
 
-1. **Core wiring**: implement `Backend` on top of `beeper-lite-core`
+1. **Core wiring**: implement `Backend` on top of `booplet-core`
    (`RoomListService`/`Timeline`) and replace `MockBackend`. The trait deliberately
    returns UI-shaped objects; converting `matrix_sdk_ui::RoomList` items is the
    only adapter needed.
@@ -377,10 +377,10 @@ crates/app/src/
 - No session: onboarding (email -> 6-digit code -> recovery code with **Skip for
   now**), using `api.beeper.com` + `org.matrix.login.jwt` from core. Recovery
   uses `unlock_with_recovery_code`; codes are never logged or persisted.
-- `BEEPER_MOCK=1` keeps the deterministic 1000-chat fixture. `BEEPER_BENCH=1`
-  also forces the mock. `BEEPER_AUTH_PREVIEW=code|recovery` jumps to an
+- `BOOPLET_MOCK=1` keeps the deterministic 1000-chat fixture. `BOOPLET_BENCH=1`
+  also forces the mock. `BOOPLET_AUTH_PREVIEW=code|recovery` jumps to an
   onboarding step for screenshots/dev only.
-- `BEEPER_STARTUP_TRACE=1` prints process-start-relative traces:
+- `BOOPLET_STARTUP_TRACE=1` prints process-start-relative traces:
   `session record loaded`, `matrix client built`, `session ready`,
   `first inbox batch applied`.
 
@@ -448,7 +448,7 @@ created by a new login are now opened with `SqliteStoreConfig::key(...)`, which
 skips matrix-sdk's deliberately slow Argon2 KDF. `store-key-v1` marks such a
 store. Legacy passphrase stores keep working via the old path (slow once).
 
-Measured on this host with an empty/fake store and `BEEPER_STARTUP_TRACE=1`:
+Measured on this host with an empty/fake store and `BOOPLET_STARTUP_TRACE=1`:
 
 | Path | session ready | first inbox batch |
 |---|---|---|
@@ -462,10 +462,10 @@ below); the trace hooks are in place for it.
 ## Tests / checks
 
 ```
-cargo test -p beeper-lite-app                 13 passed
+cargo test -p booplet-app                 13 passed
 cargo test --workspace                        26 core + 13 app passed
 scripts/check-readonly.sh                     OK
-cargo clippy -p beeper-lite-app --all-targets no errors (style warnings only)
+cargo clippy -p booplet-app --all-targets no errors (style warnings only)
 ```
 
 App tests cover: incremental room-list diff application (append/insert/set/
@@ -498,11 +498,11 @@ Under `docs/screenshots/` (captured from this build under Hyprland, 1340×860):
 
 ## Open gaps / next steps
 
-1. **No live session yet.** `bl status` reports "not logged in", so the real
+1. **No live session yet.** `booplet status` reports "not logged in", so the real
    900-room inbox, avatar/thumbnail fetches, UTD decryption, timeline and
-   warm-start/RSS numbers have not been exercised. After `bl login` + `bl
+   warm-start/RSS numbers have not been exercised. After `booplet login` + `booplet
    recover`, run:
-   `BEEPER_STARTUP_TRACE=1 BEEPER_THEME=light ./target/debug/beeper-lite`.
+   `BOOPLET_STARTUP_TRACE=1 BOOPLET_THEME=light ./target/debug/booplet-gtk`.
    The account is read-only.
 2. The extra `m.bridge` sliding-sync metadata pass from phase 1 is not run by
    the app. Network detection uses cached `m.bridge` plus ghost-prefix
@@ -591,7 +591,7 @@ crates/app/src/ui/wizard.rs               renderer
   maps `FI.MAU.BRIDGE.TOO_MANY_LOGINS` / `LOGIN_CANCELLED` / `LOGIN_TIMED_OUT` /
   `LOGIN_ALREADY_FINISHED` / `M_NOT_FOUND`. It is compiled only with
   `live-send` (off by default) because starting a login writes to the account;
-  `cargo check -p beeper-lite-core --features live-send` passes.
+  `cargo check -p booplet-core --features live-send` passes.
 
 ### Rich media in the timeline
 
@@ -613,14 +613,14 @@ crates/app/src/media.rs        mock tone/video assets, audio staging, helper
 - Voice notes: play/pause, deterministic waveform, progress fill and scrubbing
   on the waveform, elapsed/total label, and a pause glyph while playing. Only
   one note is active. Decoding runs in a short-lived helper process
-  (`beeper-lite --voice-player <file>`) using gstreamer-rs `playbin`; when the
+  (`booplet --voice-player <file>`) using gstreamer-rs `playbin`; when the
   note stops or the app exits the pipeline is set to `NULL` and the child exits,
   so GStreamer's registry/audio buffers never accumulate in the client.
 - Video: thumbnail card plus playback in the viewer through GStreamer
   (`playbin` → `appsink` → Cairo frames), created only when a video page is
   opened and torn down with the window/page. Encrypted media still goes through
   matrix-sdk's `MediaSource::Encrypted` (thumbnails and full file staging);
-  live audio/video downloads are staged under `/tmp/opencode/beeper-lite`.
+  live audio/video downloads are staged under `/tmp/opencode/booplet`.
 - `Backend` gained `media_file`, `request_media_file`, `participants`,
   `shared_media` and `provisioner`; live media full-file fetches reuse the
   existing matrix-sdk media cache, and the mock synthesises a 12 s WAV plus a
@@ -643,10 +643,10 @@ crates/app/src/ui/info.rs  (hosted in an AdwOverlaySplitView on the chat pane)
 
 ```
 cargo test --workspace                    app 16 + core 33 + provisioning 8 passed
-cargo test -p beeper-lite-core --test provision  8 passed
+cargo test -p booplet-core --test provision  8 passed
 cargo clippy --workspace --all-targets     no errors (pre-existing style warnings)
 scripts/check-readonly.sh                  OK
-cargo check -p beeper-lite-core --features live-send   OK (real provisioner compiles)
+cargo check -p booplet-core --features live-send   OK (real provisioner compiles)
 ```
 
 New tests cover the provisioning machine end to end (fixture JSON for
@@ -671,12 +671,12 @@ previews, send status, per-message profiles, link previews and cache bounds.
   `0:02 / 0:12`
 
 Dev hooks used for them (kept for future screenshots):
-`BEEPER_PREVIEW=accounts|wizard-whatsapp-qr|wizard-whatsapp-pair|wizard-cookies|
+`BOOPLET_PREVIEW=accounts|wizard-whatsapp-qr|wizard-whatsapp-pair|wizard-cookies|
 wizard-imessage-form|wizard-complete|viewer|gallery|info|voice|video|bench-media`.
 
 ## Measurements
 
-`BEEPER_MOCK=1 BEEPER_PREVIEW=bench-media` (debug build, 1000-chat mock, chat
+`BOOPLET_MOCK=1 BOOPLET_PREVIEW=bench-media` (debug build, 1000-chat mock, chat
 open, image viewer opened, voice note played, both closed):
 
 | Stage | RSS |
@@ -737,7 +737,7 @@ Agent: Phase 1 implementation agent. Account: `@jonmast:beeper.com`, device
 ## Headline: native Simplified Sliding Sync is incomplete on Beeper
 
 Same access token, same homeserver (`https://matrix.beeper.com`), measured with
-`bl inspect` and raw probes:
+`booplet inspect` and raw probes:
 
 | Probe | Result |
 |---|---|
@@ -752,7 +752,7 @@ this account. `whoami.hungryUrl` is `https://matrix.beeper.com`;
 `hungryUrlDirect` is an IP URL with a self-signed certificate and is not usable
 as a client base URL.
 
-**Decision:** `bl sync-report` now uses classic `/sync` by default. `--sss`
+**Decision:** `booplet sync-report` now uses classic `/sync` by default. `--sss`
 remains for comparison, and `--fresh` drops the stored classic token and forces
 a full initial sync (local-only). **App impact:** `crates/app` still drives its
 inbox from `RoomListService`/SSS, so a live app run would show only 12 rooms.
@@ -761,12 +761,12 @@ The classic-sync room-list fallback is the next required engineering task.
 ## Bugs fixed in this pass
 
 1. **E2EE initialization / runtime-shutdown race.** `build_client` spawned
-   device-key/backup/recovery setup tasks, then `bl login` read state as
+   device-key/backup/recovery setup tasks, then `booplet login` read state as
    `Unknown` and dropped the tokio runtime (`SqliteFailure OperationAborted`,
    failed `/versions`, "Couldn't setup and resume recovery"). Added
    `matrix::settle_e2ee()` (awaits `wait_for_e2ee_initialization_tasks`, waits
    for recovery/verification to leave `Unknown`, short backup steady wait) and
-   call it from `bl login`, `bl status`, `bl sync-report`, `bl recover`, and the
+   call it from `booplet login`, `booplet status`, `booplet sync-report`, `booplet recover`, and the
    app's post-login recovery hint. States are now real: `recovery: Incomplete`,
    `device: Unverified` before the recovery code.
 2. **Global account data parsing.** `Account::account_data_raw()` returns the
@@ -803,7 +803,7 @@ The classic-sync room-list fallback is the next required engineering task.
 | Report total (incl. 10 history GETs) | **9.43 s** | **3.28 s** |
 | Peak RSS | **123.2 MB** | **79.6 MB** |
 
-Cold was measured with an empty `BEEPERLITE_DATA_DIR` and a full initial sync.
+Cold was measured with an empty `BOOPLET_DATA_DIR` and a full initial sync.
 Because that temporary store used the same device ID as the main store,
 matrix-sdk logged one duplicate one-time-key rejection during cold setup (the
 server still held an OTK from the main store); it did not affect the sync or the
@@ -841,18 +841,18 @@ a read-only cross-check against Beeper Desktop.
 
 ## Read-only confirmation
 
-`scripts/check-readonly.sh` passes. The new diagnostics (`bl inspect`,
-`bl inspect --rooms`), `/joined_rooms`, SSS/classic probes and the 10
+`scripts/check-readonly.sh` passes. The new diagnostics (`booplet inspect`,
+`booplet inspect --rooms`), `/joined_rooms`, SSS/classic probes and the 10
 `GET /rooms/{id}/messages` calls are all read-only. No messages, receipts,
 typing, edits, redactions or account-data writes were made.
 
 ## Next
 
-1. **User runs `bl recover`** (interactive, hidden input). The session and device
+1. **User runs `booplet recover`** (interactive, hidden input). The session and device
    are valid; this imports cross-signing + the key-backup key and verifies the
-   device. `bl recover` now waits for the backup download to reach a steady state
+   device. `booplet recover` now waits for the backup download to reach a steady state
    (up to 300 s) before exiting.
-2. Re-run `bl sync-report` (warm). The same 10 sample rows should change from
+2. Re-run `booplet sync-report` (warm). The same 10 sample rows should change from
    `utd` to `decrypted` with real 40-char bodies; old history should decrypt.
 3. Decide the app's room-list fallback: replace `RoomListService`/SSS with a
    classic-sync room list (Fractal-style), or keep SSS only for the 12 Synapse
@@ -910,13 +910,13 @@ visible.
 - Downloaded media is decoded and downscaled to the requested display size
   (`image` crate, off the GTK thread). Beeper returns full-resolution images
   even for thumbnail requests; this cut live idle RSS by ~45 MB.
-- `BEEPER_APP_ID` overrides the GApplication id, so a live verification run can
-  coexist with a mock instance on the same session bus. `BEEPER_NO_AVATARS=1`
+- `BOOPLET_APP_ID` overrides the GApplication id, so a live verification run can
+  coexist with a mock instance on the same session bus. `BOOPLET_NO_AVATARS=1`
   remains as an RSS-bisection hook.
 
 ## Evidence (live account, read-only)
 
-`bl inbox-report` drives the same core code headlessly (no GTK). Warm run
+`booplet inbox-report` drives the same core code headlessly (no GTK). Warm run
 (stored classic token, row cache present):
 
 ```
@@ -937,7 +937,7 @@ Memory
   RSS               93–100 MB headless (no GTK)
 ```
 
-Cold path, forced full initial sync (`bl inbox-report --fresh`, local token reset):
+Cold path, forced full initial sync (`booplet inbox-report --fresh`, local token reset):
 
 ```
 first sync   8.98 s  (237 incremental row diffs on a 245-row model)
@@ -974,11 +974,11 @@ Ten sample rows (top of the inbox; recovery is still pending, so most are UTD):
 Rows with no preview are WhatsApp channels/rooms whose only recent events are
 bridge metadata.
 
-**Open-room timeline without SSS**: `bl inbox-report --timeline` builds a
+**Open-room timeline without SSS**: `booplet inbox-report --timeline` builds a
 matrix-sdk-ui `Timeline` for the newest sample room: **3 initial rows, 25 after
 one back-page**. No receipts or typing are sent.
 
-**GUI warm start** (`BEEPER_STARTUP_TRACE=1`, real display, debug build):
+**GUI warm start** (`BOOPLET_STARTUP_TRACE=1`, real display, debug build):
 
 ```
 session record loaded      202–208 ms
@@ -1015,17 +1015,17 @@ mirror of the store order.
 
 ## Tests
 
-- `cargo test -p beeper-lite-core --test roomlist` (11 fixture-driven tests):
+- `cargo test -p booplet-core --test roomlist` (11 fixture-driven tests):
   pinned/recency ordering, inbox filtering, incremental/idempotent upserts,
   cached-preview preservation, UTD replacement, name preservation, removals,
   preview parsing (text/media/voice/sticker/edit/redaction, skipped
   non-messages).
-- `cargo test -p beeper-lite-app --bins` covers the row→`ChatData` preview
+- `cargo test -p booplet-app --bins` covers the row→`ChatData` preview
   formatting (`You:`, DM body, group sender prefix, UTD placeholder).
 
 ## Compact side-window mode
 
-Primary daily layout: beeper-lite tiled as a narrow, full-height window beside
+Primary daily layout: Booplet tiled as a narrow, full-height window beside
 another app. Implemented in `crates/app/src/ui/compact.rs` (layout, strip,
 header, recent list, persistence) and `crates/app/src/switch.rs` (pure ordering
 / cycling logic + tests).
@@ -1075,8 +1075,8 @@ use a wrapping `GtkFlowBox`, and composer autogrow caps at 104 px (132 desktop).
 controls anywhere in the compact shell (same as the desktop shell today, which
 has none either). Composer stays pinned with the mock/read-only footer hidden.
 
-**Remembered across restarts** — `$BEEPERLITE_DATA_DIR` (or
-`$XDG_DATA_HOME/beeper-lite`) `ui-state.json`: manual mode (`auto`/`compact`/
+**Remembered across restarts** — `$BOOPLET_DATA_DIR` (or
+`$XDG_DATA_HOME/booplet`) `ui-state.json`: manual mode (`auto`/`compact`/
 `wide`), last open chat (including an explicit "closed"), MRU, and last window
 size. Chat opens are written debounced (350 ms) and on close. Manual toggle:
 `Ctrl+Shift+M` or the compact menu; pinning compact from a desktop-size window
@@ -1113,9 +1113,9 @@ Notes / limits:
 - Headless sway's virtual pointer fires `drag-begin` on the splitter but does not
   deliver drag-update motion, so the wheel-over-handle path is what QA can
   verify; the drag path is wired and should be checked on a real display.
-- `BEEPER_WINDOW_SIZE=WxH` and `BEEPER_PREVIEW=compact|compact-switcher|
+- `BOOPLET_WINDOW_SIZE=WxH` and `BOOPLET_PREVIEW=compact|compact-switcher|
   compact-rich|compact-empty` are QA hooks (mock only for previews).
-- Tests: `cargo test -p beeper-lite-app --bin beeper-lite` (8 new tests in
+- Tests: `cargo test -p booplet-app --bin booplet-gtk` (8 new tests in
   `switch.rs`: fuzzy ranking, title-vs-member ranking, unread-first ordering,
   MRU wrap, unread wrap).
 - Extra evidence shots: `inbox-360-1340.png`, `inbox-480-1340.png`,
@@ -1133,14 +1133,14 @@ Notes / limits:
    250 MB hard cap. A release build should cut the 144 MB of file-backed code
    pages substantially; measure when disk allows a release build.
 4. Recovery is still pending, so 171/214 previews are UTD by design. After
-   `bl recover`, the same code will decrypt where keys exist; UTD rows keep the
+   `booplet recover`, the same code will decrypt where keys exist; UTD rows keep the
    quiet placeholder.
-5. `bl recover` remains the next user step; the timeline/tick behaviour for
+5. `booplet recover` remains the next user step; the timeline/tick behaviour for
    read receipts is unchanged (tracking only, never sending).
 
 ---
 
-# Emoji (SAS) self-verification — `bl verify` (2026-11-14)
+# Emoji (SAS) self-verification — `booplet verify` (2026-11-14)
 
 Agent: verification agent (`crates/core/src/verify.rs`, `crates/cli`).
 
@@ -1185,7 +1185,7 @@ enables the key backup and downloads room keys — no recovery code needed.
   table), `render_emoji()`, `parse_match_answer()` (`[y/N]`, empty = no), and
   the instruction/hint text.
 
-### CLI: `bl verify [--timeout N] [--incoming]`
+### CLI: `booplet verify [--timeout N] [--incoming]`
 
 - Prints user/device/current states, then clear instructions; sends the request
   (default) or waits for one started elsewhere (`--incoming`).
@@ -1215,11 +1215,11 @@ with `set_presence=offline`.
 ## Tests / checks (this pass)
 
 ```
-cargo test -p beeper-lite-core --lib               62 passed (12 new verify tests)
-cargo clippy -p beeper-lite-core -p beeper-lite-cli --all-targets   clean for new code
+cargo test -p booplet-core --lib               62 passed (12 new verify tests)
+cargo clippy -p booplet-core -p booplet-cli --all-targets   clean for new code
 scripts/check-readonly.sh                          OK
-bl verify --help                                   shows the new command
-bl 0.1.0 / cargo build -p beeper-lite-cli          OK
+booplet verify --help                                   shows the new command
+booplet 0.1.0 / cargo build -p booplet-cli          OK
 ```
 
 The live emoji comparison was **not** run by the agent (it needs the user to
@@ -1228,10 +1228,10 @@ read-only guard were exercised.
 
 ## User steps (exact)
 
-1. Quit beeper-lite if it is running (it shares this encrypted store), keep
+1. Quit Booplet if it is running (it shares this encrypted store), keep
    Fractal open.
 2. `cd /home/jon/beeper-lite && nix develop`
-3. `bl verify`
+3. `booplet verify`
 4. In Fractal 14.1: the request appears as **Login Request** under
    **Verifications** in the left sidebar → open it → **Verify**. The emoji then
    appear in both places.
@@ -1239,9 +1239,9 @@ read-only guard were exercised.
    if they match (anything else / Enter means they do not match).
 6. Wait for `Verification result`: device verified, cross-signing complete,
    key backup Enabled, room keys imported. Old messages should decrypt on the
-   next `bl inbox-report` / app start.
+   next `booplet inbox-report` / app start.
 
-If Fractal shows nothing: run `bl verify --incoming`, then start it from
+If Fractal shows nothing: run `booplet verify --incoming`, then start it from
 Fractal (Account Settings → Encryption → Verify… → Compare Emoji). Keep the
 terminal open; it accepts incoming requests.
 
@@ -1269,14 +1269,14 @@ imported-key count. An onboarding screen can render the list and send
 2. Secret gossip is automatic in matrix-sdk 0.19 (`mark_identity_as_verified`
    → `request_missing_secrets`); there is no public “request secrets” API to
    call as a fallback. If the other device does not hold the secrets, the CLI
-   reports cross-signing incomplete and `bl recover` remains the fallback.
-3. `bl verify` must not run while beeper-lite is using the same store; stop the
+   reports cross-signing incomplete and `booplet recover` remains the fallback.
+3. `booplet verify` must not run while Booplet is using the same store; stop the
    app first. Fractal has its own store and can stay open.
 4. Starting a verification from both sides at once makes matrix-sdk cancel the
    duplicate pair; the CLI prefers the incoming request, but the easiest path
    is to let the CLI send it and only accept in Fractal.
 5. Operational note: the session record in `org.freedesktop.secrets` is keyed
-   only by application name, not by `BEEPERLITE_DATA_DIR`. A throwaway data dir
+   only by application name, not by `BOOPLET_DATA_DIR`. A throwaway data dir
    therefore still opens the real account; do not use one for live smoke tests.
    A read-only `/keys/query` after the one accidental smoke run confirmed the
    server-side ed25519/curve25519 device keys still match the local store, and
@@ -1289,7 +1289,7 @@ imported-key count. An onboarding screen can render the list and send
 
 Last updated: 2026-11-14
 Agent: fix agent (batch 1). Scope: `crates/app` only (state, inbox, info, chat,
-backend/mock model, accounts, spacebar). No live account access; `BEEPER_MOCK=1`.
+backend/mock model, accounts, spacebar). No live account access; `BOOPLET_MOCK=1`.
 
 ## P0
 
@@ -1315,7 +1315,7 @@ backend/mock model, accounts, spacebar). No live account access; `BEEPER_MOCK=1`
    ("Moved … to Inbox"). `state.unarchive()` is no longer dead code.
 4. **Empty Inbox/Archive.** The stack switches to the empty state on bind and on
    every space/filter change, not only on `items_changed` (an initially empty
-   model emits no signal). Verified with `BEEPER_MOCK_CHATS=0` in both spaces.
+   model emits no signal). Verified with `BOOPLET_MOCK_CHATS=0` in both spaces.
 5. **Attention banner no longer inflates the pane.** The label uses
    `natural-wrap-mode: none` and the pane is pinned by a small fixed-width
    container (`inbox.rs`, min = natural = 360 px). Measured 360 px content at
@@ -1355,7 +1355,7 @@ backend/mock model, accounts, spacebar). No live account access; `BEEPER_MOCK=1`
 ```
 cargo test --workspace                    app 27 (4 ignored) + core 64 +
                                           provision 8 + roomlist 11 passed
-cargo test -p beeper-lite-app state::tests -- --ignored --test-threads=1
+cargo test -p booplet-app state::tests -- --ignored --test-threads=1
                                          4 passed (under a headless sway session)
 scripts/check-readonly.sh                OK
 ```
@@ -1405,7 +1405,7 @@ Headless QA (`scripts/qa/session.sh`, mock, 1340×860 dark + light):
 - server ed25519 `vFnYN+OmV76jjGxs9NEIW/hPmqkaop7LxtR06vO7DwY`
 - local store ed25519 `y3iCMvXlDWEjlYXQgzAMNK3991Brfg/+d8vwmiNp2Ao`
 
-The earlier throwaway-`BEEPERLITE_DATA_DIR` run opened the real session
+The earlier throwaway-`BOOPLET_DATA_DIR` run opened the real session
 (Secret Service was keyed only by app name), created a second Olm account for
 the same device id and uploaded `vFnY…`. The local store later rejected the
 incoming server update with `SigningKeyChanged` and kept `y3iC…`, which is why
@@ -1422,36 +1422,36 @@ cancel/key event never arrives).
    may adopt/delete a legacy unscoped record, so throwaway stores can never see
    the real session again. `57084ff` fixes the migration's legacy cleanup: it
    checks each item's attributes and skips anything carrying `dir`.
-2. **`bl verify` preflight** (`0b1b270`): compares the local ed25519 key with
+2. **`booplet verify` preflight** (`0b1b270`): compares the local ed25519 key with
    `/keys/query`; on mismatch it prints both keys and refuses to start, telling
    the user to log out/in instead of hanging.
 3. **SAS UX** (`0b1b270`): "SAS started; waiting for Fractal…", a "still
    waiting (Ns; state)" line every 15 s, and cancellation reasons are surfaced.
 4. **Store wipe** (`9c6daf7`): matrix-sdk 0.19 stores are directories, so the
    old `remove_file` never removed them; `remove_stores` now handles dirs and
-   files (unit-tested). `bl login` also removes a leftover store when there is
+   files (unit-tested). `booplet login` also removes a leftover store when there is
    no session record (`57084ff`), because the old passphrase is gone.
-5. `bl logout` now fails with an actionable message if the session cannot be
-   opened (e.g. a running `bl verify` holds the store) instead of silently
+5. `booplet logout` now fails with an actionable message if the session cannot be
+   opened (e.g. a running `booplet verify` holds the store) instead of silently
    deleting only the local record.
 
 ## State / recovery
 
 The migration bug briefly deleted the legacy Secret Service item, so the old
 store passphrase and access token are gone. That device was already unusable
-(its server keys were replaced). `bl logout` can no longer remove it
+(its server keys were replaced). `booplet logout` can no longer remove it
 server-side; remove `beeperlite_63748b78` from Fractal → **Account Settings →
 Sessions → Other Active Sessions** instead.
 
 ```console
-# stop beeper-lite and any `bl verify` first
+# stop Booplet and any `booplet verify` first
 cd /home/jon/beeper-lite
 nix develop
-bl login          # wipes the leftover (now unreadable) store, new device id
-bl verify         # verify the new device with Fractal (emoji)
+booplet login          # wipes the leftover (now unreadable) store, new device id
+booplet verify         # verify the new device with Fractal (emoji)
 ```
 
-The device-key preflight in `bl verify` verifies consistency before any
+The device-key preflight in `booplet verify` verifies consistency before any
 verification event is sent. A stale `Login Request` from the broken device can
 be declined/ignored; the broken device should be signed out from Fractal.
 
@@ -1467,7 +1467,7 @@ UTDs and "no backup key".
 
 The problem was **start glare**: after the request became `Ready`, both sides
 started SAS. matrix-sdk logged "Started a new SAS verification, replacing an
-already started one" and swapped the SAS object inside the request. `bl verify`
+already started one" and swapped the SAS object inside the request. `booplet verify`
 had already captured the handle returned by its own `start_sas()`, and only
 looked for a SAS while its handle was `None`, so it kept polling a stale
 `Created` object and never accepted Fractal's `Started` flow. Fractal waited
@@ -1478,8 +1478,8 @@ Fix (`71dc580`): re-read the SAS handle from the request's current
 `Started` (a no-op once accepted; a SAS we started ourselves is `Created` and
 needs no accept). The pure transition table and its test were updated.
 
-Retry after Ctrl+C'ing the stuck `bl verify` and dismissing/declining the stale
-spinner in Fractal: `bl verify`, then Verifications → Login Request → **Verify**
+Retry after Ctrl+C'ing the stuck `booplet verify` and dismissing/declining the stale
+spinner in Fractal: `booplet verify`, then Verifications → Login Request → **Verify**
 in Fractal. The terminal should move to the emoji within a second or two; type
 `y`, and click **Match** in Fractal.
 
@@ -1498,7 +1498,7 @@ Plain `m.room.message`/`m.text` and replies, behind the existing default-off
 feature:
 
 ```console
-nix develop -c cargo run -p beeper-lite-app --features live-send
+nix develop -c cargo run -p booplet-app --features live-send
 ```
 
 - `crates/app/src/live/send.rs` (compiled only under `live-send`) is the single
@@ -1533,7 +1533,7 @@ nix develop -c cargo run -p beeper-lite-app --features live-send
   now asserts those APIs are absent everywhere and that send code is confined to
   the feature-gated module.
 - Build indicator: a `live-send` build sets the GApplication name to
-  `beeper-lite · live send` (the shell has no in-app title bar, so the window/
+  `Booplet · live send` (the shell has no in-app title bar, so the window/
   compositor title is the indicator) and `Backend::live_badge()` returns
   `Some("live")` for a future header chip. The composer's read-only hint already
   disappears when `can_send()` is true.
@@ -1565,14 +1565,14 @@ it needs these calls (all have defaults, so this is additive):
 All send tests use `MatrixMockServer`; no real homeserver is contacted.
 
 ```console
-nix develop -c cargo test -p beeper-lite-app --features live-send live::send
+nix develop -c cargo test -p booplet-app --features live-send live::send
 # 4 passed: plain send (body/msgtype, no receipts/typing requests),
 #           reply (m.relates_to.m.in_reply_to.event_id), failure + retry
 #           (413 → failed echo → unwedge → second PUT), FIFO handle/echo pairing
-nix develop -c cargo test -p beeper-lite-app              # 29 passed, 5 ignored
-nix develop -c cargo test -p beeper-lite-core --lib       # 68 passed (4 new feature tests)
+nix develop -c cargo test -p booplet-app              # 29 passed, 5 ignored
+nix develop -c cargo test -p booplet-core --lib       # 68 passed (4 new feature tests)
 scripts/check-readonly.sh                                 # OK
-nix develop -c cargo check -p beeper-lite-app --features live-send   # OK
+nix develop -c cargo check -p booplet-app --features live-send   # OK
 ```
 
 The mock tests assert that the recorded request list contains no
@@ -1580,13 +1580,13 @@ The mock tests assert that the recorded request list contains no
 
 ## Launching (user)
 
-1. Make sure no other beeper-lite/`bl` process is using the store (SQLite +
+1. Make sure no other booplet/`booplet` process is using the store (SQLite +
    the encrypted state store are single-writer): quit the app, and check
-   `pgrep -af 'beeper-lite|bl verify|bl sync-report|bl inbox-report'`.
+   `pgrep -af 'booplet|booplet verify|booplet sync-report|booplet inbox-report'`.
 2. `cd /home/jon/beeper-lite`
-3. `nix develop -c cargo run -p beeper-lite-app --features live-send`
+3. `nix develop -c cargo run -p booplet-app --features live-send`
 
-The window title becomes `beeper-lite · live send`. Never run this build
+The window title becomes `Booplet · live send`. Never run this build
 headlessly or as a smoke test: it is the only build where typing + Enter sends
 to the real account. Read receipts/typing stay off, and inbox writes (archive/
 pin/etc.) remain disabled.
@@ -1607,7 +1607,7 @@ pin/etc.) remain disabled.
 Agent: fix agent (batch 2). Scope: `crates/app` (composer, chat/timeline, viewer,
 inbox, compact, model/state, mock backend) + `docs`. Mock backend only for
 verification; the live account was not touched. Builds via
-`nix develop -c cargo build -p beeper-lite-app`.
+`nix develop -c cargo build -p booplet-app`.
 
 ## P0 — live crash: `RefCell already borrowed` (`model.rs:392`)
 
@@ -1745,17 +1745,17 @@ Commit **d55cf10**. Regression tests: `changed_handlers_can_re_enter_modify`
 - On open: `chat_caps()` disables the composer (`!caps.text`) and reply
   affordances (`!caps.reply`, tooltip) per `com.beeper.room_features`.
 - `live_badge()` renders a small “live” pill next to the chat title.
-- `cargo check -p beeper-lite-app --features live-send` passes.
+- `cargo check -p booplet-app --features live-send` passes.
 
 ## Evidence / checks
 
 ```
 cargo test --workspace                                 30 app (5 ignored) + 71 core
                                                        + 8 provision + 11 roomlist: all pass
-cargo test -p beeper-lite-app state::tests -- --ignored --test-threads=1   (QA session)
+cargo test -p booplet-app state::tests -- --ignored --test-threads=1   (QA session)
                                                        5 passed (incl. the new draft/batch test)
 scripts/check-readonly.sh                              OK
-cargo check -p beeper-lite-app --features live-send    OK (not run live)
+cargo check -p booplet-app --features live-send    OK (not run live)
 Gtk-CRITICAL                                          0 in every session above
 ```
 

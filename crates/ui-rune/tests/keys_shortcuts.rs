@@ -18,9 +18,9 @@
 //! * Escape pops exactly one layer per press, including the wizard-under-sheet case
 //!   that the GTK accounts probe failed.
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::shortcuts::{self, Action, When};
-use beeper_lite_rune::view;
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::shortcuts::{self, Action, When};
+use booplet_rune::view;
 use rune::{Env, Key, KeyEvent, KeyPlatform, Mods, Runtime, Shell};
 
 // ---------------------------------------------------------------------------
@@ -29,8 +29,8 @@ use rune::{Env, Key, KeyEvent, KeyPlatform, Mods, Runtime, Shell};
 
 fn runtime(w: f32, h: f32) -> Runtime<AppState> {
     let mut rt = Runtime::new(AppState::fixture(), view, (w, h), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -260,7 +260,7 @@ fn assert_action(
             assert!(claimed, "{what}: the archive space is claimed");
             assert_eq!(
                 after.filter,
-                beeper_lite_ui_model::model::InboxFilter::Archived,
+                booplet_ui_model::model::InboxFilter::Archived,
                 "{what}: the Archive space is shown"
             );
         }
@@ -377,7 +377,7 @@ fn every_chord_presses_through_the_runtime() {
                 Action::ToggleArchiveSpace => {
                     assert_eq!(
                         rt.state.filter,
-                        beeper_lite_ui_model::model::InboxFilter::Archived,
+                        booplet_ui_model::model::InboxFilter::Archived,
                         "{what}: the Archive space"
                     );
                 }
@@ -723,7 +723,7 @@ fn the_message_field_keeps_its_chords() {
 /// claimed (before the editor), and the draft's own chords are not.
 #[test]
 fn the_field_defers_the_arrow_chords_to_the_table() {
-    use beeper_lite_rune::view::composer::input_key;
+    use booplet_rune::view::composer::input_key;
 
     let mut state = AppState::fixture();
     let ids = visible(&state);
@@ -897,7 +897,7 @@ fn escape_closes_the_find_bar_and_chat_info_even_when_the_composer_is_unfocused(
     // The chat info surface, same focus. A docked panel is a layer too.
     let mut rt = runtime(1400.0, 800.0);
     rt.state
-        .quiet(AppMsg::Info(beeper_lite_rune::info_panel::InfoMsg::Toggle));
+        .quiet(AppMsg::Info(booplet_rune::info_panel::InfoMsg::Toggle));
     rt.state.quiet(AppMsg::Cursor(1));
     rt.state.quiet(AppMsg::OpenCursor);
     rt.invalidate();
@@ -912,11 +912,11 @@ fn escape_closes_the_find_bar_and_chat_info_even_when_the_composer_is_unfocused(
 /// info over the shell goes sheet, info, shell.
 #[test]
 fn the_layer_stack_is_topmost_first_and_pops_one_per_press() {
-    use beeper_lite_rune::shortcuts::Layer;
+    use booplet_rune::shortcuts::Layer;
 
     let mut rt = runtime(1400.0, 800.0);
     rt.state
-        .quiet(AppMsg::Info(beeper_lite_rune::info_panel::InfoMsg::Toggle));
+        .quiet(AppMsg::Info(booplet_rune::info_panel::InfoMsg::Toggle));
     rt.state.quiet(AppMsg::Help(true));
     rt.invalidate();
     rt.frame(1.0 / 60.0);
@@ -976,7 +976,7 @@ fn the_search_chords_open_the_two_different_surfaces() {
 #[test]
 fn the_recent_walk_survives_a_restart_from_the_settings_store() {
     let dir = std::env::temp_dir().join(format!(
-        "beeper-lite-rune-mru-{}-{}",
+        "booplet-rune-mru-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

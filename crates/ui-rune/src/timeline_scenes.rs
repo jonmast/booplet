@@ -5,7 +5,7 @@
 //! land in the real 1,000-chat mock. The fixtures themselves (and their content
 //! assertions) live in `timeline_fixtures`.
 
-use beeper_lite_ui_model::model::Msg;
+use booplet_ui_model::model::Msg;
 
 use crate::app::AppState;
 use crate::timeline_fixtures as fx;

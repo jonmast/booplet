@@ -14,7 +14,7 @@
 //! one frame a second only while it is actually waiting.
 
 #[cfg(not(feature = "live"))]
-use beeper_lite_ui_model::model::Network;
+use booplet_ui_model::model::Network;
 #[cfg(not(feature = "live"))]
 use rune::SurfaceFit;
 use rune::{Color, El, TextStyle, Tx, col, el, row, text};

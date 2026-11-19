@@ -32,7 +32,7 @@ pub use picker::PickKind as Kind;
 /// A real Matrix homeserver reports `m.upload.size` in `GET /media/config`; the
 /// live adapter fetches it before uploading. The mock and the UI's staging gate
 /// use this same default, so "too large" is decided before a byte leaves.
-pub const DEFAULT_MAX_UPLOAD: u64 = beeper_lite_ui_model::backend::DEFAULT_MAX_UPLOAD;
+pub const DEFAULT_MAX_UPLOAD: u64 = booplet_ui_model::backend::DEFAULT_MAX_UPLOAD;
 
 /// A human size for the staged row: bytes, then kB/MB with one decimal.
 pub fn format_size(bytes: u64) -> String {

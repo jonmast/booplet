@@ -21,22 +21,22 @@
 //! assert the value appears nowhere in the rendered tree (secure text reports
 //! no text at all), which is the "never print a code" rule as a test.
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::keys::{
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::keys::{
     AccountActionKey, AccountAddKey, AccountChipKey, AccountGearKey, AccountRowKey,
     AccountsCloseKey, AccountsKey, SettingsKey, SettingsManageKey, SettingsNavKey, WizardBackKey,
     WizardCancelKey, WizardCloseKey, WizardFieldKey, WizardFlowKey, WizardKey, WizardNetworkKey,
     WizardPrimaryKey, WizardWaitKey,
 };
-use beeper_lite_rune::settings::{Section, SettingsMsg};
-use beeper_lite_rune::view;
-use beeper_lite_rune::wizard::{AddStage, Layer, SheetKind, SignInStage, WizardMsg};
+use booplet_rune::settings::{Section, SettingsMsg};
+use booplet_rune::view;
+use booplet_rune::wizard::{AddStage, Layer, SheetKind, SignInStage, WizardMsg};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
 fn runtime(w: f32) -> Runtime<AppState> {
     let mut rt = Runtime::new(AppState::fixture(), view, (w, 800.0), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -144,7 +144,7 @@ fn ctrl_comma_opens_settings_and_its_accounts_section_opens_this_surface() {
     assert!(rt.presented(AccountsKey::raw().as_str()).is_some());
     assert!(rt.presented(AccountAddKey::raw().as_str()).is_some());
     // The surface lists the mock backend's accounts, each by its id.
-    let id = beeper_lite_rune::view::accounts::row_id(&rt.state.accounts[0]);
+    let id = booplet_rune::view::accounts::row_id(&rt.state.accounts[0]);
     assert!(rt.presented(AccountRowKey::new(&id).as_str()).is_some());
     assert!(
         rt.presented(AccountChipKey::new(format!("{id}:Connected")).as_str())
@@ -241,7 +241,7 @@ fn cancel_abandons_the_flow_and_keeps_the_surface() {
 fn a_toast_raised_by_a_row_paints_above_the_accounts_layer() {
     let mut rt = runtime(1200.0);
     open_accounts(&mut rt);
-    let id = beeper_lite_rune::view::accounts::row_id(&rt.state.accounts[0]);
+    let id = booplet_rune::view::accounts::row_id(&rt.state.accounts[0]);
     tap(&mut rt, AccountGearKey::new(&id).as_str());
     assert_eq!(rt.state.toasts.len(), 1, "the gear raised a toast");
     let wanted = rt.state.toasts[0].text.clone();
@@ -375,7 +375,7 @@ fn the_qr_step_waits_still_and_the_mock_scan_is_bounded() {
     // With the mock scan on, it advances once per second and then stops asking.
     rt.state.wizard.auto_scan = true;
     let mut t = 0.0;
-    for _ in 0..(beeper_lite_rune::wizard::MOCK_SCAN_POLLS + 2) {
+    for _ in 0..(booplet_rune::wizard::MOCK_SCAN_POLLS + 2) {
         t += 1.0;
         rt.state.poll(t, &mut Tx::default());
     }
@@ -406,7 +406,7 @@ fn the_pairing_code_screen_shows_the_demo_code_and_no_user_secret() {
     };
     assert!(matches!(
         step,
-        beeper_lite_rune::wizard_flows::StepSpec::Wait { .. }
+        booplet_rune::wizard_flows::StepSpec::Wait { .. }
     ));
     assert!(
         rt.elements()
@@ -427,7 +427,7 @@ fn the_pairing_code_screen_shows_the_demo_code_and_no_user_secret() {
 
 #[test]
 fn every_bridge_state_has_a_row_and_the_right_action() {
-    use beeper_lite_ui_model::model::{Account, AccountState, Network};
+    use booplet_ui_model::model::{Account, AccountState, Network};
     let mut rt = runtime(1200.0);
     rt.state.accounts = AccountState::ALL
         .iter()
@@ -471,13 +471,13 @@ fn every_bridge_state_has_a_row_and_the_right_action() {
 
 #[test]
 fn reconnect_opens_the_wizard_bound_to_that_network() {
-    use beeper_lite_ui_model::model::AccountState;
+    use booplet_ui_model::model::AccountState;
     let mut rt = runtime(1200.0);
     if let Some(account) = rt
         .state
         .accounts
         .iter_mut()
-        .find(|a| a.network == beeper_lite_ui_model::model::Network::Signal)
+        .find(|a| a.network == booplet_ui_model::model::Network::Signal)
     {
         account.state = AccountState::BadCredentials;
     }
@@ -560,7 +560,7 @@ fn completing_a_mock_flow_adds_the_account() {
     // way the poll would.
     rt.state.wizard.auto_scan = true;
     let mut t = 0.0;
-    for _ in 0..(beeper_lite_rune::wizard::MOCK_SCAN_POLLS + 6) {
+    for _ in 0..(booplet_rune::wizard::MOCK_SCAN_POLLS + 6) {
         t += 1.0;
         rt.state.poll(t, &mut Tx::default());
     }
@@ -572,7 +572,7 @@ fn completing_a_mock_flow_adds_the_account() {
     assert_eq!(rt.state.accounts.len(), before + 1);
     assert_eq!(
         rt.state.accounts.last().map(|a| a.network),
-        Some(beeper_lite_ui_model::model::Network::Signal)
+        Some(booplet_ui_model::model::Network::Signal)
     );
     assert!(
         rt.state.toasts.iter().any(|t| t.text.contains("connected")),
@@ -601,7 +601,7 @@ fn every_wizard_key_resolves_while_its_screen_is_up() {
     assert!(rt.presented(WizardBackKey::raw().as_str()).is_some());
     assert!(rt.presented(WizardWaitKey::raw().as_str()).is_some());
     assert!(
-        rt.presented(beeper_lite_rune::keys::WizardPulseKey::raw().as_str())
+        rt.presented(booplet_rune::keys::WizardPulseKey::raw().as_str())
             .is_some()
     );
 }

@@ -13,21 +13,21 @@
 //! * a global result opens the right chat, loads history until the message is
 //!   there, and rings it.
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::keys::{
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::keys::{
     FindAllKey, FindBarKey, FindCloseKey, FindCountKey, FindEmptyKey, FindHitKey, FindInputKey,
     FindMarkKey, FindNextKey, MessageRowKey, SearchEmptyKey, SearchInputKey, SearchKey,
     SearchRowKey, TimelineKey,
 };
-use beeper_lite_rune::search_state::{Row, SearchMsg};
-use beeper_lite_rune::{view, view::view as root_view};
-use beeper_lite_ui_model::model::Msg;
+use booplet_rune::search_state::{Row, SearchMsg};
+use booplet_rune::{view, view::view as root_view};
+use booplet_ui_model::model::Msg;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
 fn runtime(state: AppState, w: f32, h: f32) -> Runtime<AppState> {
     let mut rt = Runtime::new(state, view, (w, h), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -458,7 +458,7 @@ fn messages_scope_hides_chats_and_a_chat_scope_hides_messages() {
 
     search(
         &mut rt,
-        SearchMsg::Scope(beeper_lite_rune::search_state::Scope::Messages),
+        SearchMsg::Scope(booplet_rune::search_state::Scope::Messages),
     );
     settle(&mut rt, 4);
     assert!(
@@ -472,7 +472,7 @@ fn messages_scope_hides_chats_and_a_chat_scope_hides_messages() {
 
     search(
         &mut rt,
-        SearchMsg::Scope(beeper_lite_rune::search_state::Scope::Chats),
+        SearchMsg::Scope(booplet_rune::search_state::Scope::Chats),
     );
     settle(&mut rt, 4);
     assert!(
@@ -509,20 +509,20 @@ fn the_global_layer_never_fabricates_messages_for_a_live_account() {
     assert_eq!(fabricated, 0, "the fake live room has no loaded messages");
 }
 
-fn fake_live() -> impl beeper_lite_ui_model::backend::Backend {
+fn fake_live() -> impl booplet_ui_model::backend::Backend {
     struct Live;
-    impl beeper_lite_ui_model::backend::Backend for Live {
+    impl booplet_ui_model::backend::Backend for Live {
         fn label(&self) -> &str {
             "live"
         }
         fn is_live(&self) -> bool {
             true
         }
-        fn chats(&self) -> Vec<beeper_lite_ui_model::model::Chat> {
-            vec![beeper_lite_ui_model::model::Chat::empty(
+        fn chats(&self) -> Vec<booplet_ui_model::model::Chat> {
+            vec![booplet_ui_model::model::Chat::empty(
                 "live-1",
                 "Maya Chen",
-                beeper_lite_ui_model::model::Network::WhatsApp,
+                booplet_ui_model::model::Network::WhatsApp,
             )]
         }
         fn open_chat(&self, _id: &str) -> Vec<Msg> {
@@ -563,8 +563,8 @@ fn the_root_view_still_renders_the_timeline_under_the_find_bar() {
         (1200.0, 900.0),
         Env::new(true, 1.0),
     );
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     search(&mut rt, SearchMsg::FindInChat);
     settle(&mut rt, 10);

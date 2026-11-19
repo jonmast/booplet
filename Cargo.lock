@@ -661,107 +661,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
-name = "beeper-lite-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "beeper-lite-core",
- "blurhash",
- "futures-util",
- "gstreamer",
- "gstreamer-app",
- "gtk4",
- "image",
- "libadwaita",
- "matrix-sdk",
- "matrix-sdk-base",
- "matrix-sdk-test",
- "matrix-sdk-ui",
- "qrcode",
- "serde_json",
- "tokio",
- "tracing",
- "wiremock",
-]
-
-[[package]]
-name = "beeper-lite-cli"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "beeper-lite-core",
- "clap",
- "futures-util",
- "libc",
- "matrix-sdk",
- "matrix-sdk-base",
- "matrix-sdk-ui",
- "rpassword",
- "serde_json",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "beeper-lite-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "directories",
- "emojis",
- "futures-util",
- "getrandom 0.3.4",
- "keyring",
- "matrix-sdk",
- "matrix-sdk-base",
- "matrix-sdk-test",
- "matrix-sdk-ui",
- "reqwest",
- "secret-service",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "beeper-lite-rune"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "beeper-lite-core",
- "beeper-lite-ui-model",
- "chrono",
- "cpal",
- "opuscule",
- "rune",
- "serde",
- "serde_json",
- "symphonia",
-]
-
-[[package]]
-name = "beeper-lite-ui-model"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "beeper-lite-core",
- "chrono",
- "futures-util",
- "matrix-sdk",
- "matrix-sdk-base",
- "matrix-sdk-test",
- "matrix-sdk-ui",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
- "wiremock",
-]
-
-[[package]]
 name = "bit-set"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -868,6 +767,107 @@ name = "blurhash"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e79769241dcd44edf79a732545e8b5cec84c247ac060f5252cd51885d093a8fc"
+
+[[package]]
+name = "booplet-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blurhash",
+ "booplet-core",
+ "futures-util",
+ "gstreamer",
+ "gstreamer-app",
+ "gtk4",
+ "image",
+ "libadwaita",
+ "matrix-sdk",
+ "matrix-sdk-base",
+ "matrix-sdk-test",
+ "matrix-sdk-ui",
+ "qrcode",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "wiremock",
+]
+
+[[package]]
+name = "booplet-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "booplet-core",
+ "clap",
+ "futures-util",
+ "libc",
+ "matrix-sdk",
+ "matrix-sdk-base",
+ "matrix-sdk-ui",
+ "rpassword",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "booplet-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "directories",
+ "emojis",
+ "futures-util",
+ "getrandom 0.3.4",
+ "keyring",
+ "matrix-sdk",
+ "matrix-sdk-base",
+ "matrix-sdk-test",
+ "matrix-sdk-ui",
+ "reqwest",
+ "secret-service",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "booplet-rune"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "booplet-core",
+ "booplet-ui-model",
+ "chrono",
+ "cpal",
+ "opuscule",
+ "rune",
+ "serde",
+ "serde_json",
+ "symphonia",
+]
+
+[[package]]
+name = "booplet-ui-model"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "booplet-core",
+ "chrono",
+ "futures-util",
+ "matrix-sdk",
+ "matrix-sdk-base",
+ "matrix-sdk-test",
+ "matrix-sdk-ui",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "wiremock",
+]
 
 [[package]]
 name = "bs58"

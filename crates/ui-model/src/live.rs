@@ -1,7 +1,7 @@
 //! The read-only live backend.
 //!
 //! It opens the stored session, paints the inbox from
-//! `beeper_lite_core::roomlist` (warm cache, store reconcile, then classic
+//! `booplet_core::roomlist` (warm cache, store reconcile, then classic
 //! `/sync` diffs) and opens one room's matrix-sdk-ui timeline at a time for
 //! reading. It never sends unless the off-by-default `live-send` feature is
 //! compiled in: with it, the only outgoing path is
@@ -28,10 +28,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use beeper_lite_core::bridges::{BridgeInventory, BridgeStateSource};
-use beeper_lite_core::matrix::build_client;
-use beeper_lite_core::roomlist::{ClassicRoomList, RoomDiff, RoomListEvent, RoomRow};
-use beeper_lite_core::{Config, SessionRecord, session};
+use booplet_core::bridges::{BridgeInventory, BridgeStateSource};
+use booplet_core::matrix::build_client;
+use booplet_core::roomlist::{ClassicRoomList, RoomDiff, RoomListEvent, RoomRow};
+use booplet_core::{Config, SessionRecord, session};
 use futures_util::StreamExt;
 use matrix_sdk::RoomMemberships;
 use matrix_sdk::room::MessagesOptions;
@@ -136,7 +136,7 @@ impl SessionShared {
                 wake: Arc::new(Mutex::new(None)),
             },
             config: Config {
-                data_dir: std::env::temp_dir().join("beeper-lite-test"),
+                data_dir: std::env::temp_dir().join("booplet-test"),
                 domain: domain.to_owned(),
             },
             chats: Arc::new(Mutex::new(Vec::new())),
@@ -265,15 +265,15 @@ impl LiveBackend {
     /// runtime that cannot be built is fatal.
     pub fn start() -> Result<Self> {
         // `Config::from_env` fails when there is no data directory at all (no
-        // HOME and no `BEEPERLITE_DATA_DIR`). Keep the backend constructible so
+        // HOME and no `BOOPLET_DATA_DIR`). Keep the backend constructible so
         // the sign-in sheet is reachable; a login then reports the real error
         // when it tries to store the session.
         let (config, startup_error) = match Config::from_env() {
             Ok(config) => (config, None),
             Err(e) => (
                 Config {
-                    data_dir: std::env::temp_dir().join("beeper-lite"),
-                    domain: beeper_lite_core::config::DEFAULT_DOMAIN.to_owned(),
+                    data_dir: std::env::temp_dir().join("booplet"),
+                    domain: booplet_core::config::DEFAULT_DOMAIN.to_owned(),
                 },
                 Some(format!("could not determine a data directory: {e:#}")),
             ),
@@ -298,7 +298,7 @@ impl LiveBackend {
         let rt = Builder::new_multi_thread()
             .enable_all()
             .worker_threads(2)
-            .thread_name("beeper-live")
+            .thread_name("booplet-live")
             .build()
             .context("building the live runtime")?;
 
@@ -542,7 +542,7 @@ async fn run_client(
         *n = name.clone();
     }
 
-    let inventory = beeper_lite_core::report::load_cached_bridge_state(&client)
+    let inventory = booplet_core::report::load_cached_bridge_state(&client)
         .await
         .map(|parsed| BridgeInventory::from_content(&parsed, BridgeStateSource::AccountData))
         .unwrap_or_default();
@@ -550,7 +550,7 @@ async fn run_client(
     if let Ok(mut a) = shared.accounts.lock() {
         *a = account_list.clone();
     }
-    let direct: HashSet<OwnedRoomId> = beeper_lite_core::report::load_direct_rooms(&client).await;
+    let direct: HashSet<OwnedRoomId> = booplet_core::report::load_direct_rooms(&client).await;
     let known = inventory.bridge_ids();
 
     shared
@@ -696,7 +696,7 @@ fn note_avatar(avatars: &Arc<Mutex<HashMap<String, String>>>, row: &RoomRow) {
 fn chat_from_row(row: &RoomRow) -> Chat {
     let network = Network::from_row(row.network.as_deref());
     let mut chat = Chat::empty(row.room_id.clone(), &row.name, network);
-    chat.is_dm = row.chat_type == beeper_lite_core::classify::ChatType::Dm;
+    chat.is_dm = row.chat_type == booplet_core::classify::ChatType::Dm;
     chat.members = row.members.max(2);
     chat.member_names = row.member_names.clone();
     chat.avatar_seed = crate::seed::hash64(&row.name);
@@ -1540,7 +1540,7 @@ where
 /// Fill an empty room cache from the end of its history in one read-only
 /// `/messages` round-trip.
 async fn seed_history(client: &matrix_sdk::Client, room: &matrix_sdk::Room, label: &str) {
-    match beeper_lite_core::eventcache::seed_from_history(client, room).await {
+    match booplet_core::eventcache::seed_from_history(client, room).await {
         Ok(true) => trace(format_args!("{label}: seeded the newest history page")),
         Ok(false) => {}
         Err(e) => trace(format_args!("{label}: could not seed history: {e}")),
@@ -2016,10 +2016,10 @@ fn item_key(item: &TimelineItem) -> String {
     item.unique_id().0.clone()
 }
 
-/// Per-room media counts for `BEEPER_TIMELINE_TRACE`: enough to pick a probe
+/// Per-room media counts for `BOOPLET_TIMELINE_TRACE`: enough to pick a probe
 /// room (a sticker, an image, a link preview) without quoting a body or a name.
 fn trace_media_summary(label: &str, rows: &[Msg]) {
-    if std::env::var_os("BEEPER_TIMELINE_TRACE").is_none() {
+    if std::env::var_os("BOOPLET_TIMELINE_TRACE").is_none() {
         return;
     }
     let (mut images, mut stickers, mut videos, mut files, mut previews, mut preview_images) =
@@ -2164,10 +2164,10 @@ fn membership_text(change: &RoomMembershipChange) -> String {
 // Diagnostics
 // ---------------------------------------------------------------------------
 
-/// `BEEPER_TIMELINE_TRACE=1` prints per-room timeline diagnostics (counts,
+/// `BOOPLET_TIMELINE_TRACE=1` prints per-room timeline diagnostics (counts,
 /// timestamps, hashed room ids only — never bodies or names).
 fn trace(args: std::fmt::Arguments<'_>) {
-    if std::env::var_os("BEEPER_TIMELINE_TRACE").is_some() {
+    if std::env::var_os("BOOPLET_TIMELINE_TRACE").is_some() {
         eprintln!("[timeline] {args}");
     }
 }
@@ -2495,7 +2495,7 @@ mod tests {
             .await;
 
         assert!(
-            beeper_lite_core::eventcache::seed_from_history(&client, &room)
+            booplet_core::eventcache::seed_from_history(&client, &room)
                 .await
                 .expect("seed"),
             "the empty cache is seeded"

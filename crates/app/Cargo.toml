@@ -1,13 +1,13 @@
 [package]
-name = "beeper-lite-app"
-description = "beeper-lite desktop client (GTK4 + libadwaita) on beeper-lite-core"
+name = "booplet-app"
+description = "Booplet desktop client (GTK4 + libadwaita) on booplet-core"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
 [[bin]]
-name = "beeper-lite"
+name = "booplet-gtk"
 path = "src/main.rs"
 
 [features]
@@ -15,7 +15,7 @@ default = []
 # Outgoing messages are intentionally not implemented in this phase. Keep the
 # gate here so a future sending pass is opt-in and cannot be enabled by accident.
 # It also enables the real bridge provisioning HTTP client in core.
-live-send = ["beeper-lite-core/live-send"]
+live-send = ["booplet-core/live-send"]
 
 [dependencies]
 gtk = { package = "gtk4", version = "0.11", features = ["v4_10", "v4_12"] }
@@ -47,7 +47,7 @@ image = { version = "0.25", default-features = false, features = [
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 
-beeper-lite-core = { path = "../core" }
+booplet-core = { path = "../core" }
 
 [dev-dependencies]
 # `MatrixMockServer` lives behind matrix-sdk's `testing` feature and is used

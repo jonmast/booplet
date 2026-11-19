@@ -21,12 +21,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use beeper_lite_core::config::Config;
+use booplet_core::config::Config;
 use serde::{Deserialize, Serialize};
 
 /// The schema written by this build. Bump it with a migration arm in [`Settings::adopt`].
 pub const STORE_VERSION: u32 = 3;
-/// The file's name inside the core data dir (`~/.local/share/beeper-lite` on Linux).
+/// The file's name inside the core data dir (`~/.local/share/booplet` on Linux).
 pub const STORE_FILE: &str = "ui-settings.json";
 /// How a theme or accent change crossfades: `tok::motion::CALM` (a 0.4 s reflow)
 /// applied through `Tx::color_motion`, which is the runtime's documented "a theme
@@ -884,7 +884,7 @@ mod tests {
 
     fn temp_dir(tag: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
-            "beeper-lite-settings-{tag}-{}-{}",
+            "booplet-settings-{tag}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

@@ -1,8 +1,8 @@
 #![recursion_limit = "256"]
 
-//! beeper-lite — desktop shell (app crate).
+//! Booplet — desktop shell (app crate).
 //!
-//! The UI talks to `Backend` only; `MockBackend` stands in for `beeper-lite-core`
+//! The UI talks to `Backend` only; `MockBackend` stands in for `booplet-core`
 //! until the Matrix/Beeper layer is wired up.
 
 mod backend;
@@ -34,8 +34,8 @@ fn main() -> glib::ExitCode {
     // Test hook: a second instance normally just activates the first one
     // (GApplication single-instance). A separate id lets a live verification run
     // alongside a mock UI instance on the same session bus.
-    let app_id = std::env::var("BEEPER_APP_ID")
-        .unwrap_or_else(|_| "io.github.beeperlite.BeeperLite".to_owned());
+    let app_id =
+        std::env::var("BOOPLET_APP_ID").unwrap_or_else(|_| "io.github.booplet.Booplet".to_owned());
     let app = adw::Application::builder().application_id(app_id).build();
 
     app.connect_activate(|app| {
@@ -45,12 +45,12 @@ fn main() -> glib::ExitCode {
         }
         let state = ui::build(app);
 
-        if std::env::var("BEEPER_PREVIEW").as_deref() == Ok("bench-media") {
+        if std::env::var("BOOPLET_PREVIEW").as_deref() == Ok("bench-media") {
             ui::bench_media(&state, app);
             return;
         }
 
-        if std::env::var("BEEPER_BENCH").is_ok() {
+        if std::env::var("BOOPLET_BENCH").is_ok() {
             ui::bench_scroll(&state);
             let app = app.clone();
             glib::timeout_add_seconds_local(5, move || {

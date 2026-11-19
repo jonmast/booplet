@@ -9,8 +9,8 @@
 //! panorama cannot take the whole window.
 
 #[cfg(not(feature = "live"))]
-use beeper_lite_ui_model::mock::PHOTO_RATIO;
-use beeper_lite_ui_model::model::{Media, Msg};
+use booplet_ui_model::mock::PHOTO_RATIO;
+use booplet_ui_model::model::{Media, Msg};
 use rune::{Color, El, SurfaceFit, TextStyle, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};

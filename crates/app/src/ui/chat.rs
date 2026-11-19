@@ -3833,10 +3833,10 @@ fn build_timeline(messages: Vec<MessageObject>, unread: u32) -> Vec<TimelineItem
     items
 }
 
-/// `BEEPER_MOCK_CASE=read-marker-at-end` reproduces the live "New messages at
+/// `BOOPLET_MOCK_CASE=read-marker-at-end` reproduces the live "New messages at
 /// the bottom of the timeline" state in the mock backend.
 fn mock_read_marker_at_end() -> bool {
-    std::env::var("BEEPER_MOCK_CASE").is_ok_and(|v| v == "read-marker-at-end")
+    std::env::var("BOOPLET_MOCK_CASE").is_ok_and(|v| v == "read-marker-at-end")
 }
 
 // Keep gdk imported for the context-menu gesture wiring that follows in a later pass.

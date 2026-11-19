@@ -1,6 +1,6 @@
 [package]
-name = "beeper-lite-core"
-description = "UI-agnostic core for beeper-lite: Beeper login, sync, classification, inbox state"
+name = "booplet-core"
+description = "UI-agnostic core for Booplet: Beeper login, sync, classification, inbox state"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

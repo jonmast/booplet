@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Enforces the PLAN.md read-only policy: the live Beeper account must never be
-# mutated by beeper-lite. Login/logout and crypto device verification are the
+# mutated by booplet. Login/logout and crypto device verification are the
 # only allowed writes; user-typed text messages/replies exist only in an
 # explicitly requested `live-send` build.
 #
@@ -29,7 +29,7 @@ pattern='room\.send|send_read_receipt|send_single_receipt|send_multiple_receipts
 # read-only live adapter (`live.rs` only calls that module's typed function).
 if rg -n --glob '*.rs' --glob "!${SEND_MODULE}" --glob "!${RUNE_SEND_MODULE}" "$pattern" crates/; then
   echo
-  echo "ERROR: forbidden mutating API found outside the live-send module; beeper-lite is read-only by default." >&2
+  echo "ERROR: forbidden mutating API found outside the live-send module; booplet is read-only by default." >&2
   exit 1
 fi
 # The Matrix upload call itself (`Timeline::send_attachment`,
@@ -115,7 +115,7 @@ fi
 #     no room and carry no message content; this is the same trust category as
 #     verification. It is what lets an already-verified Fractal session fill the
 #     gaps that Beeper's key backup does not cover.
-#   * `bl import-keys <file>` imports an Element/Fractal room-key export into
+#   * `booplet import-keys <file>` imports an Element/Fractal room-key export into
 #     the local crypto store (matrix-sdk then uploads any newly imported keys to
 #     the user's own server-side backup). No room or message write happens.
 # The forbidden-API scan above still applies: no send/receipt/typing/state APIs
@@ -125,7 +125,7 @@ if ! rg -q 'automatic-room-key-forwarding' Cargo.toml; then
   exit 1
 fi
 if ! rg -q 'import_room_keys' crates/cli/src/main.rs; then
-  echo "ERROR: bl import-keys must import a room-key export." >&2
+  echo "ERROR: booplet import-keys must import a room-key export." >&2
   exit 1
 fi
 
@@ -136,7 +136,7 @@ fi
 #     self-signing key (the thing that makes the session "verified"), and
 #   * m.secret.request / m.secret.send gossip, so the cross-signing private keys
 #     and the m.megolm_backup.v1 key can move from an already-verified device.
-# These live in crates/core/src/verify.rs (driven by `bl verify`) and are
+# These live in crates/core/src/verify.rs (driven by `booplet verify`) and are
 # to-device/crypto only: they never target a room and never touch account data,
 # receipts, typing or message content. The forbidden-API scan above still
 # applies to that file.

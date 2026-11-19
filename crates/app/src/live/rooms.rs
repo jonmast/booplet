@@ -1,6 +1,6 @@
 //! Classic-sync room list → `ChatData` mapping.
 //!
-//! The reusable inbox logic lives in `beeper_lite_core::roomlist`: it consumes
+//! The reusable inbox logic lives in `booplet_core::roomlist`: it consumes
 //! classic `/sync`, classifies rooms, sorts by recency/pin and emits
 //! `RoomDiff`s. This module is the thin app-side adapter:
 //!
@@ -15,8 +15,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use beeper_lite_core::classify::ChatType;
-use beeper_lite_core::roomlist::{RoomDiff, RoomListEvent, RoomRow};
+use booplet_core::classify::ChatType;
+use booplet_core::roomlist::{RoomDiff, RoomListEvent, RoomRow};
 
 use super::Shared;
 use super::proto::{BackendEvent, ChatDiff};
@@ -128,7 +128,7 @@ impl InboxMapper {
 /// Ordering matters: the warm-start cache is painted first, then the store is
 /// reconciled, then the long-running sync loop starts emitting incremental
 /// diffs. All three share one mapper so the GTK store index mirror stays exact.
-pub async fn run_inbox(shared: Arc<Shared>, mut list: beeper_lite_core::roomlist::ClassicRoomList) {
+pub async fn run_inbox(shared: Arc<Shared>, mut list: booplet_core::roomlist::ClassicRoomList) {
     let mut mapper = InboxMapper::new(shared);
     let cached = list.load_cached();
     if !cached.is_empty() {
@@ -190,7 +190,7 @@ fn chat_data(row: &RoomRow) -> ChatData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beeper_lite_core::roomlist::RoomRow;
+    use booplet_core::roomlist::RoomRow;
 
     fn row(overrides: impl FnOnce(&mut RoomRow)) -> RoomRow {
         let raw = include_str!("../../../core/tests/fixtures/roomlist/rows.json");

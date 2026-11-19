@@ -1,8 +1,10 @@
 //! Linux Secret Service backend (`org.freedesktop.secrets`).
 //!
-//! The attribute layout and item label are frozen: the user's live session
-//! record was written by earlier builds and must keep loading. Do not rename
-//! `application`, `key` or `dir`, and do not change the data-dir scope value.
+//! The attribute layout and item label are load-bearing: the user's live
+//! session record was written by earlier builds and must keep loading. Do not
+//! rename `application`, `key` or `dir`, and do not change the data-dir scope
+//! value. The `application` value moved from `beeper-lite` to `booplet` with
+//! the product rename; [`crate::migrate`] copies the old item across.
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -11,13 +13,15 @@ use anyhow::Result;
 use secret_service::{EncryptionType, SecretService};
 use tracing::{debug, warn};
 
-use super::{APP_ATTR, FileStore, SecretStore, Storage};
+use super::{APP_ATTR, FileStore, LEGACY_APP_ATTR, SecretStore, Storage};
 use crate::config::Config;
 
 const SERVICE_TIMEOUT: Duration = Duration::from_secs(4);
 
 pub(super) struct LinuxStore {
     file: FileStore,
+    /// Secret Service `application` attribute.
+    service: &'static str,
     /// Data-dir scope for Secret Service attributes. Two stores with different
     /// data dirs must never see each other's session record.
     scope: String,
@@ -28,10 +32,32 @@ pub(super) struct LinuxStore {
 
 impl LinuxStore {
     pub(super) fn new(config: &Config) -> Self {
+        Self::for_service(
+            config,
+            APP_ATTR,
+            config.data_dir_scope(),
+            config.is_default_data_dir(),
+        )
+    }
+
+    /// A view of the pre-rename service, used only by the migration. `scope`
+    /// is the canonical data dir the old build used, captured before the
+    /// directory moved.
+    pub(super) fn legacy(config: &Config, scope: String) -> Self {
+        Self::for_service(config, LEGACY_APP_ATTR, scope, true)
+    }
+
+    fn for_service(
+        config: &Config,
+        service: &'static str,
+        scope: String,
+        allow_legacy: bool,
+    ) -> Self {
         Self {
             file: FileStore::new(config),
-            scope: config.data_dir_scope(),
-            allow_legacy: config.is_default_data_dir(),
+            service,
+            scope,
+            allow_legacy,
         }
     }
 
@@ -59,7 +85,7 @@ impl LinuxStore {
 
     async fn save_service(&self, key: &str, secret: &[u8]) -> Result<()> {
         let attrs = self.service_attrs(key, true);
-        let label = format!("{APP_ATTR} {key}");
+        let label = format!("{} {key}", self.service);
         let secret = secret.to_vec();
         let fut = async move {
             let ss = SecretService::connect(EncryptionType::Dh).await?;
@@ -133,17 +159,21 @@ impl LinuxStore {
         // per call and only lives for the duration of the request.
         if scoped {
             HashMap::from([
-                ("application", APP_ATTR),
+                ("application", self.service),
                 ("key", key),
                 ("dir", self.scope.as_str()),
             ])
         } else {
-            HashMap::from([("application", APP_ATTR), ("key", key)])
+            HashMap::from([("application", self.service), ("key", key)])
         }
     }
 }
 
 impl SecretStore for LinuxStore {
+    async fn load_service(&self, key: &str) -> Result<Option<Vec<u8>>> {
+        LinuxStore::load_service(self, key, true).await
+    }
+
     /// Tries the data-dir-scoped Secret Service item first, then (only for the
     /// normal store) the legacy unscoped item, then the file fallback.
     async fn load(&self, key: &str) -> Result<Option<Vec<u8>>> {
@@ -212,12 +242,52 @@ impl SecretStore for LinuxStore {
 mod tests {
     use super::*;
 
-    /// The live session record was written with these exact attributes. Any
-    /// change here silently orphans it, so the bytes are asserted literally.
+    /// The session record is looked up with these exact attributes. Any change
+    /// here silently orphans the record written by this build.
     #[test]
     fn lookup_attributes_are_byte_identical_to_the_live_record() {
-        let config = Config::for_test("/home/user/.local/share/beeper-lite");
+        let config = Config::for_test("/home/user/.local/share/booplet");
         let store = LinuxStore::new(&config);
+
+        let scoped = store.service_attrs("session", true);
+        let mut got: Vec<(String, String)> = scoped
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ("application".to_owned(), "booplet".to_owned()),
+                (
+                    "dir".to_owned(),
+                    "/home/user/.local/share/booplet".to_owned()
+                ),
+                ("key".to_owned(), "session".to_owned()),
+            ],
+            "Secret Service lookup attributes changed; the existing session record would be lost"
+        );
+
+        // The legacy lookup is exactly application+key, no `dir` attribute.
+        let legacy = store.service_attrs("session", false);
+        let mut got: Vec<(String, String)> = legacy
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            vec![
+                ("application".to_owned(), "booplet".to_owned()),
+                ("key".to_owned(), "session".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn legacy_lookup_uses_the_old_service_and_scope() {
+        let config = Config::for_test("/home/user/.local/share/booplet");
+        let store = LinuxStore::legacy(&config, "/home/user/.local/share/beeper-lite".to_owned());
 
         let scoped = store.service_attrs("session", true);
         let mut got: Vec<(String, String)> = scoped
@@ -235,27 +305,12 @@ mod tests {
                 ),
                 ("key".to_owned(), "session".to_owned()),
             ],
-            "Secret Service lookup attributes changed; the existing session record would be lost"
-        );
-
-        // The legacy lookup is exactly application+key, no `dir` attribute.
-        let legacy = store.service_attrs("session", false);
-        let mut got: Vec<(String, String)> = legacy
-            .iter()
-            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
-            .collect();
-        got.sort();
-        assert_eq!(
-            got,
-            vec![
-                ("application".to_owned(), "beeper-lite".to_owned()),
-                ("key".to_owned(), "session".to_owned()),
-            ]
+            "the migration must read the service name and scope the old build wrote"
         );
     }
 
     #[test]
-    fn item_label_is_unchanged() {
-        assert_eq!(format!("{APP_ATTR} {}", "session"), "beeper-lite session");
+    fn item_label_uses_the_new_service() {
+        assert_eq!(format!("{APP_ATTR} {}", "session"), "booplet session");
     }
 }

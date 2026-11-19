@@ -13,14 +13,14 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 
-use beeper_lite_core::roomlist::preview_line;
-use beeper_lite_ui_model::AuthEvent;
-use beeper_lite_ui_model::backend::{Backend, BackendEvent, ChatDiff, DEFAULT_MAX_UPLOAD};
-use beeper_lite_ui_model::fuzzy::fuzzy;
-use beeper_lite_ui_model::live_diff::TimelineChange;
+use booplet_core::roomlist::preview_line;
+use booplet_ui_model::AuthEvent;
+use booplet_ui_model::backend::{Backend, BackendEvent, ChatDiff, DEFAULT_MAX_UPLOAD};
+use booplet_ui_model::fuzzy::fuzzy;
+use booplet_ui_model::live_diff::TimelineChange;
 #[cfg(not(feature = "live"))]
-use beeper_lite_ui_model::mock::{self, MockBackend};
-use beeper_lite_ui_model::model::{
+use booplet_ui_model::mock::{self, MockBackend};
+use booplet_ui_model::model::{
     Account, Chat, InboxFilter, LinkPreview, MediaSpec, Msg, ReplyRef, Tick, inbox_order,
 };
 #[cfg(not(feature = "live"))]
@@ -300,7 +300,7 @@ pub struct AppState {
     inbox_avatar_window: Option<std::ops::Range<usize>>,
     /// When the current chat was selected and whether its first picture has been
     /// painted yet: the probe's time-to-first-image, printed under
-    /// `BEEPER_TIMELINE_TRACE` (a duration, never a body).
+    /// `BOOPLET_TIMELINE_TRACE` (a duration, never a body).
     media_since: Option<std::time::Instant>,
     media_first_painted: bool,
     /// How many chats this session has opened: the probe's row label in the
@@ -570,7 +570,7 @@ impl AppState {
             state.external = Box::new(crate::media_video::FakeExternal::default());
         }
         if !crate::settings::tooling_run()
-            && let Ok(config) = beeper_lite_core::config::Config::from_env()
+            && let Ok(config) = booplet_core::config::Config::from_env()
         {
             state.settings = crate::settings::Settings::load(&config);
             // P7's switcher history is a preference: the stored walk resumes on
@@ -693,7 +693,7 @@ impl AppState {
         composer.focused = live_can_compose(&backend);
         // The mock stream is fixture traffic; a live build has no stream at all.
         #[cfg(not(feature = "live"))]
-        let stream = std::env::var_os("BEEPER_STREAM").is_some() && !backend.is_live();
+        let stream = std::env::var_os("BOOPLET_STREAM").is_some() && !backend.is_live();
         let now = crate::util::now_secs();
         let mut state = AppState {
             backend,
@@ -1044,7 +1044,7 @@ impl AppState {
                     && !key.starts_with("view:")
                 {
                     self.media_first_painted = true;
-                    if std::env::var_os("BEEPER_TIMELINE_TRACE").is_some() {
+                    if std::env::var_os("BOOPLET_TIMELINE_TRACE").is_some() {
                         let ms = self
                             .media_since
                             .map(|t| t.elapsed().as_millis())
@@ -1308,7 +1308,7 @@ impl AppState {
                 self.accounts.push(Account {
                     network,
                     display_name: name,
-                    state: beeper_lite_ui_model::model::AccountState::Connected,
+                    state: booplet_ui_model::model::AccountState::Connected,
                     bridge_id: format!("{}-{id}", network.id()),
                     login_id: Some(id),
                     username: None,
@@ -1399,7 +1399,7 @@ impl AppState {
             self.media_since = Some(std::time::Instant::now());
             self.media_first_painted = false;
             self.opened_chats = self.opened_chats.wrapping_add(1);
-            if std::env::var_os("BEEPER_TIMELINE_TRACE").is_some() {
+            if std::env::var_os("BOOPLET_TIMELINE_TRACE").is_some() {
                 eprintln!(
                     "ui: opened chat #{} (room {:08x})",
                     self.opened_chats,
@@ -1820,7 +1820,7 @@ impl AppState {
         chat_id: String,
         body: String,
         reply: Option<ReplyRef>,
-        chat_type: beeper_lite_core::classify::ChatType,
+        chat_type: booplet_core::classify::ChatType,
         tx: &mut Tx,
     ) {
         let reply_to = reply.as_ref().and_then(|r| r.event_id.as_deref());
@@ -2053,7 +2053,7 @@ impl AppState {
                 }
             } else {
                 let mut reaction =
-                    beeper_lite_ui_model::model::Reaction::new(emoji.to_string(), 1, true);
+                    booplet_ui_model::model::Reaction::new(emoji.to_string(), 1, true);
                 reaction.senders.push("You".to_string());
                 msg.reactions.push(reaction);
             }
@@ -2133,7 +2133,7 @@ impl AppState {
         if let Some(msg) = self.timeline.iter_mut().find(|m| m.id == msg_id) {
             msg.redacted = true;
             msg.body.clear();
-            msg.media = beeper_lite_ui_model::model::Media::None;
+            msg.media = booplet_ui_model::model::Media::None;
             msg.photo = None;
             msg.media_spec = None;
             msg.link_preview = None;
@@ -2157,7 +2157,7 @@ impl AppState {
         }
         if self.backend.is_live() {
             let chat_id = self.selected.clone();
-            let is_media = msg.media != beeper_lite_ui_model::model::Media::None;
+            let is_media = msg.media != booplet_ui_model::model::Media::None;
             let (body, reply_to) = match self.timeline.iter().find(|m| m.id == msg_id) {
                 Some(msg) => (
                     msg.body.clone(),
@@ -2354,7 +2354,7 @@ impl AppState {
                 let chat_type = self
                     .chat(&chat_id)
                     .map(|c| c.chat_type())
-                    .unwrap_or(beeper_lite_core::classify::ChatType::Dm);
+                    .unwrap_or(booplet_core::classify::ChatType::Dm);
                 let preview = crate::util::one_line(
                     &preview_line(&msg.body, Some(msg.sender.as_str()), msg.mine, chat_type),
                     120,
@@ -2816,8 +2816,8 @@ impl AppState {
         let (start, end) = self.composer.range();
         if start == end
             && let Some((open, close, name)) =
-                beeper_lite_core::emoji::complete_token(&self.composer.text, end)
-            && let Some(emoji) = beeper_lite_core::emoji::lookup(name)
+                booplet_core::emoji::complete_token(&self.composer.text, end)
+            && let Some(emoji) = booplet_core::emoji::lookup(name)
         {
             // The closing colon completes the token: `:joy:` becomes the glyph plus a space.
             let glyph = self.picker.glyph(emoji).to_string();
@@ -2843,7 +2843,7 @@ impl AppState {
         let (_, cursor) = self.composer.range();
         // Recompute the token at accept time: the caret may have moved since the popup
         // synced, and a stale range would replace the wrong text.
-        if let Some(trigger) = beeper_lite_core::emoji::active_query(&self.composer.text, cursor) {
+        if let Some(trigger) = booplet_core::emoji::active_query(&self.composer.text, cursor) {
             let next = self.composer.text[cursor..].chars().next();
             let text = crate::emoji::insertion(&glyph, next);
             self.composer.set_selection(trigger.start, cursor);
@@ -3200,19 +3200,19 @@ impl Default for AppState {
 /// place because both write the same data dir; Rune preserves every other key.
 pub const UI_STATE_FILE: &str = "ui-state.json";
 
-/// Where the last-chat store lives: an explicit `BEEPERLITE_UI_STATE` file, or
+/// Where the last-chat store lives: an explicit `BOOPLET_UI_STATE` file, or
 /// `ui-state.json` in the core data dir.
 ///
 /// Headless tooling runs (`--snap`, `--strip`, `--trace`, `--script`) get no
 /// store at all: a golden must not depend on the developer's chat history.
 pub fn ui_state_path() -> Option<std::path::PathBuf> {
-    if let Some(path) = std::env::var_os("BEEPERLITE_UI_STATE") {
+    if let Some(path) = std::env::var_os("BOOPLET_UI_STATE") {
         return Some(path.into());
     }
     if rune::is_headless() {
         return None;
     }
-    beeper_lite_core::config::Config::from_env()
+    booplet_core::config::Config::from_env()
         .ok()
         .map(|config| config.data_dir.join(UI_STATE_FILE))
 }
@@ -3275,7 +3275,7 @@ fn live_can_compose(backend: &Rc<dyn Backend>) -> bool {
 /// Whether the real window should defer session/photo setup to `on_ready`.
 ///
 /// Headless QA runs warm synchronously: a golden must paint the same photos on
-/// frame 0 as it always did. `BEEPERLITE_DEFER_START=1` forces the deferred path
+/// frame 0 as it always did. `BOOPLET_DEFER_START=1` forces the deferred path
 /// in tooling so `--first-pixels` can measure it (QA round 2, Batch S).
 #[cfg(feature = "live")]
 fn defer_start() -> bool {
@@ -3284,7 +3284,7 @@ fn defer_start() -> bool {
 
 #[cfg(not(feature = "live"))]
 fn defer_start() -> bool {
-    match std::env::var_os("BEEPERLITE_DEFER_START").as_deref() {
+    match std::env::var_os("BOOPLET_DEFER_START").as_deref() {
         // A/B switch for the QA harness: 1 forces the deferred path in a
         // headless run, 0 forces the eager one.
         Some(v) if v == "0" => return false,
@@ -3296,7 +3296,7 @@ fn defer_start() -> bool {
 
 #[cfg(not(feature = "live"))]
 fn mock_chat_count() -> usize {
-    std::env::var("BEEPER_MOCK_CHATS")
+    std::env::var("BOOPLET_MOCK_CHATS")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(1000)
@@ -3306,13 +3306,13 @@ fn mock_chat_count() -> usize {
 /// The error is shown by the sign-in sheet; it never carries a token or a code.
 #[cfg(feature = "live")]
 fn start_live() -> Result<(Rc<dyn Backend>, Option<Receiver<BackendEvent>>), String> {
-    match beeper_lite_ui_model::live::LiveBackend::start() {
+    match booplet_ui_model::live::LiveBackend::start() {
         Ok(backend) => {
             let events = backend.take_events();
             Ok((Rc::new(backend), events))
         }
         Err(e) => {
-            eprintln!("beeper-lite-rune: live backend failed: {e:#}");
+            eprintln!("booplet-rune: live backend failed: {e:#}");
             Err(format!("Could not open your Beeper account: {e:#}"))
         }
     }
@@ -3507,8 +3507,8 @@ mod tests {
 mod live_tests {
     use super::*;
     use crate::wizard::{Layer, SheetKind, SignInStage};
-    use beeper_lite_ui_model::backend::AuthRequest;
-    use beeper_lite_ui_model::model::Network;
+    use booplet_ui_model::backend::AuthRequest;
+    use booplet_ui_model::model::Network;
     use std::cell::RefCell;
 
     fn tx() -> Tx {

@@ -663,7 +663,7 @@ struct MockLogin {
     cancelled: bool,
 }
 
-/// Deterministic provisioning server used by beeper-lite's mock backend and
+/// Deterministic provisioning server used by Booplet's mock backend and
 /// by the step-machine tests. Each network/flow has a small scripted sequence
 /// covering the real step types (QR + pairing code for WhatsApp, QR for Signal
 /// and Google Messages, Apple ID + 2FA for iMessage, cookies for Slack).
@@ -754,7 +754,7 @@ impl MockProvisioner {
                     None,
                     Some(DisplayAndWait {
                         display_type: DisplayKind::Qr,
-                        data: "https://wa.me/qr/BEEPERLITE-DEMO-TOKEN".into(),
+                        data: "https://wa.me/qr/BOOPLET-DEMO-TOKEN".into(),
                         image_url: None,
                     }),
                 ),
@@ -785,7 +785,7 @@ impl MockProvisioner {
                     None,
                     Some(DisplayAndWait {
                         display_type: DisplayKind::Qr,
-                        data: "sgnl://linkdevice?uuid=BEEPERLITE-SIGNAL-DEMO".into(),
+                        data: "sgnl://linkdevice?uuid=BOOPLET-SIGNAL-DEMO".into(),
                         image_url: None,
                     }),
                 ),
@@ -800,7 +800,7 @@ impl MockProvisioner {
                     None,
                     Some(DisplayAndWait {
                         display_type: DisplayKind::Qr,
-                        data: "https://messages.google.com/web/pairing?token=BEEPERLITE-GM-DEMO"
+                        data: "https://messages.google.com/web/pairing?token=BOOPLET-GM-DEMO"
                             .into(),
                         image_url: None,
                     }),
@@ -884,7 +884,7 @@ impl MockProvisioner {
                         url: "https://app.slack.com/client".into(),
                         expected_final_url_regex: "^https://app\\.slack\\.com/".into(),
                         extract_js: String::new(),
-                        user_agent: "Mozilla/5.0 (beeper-lite)".into(),
+                        user_agent: "Mozilla/5.0 (booplet)".into(),
                         fields: vec![
                             CookieField {
                                 id: "d".into(),
@@ -944,7 +944,7 @@ impl MockProvisioner {
                     None,
                     Some(DisplayAndWait {
                         display_type: DisplayKind::Qr,
-                        data: "https://discord.com/ra/BEEPERLITE-DEMO".into(),
+                        data: "https://discord.com/ra/BOOPLET-DEMO".into(),
                         image_url: None,
                     }),
                 ),

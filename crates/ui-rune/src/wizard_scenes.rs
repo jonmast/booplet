@@ -6,7 +6,7 @@
 //! reproducible: the mock scan is off unless a scene asks for it, so a golden
 //! never depends on how many frames the renderer ran.
 
-use beeper_lite_ui_model::model::{Account, AccountState, Network};
+use booplet_ui_model::model::{Account, AccountState, Network};
 
 use crate::app::{AppMsg, AppState};
 use crate::wizard::{MOCK_SCAN_POLLS, WizardMsg};

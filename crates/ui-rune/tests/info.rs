@@ -11,21 +11,21 @@
 
 use std::rc::Rc;
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::info_panel::{INFO_W, INFO_WIDE_AT, InfoMsg};
-use beeper_lite_rune::keys::{
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::info_panel::{INFO_W, INFO_WIDE_AT, InfoMsg};
+use booplet_rune::keys::{
     InfoArchiveKey, InfoBadgeKey, InfoCloseKey, InfoFindKey, InfoMediaKey, InfoMuteKey,
     InfoPanelKey, InfoPersonKey, InfoPinKey, InfoToggleKey,
 };
-use beeper_lite_rune::{view, view::view as root_view};
-use beeper_lite_ui_model::backend::Backend;
-use beeper_lite_ui_model::model::{Chat, Media, Msg, Network};
+use booplet_rune::{view, view::view as root_view};
+use booplet_ui_model::backend::Backend;
+use booplet_ui_model::model::{Chat, Media, Msg, Network};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 fn runtime(state: AppState, w: f32, h: f32) -> Runtime<AppState> {
     let mut rt = Runtime::new(state, view, (w, h), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt
@@ -149,30 +149,24 @@ fn docking_narrows_the_conversation_instead_of_covering_it() {
     let state = AppState::fixture();
     let chat = state.selected.clone();
     let bare = runtime(state, 1400.0, 800.0);
-    let before = rect(
-        &bare,
-        beeper_lite_rune::keys::ConversationKey::raw().as_str(),
-    )
-    .map(|r| r[2])
-    .unwrap_or(0.0);
-    let composer_before = rect(&bare, beeper_lite_rune::keys::ComposerKey::raw().as_str())
+    let before = rect(&bare, booplet_rune::keys::ConversationKey::raw().as_str())
+        .map(|r| r[2])
+        .unwrap_or(0.0);
+    let composer_before = rect(&bare, booplet_rune::keys::ComposerKey::raw().as_str())
         .map(|r| (r[0], r[2]))
         .unwrap_or((0.0, 0.0));
 
     let mut wide_state = AppState::fixture();
     wide_state.info_open = true;
     let wide = runtime(wide_state, 1400.0, 800.0);
-    let after = rect(
-        &wide,
-        beeper_lite_rune::keys::ConversationKey::raw().as_str(),
-    )
-    .map(|r| r[2])
-    .unwrap_or(0.0);
+    let after = rect(&wide, booplet_rune::keys::ConversationKey::raw().as_str())
+        .map(|r| r[2])
+        .unwrap_or(0.0);
     assert!(
         (before - after - (INFO_W + 1.0)).abs() < 2.0,
         "the conversation gave up exactly the dock ({before} → {after})"
     );
-    let composer_after = rect(&wide, beeper_lite_rune::keys::ComposerKey::raw().as_str())
+    let composer_after = rect(&wide, booplet_rune::keys::ComposerKey::raw().as_str())
         .map(|r| (r[0], r[2]))
         .unwrap_or((0.0, 0.0));
     assert!(
@@ -283,10 +277,7 @@ fn a_group_lists_its_members_and_folds_the_rest() {
     state.update(AppMsg::Select(id.clone()), &mut tx);
     state.info_open = true;
     let rt = runtime(state, 1400.0, 800.0);
-    for name in names
-        .iter()
-        .take(beeper_lite_rune::info_panel::PEOPLE_SHOWN)
-    {
+    for name in names.iter().take(booplet_rune::info_panel::PEOPLE_SHOWN) {
         assert!(
             rect(&rt, InfoPersonKey::new(name).as_str()).is_some(),
             "{name} is listed"
@@ -369,7 +360,7 @@ fn find_in_conversation_swaps_the_panel_for_the_find_bar() {
     settle(&mut rt, 20);
     assert!(!rt.state.info_open, "the panel made way");
     assert!(rt.state.search.find, "the find bar is up");
-    assert!(rect(&rt, beeper_lite_rune::keys::FindBarKey::raw().as_str()).is_some());
+    assert!(rect(&rt, booplet_rune::keys::FindBarKey::raw().as_str()).is_some());
 }
 
 // ---------------------------------------------------------------------------
@@ -409,8 +400,8 @@ impl Backend for Live {
 fn a_read_only_account_badges_the_panel_and_refuses_the_actions() {
     let state = AppState::with_backend_for_test(Rc::new(Live), None);
     let mut rt = Runtime::new(state, root_view, (1400.0, 800.0), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     apply(&mut rt, AppMsg::Info(InfoMsg::Toggle));
@@ -445,7 +436,7 @@ fn every_key_the_surface_creates_resolves() {
     let rt = runtime(AppState::fixture(), 1400.0, 800.0);
     for key in [
         InfoToggleKey::raw().into(),
-        beeper_lite_rune::keys::ConversationKey::raw().into(),
+        booplet_rune::keys::ConversationKey::raw().into(),
     ] {
         let key: String = key;
         assert!(rect(&rt, &key).is_some(), "{key} is mounted");

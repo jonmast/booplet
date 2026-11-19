@@ -61,7 +61,7 @@ ignored. The audit below follows code, not those stale notes.
 |---|---|---|---|---|
 | Per-network filters, unread counts, disconnected marking | `ui/spacebar.rs`, `ui/inbox.rs` | done | `inbox_chrome.rs`; the network chips carry the counts and a red dot for a disconnected/logged-out account (the rail's `×`); `scene-inbox-{network,disconnected}` | P1 |
 | Filter chips All/Unread/DMs/Groups (GTK) — Rune adds Pinned/Archived, in one wrapped cluster | `ui/inbox.rs:622` | done | `inbox_chrome::filter_chips`: six state chips + the network chips in one wrap row, compact 22–24 pt chips (3 lines at the 320 pt pane instead of the rail's four rows + spacers; state chips carry no counts so the row cannot re-wrap); `scene-inbox-{unread,pinned,archive}` | P1 |
-| Pinned-first, newest-real-message ordering | `state.rs` (`refresh_order`) | done | shared `ui_model::model::inbox_order`; `tests/inbox.rs`; live smoke 32/32 rows matched `bl` | P0 |
+| Pinned-first, newest-real-message ordering | `state.rs` (`refresh_order`) | done | shared `ui_model::model::inbox_order`; `tests/inbox.rs`; live smoke 32/32 rows matched `booplet` | P0 |
 | Favourites avatar strip (favourite or pinned, max 9) | `ui/inbox.rs` `rebuild_favorites` | done | `inbox_chrome::favourites`: nine unarchived pins, wrap grid (5 cells at the 320 pt pane, columns follow the pane), open chat's ring, unread dot, muted quiet name, click/Enter opens, ←/→ walk, enter_pop on add; `tests/inbox.rs` (3); `scene-inbox-favourites-{400,1000,1400}` | P2 |
 | Previews: `You:`, DM/group/`Someone:`, drafts, mention/muted/unread badges, pin/mute glyphs, no timestamp for empty chats | `ui/inbox.rs` `bind`, `util.rs` | done | `inbox_row.rs`; `preview_line` from core; the mention badge is its own amber squircle (`theme::mention_fill`, 6.27:1 light / 5.12:1 dark, asserted) rather than the unread pill's accent circle; `scene-inbox-hover` | P1 |
 | Row actions archive/unarchive, pin, mute, mark unread, middle-click archive | `ui/inbox.rs`, `state.rs` | mock-only | `tests/inbox.rs`; Ctrl/⌘+E archives the open chat (a second press unarchives it); live guard refuses with a toast (`rune-port.md` P1) | P1 |
@@ -165,7 +165,7 @@ ignored. The audit below follows code, not those stale notes.
 |---|---|---|---|---|
 | Live read-only safety (no writes reachable) | GTK `live-send` gate | done | `scripts/check-readonly.sh`, `scripts/qa/check-rune-pin.sh`; P12 keeps all writes in one gated module | P0 |
 | No spurious stale-tail reseed | core event cache | done | 2 s slack + regression tests; live re-run 0 repairs (`rune-live-smoke.md`) | P0 |
-| Live inbox order, previews, names vs `bl` | GTK live inbox | done (verified live) | live smoke: pinned-first, 32/32 rows matched, 0 UUID labels, DMs unprefixed | P0 |
+| Live inbox order, previews, names vs `booplet` | GTK live inbox | done (verified live) | live smoke: pinned-first, 32/32 rows matched, 0 UUID labels, DMs unprefixed | P0 |
 | Cancel a superseded chat build (not just its publish) | GTK generation guard | partial | generation guard prevents stale installs; stale seed/timeline builds still run (live smoke P1-4) | P1 |
 | Idle CPU 0 and 60 fps scroll | GTK measured separately | unverified-live | waker path + `rune-idle.sh` exist; no compositor surface in the smoke host, 30 fps only | P1 |
 | Live renderer does not panic / leave frames animating | GTK crash history | done (soak) | 8 live runs, 0 panics; 600 s mock soak; motion lint 0 left animating | P0 |
@@ -174,7 +174,7 @@ ignored. The audit below follows code, not those stale notes.
 
 All probes are headless: `--snap`/`--script`/`--trace` on Rune's own renderer for mock, and
 one-live-process-at-a-time offscreen runs for live. Live probes are coordinator-run with
-`pgrep -af 'beeper-lite|target/debug/bl'` empty first; screenshots stay in `docs/qa/live/`.
+`pgrep -af 'booplet|booplet-gtk'` empty first; screenshots stay in `docs/qa/live/`.
 
 1. **`rune-inbox-1000` (mock).** Load 1,000 fixtures, then: All → Unread → DMs → Groups →
    Pinned → Archived → back to All; ↑/↓/Home/End/Enter; archive and unarchive the cursor row;
@@ -207,7 +207,7 @@ one-live-process-at-a-time offscreen runs for live. Live probes are coordinator-
    corrupt resets and writes `.corrupt` with a banner; a newer store is never overwritten; the
    written key set contains no width/mode/geometry.
 7. **`rune-live-inbox` (live read-only).** Launch with `--features live`, snap the inbox after the
-   first paint, compare against `bl inbox-report`. *Pass:* pinned-first order and row timestamps
+   first paint, compare against `booplet inbox-report`. *Pass:* pinned-first order and row timestamps
    match; 0 UUID/`@user:server` labels in 40 sampled previews; DMs have no sender prefix;
    first paint < 1 s warm; no panic; process exits clean.
 8. **`rune-live-media` (live read-only).** Open a chat known to contain an image, a sticker and a
@@ -297,9 +297,9 @@ worktree/ownership and leaves the shared gates green (`cargo test`, read-only, p
      Removal is the same spring reversed; it is not traced because growing the composer's
      viewport makes the virtual timeline animate its off-screen rows, which the lint reports as
      off-window.
-   - **Gates.** `cargo test -p beeper-lite-ui-model -p beeper-lite-rune`,
-     `cargo check -p beeper-lite-rune --features live` and `--features live,live-send`,
-     `cargo check -p beeper-lite-app`, `scripts/check-readonly.sh` (extended: the upload API is
+   - **Gates.** `cargo test -p booplet-ui-model -p booplet-rune`,
+     `cargo check -p booplet-rune --features live` and `--features live,live-send`,
+     `cargo check -p booplet-app`, `scripts/check-readonly.sh` (extended: the upload API is
      only in `live_send.rs`, must call the media config before uploading, galleries forbidden) and
      `check-rune-pin.sh` are green.
    - **For the user:** `docs/qa/rune-live-attach.md` is the recipe for probe 10 (plain text,
@@ -330,5 +330,5 @@ worktree/ownership and leaves the shared gates green (`cargo test`, read-only, p
    `shortcuts.rs`, `app.rs`, `keys.rs`, `motion.rs`, `view/{mod,inbox,timeline}.rs`,
    `view/{widgets,timeline_menu,wizard}.rs`, `inbox_row.rs`, `theme.rs`,
    `ui-model/src/{model,mock,live_map,live,live_diff}.rs`, tests. Exit: `cargo test -p
-   beeper-lite-ui-model -p beeper-lite-rune` green, read-only/pin gates green, `cargo check -p
-   beeper-lite-app` green, compact motion lint clean, `scene-compact-{inbox,chat}-400.png`.
+   booplet-ui-model -p booplet-rune` green, read-only/pin gates green, `cargo check -p
+   booplet-app` green, compact motion lint clean, `scene-compact-{inbox,chat}-400.png`.

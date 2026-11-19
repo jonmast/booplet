@@ -13,6 +13,9 @@ use serde_json::Value;
 use crate::bridges::BridgeStateContent;
 
 pub const BEEPER_PUBLIC_API_TOKEN: &str = "BEEPER-PRIVATE-API-PLEASE-DONT-USE";
+/// Wire identifier sent to Beeper's login API. This must stay `beeper-lite`:
+/// it is what the server has always seen from this client, and changing it can
+/// break login. It is not the product name any more.
 pub const APP_TYPE: &str = "beeper-lite";
 
 #[derive(Debug, thiserror::Error)]
@@ -46,7 +49,7 @@ impl std::fmt::Debug for BeeperApi {
 impl BeeperApi {
     pub fn new(api_base: impl Into<String>) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .user_agent(format!("beeper-lite/{}", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("booplet/{}", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(30))
             .build()?;
         Ok(Self {
@@ -225,7 +228,7 @@ pub async fn matrix_login(
     display_name: &str,
 ) -> Result<MatrixLoginResponse> {
     let http = reqwest::Client::builder()
-        .user_agent(format!("beeper-lite/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("booplet/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
         .build()?;
     let resp = http
@@ -272,7 +275,7 @@ pub struct ProbeResult {
 
 pub async fn probe(homeserver: &str, api_base: &str) -> Result<ProbeResult> {
     let http = reqwest::Client::builder()
-        .user_agent(format!("beeper-lite/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("booplet/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(15))
         .build()?;
 
@@ -380,7 +383,7 @@ pub struct MatrixHttpProbe {
 pub async fn matrix_http_probe(base: &str, access_token: &str) -> Result<MatrixHttpProbe> {
     let base = base.trim_end_matches('/');
     let http = reqwest::Client::builder()
-        .user_agent(format!("beeper-lite/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("booplet/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
         .build()?;
     let mut out = MatrixHttpProbe {
@@ -477,7 +480,7 @@ pub async fn matrix_http_probe(base: &str, access_token: &str) -> Result<MatrixH
 pub async fn classic_sync_probe(base: &str, access_token: &str) -> Result<MatrixHttpProbe> {
     let base = base.trim_end_matches('/');
     let http = reqwest::Client::builder()
-        .user_agent(format!("beeper-lite/{}", env!("CARGO_PKG_VERSION")))
+        .user_agent(format!("booplet/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(60))
         .build()?;
     let mut out = MatrixHttpProbe {
@@ -925,7 +928,7 @@ mod tests {
             403,
             r#"{"errcode":"M_UNKNOWN_TOKEN","error":"Unauthorized"}"#,
         );
-        let err = matrix_login(&mock.base, "jwt-value", "DEVICE", "beeper-lite test")
+        let err = matrix_login(&mock.base, "jwt-value", "DEVICE", "Booplet test")
             .await
             .expect_err("403 must fail");
         let text = err.to_string();

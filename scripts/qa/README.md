@@ -1,9 +1,9 @@
-# Headless QA harness (beeper-lite)
+# Headless QA harness (Booplet)
 
 Isolated headless sway + frozen app binary for parallel UI QA. Each session owns
 its own `XDG_RUNTIME_DIR`, Wayland display, `SWAYSOCK`, D-Bus session bus and
 config/data/cache dirs under `/tmp/blqa/<name>`, so many agents can run at once.
-`BEEPER_MOCK=1` is always forced; the D-Bus bus is private, so the real Secret
+`BOOPLET_MOCK=1` is always forced; the D-Bus bus is private, so the real Secret
 Service/keyring is never reachable.
 
 **No portals, ever.** The private bus is started with a generated

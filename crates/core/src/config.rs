@@ -3,18 +3,25 @@
 //! Platform paths come from the `directories` crate, which resolves the
 //! historical Linux paths exactly as before:
 //!
-//! * Linux: `$XDG_DATA_HOME/beeper-lite` (normally `~/.local/share/beeper-lite`)
-//! * macOS: `~/Library/Application Support/beeper-lite`
+//! * Linux: `$XDG_DATA_HOME/booplet` (normally `~/.local/share/booplet`)
+//! * macOS: `~/Library/Application Support/booplet`
 //!
-//! `BEEPERLITE_DATA_DIR` always wins. The directory is 0700 and every secret
+//! `BOOPLET_DATA_DIR` always wins. The directory is 0700 and every secret
 //! file is written 0600 (the CLI additionally sets umask 0077 at startup).
+//!
+//! Pre-rename builds used the `beeper-lite` names. [`crate::migrate`] moves
+//! those directories once, on the first start of this build.
 
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use directories::ProjectDirs;
 
-pub const APP_DIR_NAME: &str = "beeper-lite";
+/// Directory name used for data, config and cache paths.
+pub const APP_DIR_NAME: &str = "booplet";
+/// Directory name used by builds before the Booplet rename. Only the
+/// migration reads it.
+pub const LEGACY_APP_DIR_NAME: &str = "beeper-lite";
 pub const DEFAULT_DOMAIN: &str = "beeper.com";
 
 #[derive(Debug, Clone)]
@@ -25,15 +32,20 @@ pub struct Config {
 
 impl Config {
     pub fn from_env() -> Result<Self> {
-        let data_dir = std::env::var_os("BEEPERLITE_DATA_DIR")
+        let data_dir = std::env::var_os("BOOPLET_DATA_DIR")
             .map(PathBuf::from)
             .or_else(|| Self::default_data_dir())
-            .context("could not determine a data directory (set HOME or BEEPERLITE_DATA_DIR)")?;
-        let domain = std::env::var("BEEPERLITE_DOMAIN")
+            .context("could not determine a data directory (set HOME or BOOPLET_DATA_DIR)")?;
+        let domain = std::env::var("BOOPLET_DOMAIN")
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_DOMAIN.to_owned());
-        Ok(Self { data_dir, domain })
+        let config = Self { data_dir, domain };
+        // Every production entry point starts here, so this is the one place
+        // that can move the pre-rename directories before any caller creates
+        // or reads the new ones. Best-effort: a failure is logged, never fatal.
+        crate::migrate::data_dirs(&config);
+        Ok(config)
     }
 
     #[cfg(test)]
@@ -44,15 +56,15 @@ impl Config {
         }
     }
 
-    /// The data dir used when `BEEPERLITE_DATA_DIR` is not set.
+    /// The data dir used when `BOOPLET_DATA_DIR` is not set.
     pub fn default_data_dir() -> Option<PathBuf> {
         project_dirs().map(|d| d.data_dir().to_path_buf())
     }
 
     /// Cache dir for non-durable files (media staging, thumbnails).
     ///
-    /// Linux: `$XDG_CACHE_HOME/beeper-lite` (normally `~/.cache/beeper-lite`);
-    /// macOS: `~/Library/Caches/beeper-lite`. Nothing in core writes here yet;
+    /// Linux: `$XDG_CACHE_HOME/booplet` (normally `~/.cache/booplet`);
+    /// macOS: `~/Library/Caches/booplet`. Nothing in core writes here yet;
     /// the new UI should use this instead of a hard-coded `/tmp` path.
     pub fn default_cache_dir() -> Option<PathBuf> {
         project_dirs().map(|d| d.cache_dir().to_path_buf())
@@ -125,14 +137,21 @@ impl Config {
 }
 
 fn project_dirs() -> Option<ProjectDirs> {
-    // Empty qualifier/organization keeps the id identical to the historical
-    // directory: `beeper-lite`. On macOS `ProjectDirs` resolves this to
-    // `~/Library/Application Support/beeper-lite` (the platform convention);
-    // on Linux the XDG rules are byte-for-byte the ones this crate used before.
-    ProjectDirs::from("", "", APP_DIR_NAME)
+    project_dirs_for(APP_DIR_NAME)
 }
 
-fn scope_of(path: &Path) -> String {
+/// `directories` projection for an explicit directory name. The migration uses
+/// it with [`LEGACY_APP_DIR_NAME`] to find the pre-rename paths.
+pub(crate) fn project_dirs_for(name: &str) -> Option<ProjectDirs> {
+    // Empty qualifier/organization keeps the directory name exactly `name`
+    // (no vendor prefix). On macOS `ProjectDirs` resolves this to
+    // `~/Library/Application Support/<name>` (the platform convention); on
+    // Linux the XDG rules are byte-for-byte the ones this crate used before.
+    ProjectDirs::from("", "", name)
+}
+
+/// Canonical form of a data dir, used as the Secret Service/Keychain scope.
+pub(crate) fn scope_of(path: &Path) -> String {
     std::fs::canonicalize(path)
         .unwrap_or_else(|_| {
             if path.is_absolute() {
@@ -176,10 +195,10 @@ fn set_private_dir(_path: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    /// The paths that earlier builds used, kept here as the compatibility
-    /// oracle. `directories` must resolve to exactly these.
+    /// The paths the XDG rules prescribe, kept as the compatibility oracle.
+    /// `directories` must resolve to exactly these.
     #[cfg(target_os = "linux")]
-    fn legacy_linux_data_dir() -> Option<PathBuf> {
+    fn expected_linux_data_dir() -> Option<PathBuf> {
         if let Some(x) = std::env::var_os("XDG_DATA_HOME") {
             let p = PathBuf::from(x);
             if p.is_absolute() {
@@ -190,7 +209,7 @@ mod tests {
     }
 
     #[cfg(target_os = "linux")]
-    fn legacy_linux_cache_dir() -> Option<PathBuf> {
+    fn expected_linux_cache_dir() -> Option<PathBuf> {
         if let Some(x) = std::env::var_os("XDG_CACHE_HOME") {
             let p = PathBuf::from(x);
             if p.is_absolute() {
@@ -210,8 +229,8 @@ mod tests {
         if std::env::var_os("HOME").is_none() {
             return;
         }
-        assert_eq!(Config::default_data_dir(), legacy_linux_data_dir());
-        assert_eq!(Config::default_cache_dir(), legacy_linux_cache_dir());
+        assert_eq!(Config::default_data_dir(), expected_linux_data_dir());
+        assert_eq!(Config::default_cache_dir(), expected_linux_cache_dir());
     }
 
     #[cfg(target_os = "linux")]
@@ -238,8 +257,8 @@ mod tests {
 
     #[test]
     fn data_dir_scope_distinguishes_stores() {
-        let a = Config::for_test("/tmp/beeper-lite-scope-a");
-        let b = Config::for_test("/tmp/beeper-lite-scope-b");
+        let a = Config::for_test("/tmp/booplet-scope-a");
+        let b = Config::for_test("/tmp/booplet-scope-b");
         assert_eq!(a.data_dir_scope(), a.data_dir_scope());
         assert_ne!(a.data_dir_scope(), b.data_dir_scope());
         // A throwaway store must never be allowed to adopt the real session.
@@ -250,7 +269,7 @@ mod tests {
     #[test]
     fn remove_stores_handles_directory_stores() {
         let dir = std::env::temp_dir().join(format!(
-            "beeper-lite-store-rm-{}-{}",
+            "booplet-store-rm-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

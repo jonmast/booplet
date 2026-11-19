@@ -12,13 +12,13 @@ use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::inbox_row::ROW_AVATAR_PT;
-use beeper_lite_rune::keys::ChatAvatarKey;
-use beeper_lite_rune::media_live::{MAX_INFLIGHT, MEDIA_BYTES, REQUEST_SCALE, avatar_px};
-use beeper_lite_rune::view;
-use beeper_lite_ui_model::backend::{Backend, MediaRequest};
-use beeper_lite_ui_model::model::{Chat, MediaSpec, Msg, Network};
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::inbox_row::ROW_AVATAR_PT;
+use booplet_rune::keys::ChatAvatarKey;
+use booplet_rune::media_live::{MAX_INFLIGHT, MEDIA_BYTES, REQUEST_SCALE, avatar_px};
+use booplet_rune::view;
+use booplet_ui_model::backend::{Backend, MediaRequest};
+use booplet_ui_model::model::{Chat, MediaSpec, Msg, Network};
 use rune::{Env, Runtime};
 
 fn chats(n: usize) -> Vec<Chat> {
@@ -104,8 +104,8 @@ fn runtime(count: usize) -> (Runtime<AppState>, Arc<Mutex<Recorded>>) {
     // no-op waker is enough for the in-process texture path.
     state.attach_waker(std::sync::Arc::new(|| {}));
     let mut rt = Runtime::new(state, view::view, (1000.0, 800.0), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     (rt, recorded)

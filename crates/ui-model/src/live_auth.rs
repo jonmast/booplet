@@ -9,7 +9,7 @@
 //! Secrets: the emailed code and the recovery code exist only as arguments to
 //! the calls below. They are never logged, printed, kept in the step state or
 //! written to disk; only the resulting Matrix access token + store passphrase
-//! are stored, exactly like `bl login`. A failed step reports a fixed sentence
+//! are stored, exactly like `booplet login`. A failed step reports a fixed sentence
 //! (never the code, never the server's echo of it).
 //!
 //! The old session is stopped before its store is replaced: a running Matrix
@@ -19,10 +19,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use beeper_lite_core::api::{ApiError, BeeperApi, matrix_login};
-use beeper_lite_core::matrix::{build_client, settle_e2ee, unlock_with_recovery_code};
-use beeper_lite_core::util::new_device_id;
-use beeper_lite_core::{SessionRecord, record_from_login, session};
+use booplet_core::api::{ApiError, BeeperApi, matrix_login};
+use booplet_core::matrix::{build_client, settle_e2ee, unlock_with_recovery_code};
+use booplet_core::util::new_device_id;
+use booplet_core::{SessionRecord, record_from_login, session};
 use matrix_sdk::Client;
 use tokio::runtime::Handle;
 
@@ -30,7 +30,7 @@ use crate::backend::{AuthEvent, AuthRequest, BackendEvent};
 use crate::live::SessionShared;
 
 /// How the sign-in logs into the homeserver (shown in Element's session list).
-const DEVICE_NAME: &str = "beeper-lite on macOS/Linux";
+const DEVICE_NAME: &str = "Booplet on macOS/Linux";
 
 /// Where the sign-in flow currently is. Neither secret is kept here: the request
 /// id is public, and a pending recovery owns only the stored record + client.
@@ -306,7 +306,7 @@ impl AuthFlow {
 }
 
 /// The confirmation the sheet shows after a successful unlock.
-fn recovery_message(report: &beeper_lite_core::matrix::UnlockReport) -> Option<String> {
+fn recovery_message(report: &booplet_core::matrix::UnlockReport) -> Option<String> {
     if report.device_verified {
         Some("Recovery code accepted — this device is verified.".to_owned())
     } else if report.status.recovery_state == "Enabled" {

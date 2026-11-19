@@ -1,4 +1,4 @@
-# beeper-lite — master plan
+# Booplet — master plan
 
 Owner goal: a Linux desktop client for the user's Beeper account that feels like Beeper (not a generic
 Matrix client), with first-class bridge handling and Beeper's rich features, at a fraction of the RAM.

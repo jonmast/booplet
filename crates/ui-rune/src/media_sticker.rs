@@ -11,7 +11,7 @@
 //! All four states are pressable and open the same lightbox as a photo, so a
 //! sticker can be looked at full size and saved.
 
-use beeper_lite_ui_model::model::{Media, Msg};
+use booplet_ui_model::model::{Media, Msg};
 use rune::{Color, El, TextStyle, col, el, text};
 
 use crate::app::{AppMsg, AppState};

@@ -18,7 +18,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use beeper_lite_ui_model::model::{Media, Msg, ReplyRef};
+use booplet_ui_model::model::{Media, Msg, ReplyRef};
 
 use crate::attachment::{PickedFile, is_image_path, is_voice_path};
 

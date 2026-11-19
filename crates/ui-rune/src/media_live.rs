@@ -1,11 +1,11 @@
 //! UI-side live-media bookkeeping: display sizes, texture-cache keys and
 //! request de-duplication.
 //!
-//! Fetching belongs to the backend (`beeper_lite_ui_model::live_media`); this
+//! Fetching belongs to the backend (`booplet_ui_model::live_media`); this
 //! module decides *what* to ask for, at which pixel size, and remembers which
 //! keys are already in flight or have failed so a virtualised row does not
 //! issue the same request on every frame. The decoded texture cache is
-//! `beeper_lite_ui_model::cache::WeightedCache`, keyed by
+//! `booplet_ui_model::cache::WeightedCache`, keyed by
 //! [`MediaSpec::cache_key`], bounded by the *real decoded* bytes of the
 //! look-ahead margin (the viewport's own pictures are pinned and exempt), and
 //! re-weighed when Rune's worker reports a picture's actual pixel size.
@@ -25,9 +25,9 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use beeper_lite_ui_model::backend::MediaRequest;
-use beeper_lite_ui_model::cache::WeightedCache;
-use beeper_lite_ui_model::model::{MediaSpec, Msg};
+use booplet_ui_model::backend::MediaRequest;
+use booplet_ui_model::cache::WeightedCache;
+use booplet_ui_model::model::{MediaSpec, Msg};
 use rune::{Image, ImageCache};
 
 /// Bubbles never ask for more than this many layout points wide.
@@ -124,7 +124,7 @@ fn key_bytes(key: &str) -> usize {
     texture_bytes(px, 0.75, key.starts_with("avatar:"))
 }
 
-/// A room id in `BEEPER_MEDIA_TRACE`, hashed: ids are account data and never
+/// A room id in `BOOPLET_MEDIA_TRACE`, hashed: ids are account data and never
 /// printed.
 fn id_label(id: &str) -> String {
     format!("{:08x}", (crate::util::hash64(id) >> 32) as u32)
@@ -337,9 +337,9 @@ fn pictorial(spec: &MediaSpec) -> bool {
         && (spec.avatar
             || matches!(
                 spec.kind,
-                beeper_lite_ui_model::model::Media::Image
-                    | beeper_lite_ui_model::model::Media::Video
-                    | beeper_lite_ui_model::model::Media::Sticker
+                booplet_ui_model::model::Media::Image
+                    | booplet_ui_model::model::Media::Video
+                    | booplet_ui_model::model::Media::Sticker
             ))
 }
 
@@ -593,7 +593,7 @@ impl MediaState {
         }
         self.settle_budget(&visible_keys, &wanted);
         let start = self.start_planned(ordered, &visible_keys, &mut cancel, &mut cancelled);
-        if std::env::var_os("BEEPER_MEDIA_TRACE").is_some() {
+        if std::env::var_os("BOOPLET_MEDIA_TRACE").is_some() {
             eprintln!(
                 "media plan: room {} visible {}..{} wanted {} cache {} unpinned {}KiB visible {}KiB deferred {} start {} cancel {}",
                 id_label(chat_id),
@@ -840,7 +840,7 @@ impl MediaState {
             .unwrap_or(estimate);
         let inserted = self.textures.insert(key.to_owned(), image, weight);
         self.refresh_lru();
-        if std::env::var_os("BEEPER_MEDIA_TRACE").is_some() {
+        if std::env::var_os("BOOPLET_MEDIA_TRACE").is_some() {
             eprintln!(
                 "media load: {} weight {}KiB estimate {}KiB inserted {}",
                 id_label(key),
@@ -965,7 +965,7 @@ impl MediaState {
                 Some([w, h]) => {
                     let real = rgba_bytes(w, h);
                     if self.textures.weight(&key) != Some(real) {
-                        if std::env::var_os("BEEPER_MEDIA_TRACE").is_some() {
+                        if std::env::var_os("BOOPLET_MEDIA_TRACE").is_some() {
                             eprintln!(
                                 "media decoded: {} {}x{} = {}KiB",
                                 id_label(&key),
@@ -987,7 +987,7 @@ impl MediaState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use beeper_lite_ui_model::model::Media;
+    use booplet_ui_model::model::Media;
 
     fn spec() -> MediaSpec {
         let mut spec = MediaSpec::avatar("mxc://beeper.com/a");

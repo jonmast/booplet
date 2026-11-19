@@ -271,7 +271,7 @@ fn brand() -> gtk::Box {
         cr.restore();
     });
     let word = gtk::Label::new(None);
-    word.set_markup("<span weight=\"bold\">beeper</span> <span alpha=\"55%\">lite</span>");
+    word.set_markup("<span weight=\"bold\">Boop</span><span alpha=\"55%\">let</span>");
     word.add_css_class("bp-auth-brand");
     row.append(&mark);
     row.append(&word);

@@ -4,7 +4,7 @@
 //! `user_input` forms (phone, password, 2FA), `display_and_wait` (native QR,
 //! pairing codes, emoji), `cookies` (paste-only fallback: this build has no
 //! embedded webview), `complete` and errors. The 30-minute process timeout is
-//! enforced by [`beeper_lite_core::provision::LoginSession`].
+//! enforced by [`booplet_core::provision::LoginSession`].
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use gtk::prelude::*;
 
-use beeper_lite_core::provision::{
+use booplet_core::provision::{
     self, DisplayKind, LoginFlow, LoginSession, ProvisionStep, Provisioning, StepType,
     WIZARD_NETWORKS,
 };

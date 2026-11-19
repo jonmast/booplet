@@ -21,7 +21,7 @@
 
 use rune::{Color, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text, tok};
 
-use beeper_lite_ui_model::model::Media;
+use booplet_ui_model::model::Media;
 
 use crate::app::{AppMsg, AppState};
 use crate::inbox_row::{icon_archive, icon_bell_off, icon_inbox, icon_pin};

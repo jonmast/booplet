@@ -1,7 +1,7 @@
 //! Scenes for the find bar, the global search layer and the notification toast
 //! (P11).
 
-use beeper_lite_ui_model::model::{Msg, Network};
+use booplet_ui_model::model::{Msg, Network};
 
 use crate::app::{AppMsg, AppState};
 use crate::search_state::SearchMsg;
@@ -70,7 +70,7 @@ pub fn notify(s: &mut AppState) {
         false,
         s.now,
     );
-    msg.media = beeper_lite_ui_model::model::Media::None;
+    msg.media = booplet_ui_model::model::Media::None;
     s.notify_message(&id, &msg, false);
 }
 

@@ -43,7 +43,7 @@ fn refuse_in_tests() -> bool {
          attachment::FakePicker instead (see attachment/picker.rs)"
     );
     if active {
-        eprintln!("beeper-lite-rune: refusing the system picker in a test harness");
+        eprintln!("booplet-rune: refusing the system picker in a test harness");
     }
     active
 }

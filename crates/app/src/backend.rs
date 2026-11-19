@@ -1,7 +1,7 @@
 //! The `Backend` boundary plus a deterministic `MockBackend` that fabricates a
 //! realistic 1000-chat Beeper account (six networks, plausible timelines).
 //!
-//! The UI only ever talks to the trait, so wiring the real `beeper-lite-core`
+//! The UI only ever talks to the trait, so wiring the real `booplet-core`
 //! sync/inbox model later means implementing `Backend` once — no widget changes.
 
 use std::collections::HashMap;
@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
-use beeper_lite_core::provision::Provisioning;
+use booplet_core::provision::Provisioning;
 
 use crate::live::auth::AuthFlow;
 use crate::live::proto::BackendEvent;
@@ -197,13 +197,13 @@ pub trait Backend {
     }
 }
 
-/// Select the backend at startup. `BEEPER_MOCK=1` (or `BEEPER_BENCH=1`) keeps
+/// Select the backend at startup. `BOOPLET_MOCK=1` (or `BOOPLET_BENCH=1`) keeps
 /// the deterministic UI fixture; everything else opens the real account.
 pub fn make_backend() -> Rc<dyn Backend> {
     let mock =
-        std::env::var_os("BEEPER_MOCK").is_some() || std::env::var_os("BEEPER_BENCH").is_some();
+        std::env::var_os("BOOPLET_MOCK").is_some() || std::env::var_os("BOOPLET_BENCH").is_some();
     if mock {
-        let count = std::env::var("BEEPER_MOCK_CHATS")
+        let count = std::env::var("BOOPLET_MOCK_CHATS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(1000);
@@ -212,7 +212,7 @@ pub fn make_backend() -> Rc<dyn Backend> {
         match crate::live::MatrixBackend::start() {
             Ok(backend) => backend as Rc<dyn Backend>,
             Err(e) => {
-                eprintln!("beeper-lite: could not start the live backend: {e:#}");
+                eprintln!("Booplet: could not start the live backend: {e:#}");
                 // A broken environment should still show a UI, with the error in
                 // the onboarding screen rather than a blank window.
                 crate::live::MatrixBackend::failed(format!("{e:#}")) as Rc<dyn Backend>
@@ -531,7 +531,7 @@ const IMESSAGE_BODIES: &[&str] = &[
 
 const LINKS: &[(&str, &str, &str)] = &[
     (
-        "beeper-lite: a lighter Beeper client",
+        "Booplet: a lighter Beeper client",
         "github.com",
         "GTK4 + libadwaita shell with a virtualized inbox and 6 bridged networks.",
     ),
@@ -907,7 +907,7 @@ impl MockBackend {
             chats,
             by_id,
             accounts,
-            provisioner: Rc::new(beeper_lite_core::provision::MockProvisioner::new()),
+            provisioner: Rc::new(booplet_core::provision::MockProvisioner::new()),
             next_id: std::cell::Cell::new(1_000_000),
             sent: std::cell::RefCell::new(HashMap::new()),
             overrides: std::cell::RefCell::new(HashMap::new()),

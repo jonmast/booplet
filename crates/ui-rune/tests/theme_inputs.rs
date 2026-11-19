@@ -9,20 +9,20 @@
 //! so a future field that bypasses the wrapper fails here even if its golden is
 //! only reviewed by eye.
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::keys::{
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::keys::{
     ComposerKey, FindInputKey, SearchInputKey, SwitcherInputKey, WizardFieldKey,
 };
-use beeper_lite_rune::search_state::SearchMsg;
-use beeper_lite_rune::theme::{Skin, contrast};
-use beeper_lite_rune::view;
-use beeper_lite_rune::wizard::WizardMsg;
+use booplet_rune::search_state::SearchMsg;
+use booplet_rune::theme::{Skin, contrast};
+use booplet_rune::view;
+use booplet_rune::wizard::WizardMsg;
 use rune::{Env, Runtime};
 
 fn runtime(w: f32, h: f32, dark: bool) -> Runtime<AppState> {
     let mut rt = Runtime::new(AppState::fixture(), view, (w, h), Env::new(dark, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt

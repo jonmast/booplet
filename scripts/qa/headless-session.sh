@@ -34,9 +34,9 @@ export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 export WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman WLR_NO_HARDWARE_CURSORS=1
 export XCURSOR_THEME="${XCURSOR_THEME:-Adwaita}"
 export XCURSOR_SIZE="${XCURSOR_SIZE:-24}"
-export BEEPER_MOCK=1
-unset BEEPER_MOCK_CHATS BEEPER_THEME BEEPER_PREVIEW BEEPER_BENCH BEEPER_AUTH_PREVIEW
-# Optional caller extras (-- KEY=VAL …), applied before the forced BEEPER_MOCK.
+export BOOPLET_MOCK=1
+unset BOOPLET_MOCK_CHATS BOOPLET_THEME BOOPLET_PREVIEW BOOPLET_BENCH BOOPLET_AUTH_PREVIEW
+# Optional caller extras (-- KEY=VAL …), applied before the forced BOOPLET_MOCK.
 if [ -f "$DIR/extra.env" ]; then
     # shellcheck disable=SC1091
     . "$DIR/extra.env"
@@ -112,10 +112,10 @@ if ! "$BLQA_SWAY_DIR/bin/swaymsg" -t get_seats 2>/dev/null \
 fi
 
 START_NS=$(date +%s%N)
-BEEPER_MOCK=1 \
-BEEPER_MOCK_CHATS="$BLQA_CHATS" \
-BEEPER_THEME="$BLQA_THEME" \
-BEEPER_PREVIEW="$BLQA_PREVIEW" \
+BOOPLET_MOCK=1 \
+BOOPLET_MOCK_CHATS="$BLQA_CHATS" \
+BOOPLET_THEME="$BLQA_THEME" \
+BOOPLET_PREVIEW="$BLQA_PREVIEW" \
     "$BLQA_APP_BIN" >"$DIR/app.log" 2>&1 &
 APP_PID=$!
 echo "$APP_PID" >"$DIR/app.pid"

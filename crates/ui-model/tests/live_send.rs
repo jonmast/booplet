@@ -18,7 +18,7 @@
 
 use std::time::Duration;
 
-use beeper_lite_ui_model::live_send::{Upload, retry, send_attachment, send_reply, send_text};
+use booplet_ui_model::live_send::{Upload, retry, send_attachment, send_reply, send_text};
 use futures_util::StreamExt;
 use matrix_sdk::ruma::{event_id, mxc_uri, room_id, user_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;

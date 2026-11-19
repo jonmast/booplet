@@ -7,7 +7,7 @@
   "cookies": {
     "url": "https://app.slack.com/client",
     "expectedFinalURLRegex": "^https://app\\.slack\\.com/",
-    "userAgent": "Mozilla/5.0 (beeper-lite)",
+    "userAgent": "Mozilla/5.0 (booplet)",
     "fields": [
       { "id": "d", "name": "d", "type": "cookie" },
       { "id": "d-s", "name": "d-s", "type": "cookie" }

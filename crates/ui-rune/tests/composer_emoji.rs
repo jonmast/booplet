@@ -14,14 +14,14 @@
 //!
 //! Reply/edit mode is the composer half only (P2 owns the timeline gestures that start it).
 
-use beeper_lite_rune::app::{AppMsg, AppState};
-use beeper_lite_rune::compose_mode::{AttachKind, COUNT_AT, MAX_CHARS};
-use beeper_lite_rune::keys::{
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::compose_mode::{AttachKind, COUNT_AT, MAX_CHARS};
+use booplet_rune::keys::{
     AttachMenuKey, CompletionKey, ComposerBoxKey, ComposerCountKey, ComposerKey, EmojiButtonKey,
     ModeBarKey, PickerKey, StagedChipKey,
 };
-use beeper_lite_rune::view;
-use beeper_lite_ui_model::model::Media;
+use booplet_rune::view;
+use booplet_ui_model::model::Media;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 fn runtime() -> Runtime<AppState> {
@@ -31,8 +31,8 @@ fn runtime() -> Runtime<AppState> {
 fn runtime_at(w: f32, h: f32) -> Runtime<AppState> {
     let state = AppState::fixture();
     let mut rt = Runtime::new(state, view, (w, h), Env::new(true, 1.0));
-    rt.on_key = Some(beeper_lite_rune::input::on_key);
-    rt.poll = Some(beeper_lite_rune::input::poll);
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     rt

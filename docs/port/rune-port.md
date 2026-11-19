@@ -1,9 +1,9 @@
-# beeper-lite on Rune — port architecture and work packages
+# Booplet on Rune — port architecture and work packages
 
 - **Status:** foundation merged on `ui/rune`; GTK remains the daily driver until parity.
 - **Decision:** `docs/decisions/ui-toolkit.md` (Rune wins; rev pinned).
 - **Bake-off evidence:** `docs/experiments/rune/REPORT.md`, reviews A and B.
-- **Crate:** `crates/ui-rune` (bin `beeper-lite-rune`) + `crates/ui-model` (shared, UI-agnostic).
+- **Crate:** `crates/ui-rune` (bin `booplet-rune`) + `crates/ui-model` (shared, UI-agnostic).
 
 This document is the map for parallel agents: what exists, the rules that keep the port from
 repeating GTK's crash classes, how to verify a change without a compositor, and a package split
@@ -69,7 +69,7 @@ crates/ui-rune                  one owner, one view function, Rune
 - **Backend boundary:** `Backend` is a *source*. Sending is owned by `AppState` (local echo); the
   live adapter has no outgoing call. `take_events()` is the only channel from the Matrix thread.
 - **Live-send gate:** `crates/ui-rune/Cargo.toml` has `default = []`, `live = [...]`,
-  `live-send = ["live", "beeper-lite-core/live-send", "beeper-lite-ui-model/live-send"]`.
+  `live-send = ["live", "booplet-core/live-send", "booplet-ui-model/live-send"]`.
   `AppState::can_compose` returns false for
   a live backend unless `cfg!(feature = "live-send")` **and** the backend reports it can send.
   The live adapter reports false unless the `live-send` feature is compiled in (P12); even then
@@ -117,11 +117,11 @@ page and is not mounted (or hit-testable) while the compact inbox page is showin
 
 `crates/ui-model/src/live.rs` (feature `live`):
 
-1. loads the stored session from `beeper-lite-core` and builds the Matrix client;
+1. loads the stored session from `booplet-core` and builds the Matrix client;
 2. paints the inbox from the warm row cache, reconciles the local store, then runs
    `ClassicRoomList::run` and maps `RoomDiff` → `ChatDiff` (pinned-first order preserved);
 3. opens **one** room timeline at a time with read-receipt tracking **disabled**;
-4. calls `beeper_lite_core::eventcache::seed_from_history` before building the timeline, so a chat
+4. calls `booplet_core::eventcache::seed_from_history` before building the timeline, so a chat
    opens in one round-trip instead of matrix-sdk's 3 s `prev_batch` wait;
 5. answers `request_older` with `paginate_backwards` and re-sends the mapped page.
 
@@ -139,7 +139,7 @@ keep ≥ 6 GB free (`df -h /`).
 
 ```sh
 # tests (mock; no display, no session, no network)
-CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c cargo test -p beeper-lite-ui-model -p beeper-lite-rune
+CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c cargo test -p booplet-ui-model -p booplet-rune
 
 # read-only and pin gates
 scripts/check-readonly.sh
@@ -150,19 +150,19 @@ scripts/qa/rune-snap.sh                  # re-execs into the devshell itself
 RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh   # also fail if git sees changed PNGs
 
 # one frame at a virtual time, no window
-target/debug/beeper-lite-rune --snap out.png --size 400x900 --scale 2 --theme dark --at 0.4
-target/debug/beeper-lite-rune --snap shot.png --size 1000x800 --scene switcher --at 0.2
-target/debug/beeper-lite-rune --strip sheet.png --script scripts/qa/rune-motion.json --every 4
-target/debug/beeper-lite-rune --trace out.jsonl --script scripts/qa/rune-motion.json --duration 4.5
+target/debug/booplet-rune --snap out.png --size 400x900 --scale 2 --theme dark --at 0.4
+target/debug/booplet-rune --snap shot.png --size 1000x800 --scene switcher --at 0.2
+target/debug/booplet-rune --strip sheet.png --script scripts/qa/rune-motion.json --every 4
+target/debug/booplet-rune --trace out.jsonl --script scripts/qa/rune-motion.json --duration 4.5
 python3 scripts/qa/rune-motion-lint.py out.jsonl --width 1000 --height 800
 
 # live, read-only (never run a live-send build; one live process at a time)
-pgrep -af 'beeper-lite|target/debug/bl'    # must be empty first
-nix develop -c cargo run -p beeper-lite-rune --features live     # then BEEPER_LIVE=1
+pgrep -af 'booplet|booplet-gtk'    # must be empty first
+nix develop -c cargo run -p booplet-rune --features live     # then BEEPER_LIVE=1
 ```
 
 Snapshots are **offscreen** (`--snap` uses the app's own renderer, not a compositor) and the mock
-clock is frozen with `BEEPER_NOW` (inbox relative times and day dividers are derived from it), so
+clock is frozen with `BOOPLET_NOW` (inbox relative times and day dividers are derived from it), so
 a no-op run produces byte-identical goldens. The matrix is
 `docs/qa/rune/wide-{400,700,1000,1400}-{1,1.5,2}x.png`; 700 is just below `WIDE_AT` (748) and
 1000 is the wide case. Scenes:
@@ -368,7 +368,7 @@ deterministic, and a reaction with no senders (older fixture) still falls back t
 **Owns:** `crates/ui-rune/src/view/composer.rs`, `crates/ui-rune/src/emoji.rs` (new),
 `crates/ui-rune/tests/composer_emoji.rs` (new).
 **GTK reference:** `crates/app/src/ui/composer.rs`, `crates/app/src/ui/emoji.rs`,
-`beeper_lite_core::emoji` (data/ranking is already in core, 16 tests).
+`booplet_core::emoji` (data/ranking is already in core, 16 tests).
 **Deliver:** the picker must be attached to its origin — `El::above("composer-emoji", 8)` /
 `El::anchored(..., Side::Top, Align::Start, gap)`, opening upward from the composer edge, same
 width/aligned to the composer, growing out of the button with `motion::picker_growth()` +
@@ -443,7 +443,7 @@ attachments are still open.
 `crates/ui-rune/src/wizard_*.rs`, `crates/ui-rune/tests/wizard.rs`,
 `docs/qa/rune/scene-accounts-*.png`.
 **GTK reference:** `crates/app/src/ui/onboarding.rs`, `crates/app/src/ui/accounts.rs`,
-`crates/app/src/ui/wizard.rs`, `beeper_lite_core::provision`.
+`crates/app/src/ui/wizard.rs`, `booplet_core::provision`.
 **Deliver:** login (email + 6-digit code), recovery unlock (recovery code), account list from
 `com.beeper.bridge_state` with disconnected/relogin banners, bridgev2 provisioning flows (QR, code,
 cookies, display_and_wait), Back in multi-flow chooser, friendly validation, close button +
@@ -823,7 +823,7 @@ window is in and tested in-process (no account is opened).
   it to the backend and the decoder, so the 500 ms `tx.wake_after` drain in `poll` is gone: a live
   window wakes on the sync thread's event and a resting one asks for no frames.
 - **Last chat.** `ui-state.json` (the GTK app's file, other keys preserved) stores `last_chat`;
-  the next launch opens it when it is still in the inbox, else the first row. `BEEPERLITE_UI_STATE`
+  the next launch opens it when it is still in the inbox, else the first row. `BOOPLET_UI_STATE`
   overrides the path; `AppState::fixture`/`with_mock` and every headless run use **no** store, so a
   golden or a test cannot open the developer's chat history (this was a real test failure until
   the fixture was pinned to `None`). Opening a chat persists it.
@@ -873,7 +873,7 @@ builds. **Depends:** none; do before the first upstream bump.
   unlisted file was dropped in (both tamper modes tested by hand); the six provenance patches are
   present; the inner workspace lists every copied crate; the `live-send` half is unchanged.
   Runtime: 0.2 s.
-- **Offline build.** `cargo build --locked --offline -p beeper-lite-rune` succeeds from the
+- **Offline build.** `cargo build --locked --offline -p booplet-rune` succeeds from the
   vendored sources. Proven independently with a temporary `CARGO_HOME` containing only a symlink
   to the crates.io cache and **no** `git/` at all, after touching `vendor/rune/crates/rune/src/
   lib.rs`: it recompiled `rune` from the vendor path and finished (2m44s). The temp home was
@@ -883,7 +883,7 @@ builds. **Depends:** none; do before the first upstream bump.
   was created and the lock names no Rune remote), `tests` (ui-model + ui-rune), `snapshots`
   (`RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh`: matrix, strips, traces, motion lint, emoji
   colour/lint, strict golden compare; Mesa lavapipe ICD for a runner with no GPU stack), `gtk`
-  (`cargo check -p beeper-lite-app`). Everything runs through `nix develop`; the file's header
+  (`cargo check -p booplet-app`). Everything runs through `nix develop`; the file's header
   lists the system deps each job relies on. Runs headless: no compositor, no display.
 - **Bump checklist.** The ADR now has "Bumping Rune" (recorded rev → changelog review → re-copy +
   `REV` + sums → lock re-resolve and its diff read → build/tests → reference matrix strict with
@@ -892,7 +892,7 @@ builds. **Depends:** none; do before the first upstream bump.
 - **Acceptance evidence (run here).** At the vendoring commit, `RUNE_SNAP_STRICT=1
   scripts/qa/rune-snap.sh` rendered all 80 goldens with **zero** git changes and every lint green
   (motion: 1–61 animations per run, longest 1150 ms (bounded QR pulse), 0 off-window, 0 left
-  animating; emoji: anchor 8 pt, width 630 pt); `cargo check -p beeper-lite-app` green;
+  animating; emoji: anchor 8 pt, width 630 pt); `cargo check -p booplet-app` green;
   `cargo build --locked --offline` green.
 - **Gaps.** The workflow has not been run on GitHub: `nix develop` on a stock runner and the
   `nixpkgs#mesa` lavapipe ICD path are unexercised (they are the two things to watch on its first
@@ -930,12 +930,12 @@ bundle. **Depends:** P7, P9.
   the band has no Linux snapshot (`tests/macos.rs` sets a 28 pt inset on a real runtime and
   asserts the inbox starts below it; the arithmetic is unit-tested).
 - **Bundle.** `scripts/mac-app` builds `--release --locked` on the Mac, assembles
-  `dist/beeper-lite.app` (Info.plist: `com.beeperlite.rune`, 11.0 minimum, high-res, category; a
+  `dist/Booplet.app` (Info.plist: `com.booplet.rune`, 11.0 minimum, high-res, category; a
   committed 512 px placeholder icon turned into `.icns` with `sips`+`iconutil`) and ad-hoc signs,
   or signs with a Developer ID + hardened runtime for notarization. `docs/port/macos.md` has the
   notarization recipe and a 12-step smoke checklist (launch, mock, ⌘ shortcuts, menus, emoji,
   breakpoint, last-chat/relaunch, settings, read-only Keychain login when a session exists).
-- **Cross-check (this host).** `cargo check -p beeper-lite-rune --target aarch64-apple-darwin`
+- **Cross-check (this host).** `cargo check -p booplet-rune --target aarch64-apple-darwin`
   passes (1m54s), `--features live` passes (14 matrix-sdk crates for Darwin), `--features heic`
   passes (check does not link). No shell packages were added; ~464 MB of cross artefacts. `heic`
   stays off for the bundle: linking needs a Homebrew libheif dylib macOS does not ship.
@@ -1071,9 +1071,9 @@ already gated. **Acceptance:** mock-server tests only; the user performs any liv
   empty/invalid bodies never reach the queue; plus in-module `Outbox`/body-gate unit tests.
   `ui-rune::send_live`'s unit tests prove the double gate, the reply target hand-off, the live
   retry and that a default build keeps a refused draft.
-- **Gates.** `cargo test -p beeper-lite-ui-model -p beeper-lite-rune` (my slices),
-  `cargo check -p beeper-lite-rune --features live` and `--features live,live-send`, and
-  `cargo check -p beeper-lite-app` pass; `scripts/check-readonly.sh` is green. Goldens and motion
+- **Gates.** `cargo test -p booplet-ui-model -p booplet-rune` (my slices),
+  `cargo check -p booplet-rune --features live` and `--features live,live-send`, and
+  `cargo check -p booplet-app` pass; `scripts/check-readonly.sh` is green. Goldens and motion
   lint are unchanged (no new scene: the clock appears inside the existing timeline/inbox rows).
 - **Gaps / for the user.** No agent may run a live-send build, so the real path is unexercised
   against the account: the coordinator/user must do the first live send (see the report for the
@@ -1085,11 +1085,11 @@ already gated. **Acceptance:** mock-server tests only; the user performs any liv
   not by a fresh golden.
 
 ### Cross-cutting gates (every package)
-- `cargo test -p beeper-lite-ui-model -p beeper-lite-rune` green.
+- `cargo test -p booplet-ui-model -p booplet-rune` green.
 - `scripts/check-readonly.sh` and `scripts/qa/check-rune-pin.sh` green.
 - New/changed screens have a snapshot in `docs/qa/rune/`; motion scenes pass the lint.
 - No new `unwrap`/`expect`/`panic!`/`RefCell` outside tests; new keys are newtypes.
-- GTK `crates/app` still builds (`cargo check -p beeper-lite-app`).
+- GTK `crates/app` still builds (`cargo check -p booplet-app`).
 
 ---
 

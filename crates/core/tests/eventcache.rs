@@ -2,13 +2,13 @@
 //! The two event-cache invariants every process that shares the store relies on:
 //!
 //! 1. a `/sync` that advances the persisted token also leaves its events in the
-//!    event cache (so a `bl` run can never hide an app's messages), and
+//!    event cache (so a `booplet` run can never hide an app's messages), and
 //! 2. a room with an empty cache gets its pagination token up front, so opening
 //!    it does not wait matrix-sdk's 3 s `prev_batch` timeout.
 
 use std::time::Duration;
 
-use beeper_lite_core::eventcache;
+use booplet_core::eventcache;
 use futures_util::StreamExt;
 use matrix_sdk::config::SyncSettings;
 use matrix_sdk::ruma::{event_id, room_id, user_id};
@@ -57,7 +57,7 @@ fn event_ids(
         .collect()
 }
 
-/// A `bl` diagnostic syncs and exits immediately. The next process (the app)
+/// A `booplet` diagnostic syncs and exits immediately. The next process (the app)
 /// must still see the events the diagnostic pulled in, because they are in the
 /// event cache the app's timelines read from.
 #[tokio::test]
@@ -93,7 +93,7 @@ async fn sync_once_retaining_leaves_the_events_in_the_cache() {
         .mount()
         .await;
 
-    // A `bl` command: sync once, retain, exit.
+    // A `booplet` command: sync once, retain, exit.
     let response = eventcache::sync_once_retaining(&client, SyncSettings::default())
         .await
         .expect("retaining sync");
