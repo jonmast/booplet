@@ -37,8 +37,8 @@ ignored. The audit below follows code, not those stale notes.
 | done | 52 |
 | partial | 8 |
 | missing | 15 |
-| mock-only | 3 |
-| unverified-live | 3 |
+| mock-only | 2 |
+| unverified-live | 4 |
 | removed | 1 |
 | **total** | **82** |
 
@@ -144,8 +144,8 @@ ignored. The audit below follows code, not those stale notes.
 | Settings surface + versioned store, migration/corrupt handling | `ui/accounts.rs`, `ui/compact.rs` | done | `tests/settings.rs` (18); exact key-set assertion excludes geometry | P1 |
 | Account list: 10 bridge states, grouping, reconnect, attention banner | `ui/accounts.rs` | done (mock) | `wizard.rs`/`AccountState::action`; `scene-accounts-*` | P1 |
 | Add-network wizard: flows, Back, Escape one layer, friendly validation, QR/wait, cookies | `ui/wizard.rs` | done (mock) | `tests/wizard.rs` (18); `rune-motion-accounts`; `scene-accounts-*` | P1 |
-| Live onboarding/login/recovery (email + code) | `ui/onboarding.rs` (`AuthFlow`) | mock-only | the email → 6-digit code → mock sign-in flow and recovery entry are wired to the wizard (code masked, never logged); live login stays refused by design, no `AuthFlow` | P1 |
-| Live provisioning / add account | GTK uses `MockProvisioner` | missing (parity) | both are mock-only; no live provisioning anywhere | P2 |
+| Live onboarding/login/recovery (email + code) | `ui/onboarding.rs` (`AuthFlow`) | unverified-live | live builds open the sign-in sheet (email → 6-digit code → recovery code or Skip); codes are never stored or logged; wiremock/fake-backend tests only — no agent has run it against the account | P1 |
+| Live provisioning / add account | GTK uses `MockProvisioner` | missing (parity) | add-account/network flows are compiled out of live builds; no live provisioning anywhere | P2 |
 | Delete account / notification toggles | `ui/accounts.rs` stubs | mock-only | two-step delete + switches; live shows the refusal toast | P2 |
 
 ## Keyboard shortcuts
@@ -206,8 +206,9 @@ one-live-process-at-a-time offscreen runs for live. Live probes are coordinator-
    newer-schema file. *Pass:* round-trip equals what was written; v1 migrates and drops geometry;
    corrupt resets and writes `.corrupt` with a banner; a newer store is never overwritten; the
    written key set contains no width/mode/geometry.
-7. **`rune-live-inbox` (live read-only).** Launch with `--features live`, snap the inbox after the
-   first paint, compare against `booplet inbox-report`. *Pass:* pinned-first order and row timestamps
+7. **`rune-live-inbox` (live read-only).** Sign in in-app, then launch with `--features live`, snap
+   the inbox after the first paint, compare against `booplet inbox-report`. *Pass:* pinned-first
+   order and row timestamps
    match; 0 UUID/`@user:server` labels in 40 sampled previews; DMs have no sender prefix;
    first paint < 1 s warm; no panic; process exits clean.
 8. **`rune-live-media` (live read-only).** Open a chat known to contain an image, a sticker and a

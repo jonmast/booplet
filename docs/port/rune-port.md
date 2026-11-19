@@ -158,7 +158,7 @@ python3 scripts/qa/rune-motion-lint.py out.jsonl --width 1000 --height 800
 
 # live, read-only (never run a live-send build; one live process at a time)
 pgrep -af 'booplet|booplet-gtk'    # must be empty first
-nix develop -c cargo run -p booplet-rune --features live     # then BEEPER_LIVE=1
+nix develop -c cargo run -p booplet-rune --features live     # always live; signs in in-app
 ```
 
 Snapshots are **offscreen** (`--snap` uses the app's own renderer, not a compositor) and the mock
@@ -453,7 +453,11 @@ result.
 **Acceptance:** mock flows for every step; wizard tests drive Back/Escape layering; snapshots at
 400 and 1200. **Depends:** none (mock); live login is integration-tested by the user only.
 
-**Status (P4, 2026-11-15):** done for mock flows; nothing here can open a live login.
+**Status (P4, 2026-11-15):** done for mock flows.
+**Update (2026-11-18):** a live build (`--features live`) now signs in in-app: email → 6-digit code
+→ recovery code or **Skip for now**. The account wizard, add-account/network flows, QR and the mock
+sign-in scenes are compiled out of live builds, so network provisioning is still not available
+there. The real sign-in has not been run against a live account by an agent; the owner tests it.
 - **Layers as data:** `wizard::Wizard` owns exactly two layers — the accounts surface
   (`Layer::Accounts`) and one sheet above it (`SheetKind::Add` or `SignIn`). `WizardMsg::Escape`
   pops one per press; every layer draws its own ✕ (`accounts-close`, `wizard-close`). The GTK probe's
@@ -498,7 +502,8 @@ result.
   drives the forward/back strips and the trace (lint: 26 animations, longest 917 ms, 0 off-window,
   0 left animating); the QR scene's own trace has exactly 1 animation of 1150 ms and 201/270 idle
   frames.
-- **Gaps:** no live provisioning (by design — `live-send` only, and agents never run it); ⌘/Ctrl+,
+- **Gaps:** no live network provisioning (live builds compile the add-account flows out, by design;
+  agents never run a live build); ⌘/Ctrl+,
   now opens P5's settings, whose Accounts section opens this surface (there is no separate chord and
   the inbox header's gear is the pointer form); delete-account and per-account notification toggles are
   P5's; the expiry line is static
@@ -933,16 +938,17 @@ bundle. **Depends:** P7, P9.
   `dist/Booplet.app` (Info.plist: `com.booplet.rune`, 11.0 minimum, high-res, category; a
   committed 512 px placeholder icon turned into `.icns` with `sips`+`iconutil`) and ad-hoc signs,
   or signs with a Developer ID + hardened runtime for notarization. `docs/port/macos.md` has the
-  notarization recipe and a 12-step smoke checklist (launch, mock, ⌘ shortcuts, menus, emoji,
-  breakpoint, last-chat/relaunch, settings, read-only Keychain login when a session exists).
+  notarization recipe and a 12-step smoke checklist (launch, in-app sign-in, ⌘ shortcuts, menus,
+  emoji, breakpoint, last-chat/relaunch, settings, Keychain after sign-in).
 - **Cross-check (this host).** `cargo check -p booplet-rune --target aarch64-apple-darwin`
   passes (1m54s), `--features live` passes (14 matrix-sdk crates for Darwin), `--features heic`
   passes (check does not link). No shell packages were added; ~464 MB of cross artefacts. `heic`
   stays off for the bundle: linking needs a Homebrew libheif dylib macOS does not ship.
 - **Gaps.** Nothing has been linked or run: Metal/wgpu, winit AppKit, menu installation, Keychain
   calls, Info.plist launch and the signature are unexercised until the user's smoke run, and
-  `scripts/mac-app` has never run on a Mac. No provisioning/login on macOS yet (P4 is mock-only),
-  no notifications, auto-update, login item or universal binary; Intel and macOS 26 untested. The
+  `scripts/mac-app` has never run on a Mac. The in-app sign-in exists but has not been exercised
+  against a live account (the owner tests it); no notifications, auto-update, login item or
+  universal binary; Intel and macOS 26 untested. The
   cross-check is a local gate, not a CI job (P9 owns the workflow; the toolchain closure is 1.4 GB).
 
 ### P11 — Chat info, search, notifications

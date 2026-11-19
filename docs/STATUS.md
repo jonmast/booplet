@@ -1775,3 +1775,54 @@ zoom, compact header, compact switcher accent, back-pagination, pin).
   one).
 - Wheel scroll step is untouched GTK (`GtkScrolledWindow`); the harness reports
   ~1 px per notch, which looks like a harness artefact.
+
+---
+
+# In-app sign-in, live-only builds, Booplet rename (2026-11-18)
+
+Agent: docs update for `e41615e` and `0aed1b9`. No live build was run; the real
+sign-in has not been exercised against a live account by any agent. The owner
+tests it.
+
+## In-app sign-in (`e41615e`)
+
+- `ui-model::live_auth` ports the GTK flow onto `LiveBackend`: email → 6-digit
+  code emailed by Beeper → Matrix login → recovery code to unlock encrypted
+  messages, or **Skip for now**. A missing or broken stored session now reports
+  `NeedsLogin` instead of failing `start()`.
+- The Rune sign-in sheet drives `Backend::sign_in` with busy states, rejected
+  codes, recovery after login and Skip; Enter in a field submits. Signing in
+  replaces any stored session and its local stores.
+- The session lives in the Keychain (macOS) / Secret Service (Linux). Emailed
+  and recovery codes are never stored or logged. Recovery unlock can take a few
+  minutes.
+- The `booplet` CLI login is no longer needed for the app.
+- Tests: `AuthRequest` Debug redaction, wiremock email/code steps, local checks;
+  live wizard tests use a fake backend. Not run against the account.
+
+## Live builds carry no mock data (`e41615e`)
+
+- With `--features live` the backend is always live. There is no env var to
+  switch it to mock. Mock fixtures, photos, the stream, add-account/network
+  flows, QR and scenes are compiled out.
+- Headless tooling flags (`--snap`, `--strip`, `--trace`, `--script`, `--scene`)
+  refuse to run in a live build: "headless tooling runs need a non-live build",
+  exit 2.
+- The default non-live build is unchanged: mock data, all tooling, all tests. CI
+  and the goldens use it.
+- The release (`booplet-rune` / `Booplet.app`) is a `live,live-send` build.
+  Linking chat networks (WhatsApp etc.) is not available in it yet.
+
+## Rename (`0aed1b9`)
+
+- beeper-lite is now Booplet: crates `booplet-*`, binaries `booplet`,
+  `booplet-gtk`, `booplet-rune`, bundle `Booplet.app` (`com.booplet.rune`),
+  `BOOPLET_*` env vars. `booplet` is the CLI (was `bl`).
+- `core::migrate` moves the legacy data/cache dirs and copies the Keychain /
+  Secret Service entry on first start. `APP_TYPE "beeper-lite"` is kept on
+  purpose (sent to Beeper at login). ADR
+  `docs/decisions/app-name.md` accepted.
+- Docs updated: `docs/port/macos.md` §5–6 and gaps,
+  `crates/ui-rune/README.md`, `docs/port/rune-port.md` §2/P4/P10,
+  `docs/port/parity-audit.md` auth rows/probe 7.
+

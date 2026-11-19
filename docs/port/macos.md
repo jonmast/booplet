@@ -259,8 +259,9 @@ Notes:
 
 ## Smoke checklist (run on the Mac)
 
-Build with `scripts/mac-app` first. Tick each item; failures are the first real
-data this port gets on AppKit.
+Build the release shape first (`scripts/mac-app --features live,live-send`), and
+the plain mock build (`scripts/mac-app`) for the visual checks. Tick each item;
+failures are the first real data this port gets on AppKit.
 
 1. **It builds and opens.** `scripts/mac-app` exits 0 and prints the bundle; the
    ad-hoc `codesign --verify` passes. `open dist/Booplet.app` shows one window
@@ -280,32 +281,37 @@ data this port gets on AppKit.
    Quick Switch…; Edit and Window work while the composer has focus (Undo, Copy,
    Paste, Select All, Minimize, Close). Clicking each custom item does what its
    chord does. There is no duplicate ⌘K in two menus.
-5. **Mock mode is the default.** No `BEEPER_LIVE`: the inbox has 1,000 mock chats,
-   media/emoji/stickers render, the emoji picker inserts glyphs. Emoji are colour
-   (Apple Color Emoji via CoreText), including flags and skin tones. The known
-   family ZWJ glyph is monochrome because of the font artwork (see
+5. **First launch is the sign-in sheet.** The release is a live build
+   (`scripts/mac-app --features live,live-send`); it has no mock data and no env
+   var to switch back. With no stored session — or a broken one — the app opens
+   the sign-in sheet: enter the account email, then the 6-digit code Beeper
+   emails you, then the recovery code to unlock encrypted messages (or **Skip
+   for now**). Signing in replaces any stored session and its local stores. The
+   session is kept in the Keychain (service `booplet`, account
+   `{key}|{canonical data dir}`); the emailed and recovery codes are never stored
+   or logged. Recovery unlock can take a few minutes — let it finish.
+6. **Signed in.** One Keychain prompt ("… wants to access key … in your
+   keychain") or an item created on first save; choose **Always Allow**; the
+   inbox fills from the live account. Quit and relaunch: no second prompt and no
+   sheet. This is a live-send build, so typing and Enter send to the real
+   account — do not test-send unless you mean it. Linking chat networks
+   (WhatsApp etc.) is not available in the live app yet.
+
+   A plain `scripts/mac-app` build (no features) is still the deterministic
+   mock, and remains the build for the visual checks below: 1,000 mock chats,
+   media/emoji/stickers render, the emoji picker inserts glyphs. Emoji are
+   colour (Apple Color Emoji via CoreText), including flags and skin tones. The
+   known family ZWJ glyph is monochrome because of the font artwork (see
    `docs/port/rune-port.md` §5), not a Mac regression.
-6. **Live, read-only (only if that Mac already has a session).** The port has no
-   login flow yet, so a fresh Mac has no stored session. If you have one, run
-   from Terminal so the env var reaches the process:
-
-   ```sh
-   BEEPER_LIVE=1 dist/Booplet.app/Contents/MacOS/booplet-rune
-   ```
-
-   Expected: one Keychain prompt ("… wants to access key … in your keychain") or
-   an item created on first save; choose **Always Allow**; the inbox fills from
-   the stored session; no send is possible (read-only badge, `live-send` off).
-   Quit and relaunch: no second prompt. With no session, expect the logged live
-   error and a fall back to mock — record which happened.
 7. **Resize across the breakpoint.** Drag the window through 748 pt in both
    directions: the sidebar slides in/out at 748, the chat never loses the
    composer, no stale "compact" pin survives a re-widen. Try 400 pt narrow and
    1400 pt wide; open the chat info panel (i) at both widths (dock vs sheet).
 8. **Emoji and text at Retina.** On a 2x display check text, emoji and the
    emoji picker are crisp (no half-pixel hairlines); optionally compare with
-   `target/release/booplet-rune --snap` — the offscreen renderer is not a
-   compositor, so treat the screenshot as reference, not proof.
+   the non-live build's `target/release/booplet-rune --snap` (a live build
+   refuses every headless tooling flag with exit 2) — the offscreen renderer is
+   not a compositor, so treat the screenshot as reference, not proof.
 9. **Quit/relaunch keeps the last chat.** Open a chat that is not the first row,
    ⌘Q, relaunch: the same chat opens. `~/Library/Application
    Support/booplet/ui-state.json` contains `last_chat` for it.
@@ -335,9 +341,12 @@ desktop.
 * **`scripts/mac-app` has never run on a Mac.** Its `sips`/`iconutil`/`plutil`/
   `codesign` calls follow their documented interfaces; the icon path is
   reproducible but unexercised.
-* No login/provisioning on macOS yet (P4 is mock-only), so a fresh Mac cannot
-  reach live until the user brings a session. No notifications (P11's `Desktop`
-  seam is a no-op), no auto-update, no login item, no Dock/URL handles.
+* **Sign-in not exercised live.** In-app email → code → recovery is implemented
+  and covered by wiremock/fake-backend tests, but no agent has run it against a
+  live Beeper account; the owner tests it. Recovery unlock can take a few
+  minutes. The live app cannot link chat networks (WhatsApp etc.) yet. No
+  notifications (P11's `Desktop` seam is a no-op), no auto-update, no login
+  item, no Dock/URL handles.
 * HEIC stays off (libheif is not a system library); video/voice playback uses the
   port's Rust paths and is only proven on Linux so far.
 * Universal binary, Intel Macs and macOS 26 Liquid Glass are untested. Minimum is
