@@ -90,11 +90,41 @@ fn legacy_scope() -> String {
         .clone()
 }
 
+/// Adopt the pre-rename data/cache directories and the stored session secret.
+///
+/// This is the only entry point a real startup uses. The binaries call it once
+/// from `main` — before the window, the backend or any `ui-settings.json` /
+/// `ui-state.json` read — and only when the run is not headless tooling.
+/// `Config::from_env`, `session::load`, tests and tooling never call it, so
+/// resolving paths stays a pure read.
+///
+/// Idempotent and best-effort: a failure is logged and the app still starts
+/// (it surfaces as "not logged in", never as a startup failure).
+pub async fn run(config: &Config) {
+    data_dirs(config);
+    secrets(config).await;
+}
+
+/// [`run`] from a synchronous `main` (the GTK and Rune binaries).
+///
+/// The platform secret stores are async, so this builds a current-thread
+/// runtime. Migration finishes before any window or backend exists, and must
+/// not be called from inside another runtime.
+pub fn run_blocking(config: &Config) {
+    match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt.block_on(run(config)),
+        Err(e) => warn!(%e, "could not build the migration runtime"),
+    }
+}
+
 /// Move the pre-rename data and cache directories, if this is the normal store.
 ///
-/// Called from [`Config::from_env`], i.e. on every start; every step is a cheap
-/// existence check after the first run. Failures are logged and never stop the
-/// application from starting.
+/// This is a step of [`run`], never a side effect of resolving paths. Every
+/// step is a cheap existence check after the first run. Failures are logged and
+/// never stop the application from starting.
 pub fn data_dirs(config: &Config) {
     if !config.is_default_data_dir() {
         return;
@@ -221,9 +251,9 @@ fn set_private_dir(_path: &Path) {}
 
 /// Copy the stored session from the old service to the new one.
 ///
-/// Called from [`crate::session::load`], i.e. before the first read of the
-/// session on this start. Best-effort: an error is logged and the caller
-/// continues, which surfaces as "not logged in" rather than a startup failure.
+/// A step of [`run`], at real startup, before the first read of the session.
+/// Best-effort: an error is logged and the caller continues, which surfaces as
+/// "not logged in" rather than a startup failure.
 pub async fn secrets(config: &Config) {
     if !config.is_default_data_dir() {
         return;

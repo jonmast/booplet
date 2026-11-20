@@ -806,15 +806,41 @@ pub fn accent_slot(name: &str) -> Option<usize> {
 }
 
 /// Whether this process is a headless tooling run (`--snap`, `--strip`,
-/// `--trace`, `--script`, `--scene`). Those must not read or write the
-/// developer's real settings: a golden that depends on someone's theme is not a
-/// golden. The binary uses this in `AppState::app`; tests use the memory store.
+/// `--trace`, `--script`, `--scene`, and every other offscreen Rune mode such
+/// as `--video`, `--tree` or `--html`). Those must not read or write the
+/// developer's real data dir, settings, chat history or secret service: a
+/// golden that depends on someone's theme is not a golden. The binary uses
+/// this in `AppState::app`; tests use the memory store.
+///
+/// `rune::is_headless()` is the authoritative list (it owns the flags), and
+/// [`tooling_args`] covers the documented flags too so the answer does not
+/// depend on a newer `rune` build's argument table.
 pub fn tooling_run() -> bool {
-    tooling_args(std::env::args().skip(1))
+    rune::is_headless() || tooling_args(std::env::args().skip(1))
 }
 
 pub fn tooling_args(args: impl IntoIterator<Item = String>) -> bool {
-    const FLAGS: [&str; 5] = ["--snap", "--strip", "--trace", "--script", "--scene"];
+    // Every mode that renders offscreen or replays a script. `--native` with
+    // `--trace`/`--script` opens a window, but it is still QA rather than a
+    // person's session, so it stays in the tooling set on purpose.
+    const FLAGS: [&str; 16] = [
+        "--snap",
+        "--strip",
+        "--trace",
+        "--script",
+        "--scene",
+        "--playground",
+        "--tree",
+        "--html",
+        "--video",
+        "--frames",
+        "--out",
+        "--desktop",
+        "--list-scenes",
+        "--list-windows",
+        "--first-pixels",
+        "--cpu-boot",
+    ];
     args.into_iter().any(|arg| {
         FLAGS
             .iter()
@@ -1070,5 +1096,39 @@ mod tests {
         assert!(tooling_args(["--scene=settings".to_string()]));
         assert!(!tooling_args(["--verbose".to_string()]));
         assert!(!tooling_args(Vec::new()));
+    }
+
+    #[test]
+    fn every_offscreen_mode_is_a_tooling_run() {
+        // A golden must never read the developer's data. Keep this list in step
+        // with Rune's headless modes: a new flag that renders offscreen but is
+        // missing here would open the real settings store and `ui-state.json`.
+        for flag in [
+            "--snap",
+            "--strip",
+            "--trace",
+            "--script",
+            "--scene",
+            "--playground",
+            "--tree",
+            "--html",
+            "--video",
+            "--frames",
+            "--out",
+            "--desktop",
+            "--list-scenes",
+            "--list-windows",
+            "--first-pixels",
+            "--cpu-boot",
+        ] {
+            assert!(
+                tooling_args([flag.to_string()]),
+                "{flag} must be recognised as tooling"
+            );
+            assert!(
+                tooling_args([format!("{flag}=value")]),
+                "{flag}=value must be recognised as tooling"
+            );
+        }
     }
 }

@@ -9,8 +9,10 @@
 //! `BOOPLET_DATA_DIR` always wins. The directory is 0700 and every secret
 //! file is written 0600 (the CLI additionally sets umask 0077 at startup).
 //!
-//! Pre-rename builds used the `beeper-lite` names. [`crate::migrate`] moves
-//! those directories once, on the first start of this build.
+//! Pre-rename builds used the `beeper-lite` names. [`crate::migrate::run`]
+//! moves those directories and the stored session once, from a real
+//! application startup. Resolving paths here is a pure read and never
+//! migrates: tooling and tests may call [`Config::from_env`] freely.
 
 use std::path::{Path, PathBuf};
 
@@ -40,12 +42,10 @@ impl Config {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| DEFAULT_DOMAIN.to_owned());
-        let config = Self { data_dir, domain };
-        // Every production entry point starts here, so this is the one place
-        // that can move the pre-rename directories before any caller creates
-        // or reads the new ones. Best-effort: a failure is logged, never fatal.
-        crate::migrate::data_dirs(&config);
-        Ok(config)
+        // Deliberately no migration here: `from_env` is called by headless
+        // tooling and tests too, and those must never touch the user's real
+        // data. The binaries call `crate::migrate::run` explicitly at startup.
+        Ok(Self { data_dir, domain })
     }
 
     #[cfg(test)]

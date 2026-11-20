@@ -205,6 +205,12 @@ async fn main() -> Result<()> {
 
     let process_start = Instant::now();
     let cli = Cli::parse();
+    // A real CLI startup adopts the pre-rename data dir and session secret
+    // before any command opens the store. Never in `Config::from_env` (which
+    // tests and tooling call) and never in `session::load`.
+    if let Ok(config) = Config::from_env() {
+        booplet_core::migrate::run(&config).await;
+    }
     match cli.command {
         Command::Login { email } => cmd_login(email).await,
         Command::Recover => cmd_recover().await,

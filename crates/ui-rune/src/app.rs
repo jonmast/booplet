@@ -496,7 +496,11 @@ impl AppState {
         } else {
             let chosen = choose_backend();
             live_error = chosen.live_error;
-            Self::with_backend((chosen.backend, chosen.events))
+            Self::with_backend_and_store_photos(
+                (chosen.backend, chosen.events),
+                ui_state_path(),
+                true,
+            )
         };
         state.pending_live = pending_live;
         if let Some(error) = live_error {
@@ -557,11 +561,17 @@ impl AppState {
 
     /// The binary's constructor: the deterministic mock (or the read-only live
     /// adapter) *and* the saved preferences. Headless tooling runs (`--snap`,
-    /// `--strip`, `--trace`, `--script`) skip the store — a golden must not
-    /// depend on the developer's theme, accent or density.
+    /// `--strip`, `--trace`, `--script`, `--scene`, and every other offscreen
+    /// mode) skip the store — a golden must not depend on the developer's
+    /// theme, accent, density, chat history or Downloads folder.
     pub fn app() -> AppState {
+        // `cfg!(test)` is belt and braces: a unit test that calls this binary
+        // constructor still gets no real data-dir read, Downloads folder or
+        // secret store. Integration tests compile the lib without it, but they
+        // use `fixture`/`with_backend_for_test`, never this constructor.
+        let tooling = crate::settings::tooling_run() || cfg!(test);
         let mut state = AppState::binary(defer_start());
-        if crate::settings::tooling_run() {
+        if tooling {
             // Headless QA (`--snap`/`--trace`/`--strip`) is not a person: it
             // stages fixture files, never a portal, and it never opens an audio
             // device or a system player.
@@ -569,19 +579,18 @@ impl AppState {
             state.audio = crate::media_audio::AudioEngine::fake();
             state.external = Box::new(crate::media_video::FakeExternal::default());
         }
-        if !crate::settings::tooling_run()
-            && let Ok(config) = booplet_core::config::Config::from_env()
-        {
+        if !tooling && let Ok(config) = booplet_core::config::Config::from_env() {
             state.settings = crate::settings::Settings::load(&config);
             // P7's switcher history is a preference: the stored walk resumes on
             // the chats this inbox still has, newest first, with the chat the
             // last session ended on at the top.
             state.restore_recent();
         }
-        // The binary may write downloads (a lightbox Save); fixtures and tests
-        // never do, so a golden cannot touch the developer's folder.
-        state.media_save_dir = crate::media_save::default_dir();
-        if !crate::settings::tooling_run() {
+        if !tooling {
+            // The binary may write downloads (a lightbox Save); fixtures and
+            // tooling never do. Resolving the folder creates it, so a golden
+            // must not even ask: `~/Downloads` is the user's, not ours.
+            state.media_save_dir = crate::media_save::default_dir();
             state.media_handoff_dir = crate::media_save::handoff_dir();
         }
         state
@@ -613,15 +622,12 @@ impl AppState {
         state
     }
 
-    fn with_backend(
-        (backend, events): (Rc<dyn Backend>, Option<Receiver<BackendEvent>>),
-    ) -> AppState {
-        AppState::with_backend_and_store((backend, events), ui_state_path())
-    }
-
     /// A state over an explicit backend and event channel: the live integration
     /// test scripts a backend here (the binary picks one in `choose_backend`).
     /// Media requests and cancellations are visible to the caller's backend.
+    ///
+    /// No UI-state store: a test must not read or write the developer's real
+    /// `ui-state.json` (and the constructor does not resolve one).
     pub fn with_backend_for_test(
         backend: Rc<dyn Backend>,
         events: Option<Receiver<BackendEvent>>,
@@ -3203,13 +3209,18 @@ pub const UI_STATE_FILE: &str = "ui-state.json";
 /// Where the last-chat store lives: an explicit `BOOPLET_UI_STATE` file, or
 /// `ui-state.json` in the core data dir.
 ///
-/// Headless tooling runs (`--snap`, `--strip`, `--trace`, `--script`) get no
-/// store at all: a golden must not depend on the developer's chat history.
+/// Headless tooling runs (`--snap`, `--strip`, `--trace`, `--script`, `--scene`
+/// and every other offscreen mode) get no store at all: a golden must not
+/// depend on the developer's chat history. Unit tests get no store either —
+/// `cfg!(test)` covers a test that accidentally calls a binary constructor —
+/// and no test may reach the real `ui-state.json` through this function.
 pub fn ui_state_path() -> Option<std::path::PathBuf> {
+    // An explicit override is the caller's own throwaway file (tests and the QA
+    // harness use it), so it is honoured everywhere.
     if let Some(path) = std::env::var_os("BOOPLET_UI_STATE") {
         return Some(path.into());
     }
-    if rune::is_headless() {
+    if cfg!(test) || crate::settings::tooling_run() {
         return None;
     }
     booplet_core::config::Config::from_env()
@@ -3492,12 +3503,25 @@ mod tests {
                 Vec::new()
             }
         }
-        let state = AppState::with_backend((Rc::new(ReadOnly), None));
+        let state = AppState::with_backend_for_test(Rc::new(ReadOnly), None);
         assert!(
             !state.can_compose(),
             "a live backend must not send by default"
         );
         assert!(!cfg!(feature = "live-send"));
+        // A test must never resolve (or create) `ui-state.json` in the real
+        // data dir. This constructor took the binary path once, and a goldens
+        // run moved the developer's `~/.local/share/beeper-lite` to
+        // `~/.local/share/booplet` as a side effect.
+        assert!(state.ui_state.is_none(), "tests get no UI-state store");
+    }
+
+    #[test]
+    fn a_test_harness_never_resolves_the_real_ui_state_file() {
+        // `cfg!(test)` keeps the unit-test build away from the developer's
+        // `ui-state.json` even if a future test calls a binary constructor.
+        assert_eq!(ui_state_path(), None);
+        assert!(AppState::fixture().ui_state.is_none());
     }
 }
 

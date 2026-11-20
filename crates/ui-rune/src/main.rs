@@ -458,6 +458,20 @@ fn main() {
         );
         std::process::exit(2);
     }
+    // A real window — not `--snap`/`--strip`/`--trace`/`--script`/`--scene`
+    // and not a usage request — adopts the pre-rename data dirs and session
+    // secret before any UI state, settings or backend is read. Tooling must
+    // stay pure, so it never gets here. This is the explicit call site;
+    // `Config::from_env` itself is pure.
+    let usage_request = std::env::args()
+        .skip(1)
+        .any(|arg| arg == "-h" || arg == "--help");
+    if !usage_request
+        && !booplet_rune::settings::tooling_run()
+        && let Ok(config) = booplet_core::config::Config::from_env()
+    {
+        booplet_core::migrate::run_blocking(&config);
+    }
     booplet_rune::mac::run(AppSpec::<AppState> {
         scenes: scene_table(),
         on_key: Some(on_key),

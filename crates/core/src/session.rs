@@ -74,9 +74,9 @@ pub async fn save(config: &Config, record: &SessionRecord) -> Result<Storage> {
 }
 
 pub async fn load(config: &Config) -> Result<Option<SessionRecord>> {
-    // First read of the session on this start: copy a pre-rename secret into
-    // the Booplet service before looking for it. Best-effort and idempotent.
-    crate::migrate::secrets(config).await;
+    // No migration here: `session::load` runs in tests and read-only tooling
+    // too, and the Secret Service is the user's real store. The binaries call
+    // `crate::migrate::run` once at startup, before the first load.
     let Some(bytes) = PlatformStore::new(config).load(SESSION_KEY).await? else {
         return Ok(None);
     };

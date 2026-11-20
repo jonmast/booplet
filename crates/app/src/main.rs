@@ -31,6 +31,13 @@ fn main() -> glib::ExitCode {
     }
 
     util::trace_start();
+    // Adopt the pre-rename data/cache dirs and session secret before the
+    // window, the backend or the settings store exists. Best-effort, and
+    // explicitly here rather than in `Config::from_env`, so tests and headless
+    // tooling can never trigger it.
+    if let Ok(config) = booplet_core::config::Config::from_env() {
+        booplet_core::migrate::run_blocking(&config);
+    }
     // Test hook: a second instance normally just activates the first one
     // (GApplication single-instance). A separate id lets a live verification run
     // alongside a mock UI instance on the same session bus.
