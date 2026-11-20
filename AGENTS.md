@@ -1,0 +1,34 @@
+# Agent Instructions
+
+Booplet: read-only Beeper desktop client in Rust (`crates/core`, `crates/cli`,
+`crates/app`, `crates/ui-model`, `crates/ui-rune`). Product constraints live in
+[PLAN.md](PLAN.md); progress in [docs/STATUS.md](docs/STATUS.md).
+
+## Build and check
+
+Run inside `nix develop` (the Nix toolchain; rustup is not used):
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets
+scripts/check-readonly.sh
+```
+
+`check-readonly.sh` must exit 0. It enforces the read-only guarantee: no sends,
+reactions, typing, receipts/read markers, edits, redactions or account-data
+writes outside the single feature-gated `live-send` modules. Do not add writes
+to make a test pass.
+
+## Issue tracking
+
+This repo uses Beads (`bd`) for all task tracking — no markdown TODO lists.
+
+```bash
+bd ready                 # unblocked work
+bd update <id> --claim   # claim atomically
+bd close <id>            # finish
+bd prime                 # full workflow context
+```
+
+Report changes, validation and issue status at handoff; commit, push and
+`bd dolt push` only when asked.
