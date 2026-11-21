@@ -22,8 +22,24 @@ use crate::model::{EncryptedFile as EncryptedFileJson, MediaSpec, MediaThumb};
 pub enum Fetch {
     /// A server-side thumbnail at a display size (smaller, cached server-side).
     Thumbnail,
+    /// A small strip/thumbnail texture: if the thumbnail endpoint refuses it,
+    /// this is a failure, never a full-file fallback. A lightbox strip cell can
+    /// keep its blurhash; downloading a dozen originals for a row of 112 px
+    /// thumbs would be exactly the RSS/network cost the media budget exists to
+    /// stop. (The viewer's own full-size request is separate and falls back only
+    /// as the timeline does.)
+    ThumbnailOnly,
     /// The original file (decrypted), for playback and download.
     File,
+}
+
+impl Fetch {
+    /// Whether a failed thumbnail may fall back to the original file. Only the
+    /// timeline's bubble request does: it paints a picture the reader is looking
+    /// at. A strip thumb has the blurhash, and `File` is the original already.
+    pub fn allows_full_fallback(self, spec: &MediaSpec) -> bool {
+        self == Fetch::Thumbnail && may_fall_back(spec)
+    }
 }
 
 /// `JPEG`/`PNG`/`GIF`/`WEBP`/`HEIC`/`AVIF`/`other` from the first bytes, for
@@ -149,7 +165,7 @@ pub async fn fetch(client: &Client, spec: &MediaSpec, px: u32, mode: Fetch) -> R
                 .await
                 .context("fetching media file")
         }
-        Fetch::Thumbnail => {
+        Fetch::Thumbnail | Fetch::ThumbnailOnly => {
             let (width, height) = thumbnail_size(px, spec.aspect, spec.avatar);
             let method = if spec.avatar {
                 matrix_sdk::ruma::api::client::media::get_content_thumbnail::v3::Method::Crop
@@ -164,7 +180,7 @@ pub async fn fetch(client: &Client, spec: &MediaSpec, px: u32, mode: Fetch) -> R
             };
             match client.media().get_media_content(&params, true).await {
                 Ok(bytes) => Ok(bytes),
-                Err(first) if may_fall_back(spec) => {
+                Err(first) if mode.allows_full_fallback(spec) => {
                     tracing::debug!(%first, "media thumbnail failed; fetching the original");
                     let full = MediaRequestParameters {
                         source: source(&spec.mxc, spec.encrypted.as_ref())?,
@@ -236,8 +252,19 @@ mod tests {
         spec.avatar = false;
         spec.size = Some(87 * 1024 * 1024);
         assert!(!may_fall_back(&spec), "an 87 MB HEIC keeps its placeholder");
+        assert!(!Fetch::Thumbnail.allows_full_fallback(&spec));
+        assert!(!Fetch::ThumbnailOnly.allows_full_fallback(&spec));
+        assert!(!Fetch::File.allows_full_fallback(&spec));
         spec.size = Some(400 * 1024);
         assert!(may_fall_back(&spec), "a normal photo falls back");
+        assert!(
+            Fetch::Thumbnail.allows_full_fallback(&spec),
+            "the timeline bubble still falls back"
+        );
+        assert!(
+            !Fetch::ThumbnailOnly.allows_full_fallback(&spec),
+            "a filmstrip thumb never downloads the original"
+        );
         spec.size = None;
         assert!(may_fall_back(&spec), "an unknown size still tries once");
         spec.avatar = true;

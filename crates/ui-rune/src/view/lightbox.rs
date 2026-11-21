@@ -339,14 +339,19 @@ fn picture(s: &AppState, sk: &Skin, item: &Item, pw: f32, ph: f32, max_bubble: f
                 .video(player, SurfaceFit::Fit),
         );
     }
-    if let Some(pixels) = s.viewer.pixels().or_else(|| {
-        item.spec.as_ref().and_then(|spec| {
-            s.media_pixels(&spec.cache_key(crate::media_live::bubble_px(
-                max_bubble,
-                crate::media_live::REQUEST_SCALE,
-            )))
+    if let Some(pixels) = s
+        .viewer
+        .pixels()
+        .or_else(|| {
+            item.spec.as_ref().and_then(|spec| {
+                s.media_pixels(&spec.cache_key(crate::media_live::bubble_px(
+                    max_bubble,
+                    crate::media_live::REQUEST_SCALE,
+                )))
+            })
         })
-    }) {
+        .or_else(|| s.viewer.thumb_pixels(item))
+    {
         let out = el().w(pw).h(ph).pixels_fit(pixels, SurfaceFit::Fit);
         return if item.is_video() {
             out.child(play_badge(pw.min(ph) * 0.12, Color::BLACK.alpha(0.34)))
@@ -458,27 +463,14 @@ fn duration_chip(item: &Item, pw: f32, ph: f32) -> El {
 /// The filmstrip. A narrow window shows a window of thumbnails around the
 /// current one instead of clipping the ends (seven thumbs at 400 pt do not fit).
 fn filmstrip(s: &AppState, total: usize, window_w: f32) -> El {
-    let fits = (((window_w - 24.0) / (THUMB_W + 6.0)).floor() as usize).max(1);
-    // A trimmed strip spends one slot on its "+N" chip, so the row still fits.
-    let slots = if total > fits {
-        fits.saturating_sub(1).max(1)
-    } else {
-        fits
-    };
-    let (first, last) = if total <= slots {
-        (0, total)
-    } else {
-        let half = slots / 2;
-        let first = s.viewer.at.saturating_sub(half).min(total - slots);
-        (first, first + slots)
-    };
+    let (first, last) = crate::media_viewer::strip_range(total, s.viewer.at, window_w);
     let mut strip = row()
         .key(MediaFilmKey::raw().as_str())
         .w_full()
         .h(THUMB_H + 10.0)
         .justify_center()
         .items_center()
-        .gap(6.0)
+        .gap(crate::media_viewer::FILM_GAP_PT)
         .py(4.0);
     if first > 0 {
         strip = strip.child(more_thumbs(first));
@@ -513,17 +505,25 @@ fn filmstrip(s: &AppState, total: usize, window_w: f32) -> El {
             .and_then(|spec| spec.blurhash.as_deref())
             .and_then(crate::timeline_blurhash::average)
             .unwrap_or_else(|| crate::theme::avatar_color(crate::util::hash64(&item.id), true));
-        // A mock photo has pixels already (the bubble's own 600 px copy): showing
-        // the picture beats a coloured rectangle, and it costs no new texture.
-        // Mock-only: a live row's thumbnail is the decoded bubble texture.
+        // A real thumbnail, in order of what costs nothing new:
+        //   1. a mock photo's pixels (already in memory),
+        //   2. the timeline's bubble texture for the same blob (shared key, so a
+        //      picture already on screen is never fetched twice),
+        //   3. the viewer's own small strip texture, requested on open,
+        //   4. the blurhash/tint gradient while any of those is still coming.
         #[cfg(not(feature = "live"))]
         let thumb_pixels = item
             .photo
             .and_then(|index| s.photos.get(index.min(s.photos.len().saturating_sub(1))));
         #[cfg(feature = "live")]
         let thumb_pixels: Option<&rune::Pixels> = None;
+        let thumb_pixels = thumb_pixels
+            .or_else(|| item.bubble_key().and_then(|key| s.media_pixels(&key)))
+            .or_else(|| s.viewer.thumb_pixels(item));
         thumb = thumb.child(match thumb_pixels {
             Some(pixels) => el()
+                .key(crate::keys::MediaThumbImageKey::new(&item.id).as_str())
+                .transition(motion::overlay_fade())
                 .size(THUMB_W, THUMB_H)
                 .pixels_fit(pixels, SurfaceFit::Fill),
             None => el()

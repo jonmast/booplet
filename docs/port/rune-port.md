@@ -675,6 +675,17 @@ video handoff.**
   `scripts/qa/rune-media-motion.json` (tap a tile, →, zoom, drag, Escape) drives
   `media-motion-strip.png` (gitignored) and `media-motion.jsonl`: lint 432 frames, 31 animations,
   longest 917 ms, 17 idle frames, 0 off-window, 0 left animating.
+- **Update (2026-11-21): the live entry points and filmstrip (booplet-t6m, booplet-top).** Chat
+  info's shared-media tile no longer gates the press on a mock photo: every tile opens the lightbox,
+  which requests the blob at `VIEW_PX` through the existing live media path (encrypted media and the
+  HEIC fallback included) and shows the resident bubble texture, then a small strip texture, as its
+  placeholder. A row the gallery skipped (UTD/redacted) toasts instead of opening the wrong picture.
+  The filmstrip reuses the timeline's `media:<mxc>:720` texture when it is resident and otherwise
+  requests `view:thumb:<mxc>:112` per visible thumb, held in a separate 8 MiB cache that clears with
+  the viewer; a delivery mounts the real picture and only an unfinished cell keeps its blurhash.
+  Strip fetches are thumbnail-only (`Fetch::ThumbnailOnly`): a refused thumbnail endpoint leaves that
+  cell on its blurhash rather than downloading full originals for 112 px pictures. `tests/media.rs`
+  drives both paths with a scripted live backend.
 - **Gaps.** (1) **macOS voice notes are still silent**: cpal is target-gated to Linux and Rune's
   `Player` keeps video on macOS, so the decode+transport work but no sink is linked there. On Linux
   playback is unverified on real hardware (agents never open an output device): the sink is

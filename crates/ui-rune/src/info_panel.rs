@@ -162,8 +162,9 @@ pub struct MediaTile {
     /// The mock photo this row carries (the tile paints real pixels).
     pub photo: Option<usize>,
     pub media: Media,
-    /// The row is a live attachment this build does not fetch here (P6/P8 own
-    /// the media path), so the tile draws the kind's placeholder.
+    /// The row is a live attachment with no mock photo: the tile paints the
+    /// timeline thumbnail if it is resident, else the kind's placeholder. The
+    /// lightbox it opens fetches the real blob.
     pub placeholder: bool,
 }
 

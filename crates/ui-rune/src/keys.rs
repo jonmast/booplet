@@ -823,6 +823,12 @@ keyed!(
     "media-thumb-"
 );
 keyed!(
+    /// The real texture inside a filmstrip thumbnail, keyed like its cell. It
+    /// mounts when the pixels arrive so the strip fades from the blurhash.
+    MediaThumbImageKey,
+    "film-photo-"
+);
+keyed!(
     /// A voice note's play/pause control; the id is the message id.
     VoicePlayKey,
     "voice-play-"

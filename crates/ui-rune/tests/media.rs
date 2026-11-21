@@ -16,13 +16,14 @@ use std::sync::{Arc, Mutex};
 
 use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::keys::{
-    MatchedPhotoKey, MediaFilmKey, MediaKey, MediaNextKey, MediaOpenKey, MediaPrevKey,
-    MediaSaveKey, MediaThumbKey, MediaTitleKey, MediaZoomLabelKey, TimelineKey, VoicePlayKey,
-    VoiceTimeKey,
+    InfoMediaKey, MatchedPhotoKey, MediaFilmKey, MediaKey, MediaNextKey, MediaOpenKey,
+    MediaPrevKey, MediaSaveKey, MediaThumbImageKey, MediaThumbKey, MediaTitleKey,
+    MediaZoomLabelKey, TimelineKey, VoicePlayKey, VoiceTimeKey,
 };
 use booplet_rune::media_audio::FakeLog;
+use booplet_rune::media_live::BUBBLE_PX;
 use booplet_rune::media_video::FakeExternal;
-use booplet_rune::media_viewer::{MediaMsg, VIEW_PX};
+use booplet_rune::media_viewer::{FILM_THUMB_PX, MediaMsg, VIEW_PX};
 use booplet_rune::timeline_fixtures as fx;
 use booplet_ui_model::backend::{Backend, MediaRequest};
 use booplet_ui_model::model::{Chat, Media, MediaSpec, Msg, Network};
@@ -1064,7 +1065,7 @@ fn a_live_photo_is_requested_once_at_full_size_and_released_on_close() {
         .map(|r| r.clone())
         .unwrap_or_default()
         .into_iter()
-        .filter(|r| r.key.starts_with("view:"))
+        .filter(|r| r.key.starts_with("view:") && !r.key.starts_with("view:thumb:"))
         .collect();
     assert_eq!(asked.len(), 1, "one full-size fetch: {asked:?}");
     assert_eq!(asked[0].px, VIEW_PX);
@@ -1096,10 +1097,214 @@ fn a_live_photo_is_requested_once_at_full_size_and_released_on_close() {
     assert_eq!(rt.state.viewer.textures.bytes(), 0);
 
     // Reopening asks again: the memory went back, so the bytes must come back.
+    // (The filmstrip's `view:thumb:` keys are its own small textures; this
+    // counts the full-size request.)
     open(&mut rt, "$live");
     let again = requests
         .lock()
-        .map(|r| r.iter().filter(|r| r.key.starts_with("view:")).count())
+        .map(|r| {
+            r.iter()
+                .filter(|r| r.key.starts_with("view:") && !r.key.starts_with("view:thumb:"))
+                .count()
+        })
         .unwrap_or(0);
     assert_eq!(again, 2);
+}
+
+// ---------------------------------------------------------------------------
+// The live info grid opens the viewer (no "not in this build yet" stub), and
+// the filmstrip paints real thumbnails
+// ---------------------------------------------------------------------------
+
+type LiveRuntime = (
+    Runtime<AppState>,
+    Arc<Mutex<Vec<MediaRequest>>>,
+    Arc<Mutex<Vec<String>>>,
+);
+
+fn live_runtime(rows: Vec<Msg>, info_open: bool, size: (f32, f32)) -> LiveRuntime {
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(Mutex::new(Vec::new()));
+    let chat = Chat::empty("room-a", "room-a", Network::Other);
+    let backend = ScriptBackend {
+        chats: vec![chat],
+        requests: Arc::clone(&requests),
+        cancels: Arc::clone(&cancels),
+    };
+    let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+    state.attach_waker(Arc::new(|| {}));
+    state.composer.focused = false;
+    state.timeline = rows;
+    state.info_open = info_open;
+    let mut rt = Runtime::new(state, booplet_rune::view::view, size, Env::new(true, 1.0));
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt, 4);
+    (rt, requests, cancels)
+}
+
+fn asked(requests: &Arc<Mutex<Vec<MediaRequest>>>) -> Vec<MediaRequest> {
+    requests.lock().map(|r| r.clone()).unwrap_or_default()
+}
+
+#[test]
+fn a_live_photo_opens_from_the_info_grid_and_mounts_the_full_image() {
+    // Live rows carry a `MediaSpec` and no mock photo. Pressing their tile in
+    // chat info used to toast "Media preview is not in this build yet"; it must
+    // open the viewer and ask for the blob.
+    let mut a = live_photo("mxc://beeper.com/a");
+    a.id = "$a".into();
+    let mut b = live_photo("mxc://beeper.com/b");
+    b.id = "$b".into();
+    let (mut rt, requests, _cancels) = live_runtime(vec![a, b], true, (1400.0, 800.0));
+    assert!(
+        centre(&rt, InfoMediaKey::new("$b").as_str()).is_some(),
+        "the newest live photo is a tile in the shared-media grid"
+    );
+
+    assert!(click_key(&mut rt, InfoMediaKey::new("$b").as_str()));
+    settle(&mut rt, 6);
+    assert_eq!(
+        rt.state.lightbox.as_deref(),
+        Some("$b"),
+        "the pressed tile opened its own message"
+    );
+    for toast in &rt.state.toasts {
+        assert!(
+            !toast.text.contains("not in this build"),
+            "the live build stub is gone: {toast:?}"
+        );
+    }
+    let texts = texts(&rt);
+    assert!(
+        !texts.iter().any(|t| t.contains("not in this build")),
+        "no stub message is drawn: {texts:?}"
+    );
+
+    let full: Vec<MediaRequest> = asked(&requests)
+        .into_iter()
+        .filter(|r| r.key.starts_with("view:") && !r.key.starts_with("view:thumb:"))
+        .collect();
+    assert_eq!(full.len(), 1, "one full-size fetch: {full:?}");
+    assert_eq!(full[0].px, VIEW_PX);
+    assert_eq!(full[0].key.as_str(), "view:media:mxc://beeper.com/b:1280");
+
+    apply(
+        &mut rt,
+        AppMsg::MediaLoaded {
+            key: full[0].key.clone(),
+            bytes: Arc::from(PNG_1X1),
+        },
+    );
+    settle(&mut rt, 2);
+    assert!(
+        rt.state.viewer.textures.contains(&full[0].key),
+        "the delivered full image is mounted in the viewer"
+    );
+    assert!(rt.state.viewer.pixels().is_some());
+}
+
+#[test]
+fn the_live_filmstrip_requests_and_mounts_real_thumbnails() {
+    let bubble_for = |mxc: &str| format!("media:{mxc}:{BUBBLE_PX}");
+    let thumb_for = |mxc: &str| format!("view:thumb:media:{mxc}:{FILM_THUMB_PX}");
+
+    let mut a = live_photo("mxc://beeper.com/a");
+    a.id = "$a".into();
+    let mut b = live_photo("mxc://beeper.com/b");
+    b.id = "$b".into();
+    let (mut rt, requests, _cancels) = live_runtime(vec![a, b], false, (1000.0, 800.0));
+
+    // The timeline already painted B's bubble: its texture is the strip's
+    // thumbnail for B, so opening the viewer must not fetch it again.
+    let bubble_b = bubble_for("mxc://beeper.com/b");
+    apply(
+        &mut rt,
+        AppMsg::MediaLoaded {
+            key: bubble_b.clone(),
+            bytes: Arc::from(PNG_1X1),
+        },
+    );
+    assert!(
+        rt.state.media_pixels(&bubble_b).is_some(),
+        "the timeline texture is resident"
+    );
+
+    open(&mut rt, "$a");
+    settle(&mut rt, 4);
+    assert_eq!(rt.state.lightbox.as_deref(), Some("$a"));
+
+    let thumbs: Vec<MediaRequest> = asked(&requests)
+        .into_iter()
+        .filter(|r| r.key.starts_with("view:thumb:"))
+        .collect();
+    let thumb_a = thumb_for("mxc://beeper.com/a");
+    assert!(
+        thumbs.iter().any(|r| r.key == thumb_a),
+        "the strip asked for A's thumbnail: {thumbs:?}"
+    );
+    assert!(
+        thumbs.iter().all(|r| r.px == FILM_THUMB_PX),
+        "thumbnails are small strip textures: {thumbs:?}"
+    );
+    assert!(
+        !thumbs
+            .iter()
+            .any(|r| r.key == thumb_for("mxc://beeper.com/b")),
+        "B's thumbnail reuses the bubble key, so it is not fetched twice: {thumbs:?}"
+    );
+    assert!(
+        rt.presented(MediaThumbImageKey::new("$b").as_str())
+            .is_some(),
+        "B's strip cell paints the resident bubble texture"
+    );
+    assert!(
+        rt.presented(MediaThumbImageKey::new("$a").as_str())
+            .is_none(),
+        "A's cell is the blurhash until its bytes arrive"
+    );
+
+    apply(
+        &mut rt,
+        AppMsg::MediaLoaded {
+            key: thumb_a.clone(),
+            bytes: Arc::from(PNG_1X1),
+        },
+    );
+    settle(&mut rt, 2);
+    assert!(
+        rt.state.viewer.thumbs.contains(&thumb_a),
+        "the delivered thumbnail is in the viewer's strip cache"
+    );
+    assert!(
+        rt.presented(MediaThumbImageKey::new("$a").as_str())
+            .is_some(),
+        "A's strip cell swapped the placeholder for the real thumbnail"
+    );
+
+    // Stepping within the strip does not ask for the same thumbnail again.
+    let before = asked(&requests)
+        .into_iter()
+        .filter(|r| r.key == thumb_a)
+        .count();
+    viewer(&mut rt, MediaMsg::Step(1));
+    settle(&mut rt, 2);
+    let after = asked(&requests)
+        .into_iter()
+        .filter(|r| r.key == thumb_a)
+        .count();
+    assert_eq!(before, 1);
+    assert_eq!(after, 1, "the strip's texture is reused, not refetched");
+
+    // The strip's bytes are the viewer's session, like the full-size textures:
+    // closing releases them.
+    press(&mut rt, Key::Escape);
+    settle(&mut rt, 4);
+    assert!(rt.state.lightbox.is_none());
+    assert!(
+        rt.state.viewer.thumbs.is_empty() && rt.state.viewer.thumbs.bytes() == 0,
+        "the strip cache is released with the viewer"
+    );
 }

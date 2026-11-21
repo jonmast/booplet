@@ -1129,6 +1129,10 @@ impl AppState {
                     return;
                 }
                 self.media.failed(&key);
+                // A filmstrip texture that failed is the viewer's (it is a
+                // `view:thumb:` key), not the timeline's: remember it there so
+                // the strip keeps its blurhash instead of retrying every frame.
+                self.viewer.thumb_failed(&key);
                 // A failure is also a slot: ask for the next picture in the
                 // window instead of leaving it queued behind a dead request.
                 self.repump_media();

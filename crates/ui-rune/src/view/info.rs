@@ -14,10 +14,12 @@
 //! press; the press still explains itself.
 //!
 //! Shared media is what this build has loaded: a mock row carries real
-//! procedural pixels (`Msg::photo`), a live row draws the thumbnail if the media
-//! cache already has it (P6/P8 own fetching), and anything else is a placeholder
-//! in the attachment's own shape. The `+ N more` line counts what the page does
-//! not show, so the grid never claims to be the whole chat.
+//! procedural pixels (`Msg::photo`), a live row draws the timeline's thumbnail
+//! when its texture is resident, and anything else is a placeholder in the
+//! attachment's own shape. Pressing any tile opens the lightbox, which fetches
+//! the full blob (a live row had no photo to gate that on — the old stub toast
+//! is gone). The `+ N more` line counts what the page does not show, so the grid
+//! never claims to be the whole chat.
 
 use rune::{Color, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text, tok};
 
@@ -537,19 +539,12 @@ fn tile_of(s: &AppState, sk: &Skin, item: &info_panel::MediaTile, size: f32) -> 
         );
     }
     tile.on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-        if s.timeline
-            .iter()
-            .any(|m| m.id == msg_id && m.photo.is_some())
-        {
-            s.update(AppMsg::OpenLightbox(msg_id.clone()), tx);
-        } else {
-            // A live attachment has no pixels in this build yet (P6/P8 own the
-            // fetch); saying so beats a tile that does nothing.
-            s.update(
-                AppMsg::Toast("Media preview is not in this build yet".into()),
-                tx,
-            );
-        }
+        // A live attachment has no mock photo, but it does have a `MediaSpec`:
+        // the lightbox fetches the blob and shows the bubble texture (or the
+        // strip's small copy) until it arrives. Opening used to be gated on
+        // `photo.is_some()`, so every live tile toasted "not in this build yet"
+        // instead of opening the viewer.
+        s.update(AppMsg::OpenLightbox(msg_id.clone()), tx);
     })
 }
 

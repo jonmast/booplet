@@ -12,8 +12,11 @@
 //! hundred points, the lightbox for [`VIEW_PX`]. The viewer owns
 //! [`crate::media_cache::TextureCache`] (bounded by entries and bytes), requests
 //! the blob at full size on open, and clears the cache on close so the memory a
-//! photo session used goes back. A HEIC blob is decoded through
-//! [`crate::media_heic`] first, because Rune's decoder cannot read HEVC.
+//! photo session used goes back. The filmstrip has a second, smaller cache
+//! ([`THUMB_BYTES`]) and reuses the timeline's bubble texture whenever it is
+//! resident, so the strip paints real pictures rather than blurhash blobs. A HEIC
+//! blob is decoded through [`crate::media_heic`] first, because Rune's decoder
+//! cannot read HEVC.
 //!
 //! ## Video
 //!
@@ -26,6 +29,7 @@
 //! plays in place through `rune::Player`. See `docs/port/rune-port.md` (P6) for
 //! the exact limits.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -47,9 +51,50 @@ pub const VIEW_PX: u32 = 1280;
 /// The largest blob the viewer keeps for Save. A 40 MB video is playable in place
 /// but not copied into memory as well.
 pub const MAX_BLOB_BYTES: usize = 40 * 1024 * 1024;
+/// A filmstrip thumbnail's layout box and the gap between thumbs.
+pub const FILM_THUMB_PT: f32 = 56.0;
+pub const FILM_GAP_PT: f32 = 6.0;
+/// The pixels a filmstrip thumbnail is fetched at: the box at 2×.
+///
+/// The strip first tries the timeline's bubble texture for the same blob (so a
+/// picture already on screen is never fetched twice). Only a picture the
+/// timeline has not loaded gets this small dedicated texture: a screenful of
+/// 112 px thumbs costs well under a megabyte, where fetching each at the
+/// bubble's 720 px would spend the viewer's whole byte budget on the strip.
+pub const FILM_THUMB_PX: u32 = (FILM_THUMB_PT * 2.0) as u32;
+/// Filmstrip textures the viewer may keep, and their decoded-byte budget. The
+/// strip is one screen wide, so the count is generous; the byte cap is the one
+/// that matters (48 thumbs of 112×280 would be ~6 MB).
+pub const THUMB_ENTRIES: usize = 64;
+pub const THUMB_BYTES: usize = 8 * 1024 * 1024;
 /// Zoom limits. 1.0 is "fit"; below that the picture would float in its own box.
 pub const MIN_ZOOM: f32 = 1.0;
 pub const MAX_ZOOM: f32 = 8.0;
+
+/// The range of gallery indices a filmstrip of `window_w` shows around `at`.
+///
+/// One function for the view and for the fetch: the strip must request exactly
+/// the thumbnails it draws, and a narrow window shows a window of thumbs around
+/// the current one instead of clipping the ends (seven thumbs at 400 pt do not
+/// fit).
+pub fn strip_range(total: usize, at: usize, window_w: f32) -> (usize, usize) {
+    if total == 0 {
+        return (0, 0);
+    }
+    let fits = (((window_w - 24.0) / (FILM_THUMB_PT + FILM_GAP_PT)).floor() as usize).max(1);
+    // A trimmed strip spends one slot on its "+N" chip, so the row still fits.
+    let slots = if total > fits {
+        fits.saturating_sub(1).max(1)
+    } else {
+        fits
+    };
+    if total <= slots {
+        return (0, total);
+    }
+    let half = slots / 2;
+    let first = at.saturating_sub(half).min(total - slots);
+    (first, first + slots)
+}
 
 #[derive(Clone, Debug)]
 pub enum MediaMsg {
@@ -172,6 +217,30 @@ impl Item {
             .map(|spec| format!("view:{}", spec.cache_key(VIEW_PX)))
     }
 
+    /// The timeline's bubble texture key for this item, when it has a blob.
+    /// The lightbox uses it as the first placeholder and the filmstrip reuses it
+    /// so a picture already on screen is never fetched twice.
+    pub fn bubble_key(&self) -> Option<String> {
+        self.spec
+            .as_ref()
+            .filter(|spec| !spec.mxc.is_empty())
+            .map(|spec| {
+                spec.cache_key(crate::media_live::bubble_px(
+                    0.0,
+                    crate::media_live::REQUEST_SCALE,
+                ))
+            })
+    }
+
+    /// The filmstrip's own small texture key, used only when the timeline has
+    /// not loaded the bubble texture.
+    pub fn thumb_key(&self) -> Option<String> {
+        self.spec
+            .as_ref()
+            .filter(|spec| !spec.mxc.is_empty())
+            .map(|spec| format!("view:thumb:{}", spec.cache_key(FILM_THUMB_PX)))
+    }
+
     /// The texture key of a mock photo's full-size copy: it is generated here, so
     /// there is no blob to fetch and the key names the message. A video carries a
     /// mock photo as its poster as well as a spec for the clip. Mock-only.
@@ -215,6 +284,14 @@ pub struct Viewer {
     grab: Option<[f32; 2]>,
     /// Full-size textures, bounded by entries *and* bytes.
     pub textures: TextureCache,
+    /// Filmstrip textures at [`FILM_THUMB_PX`], for items whose bubble texture
+    /// the timeline has not loaded. Bounded separately so a wide strip cannot
+    /// push the current photo out of [`Viewer::textures`].
+    pub thumbs: TextureCache,
+    /// Filmstrip keys this viewer asked for and has not heard back about.
+    thumb_want: HashSet<String>,
+    /// Filmstrip keys that failed: do not ask again while the viewer is open.
+    thumb_failed: HashSet<String>,
     /// The full-size key this viewer is waiting for.
     pub want: Option<String>,
     /// The current item's encoded blob, kept for Save (one item at a time).
@@ -246,6 +323,9 @@ impl Viewer {
             pan: [0.0, 0.0],
             grab: None,
             textures: TextureCache::default(),
+            thumbs: TextureCache::new(THUMB_ENTRIES, THUMB_BYTES),
+            thumb_want: HashSet::new(),
+            thumb_failed: HashSet::new(),
             want: None,
             blob: None,
             still: None,
@@ -298,6 +378,24 @@ impl Viewer {
             .map(|(_, player)| player)
     }
 
+    /// The filmstrip's small texture for `item`, when it has arrived.
+    pub fn thumb_pixels(&self, item: &Item) -> Option<&Pixels> {
+        self.thumbs.peek(&item.thumb_key()?)
+    }
+
+    /// A filmstrip fetch failed: stop asking for it this session.
+    pub fn thumb_failed(&mut self, key: &str) {
+        if key.starts_with("view:thumb:") {
+            self.thumb_want.remove(key);
+            self.thumb_failed.insert(key.to_owned());
+        }
+    }
+
+    /// Filmstrip keys still in flight, so closing the viewer can cancel them.
+    pub fn pending_thumbs(&self) -> Vec<String> {
+        self.thumb_want.iter().cloned().collect()
+    }
+
     /// Whether the saved clip can play here (`false` on a platform Rune has no
     /// backend for, which is every Linux build).
     pub fn player_ready(&self) -> bool {
@@ -323,6 +421,28 @@ impl Viewer {
     /// A blob arrived. False when it was not this viewer's (the timeline decodes
     /// its own bubbles).
     pub fn loaded(&mut self, key: &str, bytes: &[u8]) -> bool {
+        if self.thumb_want.remove(key) {
+            // A filmstrip texture: small, decoded into its own bounded cache.
+            // The full-size path below must not claim it (the strip can be
+            // waiting while the current picture is still on its way).
+            let Some(decoder) = self.decoder.as_ref() else {
+                return false;
+            };
+            let image = match media_heic::still(bytes) {
+                Some(Still::Pixels {
+                    width,
+                    height,
+                    rgba,
+                }) => decoder.rgba(width, height, rgba),
+                Some(_) => return false,
+                None => decoder.load(bytes.to_vec()),
+            };
+            let size =
+                crate::media_cache::estimate(FILM_THUMB_PX, (FILM_THUMB_PX as f32 * 2.5) as u32);
+            self.thumbs
+                .insert(key.to_owned(), image.pixels().clone(), size);
+            return true;
+        }
         if self.want.as_deref() != Some(key) {
             return false;
         }
@@ -366,6 +486,9 @@ impl Viewer {
     /// blob, the player. Called from `Close` and a chat switch.
     pub fn release(&mut self) {
         self.textures.clear();
+        self.thumbs.clear();
+        self.thumb_want.clear();
+        self.thumb_failed.clear();
         self.items.clear();
         self.at = 0;
         self.reset_view();
@@ -497,8 +620,65 @@ fn begin(s: &mut AppState, tx: &mut rune::Tx) {
             s.viewer.want = Some(key);
         }
     }
+    request_thumbs(s);
     tx.focus(LightboxKey::raw().as_str(), false);
     tx.animated();
+}
+
+/// Ask for the filmstrip's thumbnails: the ones the strip draws around the
+/// current item, at [`FILM_THUMB_PX`].
+///
+/// The timeline's bubble texture is reused when it is resident, so a picture the
+/// reader has already seen in the conversation costs no second fetch. Only the
+/// ones the timeline has not loaded get the small strip texture, which is why a
+/// full strip is a few hundred kB rather than a second screenful of 720 px
+/// decodes.
+fn request_thumbs(s: &mut AppState) {
+    let total = s.viewer.items.len();
+    if total == 0 {
+        return;
+    }
+    let window_w = if s.width > 0.0 { s.width } else { 1000.0 };
+    let (first, last) = strip_range(total, s.viewer.at, window_w);
+    let wants: Vec<(String, MediaSpec)> = (first..last)
+        .filter_map(|index| s.viewer.items.get(index))
+        .filter_map(|item| {
+            // A mock photo already has pixels; there is nothing to fetch.
+            if item.photo.is_some() {
+                return None;
+            }
+            let spec = item
+                .spec
+                .as_ref()
+                .filter(|spec| !spec.mxc.is_empty())?
+                .clone();
+            if item
+                .bubble_key()
+                .is_some_and(|key| s.media_pixels(&key).is_some())
+            {
+                return None;
+            }
+            let key = item.thumb_key()?;
+            if s.viewer.thumbs.contains(&key) || s.viewer.thumb_failed.contains(&key) {
+                return None;
+            }
+            Some((key, spec))
+        })
+        .collect();
+    let mut asks = Vec::new();
+    for (key, spec) in wants {
+        if s.viewer.thumb_want.insert(key.clone()) {
+            asks.push((key, spec));
+        }
+    }
+    let backend = std::rc::Rc::clone(&s.backend);
+    for (key, spec) in asks {
+        backend.request_media(MediaRequest {
+            key,
+            spec,
+            px: FILM_THUMB_PX,
+        });
+    }
 }
 
 /// The ceiling for one voice note's bytes. Matrix voice notes are a few MB;
@@ -551,7 +731,13 @@ pub fn apply(s: &mut AppState, msg: MediaMsg, tx: &mut rune::Tx) {
                 s.toast("No photos in this conversation".into());
                 return;
             }
-            let at = items.iter().position(|item| item.id == id).unwrap_or(0);
+            // The info grid can name a row the gallery skipped (an
+            // undecryptable attachment, or a redacted one): opening item 0
+            // instead would show a different photo than the one pressed.
+            let Some(at) = items.iter().position(|item| item.id == id) else {
+                s.toast("That attachment is not available yet".into());
+                return;
+            };
             s.viewer.items = items;
             s.viewer.at = at;
             begin(s, tx);
@@ -728,6 +914,15 @@ pub fn close(s: &mut AppState, tx: &mut rune::Tx) {
     if let Some(key) = s.viewer.want.take() {
         let backend = std::rc::Rc::clone(&s.backend);
         backend.cancel_media(&key);
+    }
+    // The strip's small textures are this session's too: cancel the fetches and
+    // release the cache with the full-size ones.
+    let pending = s.viewer.pending_thumbs();
+    if !pending.is_empty() {
+        let backend = std::rc::Rc::clone(&s.backend);
+        for key in pending {
+            backend.cancel_media(&key);
+        }
     }
     let was_open = s.lightbox.is_some() || !s.viewer.items.is_empty();
     if let Some(dead) = s.viewer.player.take() {
