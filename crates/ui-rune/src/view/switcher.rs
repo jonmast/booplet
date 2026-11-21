@@ -7,12 +7,20 @@
 use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
-use crate::keys::{SwitcherInputKey, SwitcherKey, SwitcherRowKey};
+use crate::keys::{SwitcherCardKey, SwitcherInputKey, SwitcherKey, SwitcherRowKey};
 use crate::motion;
 use crate::theme::Skin;
 use crate::view::widgets::{self, chat_avatar, icon_search};
 
-pub fn switcher(s: &AppState, sk: &Skin) -> El {
+/// The switcher card's widest form. At a desktop width it is this card centred
+/// on the window, exactly as before.
+pub const SWITCHER_MAX_W: f32 = 480.0;
+/// The gap the card keeps from the window's edges when the window is narrower
+/// than [`SWITCHER_MAX_W`]. At the 360 pt minimum this leaves a 328 pt card:
+/// every row still ellipsizes its name and preview, nothing is clipped.
+pub const SWITCHER_MARGIN: f32 = 16.0;
+
+pub fn switcher(s: &AppState, sk: &Skin, window_w: f32) -> El {
     let matches = s.matches();
     let mut list = col().w_full().gap(2.0);
     for (row_i, &chat_index) in matches.iter().enumerate() {
@@ -103,9 +111,11 @@ pub fn switcher(s: &AppState, sk: &Skin) -> El {
         })
         .on_submit(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::SwitcherAccept, tx));
 
+    let card_w = (window_w - SWITCHER_MARGIN * 2.0).clamp(240.0, SWITCHER_MAX_W);
     let card = col()
-        .w(480.0)
-        .max_w(480.0)
+        .key(SwitcherCardKey::raw().as_str())
+        .w(card_w)
+        .max_w(card_w)
         .gap(6.0)
         .px(10.0)
         .py(10.0)

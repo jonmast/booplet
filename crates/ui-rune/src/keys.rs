@@ -120,6 +120,11 @@ keyed!(
     "switcher"
 );
 keyed!(
+    /// The Ctrl+K card itself (the layout test measures it against the window).
+    SwitcherCardKey,
+    "switcher-card"
+);
+keyed!(
     /// The Ctrl+K query field.
     SwitcherInputKey,
     "switcher-input"
@@ -265,6 +270,12 @@ keyed!(
     /// One inbox row's fetched room photo; the id is the chat id.
     ChatAvatarKey,
     "chat-avatar-"
+);
+keyed!(
+    /// The open chat's fetched room photo in the chat header; the id is the
+    /// chat id. It shares the inbox's texture key but is a distinct element.
+    ChatHeaderAvatarKey,
+    "chat-header-avatar-"
 );
 keyed!(
     /// The reply/edit bar above the composer's input row.

@@ -143,7 +143,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     }
 
     if s.switcher_open {
-        root = root.child(switcher::switcher(s, &sk));
+        root = root.child(switcher::switcher(s, &sk, w));
     }
     if s.lightbox.is_some() {
         root = root.child(lightbox::lightbox(s, &sk, w, h, max_bubble));

@@ -8,7 +8,8 @@
 //! pin that did exactly that (8fcbd17).
 
 use booplet_rune::app::WIDE_AT;
-use booplet_rune::keys::{ChatListKey, ChatRowKey, CompactBackKey, TimelineKey};
+use booplet_rune::keys::{ChatListKey, ChatRowKey, CompactBackKey, SwitcherCardKey, TimelineKey};
+use booplet_rune::view::switcher::{SWITCHER_MARGIN, SWITCHER_MAX_W};
 use booplet_rune::{AppState, view};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -243,6 +244,66 @@ fn compact_has_no_rail_and_the_switcher_reaches_every_chat() {
     rt.frame(1.0 / 60.0);
     assert!(rt.presented("switcher").is_some());
     assert!(rt.state.matches().len() > 1);
+}
+
+#[test]
+fn the_switcher_card_fits_the_minimum_window_width() {
+    // booplet-3te: the card was a fixed 480 pt, so at the 360 pt window minimum
+    // it was clipped on both sides. It must clamp to the window, keep a margin,
+    // stay centred, and leave every row inside its own width so names and
+    // previews ellipsize instead of running off the card.
+    let (w, h) = (360.0, 480.0);
+    let mut rt = runtime(w, h);
+    let mut tx = rune::Tx::default();
+    rt.state.update(booplet_rune::AppMsg::OpenSwitcher, &mut tx);
+    rt.invalidate();
+    settle(&mut rt, 20);
+    assert!(rt.state.matches().len() > 1, "the switcher has rows");
+
+    let card = rt
+        .presented(SwitcherCardKey::raw().as_str())
+        .expect("the switcher card is mounted")
+        .0;
+    assert!(
+        card[0] >= SWITCHER_MARGIN - 0.5,
+        "the card's left edge is inside its margin: {card:?}"
+    );
+    assert!(
+        card[0] + card[2] <= w - SWITCHER_MARGIN + 0.5,
+        "the card's right edge is inside its margin: {card:?}"
+    );
+    assert!(
+        (card[2] - (w - SWITCHER_MARGIN * 2.0)).abs() <= 0.5,
+        "at 360 pt the card takes the clamped width: {card:?}"
+    );
+    let left = card[0];
+    let right = w - (card[0] + card[2]);
+    assert!(
+        (left - right).abs() <= 1.0,
+        "the card stays centred: {left} vs {right}"
+    );
+    assert!(
+        card[2] < SWITCHER_MAX_W,
+        "the card is not the desktop width"
+    );
+
+    let rows: Vec<_> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.key
+                .as_deref()
+                .is_some_and(|k| k.starts_with("switcher-row-"))
+        })
+        .collect();
+    assert!(!rows.is_empty(), "the result rows are mounted");
+    for row in rows {
+        assert!(
+            row.rect[0] >= card[0] - 0.5 && row.rect[0] + row.rect[2] <= card[0] + card[2] + 0.5,
+            "a switcher row escapes the card: row {:?} card {card:?}",
+            row.rect
+        );
+    }
 }
 
 #[test]
