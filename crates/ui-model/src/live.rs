@@ -1233,6 +1233,12 @@ async fn run_timeline(
     // Counts only: what the room holds decides whether probe 8 can use it, and a
     // count is not private content.
     trace_media_summary(&label, &window.rows());
+    if !events.send(BackendEvent::TimelineReadPosition {
+        chat_id: room_id.clone(),
+        read_through: window.read_through(),
+    }) {
+        return Ok(());
+    }
     if !events.send(BackendEvent::TimelineReset {
         chat_id: room_id.clone(),
         rows: window.rows(),
@@ -1311,6 +1317,12 @@ async fn run_timeline(
                         ));
                     }
                     trace_media_summary(&label, &window.rows());
+                    if !events.send(BackendEvent::TimelineReadPosition {
+                        chat_id: room_id.clone(),
+                        read_through: window.read_through(),
+                    }) {
+                        return Ok(());
+                    }
                     if !events.send(BackendEvent::TimelineReset {
                         chat_id: room_id.clone(),
                         rows: window.rows(),

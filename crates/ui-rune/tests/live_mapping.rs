@@ -168,11 +168,12 @@ fn a_bridge_late_row_from_yesterday_joins_its_section() {
     assert!(ts.windows(2).all(|pair| pair[0] <= pair[1]), "{ts:?}");
 }
 
-/// booplet-clu / booplet-jyi at the UI boundary: the divider must never be the
-/// last row (nothing unread below it) and must never be left above our own,
-/// already-read bubble after a send.
+/// booplet-clu / booplet-jyi at the UI boundary: the model never emits a
+/// divider row, and rows arriving while the chat is open are never new (the
+/// visit decides its unread set at load). Sending clearing it is covered by
+/// `unread_divider.rs`.
 #[test]
-fn the_new_messages_divider_stays_above_unread_content_only() {
+fn the_new_messages_divider_never_covers_an_arrival() {
     let ctx = MapContext::new("@me:beeper.com", Network::WhatsApp);
     let mut marker = timed("marker", 0);
     marker.kind = Kind::ReadMarker;
@@ -229,8 +230,8 @@ fn the_new_messages_divider_stays_above_unread_content_only() {
     assert_eq!(ids, ["$a", "$m"]);
     assert_eq!(marker_rows(&state), 0);
 
-    // A real incoming message is unread: the divider is directly above it,
-    // below our own row.
+    // A message that arrives while the chat is open is not new: the visit's
+    // unread set was decided when the page loaded.
     let changes = window.apply(SourceDiff::PushBack {
         value: timed("$b", 1_750_000_120),
     });
@@ -242,11 +243,11 @@ fn the_new_messages_divider_stays_above_unread_content_only() {
         &mut tx,
     );
     let ids: Vec<&str> = state.timeline.iter().map(|row| row.id.as_str()).collect();
-    assert_eq!(ids, ["$a", "$m", "virtual:read-marker", "$b"]);
+    assert_eq!(ids, ["$a", "$m", "$b"]);
+    assert_eq!(marker_rows(&state), 0, "an arrival is never new");
     assert_eq!(state.timeline, window.rows());
 
-    // Replying to it means the user saw it: the divider goes away instead of
-    // drifting above an already-read row.
+    // Our own reply is read and still adds nothing.
     let changes = window.apply(SourceDiff::PushBack {
         value: {
             let mut reply = timed("$m2", 1_750_000_180);

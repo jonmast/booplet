@@ -416,6 +416,19 @@ pub struct AppState {
     sent: HashMap<String, Vec<Msg>>,
     /// Per-chat composer drafts, kept across switches (not persisted yet).
     drafts: HashMap<String, String>,
+    /// The "New messages" divider for the current visit. Recomputed on every
+    /// chat open; a message is only new if it was unread when the chat loaded.
+    divider: Option<crate::unread_divider::Divider>,
+    /// The chat whose first page has already supplied the divider. A later
+    /// `TimelineReset` for the same visit is a cache repair, not a new load.
+    divider_chat: Option<String>,
+    /// The server read position sent immediately before the page about to load
+    /// (`BackendEvent::TimelineReadPosition`).
+    load_read_through: Option<String>,
+    /// This client's newest shown event per chat. The server cannot know what
+    /// Booplet displayed without receipts, so re-opening a chat treats rows at
+    /// or before this floor as read. Persisted with `ui-state.json`.
+    read_floors: HashMap<String, crate::unread_divider::ReadFloor>,
     last_frame: f64,
     pub booted: bool,
     /// Accounts, sign-in and the add-account wizard (P4). Mock flows only.
@@ -636,6 +649,17 @@ impl AppState {
         AppState::with_backend_and_store((backend, events), None)
     }
 
+    /// A scripted backend over an explicit UI-state store (`ui-state.json`):
+    /// the restart test uses it to prove the local read floors and the last chat
+    /// round-trip. The path is a throwaway file chosen by the test.
+    pub fn with_backend_for_test_at(
+        backend: Rc<dyn Backend>,
+        store: std::path::PathBuf,
+    ) -> AppState {
+        attachment::picker::note_test_harness();
+        AppState::with_backend_and_store((backend, None), Some(store))
+    }
+
     /// A mock state that persists its last opened chat to `path`: the launch
     /// test uses it to restart the app against the same store.
     #[cfg(not(feature = "live"))]
@@ -682,6 +706,10 @@ impl AppState {
         #[cfg(not(feature = "live"))]
         let photos = photos && !backend.is_live();
         let last_chat = store.as_deref().and_then(load_last_chat_in);
+        let read_floors = store
+            .as_deref()
+            .map(load_read_floors_in)
+            .unwrap_or_default();
         let selected = last_chat
             .as_ref()
             .filter(|id| chats.iter().any(|c| &c.id == *id))
@@ -777,6 +805,10 @@ impl AppState {
             frame_known: false,
             sent: HashMap::new(),
             drafts: HashMap::new(),
+            divider: None,
+            divider_chat: None,
+            load_read_through: None,
+            read_floors,
             last_frame: 0.0,
             booted: false,
             wizard: Wizard::new(),
@@ -793,6 +825,9 @@ impl AppState {
             last_chat,
         };
         state.note_recent(&selected);
+        // The launch chat is a visit too: a mock page can compute its divider
+        // now; a live page waits for its first `TimelineReadPosition`/`Reset`.
+        state.begin_visit();
         state
     }
 
@@ -1359,6 +1394,9 @@ impl AppState {
             self.selected.clear();
             self.account_name.clear();
             self.fresh_rows.clear();
+            self.divider = None;
+            self.divider_chat = None;
+            self.load_read_through = None;
         }
         self.live_error = error;
         self.wizard.live = self.backend.is_live();
@@ -1390,6 +1428,11 @@ impl AppState {
             if !old.trim().is_empty() {
                 self.drafts.insert(self.selected.clone(), old);
             }
+            // The rows this chat has shown are the local read floor: without
+            // receipts the server cannot know, so the next visit treats them as
+            // read.
+            let leaving = self.selected.clone();
+            self.commit_read_floor(&leaving);
             self.selected = id.to_string();
             self.pages = 0;
             self.loading_older = false;
@@ -1426,6 +1469,12 @@ impl AppState {
                 );
             }
             self.timeline = self.open_timeline(id);
+            // A new visit: decide now which rows were unread when it loaded.
+            self.begin_visit();
+            // The header photo belongs to the chat, not to a timeline row:
+            // fetch it now, so it arrives with the first messages even in the
+            // compact layout (where the inbox row that shares it is unmounted).
+            self.plan_header_avatar();
             // The mock's stand-in for a typing notice: one unread chat in three
             // shows a real participant, as the GTK pane did. It expires on the
             // frame clock; the live adapter supplies real lists instead.
@@ -1458,8 +1507,9 @@ impl AppState {
             // A fresh chat starts at its end; one viewport per chat means no
             // programmatic scroll that could cancel a held press.
             let _ = tx;
-            // The next launch opens this chat (ui-state).
-            self.save_last_chat();
+            // The next launch opens this chat (ui-state), with the floors of
+            // every chat visited so far.
+            self.save_ui_state();
         }
         self.close_switcher();
         true
@@ -1744,6 +1794,125 @@ impl AppState {
         rows
     }
 
+    // -- the "New messages" divider -----------------------------------------
+
+    /// Start a fresh visit to the selected chat.
+    ///
+    /// Membership is decided now and kept for the visit: live rows arrive in
+    /// `TimelineReset` and compute it there; the mock's page is already in
+    /// `self.timeline`. Either way, rows arriving afterwards never join the
+    /// new set.
+    fn begin_visit(&mut self) {
+        self.divider = None;
+        self.divider_chat = None;
+        self.load_read_through = None;
+        if self.selected.is_empty() || self.backend.is_live() {
+            // The live page comes later, with its read position.
+            return;
+        }
+        let read_through = self
+            .chat(&self.selected)
+            .and_then(|chat| crate::unread_divider::mock_read_through(&self.timeline, chat.unread));
+        self.start_divider(self.selected.clone(), read_through);
+        self.place_divider();
+    }
+
+    /// Freeze the divider's anchor for this visit from the loaded page, the
+    /// server's read position and the local floor.
+    fn start_divider(&mut self, chat_id: String, read_through: Option<String>) {
+        let floor = self.read_floors.get(&chat_id);
+        let anchor = crate::unread_divider::anchor(&self.timeline, read_through.as_deref(), floor);
+        self.divider = anchor.map(crate::unread_divider::Divider::new);
+        self.divider_chat = Some(chat_id);
+    }
+
+    /// Put the divider row directly above its anchored event. Removing any old
+    /// marker first keeps the model's change indices marker-free.
+    fn place_divider(&mut self) {
+        let Some(divider) = self.divider.clone() else {
+            self.strip_divider();
+            return;
+        };
+        if divider.is_cleared() {
+            self.strip_divider();
+            return;
+        }
+        let anchor_id = divider.anchor().to_owned();
+        let marker = self
+            .timeline
+            .iter()
+            .position(|msg| msg.id == crate::unread_divider::MARKER_ID);
+        let Some(anchor) = self.timeline.iter().position(|msg| msg.id == anchor_id) else {
+            self.strip_divider();
+            return;
+        };
+        if marker.is_some_and(|marker| marker + 1 == anchor) {
+            return;
+        }
+        self.strip_divider();
+        let at = self
+            .timeline
+            .iter()
+            .position(|msg| msg.id == anchor_id)
+            .unwrap_or(anchor);
+        self.timeline.insert(
+            at.min(self.timeline.len()),
+            crate::unread_divider::marker_row(),
+        );
+    }
+
+    fn strip_divider(&mut self) {
+        if let Some(at) = self
+            .timeline
+            .iter()
+            .position(|msg| msg.id == crate::unread_divider::MARKER_ID)
+        {
+            self.timeline.remove(at);
+        }
+    }
+
+    /// Sending clears the divider for the rest of the visit; later arrivals
+    /// must not bring it back.
+    fn clear_divider(&mut self) {
+        if let Some(divider) = &mut self.divider {
+            divider.clear();
+        }
+        self.strip_divider();
+    }
+
+    /// Remember the newest row this chat has shown. Never moves backwards: a
+    /// shorter repaired page must not reopen rows already read.
+    fn commit_read_floor(&mut self, chat_id: &str) {
+        if chat_id.is_empty() {
+            return;
+        }
+        let Some(floor) = crate::unread_divider::ReadFloor::newest(&self.timeline) else {
+            return;
+        };
+        match self.read_floors.get(chat_id) {
+            Some(old) if old.ts >= floor.ts => {}
+            _ => {
+                self.read_floors.insert(chat_id.to_owned(), floor);
+            }
+        }
+    }
+
+    /// Persist the open chat and the local read floors (`ui-state.json`).
+    fn save_ui_state(&self) {
+        let Some(path) = self.ui_state.as_deref() else {
+            return;
+        };
+        save_ui_state_in(path, &self.selected, &self.read_floors);
+    }
+
+    /// The window is closing: commit what this visit showed before the process
+    /// goes away. Saving synchronously is Rune's `on_close` contract.
+    pub fn closing(&mut self) {
+        let chat_id = self.selected.clone();
+        self.commit_read_floor(&chat_id);
+        self.save_ui_state();
+    }
+
     fn send(&mut self, tx: &mut Tx) {
         self.send_with_reply(None, tx);
     }
@@ -1778,6 +1947,9 @@ impl AppState {
             self.toast("Replies are not supported in this chat".into());
             return;
         }
+        // Sending means the user was in the chat and saw what was there: the
+        // visit's "new messages" divider is cleared for good.
+        self.clear_divider();
         if self.backend.is_live() {
             self.send_live(chat_id, body, reply, chat_type, tx);
             return;
@@ -1912,6 +2084,10 @@ impl AppState {
         for request in plan.start {
             self.backend.request_media(request);
         }
+        // The header sits outside the timeline's row window. Planning it here
+        // covers the compact layout, where the sidebar (the other mount of the
+        // same room texture) never reports a visible window.
+        self.plan_header_avatar();
         false
     }
 
@@ -1987,7 +2163,8 @@ impl AppState {
     /// The inbox row's room avatar, when the live backend knows the URI and its
     /// texture has arrived. Rows are drawn at 40 pt (favourites at 34), so the
     /// request size is the 40 pt one shared by both: the LRU keeps one texture
-    /// per room, downsampled for the smaller cell.
+    /// per room, downsampled for the smaller cell. The chat header draws the
+    /// same texture at 34 pt.
     pub fn chat_avatar_image(&self, chat_id: &str) -> Option<&rune::Image> {
         let mxc = self.backend.avatar_mxc(chat_id)?;
         let key = MediaSpec::avatar(mxc).cache_key(crate::media_live::avatar_px(
@@ -1997,6 +2174,27 @@ impl AppState {
         self.media
             .image(&key)
             .filter(|image| image.error().is_none())
+    }
+
+    /// Ask the backend for the open chat's header photo. The header is not a
+    /// timeline row, and in the compact layout there is no sidebar to request
+    /// the same room texture, so the header must plan it itself.
+    fn plan_header_avatar(&mut self) {
+        if !self.backend.is_live() || self.selected.is_empty() {
+            return;
+        }
+        let mxc = self.backend.avatar_mxc(&self.selected);
+        let px = crate::media_live::avatar_px(
+            crate::inbox_row::ROW_AVATAR_PT,
+            crate::media_live::REQUEST_SCALE,
+        );
+        let plan = self.media.plan_header_avatar(mxc.as_deref(), px);
+        for key in plan.cancel {
+            self.backend.cancel_media(&key);
+        }
+        for request in plan.start {
+            self.backend.request_media(request);
+        }
     }
 
     /// The inbox viewport's visible rows changed: plan live room-avatar fetches
@@ -2315,11 +2513,22 @@ impl AppState {
                     tx.animated();
                 }
                 self.ensure_visible(tx);
+                // A room-list update can be the moment the open chat's avatar
+                // URI first becomes known; plan the header photo again.
+                self.plan_header_avatar();
             }
             BackendEvent::Accounts(accounts) => self.accounts = accounts,
             BackendEvent::SessionReady { account_name } => {
                 self.account_name = account_name;
                 self.live_error = None;
+            }
+            BackendEvent::TimelineReadPosition {
+                chat_id,
+                read_through,
+            } => {
+                if chat_id == self.selected {
+                    self.load_read_through = read_through;
+                }
             }
             BackendEvent::TimelineReset { chat_id, rows } => {
                 if chat_id != self.selected {
@@ -2331,16 +2540,47 @@ impl AppState {
                     rows.sort_by_key(|m| m.ts);
                 }
                 self.timeline = rows;
+                // The first page of a visit decides which rows are new; a later
+                // reset in the same visit is a cache repair and keeps the
+                // divider anchored where the load put it.
+                let first_page = self.divider_chat.as_deref() != Some(chat_id.as_str());
+                let read_through = self.load_read_through.take();
+                if first_page {
+                    self.start_divider(chat_id.clone(), read_through);
+                }
+                self.place_divider();
                 // A whole page arriving is not "new messages": nothing in it
                 // animates in.
                 self.fresh_after = crate::util::now_secs();
                 self.loading_older = false;
+                // This page was already there when the chat opened. Rune gives
+                // rows new to an existing growth stack a track starting at zero,
+                // so without landing them the page unfolds over ~0.4 s: the
+                // viewport begins at the top of a short stack, the rows grow,
+                // the content overflows, and the pinned end then scrolls down —
+                // the upward jitter of booplet-8g2. Settling keeps the mount
+                // transitions (nothing snaps or fades) and lands every height,
+                // so the pinned viewport is at the newest row on this frame.
+                tx.settle();
             }
             BackendEvent::TimelineChanges { chat_id, changes } => {
                 if chat_id != self.selected {
                     return;
                 }
+                // The model's change indices are marker-free; take the divider
+                // row out, apply, then put it back above its anchored event.
+                // A tick-only batch moves no index, so it need not churn the row.
+                let positional = changes
+                    .iter()
+                    .any(|change| !matches!(change, TimelineChange::Tick { .. }));
+                if positional {
+                    self.strip_divider();
+                }
                 let mut loaded = false;
+                // A replacement is a page, not an arrival: it lands whole for
+                // the same reason a TimelineReset does (the cache-repair path
+                // sends one, and a timeline restart can too).
+                let mut page = false;
                 for change in changes {
                     match change {
                         TimelineChange::Replace(rows) => {
@@ -2351,6 +2591,7 @@ impl AppState {
                             }
                             self.timeline = rows;
                             loaded = true;
+                            page = true;
                         }
                         TimelineChange::Insert { at, rows } => {
                             let at = at.min(self.timeline.len());
@@ -2377,8 +2618,14 @@ impl AppState {
                         }
                     }
                 }
+                if positional {
+                    self.place_divider();
+                }
                 if loaded {
                     self.loading_older = false;
+                }
+                if page {
+                    tx.settle();
                 }
             }
             BackendEvent::Typing { chat_id, names } => {
@@ -2413,6 +2660,8 @@ impl AppState {
             BackendEvent::TimelinePrepend { chat_id, rows } => {
                 if chat_id == self.selected {
                     self.timeline.splice(0..0, rows);
+                    // Older pages are not new: the divider stays on its event.
+                    self.place_divider();
                 }
                 self.loading_older = false;
             }
@@ -2505,23 +2754,14 @@ impl AppState {
                 .unwrap_or_default();
             self.selected = id.clone();
             self.timeline = self.open_timeline(&id);
+            self.begin_visit();
             // The launch's own chat is a probe open too: time its first picture.
             self.media_since = Some(std::time::Instant::now());
             self.media_first_painted = false;
         }
-    }
-
-    /// Remember the open chat for the next launch (`ui-state.json`). The file is
-    /// shared with the GTK app: only `last_chat` is written, every other key is
-    /// kept as it was.
-    fn save_last_chat(&self) {
-        let Some(path) = self.ui_state.as_deref() else {
-            return;
-        };
-        if self.selected.is_empty() {
-            return;
-        }
-        save_last_chat_in(path, &self.selected);
+        // The room list also carries newly known avatar URIs: re-plan the open
+        // chat's header photo even when the selection did not change.
+        self.plan_header_avatar();
     }
 
     // -- switcher / toasts --------------------------------------------------
@@ -3176,6 +3416,8 @@ impl AppState {
             }
             self.upload = Some((txn.clone(), -1.0));
             self.pending_attach = Some((txn, staged.clone()));
+            // The upload is accepted: this visit's divider is cleared for good.
+            self.clear_divider();
             self.now = now;
             self.composer.clear();
             self.clear_draft(&chat_id);
@@ -3211,6 +3453,7 @@ impl AppState {
             msg.photo = None;
         }
         msg.reply = reply;
+        self.clear_divider();
         self.sent
             .entry(chat_id.clone())
             .or_default()
@@ -3287,10 +3530,45 @@ pub fn load_last_chat_in(path: &std::path::Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Write `last_chat` into a `ui-state.json`, keeping every other key the GTK
-/// app (or a later version) put there. Best effort: a read-only home directory
-/// must not take the UI down.
-pub fn save_last_chat_in(path: &std::path::Path, chat_id: &str) {
+/// The local read floors from a `ui-state.json`: chat id → the newest event
+/// this client had shown. Missing, unreadable or malformed entries are skipped;
+/// a floor is UI state, never a reason to fail a launch.
+pub fn load_read_floors_in(
+    path: &std::path::Path,
+) -> std::collections::HashMap<String, crate::unread_divider::ReadFloor> {
+    let Some(value) = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+    else {
+        return std::collections::HashMap::new();
+    };
+    let Some(floors) = value.get("read_floors").and_then(|f| f.as_object()) else {
+        return std::collections::HashMap::new();
+    };
+    floors
+        .iter()
+        .filter(|(id, _)| !id.is_empty())
+        .filter_map(|(id, floor)| {
+            Some((
+                id.clone(),
+                crate::unread_divider::ReadFloor {
+                    id: floor.get("id")?.as_str()?.to_owned(),
+                    ts: floor.get("ts")?.as_i64()?,
+                },
+            ))
+        })
+        .take(4096)
+        .collect()
+}
+
+/// Write `last_chat` and the local read floors into a `ui-state.json`, keeping
+/// every other key the GTK app (or a later version) put there. Best effort: a
+/// read-only home directory must not take the UI down.
+pub fn save_ui_state_in(
+    path: &std::path::Path,
+    chat_id: &str,
+    floors: &std::collections::HashMap<String, crate::unread_divider::ReadFloor>,
+) {
     let mut value = std::fs::read_to_string(path)
         .ok()
         .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -3299,10 +3577,22 @@ pub fn save_last_chat_in(path: &std::path::Path, chat_id: &str) {
     let Some(map) = value.as_object_mut() else {
         return;
     };
-    map.insert(
-        "last_chat".to_string(),
-        serde_json::Value::String(chat_id.to_string()),
-    );
+    if !chat_id.is_empty() {
+        map.insert(
+            "last_chat".to_string(),
+            serde_json::Value::String(chat_id.to_string()),
+        );
+    }
+    let floors: serde_json::Map<String, serde_json::Value> = floors
+        .iter()
+        .map(|(id, floor)| {
+            (
+                id.clone(),
+                serde_json::json!({ "id": floor.id, "ts": floor.ts }),
+            )
+        })
+        .collect();
+    map.insert("read_floors".to_string(), serde_json::Value::Object(floors));
     map.entry("version")
         .or_insert_with(|| serde_json::Value::from(2));
     let Ok(body) = serde_json::to_string_pretty(&value) else {
@@ -3315,6 +3605,13 @@ pub fn save_last_chat_in(path: &std::path::Path, chat_id: &str) {
     if std::fs::write(&tmp, format!("{body}\n")).is_ok() {
         let _ = std::fs::rename(&tmp, path);
     }
+}
+
+/// Write only `last_chat`, preserving any read floors already stored (the live
+/// integration test and the GTK-compatible path use this).
+pub fn save_last_chat_in(path: &std::path::Path, chat_id: &str) {
+    let floors = load_read_floors_in(path);
+    save_ui_state_in(path, chat_id, &floors);
 }
 
 /// Pick the backend once at startup. A `live` build has exactly one backend:
@@ -3496,11 +3793,17 @@ mod tests {
         assert_eq!(state.timeline.len(), before);
         state.composer.text = "hello".into();
         state.update(AppMsg::Send, &mut tx());
-        assert_eq!(state.timeline.len(), before + 1);
         assert!(state.composer.text.is_empty());
         assert_eq!(
             state.timeline.last().map(|m| m.body.as_str()),
             Some("hello")
+        );
+        assert!(
+            state
+                .timeline
+                .iter()
+                .all(|m| m.id != crate::unread_divider::MARKER_ID),
+            "sending clears the visit's new-messages divider"
         );
     }
 

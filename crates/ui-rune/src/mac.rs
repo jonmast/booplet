@@ -214,6 +214,9 @@ pub fn run(spec: AppSpec<AppState>) {
 fn ready_warm_up(app: rune::App<AppState>) -> rune::App<AppState> {
     let handle = app.handle();
     app.on_ready(move |_| handle.update(|s: &mut AppState, tx| s.warm_start(tx)))
+        // Flush the local read floors and the open chat while the window still
+        // has state: without receipts the next launch relies on them.
+        .on_close(|s: &mut AppState, _tx: &mut rune::Tx| s.closing())
 }
 
 #[cfg(test)]

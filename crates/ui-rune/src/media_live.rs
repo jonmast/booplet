@@ -224,6 +224,16 @@ impl MediaRequests {
         self.inflight.clear();
         self.failed.clear();
     }
+
+    /// A room switch for the *timeline*: forget its requests and failures, but
+    /// keep the ones the sidebar and the chat header still want. Those plan
+    /// independently (and the header's texture is the selected room's own
+    /// avatar), so dropping their ledger would ask the backend for a fetch that
+    /// is already in flight.
+    pub fn clear_except(&mut self, keep: &HashSet<String>) {
+        self.inflight.retain(|key| keep.contains(key));
+        self.failed.retain(|key| keep.contains(key));
+    }
 }
 
 /// What a visible-window change asks the app to do: start these fetches, drop
@@ -394,6 +404,16 @@ pub struct MediaState {
     /// The inbox's extended avatar keys. Separate from `wanted`: the sidebar and
     /// the timeline plan independently and must not cancel each other.
     inbox_wanted: HashSet<String>,
+    /// The open chat's header avatar key. One key, planned with the chat
+    /// switch and kept alive while that chat is open: in the compact layout
+    /// there is no sidebar to ask for it, and a header that never fetches is
+    /// why the top of the chat showed gradient initials while the inbox row
+    /// showed the room photo.
+    header_wanted: HashSet<String>,
+    /// The header key has produced a texture (or failed). The timeline plan
+    /// clears the shared request ledger on a chat switch, so without this the
+    /// header would ask again for a fetch that is still physically in flight.
+    header_settled: bool,
     /// Decoded-byte weights for keys a plan has asked for, so delivery can
     /// charge the byte budget (Rune's worker may not have decoded yet). Pruned
     /// to the current wanted sets on every plan.
@@ -438,6 +458,8 @@ impl MediaState {
             deferred: HashSet::new(),
             weight_dirty: false,
             inbox_wanted: HashSet::new(),
+            header_wanted: HashSet::new(),
+            header_settled: false,
             sizes: HashMap::new(),
             chat: String::new(),
             window: None,
@@ -509,7 +531,12 @@ impl MediaState {
         if left_chat {
             cancel.extend(self.wanted.iter().cloned());
             self.chat = chat_id.to_string();
-            self.requests.clear();
+            let keep: HashSet<String> = self
+                .inbox_wanted
+                .union(&self.header_wanted)
+                .cloned()
+                .collect();
+            self.requests.clear_except(&keep);
             self.wanted.clear();
             self.last_visible = None;
             self.last_len = 0;
@@ -559,8 +586,11 @@ impl MediaState {
         // keys still in this plan or the inbox's (a delivery may arrive after
         // the next plan; `key_bytes` is the fallback there).
         self.sizes.extend(sizes);
-        self.sizes
-            .retain(|key, _| wanted.contains(key) || self.inbox_wanted.contains(key));
+        self.sizes.retain(|key, _| {
+            wanted.contains(key)
+                || self.inbox_wanted.contains(key)
+                || self.header_wanted.contains(key)
+        });
 
         // Keys that left the extended window while still in flight are
         // cancelled; the backend drops the request and the key can be asked for
@@ -569,6 +599,9 @@ impl MediaState {
         let mut cancelled: HashSet<String> = HashSet::new();
         if !left_chat {
             for key in self.wanted.difference(&wanted) {
+                if self.header_wanted.contains(key) {
+                    continue;
+                }
                 if self.requests.is_inflight(key) && cancelled.insert(key.clone()) {
                     cancel.push(key.clone());
                 }
@@ -736,17 +769,24 @@ impl MediaState {
         }
 
         self.sizes.extend(sizes);
-        self.sizes
-            .retain(|key, _| wanted.contains(key) || self.wanted.contains(key));
+        self.sizes.retain(|key, _| {
+            wanted.contains(key) || self.wanted.contains(key) || self.header_wanted.contains(key)
+        });
 
         // Same rule as the timeline: a dropped avatar that the sidebar still
         // wants is not asked for again until it scrolls out (or back in).
-        self.deferred
-            .retain(|key| wanted.contains(key) || self.wanted.contains(key));
+        self.deferred.retain(|key| {
+            wanted.contains(key) || self.wanted.contains(key) || self.header_wanted.contains(key)
+        });
 
         let mut cancel: Vec<String> = Vec::new();
         let mut cancelled: HashSet<String> = HashSet::new();
         for key in self.inbox_wanted.difference(&wanted) {
+            // The open chat's header uses the same room texture as its inbox
+            // row; scrolling that row away must not blank the header.
+            if self.header_wanted.contains(key) {
+                continue;
+            }
             if self.requests.is_inflight(key) && cancelled.insert(key.clone()) {
                 cancel.push(key.clone());
             }
@@ -778,6 +818,77 @@ impl MediaState {
         }
     }
 
+    /// Plan the open chat's header photo, at the same texture key the inbox row
+    /// uses (`px`). The header is one visible element, not a scrolling window:
+    /// it is always fetched, pinned, and never deferred. Keeping its key in
+    /// [`MediaState::header_wanted`] means neither the timeline plan nor the
+    /// sidebar plan can cancel it, and the header keeps drawing the room photo
+    /// even when the inbox row that shares the texture scrolls away.
+    pub fn plan_header_avatar(&mut self, mxc: Option<&str>, px: u32) -> Plan {
+        let mut ordered: Vec<Planned> = Vec::new();
+        let mut wanted: HashSet<String> = HashSet::new();
+        let mut sizes: HashMap<String, usize> = HashMap::new();
+        if let Some(mxc) = mxc.filter(|m| !m.is_empty()) {
+            let spec = MediaSpec::avatar(mxc.to_string());
+            let key = spec.cache_key(px);
+            if wanted.insert(key.clone()) {
+                sizes.insert(key.clone(), texture_bytes(px, 1.0, true));
+                ordered.push((key, spec, px));
+            }
+        }
+
+        let same_key = wanted == self.header_wanted;
+        if !same_key {
+            self.header_settled = false;
+        } else if !self.header_settled {
+            // This key was already asked for on an earlier plan. The timeline
+            // plan drops the shared ledger on a chat switch while the backend
+            // fetch keeps running, so asking again would duplicate a fetch the
+            // header is still waiting for.
+            ordered.clear();
+        }
+
+        self.sizes.extend(sizes);
+        self.sizes.retain(|key, _| {
+            wanted.contains(key)
+                || self.wanted.contains(key)
+                || self.inbox_wanted.contains(key)
+                || self.header_wanted.contains(key)
+        });
+
+        // The old chat's header photo is no longer on screen. Leave it to the
+        // timeline/sidebar if either still wants the same room texture, else
+        // cancel an in-flight fetch.
+        let mut cancel: Vec<String> = Vec::new();
+        let mut cancelled: HashSet<String> = HashSet::new();
+        for key in self.header_wanted.difference(&wanted) {
+            if self.wanted.contains(key) || self.inbox_wanted.contains(key) {
+                continue;
+            }
+            if self.requests.is_inflight(key) && cancelled.insert(key.clone()) {
+                cancel.push(key.clone());
+            }
+        }
+        for key in &cancelled {
+            self.requests.done(key);
+        }
+
+        for key in &wanted {
+            self.textures.touch(key);
+            self.textures.pin(key);
+        }
+        let start = self.start_planned(ordered, &wanted, &mut cancel, &mut cancelled);
+
+        self.header_wanted = wanted;
+        cancel.sort();
+        cancel.dedup();
+        Plan {
+            start,
+            cancel,
+            left_chat: false,
+        }
+    }
+
     /// A blob arrived. Returns true when it produced (or replaced) a texture.
     /// Decoding happens on Rune's image worker; the handle paints the rest of
     /// the mip chain once it is ready.
@@ -788,6 +899,9 @@ impl MediaState {
     /// failed (the reserved box keeps its `HEIC` chip and the row stops asking).
     pub fn loaded(&mut self, key: &str, bytes: &[u8]) -> bool {
         self.requests.done(key);
+        if self.header_wanted.contains(key) {
+            self.header_settled = true;
+        }
         // A `view:` key belongs to the lightbox's full-size cache
         // (`media_cache::TextureCache`, bounded separately). Putting a 12 MP
         // still in the bubble cache as well spent the timeline's whole byte
@@ -859,6 +973,9 @@ impl MediaState {
     pub fn failed(&mut self, key: &str) {
         self.sizes.remove(key);
         self.requests.failed(key);
+        if self.header_wanted.contains(key) {
+            self.header_settled = true;
+        }
         self.textures.mark_failed(key.to_owned());
     }
 

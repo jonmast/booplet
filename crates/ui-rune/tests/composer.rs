@@ -50,20 +50,17 @@ fn shift_enter_inserts_a_newline_and_enter_sends() {
     );
 
     type_text(&mut rt, "second line");
-    let before = rt.state.timeline.len();
     key(&mut rt, Key::Enter, Mods::default());
-    assert_eq!(
-        rt.state.timeline.len(),
-        before + 1,
-        "plain Enter must send the multi-line body"
-    );
     let sent = rt
         .state
         .timeline
         .last()
         .map(|m| m.body.clone())
         .unwrap_or_default();
-    assert_eq!(sent, "first line\nsecond line");
+    assert_eq!(
+        sent, "first line\nsecond line",
+        "plain Enter must send the multi-line body"
+    );
     assert!(
         rt.state.composer.text.is_empty(),
         "send clears the composer"
@@ -130,8 +127,18 @@ fn a_read_only_backend_cannot_send() {
     // The mock is writable; a live backend is the read-only case, covered by
     // the unit test in `app.rs`. Here we assert the visible composer path.
     assert!(state.can_compose());
-    let before = state.timeline.len();
     let mut tx = rune::Tx::default();
     state.update(booplet_rune::AppMsg::Send, &mut tx);
-    assert_eq!(state.timeline.len(), before + 1);
+    assert_eq!(
+        state.timeline.last().map(|msg| msg.body.as_str()),
+        Some("hello"),
+        "the mock composer appends its local echo"
+    );
+    assert!(
+        state
+            .timeline
+            .iter()
+            .all(|msg| msg.id != booplet_rune::unread_divider::MARKER_ID),
+        "a send clears the visit's divider"
+    );
 }

@@ -107,9 +107,17 @@ pub fn chat_avatar(chat: &Chat, size: f32, sk: &Skin) -> El {
 /// A room's fetched photo clipped to the avatar circle, with its network badge.
 ///
 /// The image fades in over the row (`motion::overlay_fade`): a texture that
-/// arrives after the row is already on screen must not pop.
-fn photo_avatar(chat: &Chat, size: f32, image: &rune::Image, sk: &Skin) -> El {
-    el().key(crate::keys::ChatAvatarKey::new(&chat.id).as_str())
+/// arrives after the row is already on screen must not pop. Every call site
+/// passes its own element key: the inbox row and the chat header can show the
+/// same room at the same time, and two elements may not share a Rune key.
+fn photo_avatar(
+    chat: &Chat,
+    size: f32,
+    image: &rune::Image,
+    sk: &Skin,
+    key: impl Into<String>,
+) -> El {
+    el().key(key)
         .size(size, size)
         .transition(crate::motion::overlay_fade())
         .child(
@@ -128,8 +136,27 @@ fn photo_avatar(chat: &Chat, size: f32, image: &rune::Image, sk: &Skin) -> El {
 /// the gradient initials. The inbox and favourites use this; sender avatars keep
 /// [`avatar`] (their mxc comes from the message, not the room list).
 pub fn chat_avatar_for(s: &AppState, chat: &Chat, size: f32, sk: &Skin) -> El {
+    chat_avatar_for_keyed(
+        s,
+        chat,
+        size,
+        sk,
+        crate::keys::ChatAvatarKey::new(&chat.id).as_str(),
+    )
+}
+
+/// [`chat_avatar_for`] with a caller-owned element key. The chat header draws
+/// the same room photo as its inbox row at the same time, so the two mounts
+/// need distinct keys (`ChatHeaderAvatarKey` vs `ChatAvatarKey`).
+pub fn chat_avatar_for_keyed(
+    s: &AppState,
+    chat: &Chat,
+    size: f32,
+    sk: &Skin,
+    key: impl Into<String>,
+) -> El {
     match s.chat_avatar_image(&chat.id) {
-        Some(image) => photo_avatar(chat, size, image, sk),
+        Some(image) => photo_avatar(chat, size, image, sk, key),
         None => chat_avatar(chat, size, sk),
     }
 }

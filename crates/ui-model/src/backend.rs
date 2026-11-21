@@ -121,6 +121,17 @@ pub enum BackendEvent {
         chat_id: String,
         rows: Vec<Msg>,
     },
+    /// The server's fully-read position for the page about to arrive: the event
+    /// id of the newest visible row at or before matrix-sdk's read marker.
+    ///
+    /// Sent immediately *before* [`BackendEvent::TimelineReset`]. The UI decides
+    /// at load which rows were unread (`read_through` plus its local read
+    /// floor); rows arriving later in the visit are never new. A missing event
+    /// means the page has no server read position at all.
+    TimelineReadPosition {
+        chat_id: String,
+        read_through: Option<String>,
+    },
     /// Incremental changes to the open room's visible rows (inserts, removes,
     /// in-place updates, delivery ticks). The live adapter sends these instead
     /// of re-sending the page for every sync batch.

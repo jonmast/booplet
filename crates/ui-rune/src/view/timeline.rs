@@ -18,7 +18,7 @@ use crate::motion;
 use crate::theme::Skin;
 use crate::timeline_bubble;
 use crate::timeline_scroll;
-use crate::view::widgets::{chat_avatar, icon_back, icon_search};
+use crate::view::widgets::{chat_avatar_for_keyed, icon_back, icon_search};
 
 fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
     let Some(chat) = s.selected_chat() else {
@@ -48,30 +48,38 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
                 }),
         );
     }
-    h = h.child(chat_avatar(chat, 34.0, sk)).child(
-        col()
-            .gap(1.0)
-            .grow(1.0)
-            .min_w(0.0)
-            .child(
-                text(chat.name.clone())
-                    .font(TextStyle::new(13.5, 600.0))
-                    .color(sk.text)
-                    .truncate(),
-            )
-            .child(
-                // What the client knows: the network, and the member count for
-                // a group. Presence is not part of the bridge state, so the
-                // header never claims "online".
-                text(if chat.is_dm {
-                    chat.network.label().to_string()
-                } else {
-                    format!("{} · {} members", chat.network.label(), chat.members)
-                })
-                .font(TextStyle::new(11.0, 400.0))
-                .color(sk.faint),
-            ),
-    );
+    h = h
+        .child(chat_avatar_for_keyed(
+            s,
+            chat,
+            34.0,
+            sk,
+            crate::keys::ChatHeaderAvatarKey::new(&chat.id).as_str(),
+        ))
+        .child(
+            col()
+                .gap(1.0)
+                .grow(1.0)
+                .min_w(0.0)
+                .child(
+                    text(chat.name.clone())
+                        .font(TextStyle::new(13.5, 600.0))
+                        .color(sk.text)
+                        .truncate(),
+                )
+                .child(
+                    // What the client knows: the network, and the member count for
+                    // a group. Presence is not part of the bridge state, so the
+                    // header never claims "online".
+                    text(if chat.is_dm {
+                        chat.network.label().to_string()
+                    } else {
+                        format!("{} · {} members", chat.network.label(), chat.members)
+                    })
+                    .font(TextStyle::new(11.0, 400.0))
+                    .color(sk.faint),
+                ),
+        );
     if !wide {
         let unread = s.unread_elsewhere();
         if unread > 0 {
@@ -109,6 +117,27 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
 /// reactions. `max_w` is the bubble width budget from the shell.
 fn message_row(s: &AppState, index: usize, sk: &Skin, max_w: f32) -> El {
     timeline_bubble::row_for(s, index, sk, max_w)
+}
+
+/// The identity of the timeline's rows for the virtual list: the chat and every
+/// row's id, hashed.
+///
+/// Rune's `virtual_rows_version` skips comparing every key when the version is
+/// unchanged, so it must change whenever a row's key changes in place. The row
+/// count alone is not that: a repaired page can replace every row while keeping
+/// the count, and the "New messages" divider is removed and inserted at a new
+/// index without changing it. A stale version makes Rune mount the new content
+/// under the old keys, with the old rows' measured heights. Hashing ~250 ids is
+/// far cheaper than the string comparisons it saves.
+fn rows_version(s: &AppState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    s.selected.hash(&mut hasher);
+    s.timeline.len().hash(&mut hasher);
+    for msg in &s.timeline {
+        msg.id.hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// The received typing indicator: a small pill under the timeline (above the
@@ -185,7 +214,7 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
                 .growth(GrowthSpec::default())
                 .w_full()
                 .selection_group(true)
-                .virtual_rows_version(s.timeline.len())
+                .virtual_rows_version(rows_version(s))
                 .on_visible_rows(move |s: &mut AppState, visible| s.media_window(visible, max_w))
                 .virtual_rows(
                     s.timeline.len(),

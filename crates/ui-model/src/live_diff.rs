@@ -61,12 +61,8 @@ struct Slot {
     /// source position instead of sorting as epoch zero. `i64::MAX` when
     /// nothing visible follows it.
     ceiling: i64,
-    /// Sent by this account, even when the row is a notice (a membership event
-    /// we sent maps to a notice and does not carry `Msg::mine`).
-    own: bool,
-    /// matrix-sdk's "New messages" virtual item. It is not drawn at its source
-    /// position; the window places [`crate::live_map::read_marker_row`] against
-    /// the visible rows instead.
+    /// matrix-sdk's "New messages" virtual item. It is not drawn; the window
+    /// reports its boundary through [`TimelineWindow::read_through`].
     read_marker: bool,
 }
 
@@ -77,7 +73,6 @@ impl Slot {
             event_id: None,
             seq,
             ceiling: i64::MAX,
-            own: false,
             read_marker: false,
         }
     }
@@ -112,11 +107,6 @@ pub struct TimelineWindow {
     slots: Vec<Slot>,
     order: Vec<usize>,
     next_seq: u64,
-    /// Where the "New messages" divider sits in the displayed rows, when it is
-    /// shown. `order` and every `TimelineChange` index are marker-free: the
-    /// divider is an overlay placed just above the first unread row, so it
-    /// cannot be frozen at a source position or at a fixed timestamp ceiling.
-    marker_at: Option<usize>,
 }
 
 impl TimelineWindow {
@@ -127,7 +117,6 @@ impl TimelineWindow {
             slots: Vec::new(),
             order: Vec::new(),
             next_seq: 0,
-            marker_at: None,
         }
     }
 
@@ -145,21 +134,31 @@ impl TimelineWindow {
             window.slots.push(slot);
         }
         window.rebuild_order();
-        window.marker_at = window.desired_marker_at();
         let rows = window.rows();
         (window, rows)
     }
 
     pub fn rows(&self) -> Vec<Msg> {
-        let mut rows: Vec<Msg> = self
-            .order
+        self.order
             .iter()
             .filter_map(|&index| self.slots[index].msg.clone())
-            .collect();
-        if let Some(at) = self.marker_at {
-            rows.insert(at.min(rows.len()), crate::live_map::read_marker_row());
-        }
-        rows
+            .collect()
+    }
+
+    /// The event id of the newest visible row at or before matrix-sdk's read
+    /// marker, i.e. the server's fully-read position for this page.
+    ///
+    /// The marker is not drawn here: the UI decides at chat load which rows were
+    /// unread (a message is only new if it was unread when the chat loaded), and
+    /// the local read floor may be newer still. Exposing the boundary instead of
+    /// a row keeps that policy in the UI, where the divider's visit lifetime
+    /// lives. `None` when the room has no marker in this page.
+    pub fn read_through(&self) -> Option<String> {
+        let marker = self.slots.iter().rposition(|slot| slot.read_marker)?;
+        self.slots[..marker]
+            .iter()
+            .rev()
+            .find_map(|slot| slot.msg.as_ref().map(|msg| msg.id.clone()))
     }
 
     /// Borrow the visible rows, for a caller that only inspects them (the live
@@ -308,7 +307,6 @@ impl TimelineWindow {
             SourceDiff::Clear => {
                 self.slots.clear();
                 self.order.clear();
-                self.marker_at = None;
                 out.push(TimelineChange::Replace(Vec::new()));
             }
             SourceDiff::Reset { values } => {
@@ -319,13 +317,9 @@ impl TimelineWindow {
                     self.slots.push(slot);
                 }
                 self.rebuild_order();
-                // The replacement page carries the divider too; compute its
-                // overlay index before `rows()` builds that page.
-                self.marker_at = self.desired_marker_at();
                 out.push(TimelineChange::Replace(self.rows()));
             }
         }
-        self.reconcile_marker(&mut out);
         out
     }
 
@@ -441,8 +435,8 @@ impl TimelineWindow {
         }
         let seq = self.next_seq();
         if matches!(input.kind, Kind::ReadMarker) {
-            // Not a visible row: the window places one divider itself, above
-            // the first unread row, so the source position cannot pin it.
+            // Not a visible row: `read_through()` reports the boundary it marks,
+            // and the UI draws the divider itself.
             let slot = Slot {
                 read_marker: true,
                 ..Slot::hidden(seq)
@@ -457,7 +451,6 @@ impl TimelineWindow {
                     msg: Some(msg),
                     seq,
                     ceiling: i64::MAX,
-                    own: input.own,
                     read_marker: false,
                 },
                 None,
@@ -474,65 +467,6 @@ impl TimelineWindow {
     fn next_seq(&mut self) -> u64 {
         self.next_seq += 1;
         self.next_seq
-    }
-
-    /// The display index where the divider belongs: just above the first
-    /// visible row that this account did not send, after the read position.
-    ///
-    /// matrix-sdk's virtual read-marker item only says *where the server's
-    /// fully-read event was in the source vector*. That position is not a
-    /// display position: the events after it can be delivery reports (never
-    /// drawn) or our own messages (always read). Anchoring on it left the
-    /// divider at the visible bottom with nothing below it (booplet-clu) and,
-    /// once a newer own message arrived below it, above a row the user had
-    /// already read (booplet-jyi).
-    ///
-    /// Sending is the strongest local signal that everything up to that row has
-    /// been seen, so our own visible rows advance the boundary too. Nothing is
-    /// written: this is a view of the server's read position, not a receipt.
-    fn desired_marker_at(&self) -> Option<usize> {
-        let marker = self.slots.iter().rposition(|slot| slot.read_marker)?;
-        let boundary = self
-            .slots
-            .iter()
-            .enumerate()
-            .skip(marker)
-            .filter(|(_, slot)| slot.own && slot.msg.is_some())
-            .map(|(index, _)| index)
-            .next_back()
-            .unwrap_or(marker);
-        let first_unread = self
-            .slots
-            .iter()
-            .enumerate()
-            .skip(boundary + 1)
-            .find(|(_, slot)| slot.msg.is_some() && !slot.own)
-            .map(|(index, _)| index)?;
-        self.display_pos(first_unread)
-    }
-
-    /// Keep the divider overlay in step with the rows just changed.
-    ///
-    /// The change list was built in marker-free coordinates, so the marker row
-    /// is taken out of the view first, the changes are applied, and the marker
-    /// is put back at its new index. Otherwise a row inserted below the marker
-    /// would splice in at a visible index that still counts the marker.
-    fn reconcile_marker(&mut self, out: &mut Vec<TimelineChange>) {
-        let desired = self.desired_marker_at();
-        if desired == self.marker_at {
-            return;
-        }
-        let previous = self.marker_at;
-        self.marker_at = desired;
-        if let Some(at) = previous {
-            out.insert(0, TimelineChange::Remove { at, len: 1 });
-        }
-        if let Some(at) = desired {
-            out.push(TimelineChange::Insert {
-                at,
-                rows: vec![crate::live_map::read_marker_row()],
-            });
-        }
     }
 }
 
@@ -905,19 +839,19 @@ mod tests {
         assert_eq!(shown, window.rows());
     }
 
-    /// matrix-sdk's virtual items ("New messages", "Beginning of conversation")
-    /// carry no `origin_server_ts` (zero). Their place is the source position
-    /// between two events, not the top of the room.
+    /// matrix-sdk's "Beginning of conversation" virtual item has no
+    /// `origin_server_ts` (zero). Its place is the source position between two
+    /// events, not the top of the room.
     #[test]
     fn a_timestampless_notice_keeps_its_place_in_the_source_order() {
-        let mut marker = at("virtual:read-marker", 0);
-        marker.kind = Kind::ReadMarker;
+        let mut start = at("virtual:start", 0);
+        start.kind = Kind::Start;
         let (mut window, first) = TimelineWindow::from_inputs(
             ctx(),
-            vec![at("$a", 1_700_000_000), marker, at("$b", 1_700_000_060)],
+            vec![at("$a", 1_700_000_000), start, at("$b", 1_700_000_060)],
         );
         let mut shown = first;
-        assert_eq!(ids(&shown), ["$a", "virtual:read-marker", "$b"]);
+        assert_eq!(ids(&shown), ["$a", "virtual:start", "$b"]);
 
         let changes = window.apply(SourceDiff::PushBack {
             value: at("$late", 1_700_000_030),
@@ -925,41 +859,18 @@ mod tests {
         apply_changes(&mut shown, &changes);
         assert_eq!(
             ids(&shown),
-            ["$a", "$late", "virtual:read-marker", "$b"],
-            "the marker stays between the rows it arrived between"
+            ["$a", "$late", "virtual:start", "$b"],
+            "the notice stays between the rows it arrived between"
         );
         assert_eq!(shown, window.rows());
-
-        // The marker can also arrive by `Insert` (a read receipt advanced
-        // mid-page): it belongs above the event that follows it, not at the end.
-        let mut inserted = at("virtual:read-marker", 0);
-        inserted.kind = Kind::ReadMarker;
-        let (mut window, shown) = TimelineWindow::from_inputs(
-            ctx(),
-            vec![
-                at("$a", 1_700_000_000),
-                at("$b", 1_700_000_060),
-                at("$c", 1_700_000_120),
-            ],
-        );
-        assert_eq!(ids(&shown), ["$a", "$b", "$c"]);
-        let changes = window.apply(SourceDiff::Insert {
-            index: 2,
-            value: inserted,
-        });
-        assert_eq!(
-            ids(&window.rows()),
-            ["$a", "$b", "virtual:read-marker", "$c"]
-        );
-        assert!(!changes.is_empty());
     }
 
     /// booplet-clu: matrix-sdk inserts the read marker before the first event
-    /// after the fully-read one. That event is often a
-    /// `com.beeper.message_send_status` report, which this client maps to no
-    /// row, so the divider had nothing visible below it and sat at the bottom.
+    /// after the fully-read one, often a `com.beeper.message_send_status`
+    /// report that this client maps to no row. The marker is never a row; it
+    /// only names the boundary, so there is nothing left stranded at the bottom.
     #[test]
-    fn a_marker_with_only_hidden_rows_below_it_is_not_drawn() {
+    fn the_read_marker_is_not_a_row_and_reports_its_boundary() {
         let (window, rows) = TimelineWindow::from_inputs(
             ctx(),
             vec![
@@ -968,85 +879,78 @@ mod tests {
                 send_status("$status", "$a", 1_700_000_000),
             ],
         );
-        assert_eq!(ids(&rows), ["$a"], "no divider with nothing visible below");
+        assert_eq!(ids(&rows), ["$a"], "no divider row is emitted");
+        assert_eq!(window.read_through().as_deref(), Some("$a"));
         assert_eq!(window.visible_len(), 1);
     }
 
-    /// The same shape as booplet-clu, reached through a send: the SDK appends
-    /// the echo and then its delivery report after the read marker's source
-    /// position. The divider must not reappear at the bottom.
+    /// The boundary is the newest visible row before the marker, including our
+    /// own: matrix-sdk places the marker after own messages, and those are read.
     #[test]
-    fn sending_a_message_does_not_leave_a_marker_at_the_bottom() {
+    fn read_through_is_the_newest_visible_row_before_the_marker() {
+        let (window, rows) = TimelineWindow::from_inputs(
+            ctx(),
+            vec![
+                at("$a", 1_700_000_000),
+                sent("$m", 1_700_000_060),
+                read_marker(),
+                at("$b", 1_700_000_120),
+            ],
+        );
+        assert_eq!(ids(&rows), ["$a", "$m", "$b"]);
+        assert_eq!(window.read_through().as_deref(), Some("$m"));
+    }
+
+    /// A page without a marker has no server read position. A marker at the
+    /// front has nothing before it.
+    #[test]
+    fn read_through_is_none_without_a_preceding_row() {
+        let (window, _) = TimelineWindow::from_inputs(ctx(), vec![at("$a", 1_700_000_000)]);
+        assert_eq!(window.read_through(), None);
+
+        let (window, _) =
+            TimelineWindow::from_inputs(ctx(), vec![read_marker(), at("$a", 1_700_000_000)]);
+        assert_eq!(window.read_through(), None);
+    }
+
+    /// booplet-jyi at the model level: sending adds our own row and a delivery
+    /// report, but the server boundary must not jump to the row we just sent.
+    #[test]
+    fn a_sent_row_does_not_move_the_read_boundary() {
         let (mut window, first) = TimelineWindow::from_inputs(
             ctx(),
             vec![
                 at("$a", 1_700_000_000),
                 read_marker(),
-                send_status("$status", "$a", 1_700_000_000),
+                at("$b", 1_700_000_060),
             ],
         );
         let mut shown = first;
         for diff in [
             SourceDiff::PushBack {
-                value: sent("$m", 1_700_000_060),
+                value: sent("$m", 1_700_000_120),
             },
             SourceDiff::PushBack {
-                value: send_status("$status2", "$m", 1_700_000_060),
+                value: send_status("$status2", "$m", 1_700_000_120),
             },
         ] {
             let changes = window.apply(diff);
             apply_changes(&mut shown, &changes);
             assert_eq!(shown, window.rows(), "the view and the map must agree");
         }
-        assert_eq!(ids(&shown), ["$a", "$m"]);
-    }
-
-    /// booplet-jyi: the marker used to sort by a fixed timestamp ceiling, so
-    /// every row newer than the ceiling (including our own just-sent, therefore
-    /// read, message) landed below it. It must instead sit above the first
-    /// unread row, and a send of ours must never move it below our own row.
-    #[test]
-    fn a_newer_sent_row_never_sits_below_the_marker() {
-        let (mut window, first) = TimelineWindow::from_inputs(
-            ctx(),
-            vec![
-                at("$a", 1_700_000_000),
-                read_marker(),
-                at("$b", 1_700_000_060),
-            ],
-        );
-        let mut shown = first;
-        assert_eq!(ids(&shown), ["$a", "virtual:read-marker", "$b"]);
-
-        // Replying means the user has seen everything so far; nothing newer
-        // has arrived, so no divider belongs on screen at all.
-        let changes = window.apply(SourceDiff::PushBack {
-            value: sent("$m", 1_700_000_120),
-        });
-        apply_changes(&mut shown, &changes);
+        assert_eq!(ids(&shown), ["$a", "$b", "$m"]);
         assert_eq!(
-            ids(&shown),
-            ["$a", "$b", "$m"],
-            "the divider must not drift above our own read message"
+            window.read_through().as_deref(),
+            Some("$a"),
+            "our send does not become the server's read position"
         );
-        assert_eq!(shown, window.rows());
-
-        // A message that really is newer than the read position gets the
-        // divider directly above it, below our own row.
-        let changes = window.apply(SourceDiff::PushBack {
-            value: at("$c", 1_700_000_180),
-        });
-        apply_changes(&mut shown, &changes);
-        assert_eq!(ids(&shown), ["$a", "$b", "$m", "virtual:read-marker", "$c"]);
-        assert_eq!(shown, window.rows());
     }
 
-    /// Skipping hidden rows must not skip a visible one: the divider stays
-    /// just above the first unread message even with a delivery report in
-    /// between.
+    /// Hidden rows between the boundary and the first visible message do not
+    /// hide that message from the caller: it sees both ids and decides.
     #[test]
-    fn a_marker_skips_hidden_rows_but_not_the_unread_message() {
-        let (_window, rows) = TimelineWindow::from_inputs(
+    fn a_hidden_row_does_not_hide_the_unread_message() {
+        let (window, rows) = TimelineWindow::from_inputs(
             ctx(),
             vec![
                 at("$a", 1_700_000_000),
@@ -1055,11 +959,8 @@ mod tests {
                 at("$b", 1_700_000_060),
             ],
         );
-        assert_eq!(
-            ids(&rows),
-            ["$a", "virtual:read-marker", "$b"],
-            "the divider belongs above the message, not above the hidden report"
-        );
+        assert_eq!(ids(&rows), ["$a", "$b"]);
+        assert_eq!(window.read_through().as_deref(), Some("$a"));
     }
 
     #[test]

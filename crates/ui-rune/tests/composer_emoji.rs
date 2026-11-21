@@ -209,10 +209,16 @@ fn shortcode_completion_inserts_the_glyph_and_enter_does_not_send() {
 
     // A second Enter is a real send of the emoji.
     key(&mut rt, Key::Enter);
-    assert_eq!(rt.state.timeline.len(), before + 1);
     assert_eq!(
         rt.state.timeline.last().map(|m| m.body.as_str()),
         Some("👍")
+    );
+    assert!(
+        rt.state
+            .timeline
+            .iter()
+            .all(|m| m.id != booplet_rune::unread_divider::MARKER_ID),
+        "sending clears the visit's divider"
     );
 }
 
@@ -407,9 +413,7 @@ fn a_reply_bar_shows_the_target_and_escape_cancels_without_losing_the_draft() {
         },
     );
     type_text(&mut rt, "on my way");
-    let before = rt.state.timeline.len();
     update(&mut rt, AppMsg::Submit);
-    assert_eq!(rt.state.timeline.len(), before + 1);
     let sent = rt.state.timeline.last();
     assert_eq!(sent.map(|m| m.body.as_str()), Some("my drafton my way"));
     assert_eq!(
@@ -570,9 +574,7 @@ fn the_attachments_menu_stages_a_mock_photo_and_submit_sends_it() {
         "the closed menu unmounts after its transition"
     );
 
-    let before = rt.state.timeline.len();
     update(&mut rt, AppMsg::Submit);
-    assert_eq!(rt.state.timeline.len(), before + 1);
     let sent = rt.state.timeline.last();
     assert_eq!(sent.map(|m| m.media.clone()), Some(Media::Image));
     assert!(sent.and_then(|m| m.photo).is_some());

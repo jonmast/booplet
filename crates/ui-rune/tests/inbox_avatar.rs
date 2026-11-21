@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::inbox_row::ROW_AVATAR_PT;
-use booplet_rune::keys::ChatAvatarKey;
+use booplet_rune::keys::{ChatAvatarKey, ChatHeaderAvatarKey};
 use booplet_rune::media_live::{MAX_INFLIGHT, MEDIA_BYTES, REQUEST_SCALE, avatar_px};
 use booplet_rune::view;
 use booplet_ui_model::backend::{Backend, MediaRequest};
@@ -98,12 +98,20 @@ fn backend(count: usize) -> (Rc<AvatarBackend>, Arc<Mutex<Recorded>>) {
 }
 
 fn runtime(count: usize) -> (Runtime<AppState>, Arc<Mutex<Recorded>>) {
+    runtime_at(count, 1000.0, 800.0)
+}
+
+fn runtime_at(
+    count: usize,
+    w: f32,
+    h: f32,
+) -> (Runtime<AppState>, Arc<Mutex<Recorded>>) {
     let (backend, recorded) = backend(count);
     let mut state = AppState::with_backend_for_test(backend, None);
     // A decoder is attached exactly as `AppSpec::setup` does in a window; the
     // no-op waker is enough for the in-process texture path.
     state.attach_waker(std::sync::Arc::new(|| {}));
-    let mut rt = Runtime::new(state, view::view, (1000.0, 800.0), Env::new(true, 1.0));
+    let mut rt = Runtime::new(state, view::view, (w, h), Env::new(true, 1.0));
     rt.on_key = Some(booplet_rune::input::on_key);
     rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
@@ -186,7 +194,8 @@ fn every_visible_row_asks_for_its_room_avatar_once() {
     assert_eq!(
         first.len(),
         window.len().min(MAX_INFLIGHT),
-        "one fetch per visible row, up to the cap"
+        "one fetch per visible row, up to the cap: {:?}",
+        first.iter().map(|r| (&r.key, &r.spec.mxc)).collect::<Vec<_>>()
     );
     let mut keys: Vec<String> = first.iter().map(|r| r.key.clone()).collect();
     keys.sort();
@@ -312,6 +321,55 @@ fn the_avatar_paints_with_a_fade_once_it_arrives() {
         .find(|e| e.key.as_deref() == Some(avatar.as_str()))
         .expect("the photo stays mounted");
     assert!(!landed.revealing, "the fade lands");
+    assert!((landed.opacity - 1.0).abs() < 0.01);
+}
+
+#[test]
+fn the_chat_header_fetches_its_room_avatar_without_the_sidebar() {
+    // booplet-rpl: in the compact layout the inbox rows (and their avatar
+    // planner) are unmounted while a chat is open, so the chat header used to
+    // stay on gradient initials forever even though the same room's inbox row
+    // showed the photo. The header must plan its own copy of that texture.
+    let (mut rt, recorded) = runtime_at(6, 400.0, 800.0);
+    assert!(
+        rt.presented("sidebar").is_none(),
+        "compact chat covers the inbox"
+    );
+    assert!(
+        rt.state.inbox_avatar_window().is_none(),
+        "no inbox row reported a window"
+    );
+
+    let id = "room-4".to_string();
+    rt.update(|s, tx| s.update(AppMsg::Select(id.clone()), tx));
+    rt.frame(1.0 / 60.0);
+
+    let key = avatar_key(&id);
+    assert!(
+        requests(&recorded).iter().any(|r| r.key == key),
+        "the header planned the room avatar at the row's shared texture key"
+    );
+    deliver(&mut rt, &key, png_bytes());
+
+    let header = ChatHeaderAvatarKey::new(&id);
+    let fade = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(header.as_str()))
+        .expect("the header paints the fetched room photo");
+    assert!(
+        fade.revealing || fade.moving || fade.opacity < 1.0,
+        "the header photo fades in like the inbox row's"
+    );
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    let landed = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(header.as_str()))
+        .expect("the header photo stays mounted");
+    assert!(!landed.revealing, "the header fade lands");
     assert!((landed.opacity - 1.0).abs() < 0.01);
 }
 
