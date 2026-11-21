@@ -34,14 +34,26 @@ pub fn badge_text(net: Network, base: f32, color: Color) -> El {
         .color(color)
 }
 
+/// The 15 pt network badge itself: the service's real logo on its brand tile,
+/// or the generated glyph for `Network::Other` (and any future unbranded
+/// network). `ring` is the surface behind it, cut out around the tile.
+pub fn network_badge_at(net: Network, ring: Color, sk: &Skin) -> El {
+    match crate::network_marks::tile(15.0, net) {
+        Some(tile) => tile.border(2.0, ring),
+        None => el()
+            .size(15.0, 15.0)
+            .radius(7.5)
+            .fill(tok::accent(net.accent_slot(), sk.dark))
+            .border(2.0, ring)
+            .center()
+            .child(badge_text(net, 8.5, badge_ink()).a11y_hidden()),
+    }
+}
+
 fn network_badge(size: f32, net: Network, sk: &Skin) -> El {
     el().absolute(size - 15.0, size - 15.0)
         .size(15.0, 15.0)
-        .radius(7.5)
-        .fill(tok::accent(net.accent_slot(), sk.dark))
-        .border(2.0, sk.sidebar)
-        .center()
-        .child(badge_text(net, 8.5, badge_ink()).a11y_hidden())
+        .child(network_badge_at(net, sk.sidebar, sk))
 }
 
 fn initials_disc(seed: u64, name: &str, size: f32, sk: &Skin) -> El {

@@ -693,6 +693,13 @@ pub(super) fn field_view(
 
 #[cfg(not(feature = "live"))]
 fn network_badge(net: Network, label: &str, sk: &Skin, size: f32) -> El {
+    // A first-class network wears its official mark on the brand tile. The
+    // rest (an add flow for a bridge outside the six) keep the generated
+    // accent tile, where a Slack row reads better with its own initial than
+    // with a dot.
+    if let Some(tile) = crate::network_marks::tile(size, net) {
+        return tile;
+    }
     let accent = rune::tok::accent(net.accent_slot(), sk.dark);
     // `Network::Other` has a bullet for a badge; a Slack row reads better with
     // its own initial than with a dot.

@@ -701,14 +701,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
                             .child(
                                 el().absolute(11.0, 11.0)
                                     .size(15.0, 15.0)
-                                    .radius(7.5)
-                                    .fill(rune::tok::accent(net.accent_slot(), sk.dark))
-                                    .border(2.0, sk.bg)
-                                    .center()
-                                    .child(
-                                        crate::view::widgets::badge_text(net, 8.5, Color::WHITE)
-                                            .a11y_hidden(),
-                                    ),
+                                    .child(crate::view::widgets::network_badge_at(net, sk.bg, sk)),
                             ),
                         None => crate::view::widgets::avatar(seed, &msg.sender, 26.0, net, sk),
                     }

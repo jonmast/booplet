@@ -49,6 +49,16 @@ fn texts_under(rt: &Runtime<AppState>, key: &str) -> Vec<String> {
         .collect()
 }
 
+/// The accessibility roles drawn inside `key`: an `<icon>` is a real logo
+/// (`rune::icon`), a `text` run is the generated badge/name.
+fn roles_under(rt: &Runtime<AppState>, key: &str) -> Vec<&'static str> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| e.path.contains(key))
+        .map(|e| e.role)
+        .collect()
+}
+
 fn click_key(rt: &mut Runtime<AppState>, key: &str) {
     let r = rt
         .presented(key)
@@ -1218,11 +1228,24 @@ fn every_network_has_its_own_chip_and_badge() {
             "{net:?} has a network chip"
         );
         let labels = texts_under(&rt, key.as_str());
-        assert!(
-            labels.iter().any(|t| t == net.badge()),
-            "{net:?}'s chip draws {:?}, saw {labels:?}",
-            net.badge()
-        );
+        if net == Network::Other {
+            // No published mark: the generated glyph stays, spelled exactly as
+            // the model's badge.
+            assert!(
+                labels.iter().any(|t| t == net.badge()),
+                "{net:?}'s chip draws {:?}, saw {labels:?}",
+                net.badge()
+            );
+        } else {
+            // First-class networks draw their real logo (`network_marks`):
+            // an icon element, not a text badge. (The chip's name label can
+            // equal the old badge string — "SMS" — so only the icon proves it.)
+            let roles = roles_under(&rt, key.as_str());
+            assert!(
+                roles.contains(&"icon"),
+                "{net:?}'s chip draws no logo icon, roles {roles:?}"
+            );
+        }
         assert!(
             labels.iter().any(|t| t == net.label()),
             "{net:?}'s chip names the network, saw {labels:?}"

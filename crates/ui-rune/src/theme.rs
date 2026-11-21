@@ -166,13 +166,15 @@ pub fn mention_fill(dark: bool) -> Color {
     }
 }
 
-/// Ink for a network badge's glyph on a brand fill.
+/// Ink for a generated network badge glyph on a brand fill.
 ///
-/// The glyphs are text ("SMS", "WA", "SIG"), so they need WCAG AA 4.5:1. White
-/// fails on every one of the six brand accents (measured 2.4–4.3:1 in QA round
-/// 2, P3-3); this near-black clears it on all six in both palettes, including
-/// the rail dot's 90 % fill composited over the rail or sidebar. The test below
-/// measures every slot rather than trusting this comment.
+/// First-class networks draw their official logo on a brand tile
+/// (`crate::network_marks`); this fallback (`Network::Other`) is a text glyph
+/// ("·" or an initial), so it needs WCAG AA 4.5:1. White fails on every one of
+/// the six brand accents (measured 2.4–4.3:1 in QA round 2, P3-3); this
+/// near-black clears it on all six in both palettes, including the rail dot's
+/// 90 % fill composited over the rail or sidebar. The test below measures every
+/// slot rather than trusting this comment.
 pub fn badge_ink() -> Color {
     oklch(0.14, 0.01, 265.0)
 }
@@ -249,11 +251,16 @@ mod tests {
     }
 
     #[test]
-    fn every_network_badge_glyph_clears_wcag_aa_on_its_brand_fill() {
+    fn the_fallback_badge_glyph_clears_wcag_aa_on_accent_fills() {
         // QA round 2, P3-3: SMS 2.75:1 and WhatsApp 2.84:1 with white; the
         // other four were 4.03–4.29:1. The badge glyph is text, so the target is
         // 4.5:1, in both palettes, on the opaque avatar badge and on the rail's
         // 90 % dot composited over either surface it can sit on.
+        //
+        // First-class networks now draw their real logo on a brand tile
+        // (`network_marks`), which is a logotype, not text. This still guards
+        // the generated fallback: `Network::Other`, and any network added to
+        // the model before it gets a mark.
         for dark in [true, false] {
             let sk = Skin::new(dark);
             for slot in 0..tok::ACCENT_NAMES.len() {

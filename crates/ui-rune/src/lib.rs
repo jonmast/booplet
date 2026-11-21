@@ -47,6 +47,7 @@ pub mod media_video;
 pub mod media_viewer;
 pub mod media_voice;
 pub mod motion;
+pub mod network_marks;
 pub mod notify;
 #[cfg(not(feature = "live"))]
 pub mod photos;

@@ -307,7 +307,12 @@ fn network_chip(s: &AppState, net: Network, sk: &Skin) -> El {
             detail
         ))
         .motion(tok::motion::POP)
-        .child(badge_text(net, 10.5, accent))
+        .child(match crate::network_marks::tile(16.0, net) {
+            Some(tile) => tile,
+            // `Network::Other` keeps the generated glyph (the chip's accent),
+            // as the avatar badge does.
+            None => badge_text(net, 10.5, accent),
+        })
         .child(
             text(net.label())
                 .font(TextStyle::new(12.0, if active { 600.0 } else { 500.0 }))

@@ -803,11 +803,14 @@ fn the_avatar_hangs_off_the_first_bubble_not_its_chips() {
         })
         .expect("the first bubble's reaction chip");
     // The 26 pt avatar's network badge sits at (11, 11) inside it, so the
-    // avatar's bottom is the badge's y + 15.
-    let badge = elements
+    // avatar's bottom is the badge's y + 15. The badge is a real logo
+    // (`network_marks`), an icon element, not a "TG" text run.
+    let badges: Vec<_> = elements
         .iter()
-        .find(|e| e.text.as_deref() == Some("TG") && e.path.contains("msg-react-1"))
-        .expect("the avatar's network badge");
+        .filter(|e| e.role == "icon" && e.path.contains("msg-react-1"))
+        .collect();
+    assert_eq!(badges.len(), 1, "one logo in the avatar: {}", badges.len());
+    let badge = badges[0];
     let avatar_bottom = badge.rect[1] + 15.0;
     assert!(
         avatar_bottom <= chip.rect[1] + 0.5,
