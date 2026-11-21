@@ -285,6 +285,38 @@ mod tests {
         );
     }
 
+    /// booplet-5gs on the live path: the SDK owns the echo, but the UI's draft
+    /// map still has to be told the text left the composer.
+    #[cfg(feature = "live-send")]
+    #[test]
+    fn a_sent_live_message_does_not_reappear_as_a_draft() {
+        let (mut state, _sent) = state_over(GateBackend::default());
+        let chat_id = state.selected.clone();
+        let mut tx = Tx::default();
+        state.update(AppMsg::DraftChanged, &mut tx);
+        assert_eq!(state.draft_text(&chat_id).as_deref(), Some("hello live"));
+
+        state.update(AppMsg::Send, &mut tx);
+        assert!(state.composer.text.is_empty(), "send clears the composer");
+        assert_eq!(
+            state.draft_text(&chat_id),
+            None,
+            "the live send also clears the stored draft"
+        );
+
+        // Leave and come back: `select` reads the draft map, which must be empty.
+        state
+            .chats
+            .push(Chat::empty("room-b", "Room B", Network::Other));
+        state.update(AppMsg::Select("room-b".into()), &mut tx);
+        state.update(AppMsg::Select(chat_id.clone()), &mut tx);
+        assert!(
+            state.composer.text.is_empty(),
+            "re-entering the chat must not restore the sent text"
+        );
+        assert_eq!(state.draft_text(&chat_id), None);
+    }
+
     #[test]
     fn a_refused_live_send_puts_the_draft_back() {
         let (mut state, _sent) = state_over(GateBackend::default());

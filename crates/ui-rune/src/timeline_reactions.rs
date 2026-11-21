@@ -54,14 +54,20 @@ pub fn row_for(s: &AppState, msg: &Msg, sk: &Skin, _mine: bool) -> El {
         let emoji = reaction.emoji.clone();
         let count = reaction.count;
         let mine = reaction.mine;
-        let pill_el = pill(mine, sk)
+        let mut pill_el = pill(mine, sk)
             .key(ReactionPillKey::new(format!("{}-{}", msg.id, reaction.emoji)).as_str())
-            .label(if mine {
+            .label(if !s.can_react() {
+                format!("{} reaction (read-only)", reaction.emoji)
+            } else if mine {
                 format!("{} reaction, yours — press to remove", reaction.emoji)
             } else {
                 format!("{} reaction — press to add yours", reaction.emoji)
-            })
-            .on_press_tx({
+            });
+        // A live account cannot react (text and replies are the only allowed
+        // writes), so the pill is a read-only tally: no toggle callback at all.
+        // Hovering and the secondary press still open "who reacted".
+        if s.can_react() {
+            pill_el = pill_el.on_press_tx({
                 let msg_id = msg_id.clone();
                 let emoji = emoji.clone();
                 move |s: &mut AppState, tx: &mut rune::Tx| {
@@ -74,7 +80,9 @@ pub fn row_for(s: &AppState, msg: &Msg, sk: &Skin, _mine: bool) -> El {
                         tx,
                     )
                 }
-            })
+            });
+        }
+        let pill_el = pill_el
             .on_hover_change({
                 let msg_id = msg_id.clone();
                 let emoji = emoji.clone();

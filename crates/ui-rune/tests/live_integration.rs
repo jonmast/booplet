@@ -641,6 +641,77 @@ fn launch_opens_the_chat_the_last_session_ended_on() {
     let _ = std::fs::remove_dir_all(path.parent().unwrap_or(&path));
 }
 
+// ---------------------------------------------------------------------------
+// Reactions are a write: a live account does not offer them (booplet-0ud)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_live_account_offers_no_reaction_controls() {
+    use booplet_ui_model::model::Reaction;
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let cancels = Arc::new(Mutex::new(Vec::new()));
+    let mut state = state_with(requests, cancels, None);
+    assert!(!state.can_react(), "a live account is reaction-read-only");
+
+    let mut msg = text("$r1");
+    msg.reactions = vec![Reaction::new("👍", 2, false)];
+    state.timeline = vec![msg];
+    state.menus.message = Some("$r1".into());
+
+    // The fallback explains the actual rule: this build *does* send text, so
+    // "read-only account" was misleading.
+    let mut tx = Tx::default();
+    state.update(
+        AppMsg::React {
+            chat_id: state.selected.clone(),
+            msg_id: "$r1".into(),
+            emoji: "👍".into(),
+        },
+        &mut tx,
+    );
+    assert!(
+        state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("text and replies only")),
+        "the refusal names the allowed writes: {:?}",
+        state.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+    assert!(
+        !state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("Read-only account")),
+        "the whole account is not read-only: it sends text"
+    );
+
+    let mut rt = Runtime::new(
+        state,
+        booplet_rune::view::view,
+        (1000.0, 800.0),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert!(
+        !keys
+            .iter()
+            .any(|k| k.starts_with("message-menu-item-$r1-quick-")),
+        "the context menu must not offer quick reactions: {keys:?}"
+    );
+    assert!(
+        !keys.iter().any(|k| k == "message-menu-item-$r1-react-more"),
+        "the context menu must not open a reaction picker: {keys:?}"
+    );
+    // Reading reactions stays allowed: the pill still renders.
+    assert!(
+        keys.iter().any(|k| k == "reaction-$r1-👍"),
+        "an existing reaction is still shown: {keys:?}"
+    );
+}
+
 #[test]
 fn a_stale_or_missing_last_chat_falls_back_to_the_first_row() {
     let path = temp_state("stale");

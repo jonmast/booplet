@@ -903,6 +903,16 @@ impl AppState {
         }
     }
 
+    /// The account may add or remove a reaction.
+    ///
+    /// The user's one live exception is text, replies and a single attachment;
+    /// `scripts/check-readonly.sh` forbids a reaction write in every live
+    /// module. So a live account is reaction-read-only even on a `live-send`
+    /// build, and the UI must not offer the action rather than let it fail.
+    pub fn can_react(&self) -> bool {
+        !self.backend.is_live()
+    }
+
     // -- update -------------------------------------------------------------
 
     pub fn update(&mut self, msg: AppMsg, tx: &mut Tx) {
@@ -1173,6 +1183,9 @@ impl AppState {
                 self.menus.reactors = None;
             }
             AppMsg::ReactionPicker(id) => {
+                if !self.can_react() {
+                    return;
+                }
                 self.menus.picker = id;
                 self.menus.message = None;
                 self.menus.reactors = None;
@@ -1813,9 +1826,24 @@ impl AppState {
         // accepts synchronously and keeps its own echo.
         let _ = self.backend.send(&chat_id, &body);
         self.composer.clear();
+        self.clear_draft(&chat_id);
         self.composer.focused = true;
         self.toasts.retain(|t| !t.text.is_empty());
         tx.scroll_to_bottom(TimelineKey::raw().as_str());
+    }
+
+    /// Forget the stored draft for `chat_id` once its text has gone out.
+    ///
+    /// The composer and the per-chat draft map are two copies of the same text:
+    /// clearing only the live composer left the map's value behind, so leaving
+    /// and re-entering the chat repopulated the composer with the sent message
+    /// (booplet-5gs). Both send paths and the attachment caption path call this
+    /// after a successful hand-off; a refused send keeps the draft.
+    fn clear_draft(&mut self, chat_id: &str) {
+        self.drafts.remove(chat_id);
+        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+            chat.draft = false;
+        }
     }
 
     /// The live half of [`Self::send_with_reply`]: the SDK makes the echo, so
@@ -1845,6 +1873,7 @@ impl AppState {
         }
         self.now = now;
         self.composer.clear();
+        self.clear_draft(&chat_id);
         self.composer.focused = true;
         self.toasts.retain(|t| !t.text.is_empty());
         tx.scroll_to_bottom(TimelineKey::raw().as_str());
@@ -2034,8 +2063,12 @@ impl AppState {
     }
 
     fn react(&mut self, chat_id: &str, msg_id: &str, emoji: &str) {
-        if self.backend.is_live() {
-            self.toast("Read-only account — reactions are disabled".into());
+        if !self.can_react() {
+            // Separate from the generic read-only toast: a live-send build does
+            // send text, but reactions are outside the allowed write set.
+            self.toast(
+                "Reactions aren't available here — this build sends text and replies only".into(),
+            );
             return;
         }
         if chat_id != self.selected {
@@ -2393,9 +2426,21 @@ impl AppState {
             BackendEvent::SendRejected { chat_id, body } => {
                 // The send never became an echo: put the text back so a refused
                 // live send cannot silently eat the draft (P12).
-                if chat_id == self.selected && self.composer.text.trim().is_empty() {
-                    self.composer.replace_text(body);
-                    self.composer.focused = true;
+                if chat_id == self.selected {
+                    if self.composer.text.trim().is_empty() {
+                        self.composer.replace_text(body);
+                        self.composer.focused = true;
+                    }
+                    // The send had already cleared the stored draft; resync it
+                    // with the composer so leaving the chat cannot lose it.
+                    self.update(AppMsg::DraftChanged, tx);
+                } else {
+                    // The user switched away before the refusal: keep the text
+                    // as that chat's draft instead of dropping it.
+                    self.drafts.insert(chat_id.clone(), body);
+                    if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
+                        chat.draft = true;
+                    }
                 }
                 self.toast("Could not send — your message is back in the composer".into());
             }
@@ -3133,6 +3178,7 @@ impl AppState {
             self.pending_attach = Some((txn, staged.clone()));
             self.now = now;
             self.composer.clear();
+            self.clear_draft(&chat_id);
             self.focus_composer(tx);
             tx.scroll_to_bottom(TimelineKey::raw().as_str());
             return;
@@ -3187,6 +3233,7 @@ impl AppState {
             row.tick = Tick::Sending;
         }
         self.composer.clear();
+        self.clear_draft(&chat_id);
         self.focus_composer(tx);
         tx.scroll_to_bottom(TimelineKey::raw().as_str());
     }
@@ -3458,6 +3505,40 @@ mod tests {
     }
 
     #[test]
+    fn a_sent_message_does_not_come_back_as_a_draft() {
+        // booplet-5gs: send cleared the live composer but left the per-chat
+        // draft map alone, so re-entering the chat restored the sent text.
+        let mut state = AppState::fixture();
+        let first = state.selected.clone();
+        let second = state.chats[1].id.clone();
+        let mut tx = tx();
+        state.composer.text = "see you at six".into();
+        state.update(AppMsg::DraftChanged, &mut tx);
+        assert_eq!(state.draft_text(&first).as_deref(), Some("see you at six"));
+
+        state.update(AppMsg::Send, &mut tx);
+        assert!(state.composer.text.is_empty(), "send clears the composer");
+        assert_eq!(
+            state.draft_text(&first),
+            None,
+            "send also clears the stored draft"
+        );
+
+        state.update(AppMsg::Select(second), &mut tx);
+        state.update(AppMsg::Select(first.clone()), &mut tx);
+        assert!(
+            state.composer.text.is_empty(),
+            "re-entering the chat must not restore the sent text"
+        );
+        assert_eq!(state.draft_text(&first), None);
+        assert_eq!(
+            state.chat(&first).map(|c| c.draft),
+            Some(false),
+            "the inbox row is not a draft row after the send"
+        );
+    }
+
+    #[test]
     fn action_msgs_are_clamped() {
         let mut state = AppState::fixture();
         state.update(AppMsg::SwitcherMove(-5), &mut tx());
@@ -3507,6 +3588,10 @@ mod tests {
         assert!(
             !state.can_compose(),
             "a live backend must not send by default"
+        );
+        assert!(
+            !state.can_react(),
+            "no live build may send a reaction (text/replies only)"
         );
         assert!(!cfg!(feature = "live-send"));
         // A test must never resolve (or create) `ui-state.json` in the real

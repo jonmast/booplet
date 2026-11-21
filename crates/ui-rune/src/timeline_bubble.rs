@@ -430,11 +430,11 @@ fn action(
         )
 }
 
-/// The actions a hovered message shows: react, reply, and — on your own — edit
-/// and delete. It mounts in flow under the bubble (so it never covers the body)
-/// and pops in, which is the affordance both reactions and replies need.
-fn action_bar(msg: &Msg, sk: &Skin) -> El {
-    let react_id = msg.id.clone();
+/// The actions a hovered message shows: react (mock only — a live account
+/// cannot write one), reply, and — on your own — edit and delete. It mounts in
+/// flow under the bubble (so it never covers the body) and pops in, which is the
+/// affordance both reactions and replies need.
+fn action_bar(msg: &Msg, sk: &Skin, can_react: bool) -> El {
     let reply = (
         msg.sender.clone(),
         crate::util::one_line(&msg.body, 60),
@@ -454,8 +454,12 @@ fn action_bar(msg: &Msg, sk: &Skin) -> El {
             Color::BLACK.alpha(if sk.dark { 0.3 } else { 0.12 }),
         )
         .transition(crate::motion::pop_in(0.8))
-        .motion(rune::tok::motion::POP)
-        .child(action(
+        .motion(rune::tok::motion::POP);
+    // Reaction is not in the live account's allowed writes, so its hover bar
+    // offers reply/edit/delete only.
+    if can_react {
+        let react_id = msg.id.clone();
+        bar = bar.child(action(
             &msg.id,
             "react",
             "❤",
@@ -471,24 +475,25 @@ fn action_bar(msg: &Msg, sk: &Skin) -> El {
                     tx,
                 )
             },
-        ))
-        .child(action(
-            &msg.id,
-            "reply",
-            "↩",
-            "Reply",
-            sk,
-            move |s, tx| {
-                s.update(
-                    AppMsg::ReplyTo {
-                        sender: reply.0.clone(),
-                        excerpt: reply.1.clone(),
-                        msg_id: reply.2.clone(),
-                    },
-                    tx,
-                )
-            },
         ));
+    }
+    bar = bar.child(action(
+        &msg.id,
+        "reply",
+        "↩",
+        "Reply",
+        sk,
+        move |s, tx| {
+            s.update(
+                AppMsg::ReplyTo {
+                    sender: reply.0.clone(),
+                    excerpt: reply.1.clone(),
+                    msg_id: reply.2.clone(),
+                },
+                tx,
+            )
+        },
+    ));
     if msg.mine {
         let edit_id = msg.id.clone();
         let del_id = msg.id.clone();
@@ -631,7 +636,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             } else {
                 bar.justify_start()
             };
-            bar.child(action_bar(msg, sk))
+            bar.child(action_bar(msg, sk, s.can_react()))
         });
 
     // The avatar hangs off the *group's first bubble*, not off the row below it

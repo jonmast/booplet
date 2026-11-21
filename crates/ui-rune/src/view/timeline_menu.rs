@@ -43,7 +43,8 @@ pub fn overlays(s: &AppState, sk: &Skin) -> Vec<El> {
         );
         out.push(context_menu(s, msg, sk));
     }
-    if let Some(id) = s.menus.picker.as_deref()
+    if s.can_react()
+        && let Some(id) = s.menus.picker.as_deref()
         && let Some(msg) = s.timeline.iter().find(|m| m.id == id)
     {
         out.push(
@@ -184,37 +185,41 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         .origin(if msg.mine { 0.86 } else { 0.14 }, 0.0)
         .transition(motion::pop_in(0.9));
 
-    // Beeper's six quick reactions first, then the named items.
-    let mut quick = row().w_full().gap(2.0).items_center();
-    for emoji in timeline_menu::QUICK {
-        let id = msg.id.clone();
-        quick = quick.child(
-            el().key(MessageMenuItemKey::new(format!("{}-quick-{emoji}", msg.id)))
-                .size(32.0, 30.0)
-                .radius(7.0)
-                .center()
-                .hover(sk.hover)
-                .press_scale(0.86)
-                .label(format!("React with {emoji}"))
-                .child(
-                    text(emoji.to_string())
-                        .font(TextStyle::new(16.0, 400.0))
-                        .a11y_hidden(),
-                )
-                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-                    s.update(
-                        AppMsg::React {
-                            chat_id: s.selected.clone(),
-                            msg_id: id.clone(),
-                            emoji: emoji.to_string(),
-                        },
-                        tx,
-                    );
-                    s.update(AppMsg::MessageMenu(None), tx);
-                }),
-        );
+    // Beeper's six quick reactions first, then the named items. A live
+    // account is reaction-read-only (only text and replies may be sent), so the
+    // menu does not offer reactions there instead of failing after the click.
+    if s.can_react() {
+        let mut quick = row().w_full().gap(2.0).items_center();
+        for emoji in timeline_menu::QUICK {
+            let id = msg.id.clone();
+            quick = quick.child(
+                el().key(MessageMenuItemKey::new(format!("{}-quick-{emoji}", msg.id)))
+                    .size(32.0, 30.0)
+                    .radius(7.0)
+                    .center()
+                    .hover(sk.hover)
+                    .press_scale(0.86)
+                    .label(format!("React with {emoji}"))
+                    .child(
+                        text(emoji.to_string())
+                            .font(TextStyle::new(16.0, 400.0))
+                            .a11y_hidden(),
+                    )
+                    .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                        s.update(
+                            AppMsg::React {
+                                chat_id: s.selected.clone(),
+                                msg_id: id.clone(),
+                                emoji: emoji.to_string(),
+                            },
+                            tx,
+                        );
+                        s.update(AppMsg::MessageMenu(None), tx);
+                    }),
+            );
+        }
+        menu = menu.child(quick).child(separator(sk));
     }
-    menu = menu.child(quick).child(separator(sk));
 
     let reply = (
         msg.sender.clone(),
@@ -241,17 +246,19 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             s.update(AppMsg::MessageMenu(None), tx);
         },
     ));
-    let react_id = msg.id.clone();
-    menu = menu.child(item(
-        &msg.id,
-        "react-more",
-        "☺",
-        "React…",
-        true,
-        false,
-        sk,
-        move |s, tx| s.update(AppMsg::ReactionPicker(Some(react_id.clone())), tx),
-    ));
+    if s.can_react() {
+        let react_id = msg.id.clone();
+        menu = menu.child(item(
+            &msg.id,
+            "react-more",
+            "☺",
+            "React…",
+            true,
+            false,
+            sk,
+            move |s, tx| s.update(AppMsg::ReactionPicker(Some(react_id.clone())), tx),
+        ));
+    }
     menu = menu.child(separator(sk));
 
     let copy_id = msg.id.clone();
@@ -350,7 +357,6 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             },
         ));
     }
-    let _ = s;
     menu
 }
 
@@ -415,6 +421,9 @@ fn item(
 // ---------------------------------------------------------------------------
 
 fn reaction_picker(s: &AppState, msg: &Msg, sk: &Skin) -> El {
+    if !s.can_react() {
+        return el();
+    }
     let mut quick = row().w_full().gap(3.0).items_center();
     for emoji in timeline_menu::QUICK {
         quick = quick.child(picker_cell(s, msg, emoji, 36.0, 34.0, 18.0, sk));
