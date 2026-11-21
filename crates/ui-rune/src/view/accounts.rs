@@ -176,7 +176,7 @@ fn body(s: &AppState, sk: &Skin, cw: f32) -> El {
         let rows: Vec<&Account> = s
             .accounts
             .iter()
-            .filter(|a| is_on_device(a.network) == on_device)
+            .filter(|a| a.is_on_device() == on_device)
             .filter(|a| !a.state.needs_attention())
             .collect();
         if rows.is_empty() {
@@ -686,10 +686,6 @@ pub(crate) fn network_label(account: &Account) -> String {
 
 fn plural(count: usize) -> &'static str {
     if count == 1 { "" } else { "s" }
-}
-
-fn is_on_device(network: Network) -> bool {
-    matches!(network, Network::IMessage | Network::Sms)
 }
 
 /// A state's colour: green when messages flow, amber while a bridge works,

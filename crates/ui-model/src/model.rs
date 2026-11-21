@@ -615,6 +615,23 @@ pub struct Account {
     pub message: Option<String>,
 }
 
+impl Account {
+    /// Whether this login's bridge runs on *this* machine.
+    ///
+    /// Only Beeper local bridges do, and `com.beeper.bridge_state` names them
+    /// with a `local-` bridge id (their rooms live on `*.beeper.local`). The
+    /// network is not a signal: Google Messages (`gmessages`/SMS) and iMessage
+    /// are cloud bridges that reach the user's phone or Apple ID from Beeper's
+    /// servers, so they belong under "Cloud" even though the messages arrive on
+    /// a phone. Self-hosted (`isSelfHosted`) bridges are still remote.
+    pub fn is_on_device(&self) -> bool {
+        self.bridge_id
+            .trim()
+            .to_ascii_lowercase()
+            .starts_with("local-")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Inbox filters
 // ---------------------------------------------------------------------------
@@ -682,6 +699,36 @@ mod tests {
         assert_eq!(Network::from_bridge_id("gmessages"), Network::Sms);
         assert_eq!(Network::from_bridge_id("imessage"), Network::IMessage);
         assert_eq!(Network::from_bridge_id("slack"), Network::Other);
+    }
+
+    fn account(network: Network, bridge_id: &str) -> Account {
+        Account {
+            network,
+            display_name: String::new(),
+            state: AccountState::Connected,
+            bridge_id: bridge_id.into(),
+            login_id: None,
+            username: None,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn only_local_bridges_are_on_device() {
+        // Google Messages/SMS and iMessage are cloud bridges: the phone (or
+        // Apple ID) is remote, not this machine. Grouping by network put the
+        // Google SMS login under "ON THIS DEVICE" (booplet-mce).
+        assert!(!account(Network::Sms, "gmessages").is_on_device());
+        assert!(!account(Network::Sms, "sms").is_on_device());
+        assert!(!account(Network::IMessage, "imessage").is_on_device());
+        assert!(!account(Network::IMessage, "imessagecloud").is_on_device());
+        assert!(!account(Network::WhatsApp, "whatsapp").is_on_device());
+        // A Beeper local bridge is the only on-device kind, and the bridge id
+        // says so (the network it carries is irrelevant).
+        assert!(account(Network::WhatsApp, "local-whatsapp").is_on_device());
+        assert!(account(Network::Sms, "LOCAL-gmessages").is_on_device());
+        // No bridge id (an inferred account) is never claimed to be local.
+        assert!(!account(Network::Other, "").is_on_device());
     }
 
     #[test]
