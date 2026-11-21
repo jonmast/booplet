@@ -8,13 +8,18 @@
 #
 # Jobs:
 #   prepare   validates the tag and derives the version used in asset names.
-#   linux     builds `--release --features live,live-send` on Ubuntu 24.04 and
-#             packages a tar.gz. Dependencies come from apt, not the nix
+#   linux     builds `--release --features live,live-send,heic` on Ubuntu 24.04
+#             and packages a tar.gz. Dependencies come from apt, not the nix
 #             devshell: a nix-built binary would link against the runner's
-#             glibc/nix store and would not run on ordinary distributions.
+#             glibc/nix store and would not run on ordinary distributions. HEIC
+#             links the distro's libheif, so the tarball needs `libheif1` at
+#             runtime (documented under "Release builds" in README.md).
 #   macos     builds and packages the .app on macos-15 (Apple silicon) through
-#             `scripts/mac-app`, which ad-hoc signs the bundle (`codesign -s -`),
-#             then zips it with `ditto`.
+#             `scripts/mac-app`, with HEIC from Homebrew's libheif. The script
+#             copies libheif and its non-system dylib closure into
+#             Contents/Frameworks and rewrites the install names, so the .app
+#             runs without Homebrew. It then ad-hoc signs the bundle
+#             (`codesign -s -`) and the job zips it with `ditto`.
 #   release   publishes both artifacts to a DRAFT GitHub release; nothing is
 #             published until a human edits and publishes the draft.
 #
@@ -93,14 +98,23 @@ jobs:
             libxkbcommon-dev libwayland-dev libvulkan-dev \
             libgl1-mesa-dev libegl1-mesa-dev \
             libfontconfig1-dev libfreetype-dev libasound2-dev \
-            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libxinerama-dev \
+            libheif-dev
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-linux
-      - name: Build booplet-rune (release, live + live-send)
+      - name: Build booplet-rune (release, live + live-send + heic)
         run: |
-          cargo build --release --locked -p booplet-rune --features live,live-send
+          cargo build --release --locked -p booplet-rune --features live,live-send,heic
+      - name: Check the runtime link set (heic)
+        run: |
+          set -euo pipefail
+          # The tarball is dynamically linked: HEIC needs the distro's libheif1
+          # (plus libde265/x265/... as its own dependencies). readelf only reads
+          # the ELF headers; the live binary is never started here.
+          readelf -d target/release/booplet-rune | tee /tmp/needed.txt
+          grep -q 'libheif\.so' /tmp/needed.txt
       - name: Package the Linux tarball
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -137,15 +151,46 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-macos
-      - name: Build and package the .app (ad-hoc signed)
+      - name: Install the HEIC dependency (Homebrew libheif)
+        run: brew install libheif
+      - name: Build and package the .app (HEIC bundled, ad-hoc signed)
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           BOOPLET_VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
-          scripts/mac-app --features live,live-send
-          ditto -c -k --keepParent dist/Booplet.app \
+          # mac-app auto-detects heic, adds `brew --prefix libheif/lib` to
+          # LIBRARY_PATH for the link, and copies libheif + its closure into
+          # Contents/Frameworks with rewritten install names.
+          scripts/mac-app --features live,live-send,heic
+      - name: Verify the .app is self-contained
+        run: |
+          set -euo pipefail
+          app="dist/Booplet.app"
+          ls -l "$app/Contents/Frameworks"
+          # libheif itself must be inside the bundle, not linked from Homebrew.
+          compgen -G "$app/Contents/Frameworks/libheif*.dylib" >/dev/null
+          # Every Mach-O load command must be a system library or a bundled one.
+          deps=$(find "$app/Contents/MacOS" "$app/Contents/Frameworks" -type f \
+            -exec otool -L {} + | awk '/^[[:space:]]/ {print $1}')
+          bad=$(printf '%s\n' "$deps" | grep -Ev \
+            '^(/usr/lib/|/System/Library/|@executable_path/\.\./Frameworks/)' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::unbundled dylib dependency:"; printf '%s\n' "$bad"; exit 1
+          fi
+          missing=$(printf '%s\n' "$deps" \
+            | grep '^@executable_path/\.\./Frameworks/' \
+            | while IFS= read -r dep; do
+                [ -f "$app/Contents/Frameworks/${dep##*/}" ] || printf '%s\n' "$dep"
+              done)
+          if [ -n "$missing" ]; then
+            echo "::error::missing bundled dylib:"; printf '%s\n' "$missing"; exit 1
+          fi
+          codesign --verify --deep --strict --verbose=2 "$app"
+          ditto -c -k --keepParent "$app" \
             "dist/booplet-${VERSION}-macos-aarch64.zip"
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
       - uses: actions/upload-artifact@v4
         with:
           name: booplet-macos-aarch64

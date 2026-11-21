@@ -53,6 +53,23 @@ booplet probe        # unauthenticated endpoint reachability check
 
 `booplet sync-report --json` prints machine-readable output.
 
+## Release builds
+
+`v*` tags (and manual `workflow_dispatch` runs) build the Rune app in
+`.github/workflows/release.yml`, compiled with `live,live-send,heic` and
+published as a draft release:
+
+- `booplet-<version>-linux-x86_64.tar.gz` — a dynamically linked binary. HEIC
+  stills link the distro's **libheif1**, so that package is required to start
+  the release binary (Debian/Ubuntu: `apt install libheif1`; Fedora: `libheif`;
+  Arch: `libheif`); it pulls its own codec dependencies (libde265, x265, …).
+- `booplet-<version>-macos-aarch64.zip` — `Booplet.app` with libheif and its
+  non-system dylib closure inside `Contents/Frameworks`, so it does not need
+  Homebrew on the target Mac.
+
+The build never starts the app or talks to an account. `live-send` is compiled
+in to match the feature set the owner runs; see the read-only guarantee above.
+
 ## License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE).

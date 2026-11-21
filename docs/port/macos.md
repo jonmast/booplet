@@ -129,7 +129,8 @@ Other invocations:
 
 ```sh
 scripts/mac-app --features live      # read-only live backend
-scripts/mac-app --features heic      # needs Homebrew libheif on LIBRARY_PATH (see below)
+scripts/mac-app --features live,live-send,heic
+                                      # release shape; needs Homebrew libheif
 scripts/mac-app --sign "Developer ID Application: …" --entitlements entitlements.plist
 scripts/mac-app --no-build --open    # repackage/reopen an existing release binary
 ```
@@ -144,7 +145,8 @@ Bundle layout:
 dist/Booplet.app/Contents/
   Info.plist
   MacOS/booplet-rune
-  Resources/AppIcon.icns        # from crates/ui-rune/assets/AppIcon.png
+  Frameworks/                    # only with heic: libheif + its dylib closure
+  Resources/AppIcon.icns         # from crates/ui-rune/assets/AppIcon.png
   _CodeSignature/                # ad-hoc signature
 ```
 
@@ -161,22 +163,35 @@ Info.plist keys the script writes: `CFBundleIdentifier` (default
 white speech bubble); `--icon your-icon.png|.icns` replaces it without touching
 the script.
 
-### HEIC (why it stays off on macOS)
+### HEIC (bundled into the .app)
 
 `--features heic` declares libheif's C API by hand (`timeline_heic.rs`), so
-`cargo check` compiles it for Darwin with no headers or build script. **Linking**
-needs a libheif dylib that does not ship with macOS (ImageIO can decode HEIC, but
-this crate calls libheif, not ImageIO). The bundle recipe therefore does not
-enable it: a HEIC bubble keeps its placeholder and says "no decoder in this
-build". If you want HEIC on the Mac:
+the compiler needs no headers or build script. **Linking** still needs a libheif
+dylib that does not ship with macOS (ImageIO can decode HEIC, but this crate
+calls libheif, not ImageIO). `scripts/mac-app` handles both halves:
 
 ```sh
 brew install libheif
-LIBRARY_PATH="$(brew --prefix libheif)/lib" scripts/mac-app --features heic
+scripts/mac-app --features live,live-send,heic
 ```
 
-Note the dylib then has to be inside the bundle (or installed on the user's
-machine) before you can distribute it; the script does not bundle Homebrew dylibs.
+When `heic` is in `--features`, the script adds `$(brew --prefix libheif)/lib`
+to `LIBRARY_PATH` for the cargo invocation (override the prefix with
+`BOOPLET_LIBHEIF_PREFIX`). After copying the executable it walks `otool -L` over
+the binary and every copied dylib, copies the non-system closure (libheif,
+libde265, x265, aom/dav1d, libwebp, openjpeg, …) into
+`Contents/Frameworks`, rewrites each install name to
+`@executable_path/../Frameworks/<name>` with `install_name_tool`, re-signs each
+dylib (modifying a load command invalidates its signature on arm64), and only
+then signs the bundle. A `--no-build` run bundles whatever the existing binary
+actually links, so it stays correct when repackaging. `--no-bundle-libs` skips
+the copy step.
+
+The result runs on a Mac without Homebrew; the CI job verifies this by checking
+that every load command is either a system library or a file inside
+`Contents/Frameworks` before zipping. The ad-hoc signature is still local-only;
+a distributed build needs the Developer ID flow below, and nested dylibs are
+re-signed with the same identity.
 
 ## Cross-check (this host, Linux)
 
@@ -259,7 +274,7 @@ Notes:
 
 ## Smoke checklist (run on the Mac)
 
-Build the release shape first (`scripts/mac-app --features live,live-send`), and
+Build the release shape first (`brew install libheif && scripts/mac-app --features live,live-send,heic`), and
 the plain mock build (`scripts/mac-app`) for the visual checks. Tick each item;
 failures are the first real data this port gets on AppKit.
 
@@ -347,8 +362,10 @@ desktop.
   minutes. The live app cannot link chat networks (WhatsApp etc.) yet. No
   notifications (P11's `Desktop` seam is a no-op), no auto-update, no login
   item, no Dock/URL handles.
-* HEIC stays off (libheif is not a system library); video/voice playback uses the
-  port's Rust paths and is only proven on Linux so far.
+* HEIC is compiled in for release builds from Homebrew libheif and the closure
+  is bundled (see above), but the bundled `libheif` path has not been launched on
+  a Mac yet; the CI job's `otool`/`codesign` checks are the only evidence so far.
+  Video/voice playback uses the port's Rust paths and is only proven on Linux.
 * Universal binary, Intel Macs and macOS 26 Liquid Glass are untested. Minimum is
   11.0 per Rune's own `macos.11.0` build target.
 * The Darwin cross-check is a local gate only: no CI job runs it yet (the CI

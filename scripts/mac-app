@@ -11,17 +11,23 @@
 #
 #   scripts/mac-app                       # release build + dist/Booplet.app
 #   scripts/mac-app --features live       # read-only live backend
+#   scripts/mac-app --features live,live-send,heic
+#                                         # + libheif, bundled into the .app
 #   scripts/mac-app --sign "Developer ID Application: …" --entitlements …
 #   scripts/mac-app --open                # build, sign, then open the bundle
 #
 # Options:
-#   --features LIST     cargo features (e.g. live; live-send is user-only)
+#   --features LIST     cargo features (e.g. live; live-send is user-only).
+#                       `heic` finds Homebrew's libheif (or
+#                       BOOPLET_LIBHEIF_PREFIX), links it, and copies libheif +
+#                       its non-system dylib closure into Contents/Frameworks.
 #   --bundle-id ID      CFBundleIdentifier (default com.booplet.rune)
 #   --version VERSION   marketing version (default: git describe, else 0.1.0)
 #   --icon FILE         .icns or .png app icon (default: crates/ui-rune/assets/AppIcon.png)
 #   --no-icon           omit the icon (AppKit's generic app icon)
 #   --sign IDENTITY     codesign identity; "-" is ad-hoc (default), "none" skips
 #   --entitlements FILE codesign entitlements (Developer ID + hardened runtime)
+#   --no-bundle-libs    do not copy third-party dylibs into the bundle
 #   --no-build          package the existing target/release/booplet-rune
 #   --open              open the finished bundle
 #   -h, --help          this text
@@ -35,6 +41,7 @@ SIGN_IDENTITY="-"
 ENTITLEMENTS=""
 DO_BUILD=1
 DO_OPEN=0
+BUNDLE_LIBS=1
 FEATURES=""
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
@@ -50,6 +57,7 @@ while [ $# -gt 0 ]; do
     --no-icon)       ICON_MODE="none"; shift ;;
     --sign)          SIGN_IDENTITY="${2:?--sign needs an identity}"; shift 2 ;;
     --entitlements)  ENTITLEMENTS="${2:?--entitlements needs a file}"; shift 2 ;;
+    --no-bundle-libs) BUNDLE_LIBS=0; shift ;;
     --no-build)      DO_BUILD=0; shift ;;
     --open)          DO_OPEN=1; shift ;;
     -h|--help)       usage; exit 0 ;;
@@ -76,6 +84,31 @@ SHORT_VERSION="$(printf '%s' "$VERSION" | sed -E 's/[^0-9.].*$//; s/^\.//; s/\.$
 BUILD_VERSION="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || printf '1')"
 [ -n "$BUILD_VERSION" ] || BUILD_VERSION=1
 
+# `--features` is comma- or space-separated cargo syntax. The list is wrapped
+# in commas so a plain `case` match cannot confuse `heic` with `heic-foo`.
+feature_enabled() {
+  case ",${FEATURES//[[:space:]]/,}," in
+    *",$1,"*) return 0 ;;
+  esac
+  return 1
+}
+
+# The heic feature declares libheif's C API by hand and links `-lheif`
+# (crates/ui-rune/src/timeline_heic.rs). macOS ships no libheif dylib, so the
+# build needs a search path; Homebrew's is the one this script knows. It is
+# applied only to the cargo invocation's environment, and only when the feature
+# was asked for.
+if feature_enabled heic && [ "$DO_BUILD" = 1 ]; then
+  HEIF_PREFIX="${BOOPLET_LIBHEIF_PREFIX:-}"
+  if [ -z "$HEIF_PREFIX" ]; then
+    HEIF_PREFIX="$(brew --prefix libheif 2>/dev/null || true)"
+  fi
+  [ -n "$HEIF_PREFIX" ] && [ -f "$HEIF_PREFIX/lib/libheif.dylib" ] \
+    || die "heic needs libheif: brew install libheif (or set BOOPLET_LIBHEIF_PREFIX)"
+  export LIBRARY_PATH="$HEIF_PREFIX/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
+  echo "==> heic: linking libheif from $HEIF_PREFIX/lib"
+fi
+
 if [ "$DO_BUILD" = 1 ]; then
   echo "==> cargo build --release -p booplet-rune${FEATURES:+ --features $FEATURES}"
   FEATURE_ARGS=()
@@ -90,6 +123,142 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/booplet-rune"
 chmod 755 "$APP/Contents/MacOS/booplet-rune"
+
+# ---------------------------------------------------------------------------
+# Third-party dylibs (the heic build's libheif and its closure)
+# ---------------------------------------------------------------------------
+# A binary linked against `$(brew --prefix libheif)/lib` records an absolute
+# Homebrew path. On another Mac without that formula dyld cannot start it, so
+# every non-system dylib is copied into Contents/Frameworks and its load
+# command rewritten to `@executable_path/../Frameworks/<name>`. The closure is
+# walked with otool; @rpath/@loader_path references are resolved against the
+# referrer's LC_RPATH. This is deliberately done with the Xcode command-line
+# tools instead of dylibbundler: it saves a CI dependency and keeps the exact
+# same-toolchain logic that signs the app (install_name_tool invalidates a
+# copied dylib's ad-hoc signature, so each one is re-signed below).
+#
+# Signing order matters: nested dylibs first, the bundle last. A Developer ID
+# build uses the same identity for both; `--sign none` still ad-hoc signs the
+# dylibs because arm64 refuses to execute unsigned code.
+BREW_PREFIX="$(brew --prefix 2>/dev/null || true)"
+
+resolve_dylib() {
+  local referrer=$1 dep=$2 base dir rpath
+  base=${dep##*/}
+  case "$dep" in
+    @rpath/*)
+      # LC_RPATH can be absolute or @loader_path/@executable_path relative.
+      while IFS= read -r rpath; do
+        [ -n "$rpath" ] || continue
+        case "$rpath" in
+          @loader_path/*)
+            dir="$(cd "$(dirname "$referrer")" && pwd)/${rpath#@loader_path/}"
+            ;;
+          @executable_path/*)
+            dir="$APP/Contents/MacOS/${rpath#@executable_path/}"
+            ;;
+          *)
+            dir=$rpath
+            ;;
+        esac
+        if [ -f "$dir/$base" ]; then
+          printf '%s\n' "$dir/$base"
+          return 0
+        fi
+      done < <(otool -l "$referrer" \
+        | awk '/LC_RPATH/ { for (i = 0; i < 2; i++) getline; print $2 }')
+      ;;
+    @loader_path/*)
+      dir="$(cd "$(dirname "$referrer")" && pwd)/${dep#@loader_path/}"
+      if [ -f "$dir" ]; then printf '%s\n' "$dir"; return 0; fi
+      ;;
+    @executable_path/*)
+      dir="$APP/Contents/MacOS/${dep#@executable_path/}"
+      if [ -f "$dir" ]; then printf '%s\n' "$dir"; return 0; fi
+      ;;
+  esac
+  # Absolute install name, or a bottle whose recorded prefix moved: fall back
+  # to this Mac's Homebrew lib directories by basename.
+  for dir in "$dep" \
+      "${BREW_PREFIX:+$BREW_PREFIX/lib/$base}" \
+      "/opt/homebrew/lib/$base" "/usr/local/lib/$base"; do
+    [ -n "$dir" ] && [ -f "$dir" ] && { printf '%s\n' "$dir"; return 0; }
+  done
+  return 1
+}
+
+bundle_third_party_dylibs() {
+  local exe="$APP/Contents/MacOS/booplet-rune"
+  local fw="$APP/Contents/Frameworks"
+  local file dep base dest resolved
+  local -a queue=("$exe") bundled=()
+
+  local i=0
+  while [ "$i" -lt "${#queue[@]}" ]; do
+    file="${queue[$i]}"
+    i=$((i + 1))
+    while IFS= read -r dep; do
+      [ -n "$dep" ] || continue
+      case "$dep" in
+        /usr/lib/*|/System/Library/*) continue ;;
+      esac
+      base=${dep##*/}
+      dest="$fw/$base"
+      if [ -e "$dest" ]; then
+        continue
+      fi
+      resolved="$(resolve_dylib "$file" "$dep")" || {
+        die "cannot find $dep (needed by ${file##*/})"
+      }
+      mkdir -p "$fw"
+      cp -fL "$resolved" "$dest" || die "cannot copy $resolved"
+      chmod u+w "$dest"
+      bundled+=("$dest")
+      queue+=("$dest")
+    done < <(otool -L "$file" | sed 1d \
+      | sed -nE 's/^[[:space:]]+([^[:space:]]+) \(compatibility version.*/\1/p')
+  done
+
+  if [ "${#bundled[@]}" -eq 0 ]; then
+    echo "==> no third-party dylibs to bundle"
+    return 0
+  fi
+
+  # Every load command whose basename is now in the bundle points at it,
+  # whether it was an absolute path or @rpath.
+  for file in "$exe" "${bundled[@]}"; do
+    while IFS= read -r dep; do
+      [ -n "$dep" ] || continue
+      base=${dep##*/}
+      [ -f "$fw/$base" ] || continue
+      case "$dep" in
+        "@executable_path/../Frameworks/$base") continue ;;
+      esac
+      install_name_tool -change "$dep" \
+        "@executable_path/../Frameworks/$base" "$file"
+    done < <(otool -L "$file" | sed 1d \
+      | sed -nE 's/^[[:space:]]+([^[:space:]]+) \(compatibility version.*/\1/p')
+  done
+
+  local ident="$SIGN_IDENTITY"
+  [ "$ident" = "none" ] && ident="-"
+  for dest in "${bundled[@]}"; do
+    base=${dest##*/}
+    install_name_tool -id "@executable_path/../Frameworks/$base" "$dest"
+    echo "==> bundled $base"
+    if [ "$ident" = "-" ]; then
+      codesign --force --sign - "$dest" >/dev/null
+    else
+      codesign --force --options runtime --timestamp --sign "$ident" \
+        "$dest" >/dev/null
+    fi
+    codesign --verify --strict "$dest"
+  done
+}
+
+if [ "$BUNDLE_LIBS" = 1 ]; then
+  bundle_third_party_dylibs
+fi
 
 ICON_KEY=""
 
