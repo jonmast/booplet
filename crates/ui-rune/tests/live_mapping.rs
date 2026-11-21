@@ -168,6 +168,101 @@ fn a_bridge_late_row_from_yesterday_joins_its_section() {
     assert!(ts.windows(2).all(|pair| pair[0] <= pair[1]), "{ts:?}");
 }
 
+/// booplet-clu / booplet-jyi at the UI boundary: the divider must never be the
+/// last row (nothing unread below it) and must never be left above our own,
+/// already-read bubble after a send.
+#[test]
+fn the_new_messages_divider_stays_above_unread_content_only() {
+    let ctx = MapContext::new("@me:beeper.com", Network::WhatsApp);
+    let mut marker = timed("marker", 0);
+    marker.kind = Kind::ReadMarker;
+    let mut status = timed("$status", 1_750_000_000);
+    status.kind = Kind::SendStatus {
+        target: "$a".into(),
+        tick: Tick::Sent,
+    };
+    let mut own = timed("$m", 1_750_000_060);
+    own.own = true;
+    own.sender_id = "@me:beeper.com".into();
+
+    let (mut window, first) =
+        TimelineWindow::from_inputs(ctx, vec![timed("$a", 1_750_000_000), marker, status]);
+    let mut state = AppState::fixture();
+    let chat_id = state.selected.clone();
+    let mut tx = Tx::default();
+    state.update(
+        AppMsg::Backend(BackendEvent::TimelineReset {
+            chat_id: chat_id.clone(),
+            rows: first,
+        }),
+        &mut tx,
+    );
+    let marker_rows = |state: &AppState| {
+        state
+            .timeline
+            .iter()
+            .filter(|row| row.body == "New messages")
+            .count()
+    };
+    assert_eq!(marker_rows(&state), 0, "nothing visible below the marker");
+
+    // The send appends the echo and then its delivery report after the
+    // marker's source position. The divider must not appear below them.
+    for value in [own, {
+        let mut status = timed("$status2", 1_750_000_060);
+        status.kind = Kind::SendStatus {
+            target: "$m".into(),
+            tick: Tick::Delivered,
+        };
+        status
+    }] {
+        let changes = window.apply(SourceDiff::PushBack { value });
+        state.update(
+            AppMsg::Backend(BackendEvent::TimelineChanges {
+                chat_id: chat_id.clone(),
+                changes,
+            }),
+            &mut tx,
+        );
+    }
+    let ids: Vec<&str> = state.timeline.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["$a", "$m"]);
+    assert_eq!(marker_rows(&state), 0);
+
+    // A real incoming message is unread: the divider is directly above it,
+    // below our own row.
+    let changes = window.apply(SourceDiff::PushBack {
+        value: timed("$b", 1_750_000_120),
+    });
+    state.update(
+        AppMsg::Backend(BackendEvent::TimelineChanges {
+            chat_id: chat_id.clone(),
+            changes,
+        }),
+        &mut tx,
+    );
+    let ids: Vec<&str> = state.timeline.iter().map(|row| row.id.as_str()).collect();
+    assert_eq!(ids, ["$a", "$m", "virtual:read-marker", "$b"]);
+    assert_eq!(state.timeline, window.rows());
+
+    // Replying to it means the user saw it: the divider goes away instead of
+    // drifting above an already-read row.
+    let changes = window.apply(SourceDiff::PushBack {
+        value: {
+            let mut reply = timed("$m2", 1_750_000_180);
+            reply.own = true;
+            reply.sender_id = "@me:beeper.com".into();
+            reply
+        },
+    });
+    state.update(
+        AppMsg::Backend(BackendEvent::TimelineChanges { chat_id, changes }),
+        &mut tx,
+    );
+    assert_eq!(marker_rows(&state), 0);
+    assert_eq!(state.timeline, window.rows());
+}
+
 #[test]
 fn changes_for_another_chat_are_ignored() {
     let mut state = AppState::fixture();

@@ -164,7 +164,7 @@ pub fn map_event(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String
         },
         Kind::Hidden => Mapped::default(),
         Kind::ReadMarker => Mapped {
-            row: Some(notice("virtual:read-marker", "New messages", ts)),
+            row: Some(read_marker_row()),
             tick: None,
         },
         Kind::Start => Mapped {
@@ -258,6 +258,18 @@ fn notice(id: &str, body: &str, ts: i64) -> Msg {
     let mut msg = Msg::new(id, "", body, false, ts);
     msg.notice = true;
     msg
+}
+
+/// The generated "New messages" divider.
+///
+/// The live window does not draw matrix-sdk's virtual read-marker item at its
+/// source position: that position is a source-vector anchor, and the rows the
+/// client skips (delivery reports) or sends itself would leave the divider
+/// stranded at the bottom or frozen above newer, already-read rows. The window
+/// places this row against the visible rows instead; [`map_event`] returns it
+/// for callers that map a page without the window.
+pub fn read_marker_row() -> Msg {
+    notice("virtual:read-marker", "New messages", 0)
 }
 
 /// The parts every row shares: id, sender identity, timestamp.
