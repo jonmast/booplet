@@ -107,6 +107,15 @@
             alsa-lib
   
             git
+
+            # Issue tracking (AGENTS.md): `nix develop -c bd ...`. bd runs the
+            # Dolt engine embedded, so the `dolt` CLI is not needed for normal
+            # commands — but `bd dolt push`/`pull` against this repo's git+ssh
+            # remote (`.beads/config.yaml` sync.remote) hands the transfer to
+            # the `dolt` CLI, and bd fails with "dolt command not found in
+            # PATH" without it.
+            beads
+            dolt
           ];
   
           # A single shared target dir for every crate/worktree (PLAN.md disk rule).
@@ -186,6 +195,9 @@
             macPkgs.perl
             macPkgs.openssl
             macPkgs.sqlite
+            # Issue tracking, same as the default shell (bd + dolt CLI).
+            macPkgs.beads
+            macPkgs.dolt
           ];
   
           shellHook = ''
