@@ -472,6 +472,9 @@ fn main() {
     {
         booplet_core::migrate::run_blocking(&config);
     }
+    // Wayland `app_id` / X11 `WM_CLASS`: matches `booplet.desktop`, so the
+    // compositor attaches the launcher's icon and window rules.
+    rune::set_app_id("booplet");
     booplet_rune::mac::run(AppSpec::<AppState> {
         scenes: scene_table(),
         on_key: Some(on_key),
