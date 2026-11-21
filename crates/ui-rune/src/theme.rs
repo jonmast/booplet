@@ -133,6 +133,24 @@ fn t_dim(dark: bool) -> Color {
     tok::theme(dark).text_secondary
 }
 
+/// The hover wash over a reply quote. The quote sits on the bubble's own fill,
+/// so the incoming side uses `sk.hover`, the same 1.6 % white (dark) / 7 % ink
+/// (light) veil every other hoverable surface in the app uses. `mine` sits on
+/// the accent gradient and takes the lighter white wash the app's other accent
+/// controls use.
+///
+/// Do not derive this with `Color::alpha()` on `sk.hover`: Rune's `alpha`
+/// *replaces* the alpha rather than multiplying it, so `sk.hover.alpha(0.7)`
+/// is a 70 % white wash on the dark card — the harsh reply-quote flash
+/// reported as booplet-63a.
+pub fn quote_hover(mine: bool, sk: &Skin) -> Color {
+    if mine {
+        Color::WHITE.alpha(0.08)
+    } else {
+        sk.hover
+    }
+}
+
 /// The mention pill's fill: a burnt amber, deliberately not one of the six
 /// accent slots (a mention must stay distinct from the unread count even when
 /// the reader picks the orange accent).
@@ -289,6 +307,46 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Straight-alpha source-over of an opaque `bottom` under `top`, the same
+    /// arithmetic the renderer does for a hover wash.
+    fn tinted(top: Color, bottom: Color) -> Color {
+        let a = top.a;
+        Color {
+            r: top.r * a + bottom.r * (1.0 - a),
+            g: top.g * a + bottom.g * (1.0 - a),
+            b: top.b * a + bottom.b * (1.0 - a),
+            a: 1.0,
+        }
+    }
+
+    #[test]
+    fn the_reply_quote_hover_is_a_subtle_tint_in_both_palettes() {
+        // booplet-63a: the quote used `sk.hover.alpha(0.7)`. Rune's
+        // `Color::alpha` replaces the alpha, so that was a 70 % white wash on
+        // the dark card and a 70 % black wash on the light one. The hover must
+        // stay the app's normal veil, and the excerpt text must still read.
+        for dark in [true, false] {
+            let sk = Skin::new(dark);
+            let incoming = quote_hover(false, &sk);
+            let mine = quote_hover(true, &sk);
+            for (label, wash) in [("incoming", incoming), ("mine", mine)] {
+                assert!(
+                    wash.a > 0.0 && wash.a <= 0.09,
+                    "the {label} quote hover is a {:.0}% wash, not a tint ({} palette)",
+                    wash.a * 100.0,
+                    if dark { "dark" } else { "light" }
+                );
+            }
+            let hovered_card = tinted(incoming, sk.card);
+            let ratio = contrast(sk.dim, hovered_card);
+            assert!(
+                ratio >= 4.5,
+                "the quote excerpt on its hovered card is {ratio:.2}:1 ({} palette)",
+                if dark { "dark" } else { "light" }
+            );
         }
     }
 }

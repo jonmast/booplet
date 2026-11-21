@@ -109,11 +109,7 @@ fn reply_quote(msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Option<El> {
             .px(1.0)
             .py(1.0)
             .radius(8.0)
-            .hover(if mine {
-                Color::WHITE.alpha(0.08)
-            } else {
-                sk.hover.alpha(0.7)
-            })
+            .hover(crate::theme::quote_hover(mine, sk))
             .press_scale(0.995)
             .label(format!("Jump to {}'s message", reply.sender))
             .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
