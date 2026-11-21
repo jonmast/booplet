@@ -11,7 +11,9 @@
 #
 # Everything is offscreen (`--snap`, `--strip`, `--trace`): no compositor, no
 # display, no live account. Output goes to docs/qa/rune/ (committed so a layout
-# or motion change shows up as an image diff).
+# or motion change shows up as an image diff). The binary runs with a throwaway
+# HOME/XDG tree (scripts/qa/lib.sh `qa_sandbox_home`), so fontconfig/Mesa caches
+# and the app's own stores never touch the developer's real dotfiles.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -41,6 +43,18 @@ if [[ ! -x "$BIN" ]]; then
   echo "rune-snap: $BIN is not executable (build it or set RUNE_BIN)" >&2
   exit 1
 fi
+
+# The offscreen renderer writes fontconfig/Mesa caches and (in principle) the
+# app's own stores under HOME/XDG. Point all of that at a throwaway tree for the
+# binary runs below; the sandbox is created here, after the nix re-exec and the
+# cargo build, because nix and cargo need the real HOME for their caches. A
+# failed run leaves the developer's ~/.cache and ~/.local/share/booplet alone.
+# shellcheck source=lib.sh
+# shellcheck disable=SC1091
+. scripts/qa/lib.sh
+trap qa_sandbox_home_cleanup EXIT
+qa_sandbox_home >/dev/null
+echo "rune-snap: sandbox HOME $QA_SANDBOX_ROOT (removed on exit)"
 
 snap() {
   local name=$1; shift

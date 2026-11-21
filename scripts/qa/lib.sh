@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Shared helpers for the booplet headless-Wayland QA harness.
-# Sourced by snapshot-bin.sh / session.sh. Not meant to be run directly.
+# Sourced by snapshot-bin.sh / session.sh / rune-snap.sh. Not meant to be run
+# directly.
 
 set -euo pipefail
 
@@ -232,4 +233,55 @@ geometry_parts() {
 scale_px() {
     # logical * scale -> rounded integer physical pixels
     awk -v v="$1" -v s="$2" 'BEGIN { printf "%d", int(v * s + 0.5) }'
+}
+
+# ---------------------------------------------------------------------------
+# Sandbox HOME for offscreen binary runs
+# ---------------------------------------------------------------------------
+# The Rune renderer is not only a framebuffer: fontconfig and Mesa write their
+# caches under XDG_CACHE_HOME, Rune keeps some per-user state, and the app's own
+# stores (settings, ui-state) live in Booplet's data dir. A snapshot run must
+# not read or write the developer's real ~/.cache, ~/.local/share/booplet or
+# ~/.config, so every binary invocation gets a throwaway tree instead.
+#
+# Create it *after* `nix develop` and after any cargo build: nix and cargo need
+# the real HOME for their caches and config. Then run binaries normally and
+# clean up on exit:
+#
+#   trap qa_sandbox_home_cleanup EXIT
+#   qa_sandbox_home >/dev/null
+#   "$BIN" --snap …
+#
+# The tree is 0700 and lives under TMPDIR; the path is also left in
+# QA_SANDBOX_ROOT. Calling it twice is a no-op that returns the same path.
+QA_SANDBOX_ROOT=""
+
+qa_sandbox_home() {
+    if [ -n "$QA_SANDBOX_ROOT" ]; then
+        printf '%s\n' "$QA_SANDBOX_ROOT"
+        return 0
+    fi
+    local root
+    root=$(mktemp -d "${TMPDIR:-/tmp}/booplet-qa-home.XXXXXX") \
+        || die "could not create a sandbox HOME"
+    mkdir -p "$root/home" "$root/config" "$root/cache" "$root/data" \
+        "$root/state" "$root/booplet-data" || {
+        rm -rf -- "$root"
+        die "could not populate the sandbox HOME at $root"
+    }
+    chmod 700 "$root" "$root/home" "$root/booplet-data"
+    export HOME="$root/home"
+    export XDG_CONFIG_HOME="$root/config"
+    export XDG_CACHE_HOME="$root/cache"
+    export XDG_DATA_HOME="$root/data"
+    export XDG_STATE_HOME="$root/state"
+    export BOOPLET_DATA_DIR="$root/booplet-data"
+    QA_SANDBOX_ROOT=$root
+    printf '%s\n' "$root"
+}
+
+qa_sandbox_home_cleanup() {
+    [ -n "$QA_SANDBOX_ROOT" ] || return 0
+    rm -rf -- "$QA_SANDBOX_ROOT"
+    QA_SANDBOX_ROOT=""
 }
