@@ -480,7 +480,7 @@ fn moved(row: &RoomRow) -> RoomRow {
 #[test]
 fn a_newer_message_is_an_arrival_and_an_unchanged_row_is_not() {
     let old = row("!plain:beeper.local");
-    let mut next = moved(&old);
+    let next = moved(&old);
     let arrival = arrival_from(Some(&old), &next).expect("a moved ts_ms is an arrival");
     assert_eq!(arrival.room_id, old.room_id);
     assert_eq!(arrival.name, "Alex Doe");
@@ -542,7 +542,6 @@ fn a_moved_highlight_count_marks_the_arrival_a_mention() {
 
     // A highlight that did not move is not a mention (an old unread mention).
     let stale = moved(&old);
-    stale.highlights = old.highlights;
     assert!(!arrival_from(Some(&old), &stale).expect("arrival").mention);
 }
 
