@@ -24,7 +24,7 @@ the path). Rune draws the body as a one-colour mask through its glyph atlas, so
 the same file is crisp at 1×, 1.5× and 2×: no raster assets, no runtime SVG
 decoding and no new dependency.
 
-Three bodies are the upstream path verbatim (`whatsapp`, `discord`). Four are
+Two bodies are the upstream path verbatim (`whatsapp`, `discord`). Four are
 the mark's **inner glyph**, with the mark's own square/circle "app tile" subpath
 removed (because this badge already draws that tile in the brand colour), or —
 Signal — only the bubble, without the dashed ring that is invisible and turns

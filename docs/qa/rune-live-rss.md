@@ -1,7 +1,9 @@
 # Rune live RSS — round-3 P1-1 (QA2 prefetch)
 
+> **Historical QA record (2026-11-17 run).** Package names are updated to `booplet-*`; env knobs are now `BOOPLET_*` (`BEEPER_LIVE` is unchanged); the `bl` CLI is now `booplet`; the GTK app it mentions was removed on 2026-11-21. Current behaviour: [docs/architecture.md](../architecture.md).
+
 - **Date:** 2026-11-17
-- **Finding:** [round 3](probes/rune-round3.md) P1-1 (live) — release RSS over the
+- **Finding:** round 3 P1-1 (live; the probe file `docs/qa/probes/rune-round3.md` was deleted 2026-11-22, see git history) — release RSS over the
   250 MB budget at rest and after ten opens; round 2 measured 228.6 MiB idle and
   255.6 MiB after ten chats.
 - **Verdict:** the regression was the QA2 **prefetch look-ahead** merged in
@@ -64,13 +66,13 @@ private-sway helpers):
 
 ```sh
 CARGO_TARGET_DIR=$PWD/target nix develop -c \
-  cargo build --release -p beeper-lite-rune --features live
-cp target/release/beeper-lite-rune /tmp/blqa/rss/bin/rune-live-$(git rev-parse --short HEAD)
+  cargo build --release -p booplet-rune --features live
+cp target/release/booplet-rune /tmp/blqa/rss/bin/rune-live-$(git rev-parse --short HEAD)
 # idle:  --realtime --scale 1 --size 1280x900 --duration 30
 # opens: --realtime --scale 1 --size 1280x900 --script opens-10.json --duration 50
 flock -n /tmp/blqa/live.lock nix develop -c env \
-  BEEPER_LIVE=1 BEEPERLITE_DATA_DIR=$HOME/.local/share/beeper-lite \
-  BEEPER_TIMELINE_TRACE=1 XDG_RUNTIME_DIR=/tmp/blqa/rss/runtime-<tag> \
+  BEEPER_LIVE=1 BOOPLET_DATA_DIR=$HOME/.local/share/booplet \
+  BOOPLET_TIMELINE_TRACE=1 XDG_RUNTIME_DIR=/tmp/blqa/rss/runtime-<tag> \
   /tmp/blqa/rss/measure.sh /tmp/blqa/rss/bin/<label> <tag> opens
 ```
 
@@ -165,9 +167,9 @@ round-2 level; the round-3 "requests at open" observation is intentionally gone.
 
 ## Gates
 
-`cargo test -p beeper-lite-ui-model -p beeper-lite-rune` (all green),
-`cargo clippy -p beeper-lite-ui-model -p beeper-lite-rune --all-targets`
-(exit 0), `cargo check -p beeper-lite-rune --features live,live-send`,
-`scripts/check-readonly.sh`, `cargo fmt --check -p beeper-lite-rune
--p beeper-lite-ui-model`, `cargo check -p beeper-lite-app`. Committed on
+`cargo test -p booplet-ui-model -p booplet-rune` (all green),
+`cargo clippy -p booplet-ui-model -p booplet-rune --all-targets`
+(exit 0), `cargo check -p booplet-rune --features live,live-send`,
+`scripts/check-readonly.sh`, `cargo fmt --check -p booplet-rune
+-p booplet-ui-model`, and the GTK app's `cargo check` (since removed). Committed on
 `fix/rss`; coordinator merges.

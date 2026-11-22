@@ -6,7 +6,7 @@
 //! the network chips below them, so every navigation entry point is one flat
 //! chip cluster above the list; search and settings live in the header. See
 //! "Responsive shell" in
-//! `docs/port/rune-port.md` for the divergence.
+//! `docs/architecture.md` for the divergence.
 //!
 //! Counts are unread *chats*, never messages, and a network count is a
 //! breakdown of the space count rather than an additional badge (ux-spec §2),

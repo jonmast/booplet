@@ -1,6 +1,8 @@
 # Rune live smoke and perf spike — 2026-11-15
 
-First **live read-only** run of the Rune port (`beeper-lite-rune`, `--features live`; the
+> **Historical QA record (2026-11-15 run).** Package names are updated to `booplet-*`; env knobs are now `BOOPLET_*` (`BEEPER_LIVE` is unchanged); the `bl` CLI is now `booplet`; the GTK app it mentions was removed on 2026-11-21. Current behaviour: [docs/architecture.md](../architecture.md).
+
+First **live read-only** run of the Rune port (`booplet-rune`, `--features live`; the
 `live-send` feature stayed off). Account: the real Beeper session, strictly read-only — no
 messages, reactions, typing, receipts/read markers, edits, redactions or account-data writes.
 
@@ -10,7 +12,7 @@ media fetch, and one chat-open path is slow under rapid switching.
 ## Method
 
 - Builds:
-  - function: debug, `cargo rustc -p beeper-lite-rune --features live` (shared target dir);
+  - function: debug, `cargo rustc -p booplet-rune --features live` (shared target dir);
   - numbers: release, same command `--release` (built once, `target/release` deleted afterwards,
     per the coordinator's disk rule).
 - Runs are **offscreen** (`--snap`/`--trace` + Rune's own headless loop), never on the user's
@@ -20,8 +22,9 @@ media fetch, and one chat-open path is slow under rapid switching.
   Vulkan/lavapipe has no usable surface), so idle CPU could not be sampled from a resting window.
 - One live process at a time: checked `pgrep` for any process with `BEEPER_LIVE=1` before every
   run; each scenario was a separate process.
-- Screenshots are local only (they contain private content): `docs/qa/live/rel-warm.png`,
-  `rel-cold.png`, `rel-ten-paced.png`, `spike-04-inbox-tall.png`, `spike-image-room.png`.
+- Screenshots were local only (they contain private content) under the gitignored
+  `docs/qa/live/` (`rel-warm.png`, `rel-cold.png`, `rel-ten-paced.png`,
+  `spike-04-inbox-tall.png`, `spike-image-room.png`); they no longer exist.
   Nothing below quotes a name, a body, a room id or an event id; rooms are sha256-prefix hashes,
   times and counts only.
 
@@ -148,8 +151,8 @@ Verified live after the changes: 9 paced opens with 0 supersedes and 0 repairs; 
 run shows the guard firing ("superseded before it opened" ×5, "superseded after building in 4.1 s;
 not publishing") with no stale reset.
 
-Unit tests: `cargo test -p beeper-lite-ui-model --features live` green (29 + 3 + 2 tests),
-`cargo test -p beeper-lite-rune` green, `scripts/check-readonly.sh` and
+Unit tests: `cargo test -p booplet-ui-model --features live` green (29 + 3 + 2 tests),
+`cargo test -p booplet-rune` green, `scripts/check-readonly.sh` and
 `scripts/qa/check-rune-pin.sh` green.
 
 ## Unverified / next

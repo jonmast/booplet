@@ -2,6 +2,11 @@
 
 *Report-only investigation, 2026-11-14/15 (times below are UTC unless marked EST; local = UTC−5). Nothing was deleted or reconfigured.*
 
+> **Status 2026-11-22:** the recommended fix is still unapplied. `du -sh ~/.cache/kache` = 8.1 G,
+> `local_max_size` is still `"4GiB"`, and `index.db` has grown to 3,520,311,296 B (≈ 3.3 GiB, up
+> from 0.88 GiB), outside the cap as described below. `du -sh beeper-lite/target` = 1.6 G;
+> `df -h /` = 11 G free (95 % used).
+
 ## TL;DR diagnosis
 
 The cap **is** configured and **is** active: `[cache] local_max_size = "4GiB"` in

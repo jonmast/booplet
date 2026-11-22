@@ -1,7 +1,9 @@
 # ADR 0001 — UI toolkit for the beeper-lite port: Rune
 
 > **Update (2026-11-21):** the GTK app (`crates/app`) has been removed in favour of Rune
-> (booplet-e6y). Rune is the only UI; the decision below stands.
+> (booplet-e6y). Rune is the only UI; the decision below stands. Below, "GTK remains the daily driver"
+> and `beeper-lite-*` names describe 2026-11-15; crates are now `booplet-*` (ADR 0002). The
+> runbook commands at the end are current.
 
 - **Status:** accepted (2026-11-15)
 - **Deciders:** coordinator, from two independent bake-off reviews
@@ -17,7 +19,7 @@ panicking (1cbf00a), and `Gtk-CRITICAL`s from widgets attached twice. Separately
 "bling": springs and presence animations throughout, an emoji picker that grows out of its button,
 and a responsive sidebar — none of which GTK gives cheaply.
 
-The user's decision order (docs/OVERNIGHT.md):
+The user's decision order (docs/archive/2026-11-15-overnight-log.md):
 
 1. "If it compiles, it works" — typed properties/events, a single-owner state model, no
    `Rc<RefCell<_>>`, few panicking call sites, layout/style errors caught at build time.
@@ -32,7 +34,8 @@ The user's decision order (docs/OVERNIGHT.md):
 
 Four finalists were built as the *same slice* (inbox of 1,000 chats, variable-height timeline,
 composer, Ctrl+K, 400 px compact + wide sidebar) plus the full animation set and measured:
-Freya, Slint, Iced and Rune. Evidence lives in `docs/experiments/{freya,slint,iced,rune}/REPORT.md`,
+Freya, Slint, Iced and Rune. Evidence lives in `docs/experiments/{freya,slint,iced,rune}/REPORT.md` on the `exp/<toolkit>-bake`
+branches (`git show exp/rune-bake:docs/experiments/rune/REPORT.md`; not on `main`),
 `docs/experiments/review-a.md` and `docs/experiments/review-b.md`.
 
 ## Options and scores
@@ -196,7 +199,7 @@ red is attributable:
 
 ```sh
 CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c \
-  cargo test --locked -p beeper-lite-ui-model -p beeper-lite-rune
+  cargo test --locked -p booplet-ui-model -p booplet-rune
 RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh     # goldens must be byte-identical
 scripts/check-readonly.sh && scripts/qa/check-rune-pin.sh
 ```
@@ -245,9 +248,9 @@ must keep no `source = "git+…/rune"` line (they are paths).
 
 ```sh
 CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c \
-  cargo build --locked --offline -p beeper-lite-rune
+  cargo build --locked --offline -p booplet-rune
 CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c \
-  cargo test --locked -p beeper-lite-ui-model -p beeper-lite-rune
+  cargo test --locked -p booplet-ui-model -p booplet-rune
 ```
 
 Compile breaks are fixed in the port (separate commits), never in `vendor/rune`. If upstream's
@@ -278,7 +281,7 @@ the lint is the regression gate). Anything non-finite, off-window, over budget o
 at rest is a regression, not a baseline.
 
 **7. Re-run the surrounding gates.** `scripts/check-readonly.sh` (the patch entries are
-workspace-wide), `cargo check --locked --offline -p beeper-lite-app` (GTK must keep building), and
+workspace-wide), `cargo check --locked --offline --workspace`, and
 `scripts/qa/check-rune-pin.sh` (REV, sums, lock sources, members). CI
 (`.github/workflows/ui-rune.yml`) runs the same commands on push.
 

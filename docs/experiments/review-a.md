@@ -1,8 +1,15 @@
 # Bake-off review — reviewer A
 
-*Independent review of the UI-toolkit bake-off against `docs/experiments/REVIEW.md` (incl. the new
-**agent feedback loop** criterion), `docs/experiments/BAKEOFF.md`, `PLAN.md` and
-`docs/OVERNIGHT.md`. Branch tips reviewed: Rune `76d50dc`, Freya `e626c52`, Iced `b23c3e1`,
+> **History (2026-11-15 bake-off review).** The reviewed SHAs predate the 2026-11-16 history
+> rewrite and are not in this repo (the bake-off code survives on the `exp/<tk>-bake` branches);
+> `scripts/qa-measure.sh`, `/tmp/rune-bake` and the cited logs are gone. The brief
+> (`BAKEOFF.md`) and the review rubric (`REVIEW.md`) were deleted on 2026-11-22; read them with
+> `git log --all -- docs/experiments/BAKEOFF.md docs/experiments/REVIEW.md`. Outcome: Rune,
+> ADR 0001 ([docs/decisions/ui-toolkit.md](../decisions/ui-toolkit.md)).
+
+*Independent review of the UI-toolkit bake-off against the review rubric `REVIEW.md` (incl. the new
+**agent feedback loop** criterion), the brief `BAKEOFF.md` (both deleted, see above), `PLAN.md` and
+`docs/archive/2026-11-15-overnight-log.md`. Branch tips reviewed: Rune `76d50dc`, Freya `e626c52`, Iced `b23c3e1`,
 Slint `3a16ac8` (+ uncommitted WIP, no report).*
 
 I did not read the scores first and then look for support: every number below was checked against
@@ -43,7 +50,7 @@ now · ! = caveat that changes how the number should be read.
 | 0 `unwrap`/`expect`/`panic!`/`RefCell`/`Rc` | ✓ | `grep` over `crates/ui-freya/src` (incl. bins): none. |
 | 24 `write()` sites | ✓ | exactly 24. (Report's "23 `read()`/`peek()`" is 36 — harmless undercount.) |
 | Emoji pass incl. VS16 needs a run splitter | ✓ | `freya-vs16-48.png`: `❤️ ✈️ ☎️` colour, `☺️` monochrome outline — the workaround is genuinely required. `src/emojis.rs` is 118 lines (the report says "forty" in the TL;DR, "60-line" in the summary). |
-| Every brief animation implemented | ✗ | No sidebar-width animation (layout switches instantly — §6 of the report admits it), no list insert/remove choreography. Both are named items in `BAKEOFF.md`. |
+| Every brief animation implemented | ✗ | No sidebar-width animation (layout switches instantly — §6 of the report admits it), no list insert/remove choreography. Both are named items in the brief (`BAKEOFF.md`, deleted). |
 | Reaction "spring-ish overshoot" | ✗ | `main.rs:867-874`: `AnimNum::new(1.0, 1.55).time(120)` one-way, and `scale` is only applied while `pop_scale > 1.001` (`main.rs:1441-1442`) — it grows then **snaps** back; no settle. Same for the unread pill (Back on the start). |
 | 400 px compact fits | ✓ / ! | Fits, but `freya-compact.png` shows incoming avatars clipped by the left window edge and reaction chips overflowing the bubble bounds. |
 | Video captures ~13 fps | ✗ | The committed mp4 is 52 frames / 9.95 s ≈ **5.2 fps**. It proves transitions happen, not pacing (report's own caveat is right, its number is not). |

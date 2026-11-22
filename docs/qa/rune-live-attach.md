@@ -1,16 +1,18 @@
 # Trying an attachment send yourself (probe 10)
 
-Agents must never run a `live-send` build: the Beeper account is read-only by
-policy, and only the user may send. This is the recipe for the one manual pass
-that proves the upload path. It mirrors `parity-audit.md`'s probe 10 and P12's
-text/reply recipe.
+Policy (PLAN.md "Builds and account writes"): the default build is mock, `live`
+is the real account read-only, and `live-send` is the read-write client (today:
+text, replies, one attachment, own-reaction toggle). Agents never run `live-send`
+against the account; only the user does. This is the recipe for the manual pass
+that proves the upload path (the old parity-audit probe 10 and the P12
+text/reply recipe; see `docs/architecture.md`).
 
 ## Build
 
 ```sh
-cd /home/jon/beeper-lite-wt/ui-rune   # or your checkout of ui/rune
-CARGO_TARGET_DIR=/home/jon/beeper-lite/target \
-  nix develop -c cargo build -p beeper-lite-rune --features live,live-send -j 3
+cd /home/jon/beeper-lite
+nix develop -c cargo build -p booplet-rune --features live,live-send -j 3
+./target/debug/booplet-rune
 ```
 
 `live-send` is off by default and implies `live`; a default build has no upload
@@ -49,9 +51,8 @@ call site at all. Run this build only for the session below.
   on the receiving side (or a screenshot of the bubble).
 - Whether the progress ring appeared while the echo was pending, and whether it
   unmounted on sent/failed.
-- Any upload error text from the trace (`--trace` is off by default; run with
-  `--trace /tmp/live-attach.jsonl` if you need it — the trace does not contain
-  message bodies).
+- Any upload error text (the toast, or the terminal output). `--trace` is a
+  headless QA mode, not a live log, so it does not apply here.
 - The server's `m.upload.size` if the too-large path was exercised, and whether
   the file was refused before any upload request (matrix-sdk logs the upload).
 

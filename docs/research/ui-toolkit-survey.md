@@ -1,5 +1,10 @@
 # UI toolkit survey — what should replace GTK4/libadwaita?
 
+> **History: pre-bake-off desk survey.** Its ranking was overtaken by the four-toolkit bake-off;
+> Rune was chosen (ADR 0001, [docs/decisions/ui-toolkit.md](../decisions/ui-toolkit.md)) and the
+> GTK app was removed on 2026-11-21. Experiment reports live on the `exp/*` branches:
+> `git show exp/<tk>-bake:docs/experiments/<tk>/REPORT.md` for `rune`, `freya`, `iced`, `slint`.
+
 *Desk research, 2026-11-15 (rev 2: adds crash-safety and animation criteria). No builds were run
 (disk ~93 % full); every claim comes from repositories, changelogs, trackers and release metadata
 fetched today, plus the three local measurements in the experiment reports. Facts carry a source
@@ -514,8 +519,8 @@ done" milestone; if that lands before the bake-off finishes, add it as a fourth 
 ## Sources (fetched 2026-11-15)
 
 **Measurements (local, this repo)**
-- `docs/experiments/anomaly-ui/REPORT.md` — GTK vs Rune numbers, Rune emoji re-check.
-- `docs/experiments/gpui/REPORT.md` — GTK vs Rune vs GPUI numbers, VS16 failure, clipboard proof.
+- `git show exp/anomaly-ui:docs/experiments/anomaly-ui/REPORT.md` — GTK vs Rune numbers, Rune emoji re-check.
+- `git show exp/gpui:docs/experiments/gpui/REPORT.md` — GTK vs Rune vs GPUI numbers, VS16 failure, clipboard proof.
 
 **Release metadata**
 - crates.io API: [freya](https://crates.io/crates/freya) 0.5.2 (2026-11-11),

@@ -26,8 +26,8 @@
 //! ([`crate::media_video::ExternalPlayer`]): the binary stages the clip in its
 //! temp folder and runs `xdg-open`; tests install a recorder that never starts a
 //! process. Where Rune has a media backend (macOS/Windows) the saved clip also
-//! plays in place through `rune::Player`. See `docs/port/rune-port.md` (P6) for
-//! the exact limits.
+//! plays in place through `rune::Player`. See "Media" in `docs/architecture.md`
+//! for the exact limits.
 
 use std::collections::HashSet;
 use std::path::PathBuf;

@@ -2,8 +2,9 @@
 //!
 //! Beeper's native Simplified Sliding Sync only exposes a handful of Synapse
 //! shell rooms; every `:beeper.local` bridged chat is invisible to it (see
-//! PLAN.md "MEASURED" and docs/STATUS.md). This module therefore drives the
-//! inbox from classic `/sync`, which returns the whole account.
+//! PLAN.md "MEASURED" and docs/STATUS.md "Sync and protocol findings"). This
+//! module therefore drives the inbox from classic `/sync`, which returns the
+//! whole account.
 //!
 //! Two layers live here:
 //!

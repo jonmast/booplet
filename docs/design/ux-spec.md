@@ -3,9 +3,11 @@
 Goal: document the Beeper desktop app's UX in enough detail to reproduce it in the Booplet UI,
 plus a prioritized "make it feel like Beeper" list.
 
-> **Historical note:** the widget/size spec in §12 describes the GTK4/libadwaita client that was
-> removed in favour of Rune (booplet-e6y, 2026-11-21). Sections 1–11 are the toolkit-neutral UX
-> reference Rune is built against.
+> **This is Beeper Desktop research, not Booplet's spec.** Booplet deliberately diverges: no
+> spacebar rail (filter chips + network chips with counts in the inbox header instead), settings
+> as an in-window layer rather than a popout window, chat info as a dock or sheet depending on
+> width, and one compact breakpoint (`WIDE_AT` = 700). What Booplet actually does is in
+> [docs/architecture.md](../architecture.md). Section numbers are stable (code cites §2, §3.4).
 
 Scope: UI/UX research only (no code). Target reference client: **Beeper Desktop v4** (the 2025 rewrite,
 current in 2026), which is the app beeper-lite is cloning. Where a behavior comes from the older v3 UI
@@ -293,7 +295,7 @@ https://www.xda-developers.com/beeper-hands-on/ (auto low-priority on connect)
 └──────────────────────────────────────────────────────────┘
 ```
 
-- Multiline auto-growing `GtkTextView`; **Enter sends, Shift+Enter newline** (both customizable in
+- Multiline auto-growing text field; **Enter sends, Shift+Enter newline** (both customizable in
   Keyboard Shortcuts: *Send Message*, *Insert New Line*, *Send Message & Archive*).
 - **Rich text as you write** (markdown-ish formatting renders live); emoji autocomplete via
   `:name:`; skin tone picker (last choice becomes the default everywhere).
@@ -448,13 +450,11 @@ https://www.beeper.com/changelog/desktop
 ## 9. Theming
 
 - **Light / dark**: follows the system preference (Beeper's Linux builds had a crash specifically
-  when the system switched light↔dark — we must handle `AdwStyleManager` color-scheme changes
-  live). Scrollbars, popouts, and text selection toolbars must all match the active scheme.
+  when the system switched light↔dark — color-scheme changes must apply live). Scrollbars, popouts, and text selection toolbars must all match the active scheme.
 - **Accent / palette**: Settings → Appearance → **Color Palette** accepts a **hex code** directly.
 - **Chat themes**: default chat look (bubble colors, solid or image background) in
   Settings → Appearance → Chat Appearance; per-chat override via Chat Info → Edit → Chat Theme.
-- **Built-in themes** (Settings > Appearance), plus **Custom CSS** (open/reload/reset) — we do not
-  need custom CSS, but our CSS class naming should be stable so power users can theme via GTK CSS.
+- **Built-in themes** (Settings > Appearance), plus **Custom CSS** (open/reload/reset).
 - **Font size** setting (Settings → Appearance → font size), plus a separate "decrease sidebar
   density" preference.
 - **Motion controls**: *Autoplay GIFs* and *Animate avatars and emoji* toggles (default on).
@@ -539,135 +539,7 @@ https://help.beeper.com/chat-networks/whatsapp
 
 ## 12. GTK4 / libadwaita design spec
 
-### 12.1 Widget tree
-
-```text
-AdwApplicationWindow ("Beeper-lite")
-└─ GtkBox (H)
-   ├─ GtkRevealer  SPACEBAR RAIL  (transition: slide right, 150ms)
-   │  └─ GtkListBox  (spaces + network accounts, GtkSignalListItemFactory)
-   │       row: [icon 24px][label (when expanded)][unread pill]
-   │       network row adds: badge overlay (red ✕) + drag source/dest
-   │
-   └─ AdwNavigationSplitView  PRIMARY_SPLIT
-      ├─ sidebar: AdwToolbarView
-      │  ├─ top bar: AdwHeaderBar (title button = inbox dropdown menu,
-      │  │         [New Chat] [Search] )
-      │  ├─ filter tab bar (GtkToggleButton in a GtkBox / AdwToggleGroup)
-      │  ├─ favourites: GtkFlowBox in GtkScrolledWindow (height ~ 1-2 rows,
-      │  │       ~96px; hidden when empty or when "regular style for pins")
-      │  └─ GtkScrolledWindow
-      │     └─ GtkListView (inbox) + GtkFilterListModel + GtkSortListModel
-      │        factory → InboxRow (custom GtkBox subclass, see 12.3)
-      │
-      └─ content: AdwToolbarView  CHAT PAGE
-         ├─ top bar: chat header (avatar+badge, name, [i], [search], [feedback])
-         ├─ GtkScrolledWindow
-         │  └─ GtkListView (timeline)  — reversed model, scroll-to-bottom
-         │     factory → TimelineItem (bubble / divider / notice / gallery)
-         ├─ typing indicator GtkRevealer
-         ├─ reply/edit bar GtkRevealer
-         └─ composer (GtkBox: [attach][voice][sticker][emoji] | GtkTextView |
-              [send]  + network badge overlay)
-      │
-      └─ (nested) AdwOverlaySplitView  INFO_SPLIT   [toggle: Chat Info]
-         └─ overlay: Chat Info (AdwToolbarView + GtkScrolledWindow)
-```
-
-- **`AdwNavigationSplitView`** for inbox↔chat: gives free collapsing behavior at narrow widths and
-  matches GNOME conventions; set `collapsed` below ~720 px so the chat replaces the list (with back
-  button) — Beeper's own answer to narrow windows.
-- **`AdwOverlaySplitView`** for Chat Info: overlay by default (Beeper overlays it), can be snapped
-  in at wide widths (`enable-show-gesture`/`enable-hide-gesture` on).
-- Settings = separate `AdwApplicationWindow` (popout parity) with `AdwNavigationView` inside.
-- Search (`Ctrl+K`) and Command bar (`Ctrl+J`) = `AdwDialog`/`AdwWindow` centered overlays;
-  command bar width ≈ 60vw, **max-width 700px** (Beeper's own CSS), list of results with categories.
-
-### 12.2 Sizes & spacing (recommended; Beeper's exact numbers aren't public)
-
-| Element | Size |
-| --- | --- |
-| Spacebar rail, expanded | 72 px wide (icons 24–28 px, rows 48 px) |
-| Spacebar rail, collapsed | 0 (hidden) — toggle `Ctrl+S` |
-| Inbox pane width | default 360 px, min 260, max 480; user-draggable (GtkPaned) |
-| Inbox row height | 60 px (avatar 40 px, 8 px vertical padding, 12 px horizontal) |
-| Row avatar | 40 px circle; group = 2×2 composite |
-| Network badge | 16 px icon, bottom-right of avatar, 2 px ring in row bg, offset (−4, −4) |
-| Unread pill | min 18 px tall, 6 px horizontal padding, accent bg, white text, 9 px bold |
-| Favourites grid cell | 60 px min width, avatar 32–40 px, 6 px gaps, max 2 rows then scroll |
-| Chat header | 56 px tall (avatar 32 px) |
-| Timeline max bubble width | 640 px (≈ 70% of pane), centered column |
-| Bubble radius | 14 px (square corner on the tail side), 8 px/10 px padding |
-| Bubble vertical gap | 2 px within a group, 10 px between groups |
-| Day divider | centered label, 24 px margins |
-| Composer | min 56 px, max ~40 % of pane height, 12 px margins, radius 12 px |
-| Chat Info panel | 340 px overlay |
-| Command/search dialog | 60 vw, max 700 px |
-| Row hover | bg = `alpha(currentColor, 0.06)`; selected = accent @ 0.14 + 3 px leading bar |
-| Unread row | bold name + `alpha(accent, 0.08)` bg |
-
-Typography: system default; name 15 px medium, preview 14 px regular, timestamp 12 px dim,
-badge 11–12 px bold. Beeper uses a fairly airy density — do not compress below these numbers.
-
-### 12.3 Inbox row widget (factory)
-
-```text
-InboxRow (GtkBox H, 60px)
-├─ GtkOverlay
-│  ├─ Avatar (GtkPicture in GtkClip / AvatarWidgets) 40×40
-│  └─ Badge overlay (bottom-end): network icon 16×16 + 2px ring (CssNode: .network-badge)
-│      state variant .disconnected → red ✕ badge instead
-├─ GtkBox (V, hexpand, 8px spacing 2px)
-│  ├─ GtkBox (H): GtkLabel name (bold variant .unread, ellipsize) … GtkLabel time (.dim)
-│  └─ GtkBox (H): GtkLabel preview (ellipsize) … [state icons: draft/pin/mute/clock]
-│                 … GtkLabel unread pill / checkmarks / @mention
-├─ hover action box (GtkRevealer, slide): [Pin] [Archive]  — revealed on :hover
-└─ CssClasses: .row .unread .muted .pinned .draft .selected .offline
-```
-
-- Use **one** `GtkListBox`/`GtkListView` row widget with CSS classes for all state variants (this is
-  how Beeper's DOM works: `isUnread`, `isMuted`, `isPinned`, `is-badge`) — never fork the widget.
-- Hover actions: reveal via `GtkGestureMotion` enter/leave; they must not change row width (overlay
-  or fixed-width trailing box).
-- Middle-click → archive (`GtkGestureClick` button 2).
-
-### 12.4 Network badge rendering
-
-1. Load the brand SVG (one file per network, 16 px canvas, full color).
-2. Draw at 16×16 over the avatar corner with a **ring of the row's background color** (2 px) —
-   use `GtkOverlay` + a `GtkImage` with a CSS `box-shadow`/border in the themed background color so
-   it stays correct in light/dark and over unread-row tint.
-3. Variants: `.badge` (on avatar), `.rail` (24 px, spacebar), `.composer` (18 px),
-   `.header` (16 px next to title). **Desaturate slightly (opacity .9)** for rail/list per community
-   feedback.
-4. Disconnected: replace with a red circle + ✕ (or overlay it) and set `.disconnected`; clicking the
-   rail icon opens the reconnect pop-up.
-5. Badge should be hidden on rows when the network badge setting is off (Beeper's *Minimal* reading
-   experience hides network indicators) — keep a setting.
-
-### 12.5 Timeline virtualization
-
-- `GtkListView` over a flattened `GListStore` of `TimelineItem`s (message | day-divider |
-  unread-divider | notice | gallery) with `GtkSignalListItemFactory`; bubbles are
-  `GtkBox` subclasses with `GtkLabel` (use `pango` markup, `wrap`, `wrap-mode=word-char`).
-- Model ordering: build ascending, then reverse via `GtkCustomSorter`, and keep the scroll anchored
-  to the bottom (Beeper's bug list is full of "messages stuck at the bottom" issues — get this
-  right: on insert near bottom, `scroll_to` the last row).
-- Media/avatars: async load with a bounded LRU image cache (PLAN.md perf targets); never block the
-  factory.
-- Favourites `GtkFlowBox` is small and non-virtualized — fine.
-- Inbox: `GtkFilterListModel` (space + network + attribute filter) → `GtkSortListModel`
-  (pin/favourite first, then recency) → `GtkListView`. Update filters in place, never rebuild.
-
-### 12.6 Theming implementation
-
-- `AdwStyleManager` default (follow system) with an Appearance override (light/dark/automatic).
-- Accent: set `accent-color`/`color-accent` via `AdwStyleManager`'s accent API or a CSS provider on
-  the window; expose hex input like Beeper's Color Palette.
-- Per-chat theme = scoped `GtkCssProvider` applied to the timeline widget with
-  `--bp-bubble-own`, `--bp-bubble-other`, `--bp-chat-bg` custom properties.
-- All colors must be defined as CSS nodes/classes (`.row.unread`, `.tick.read`, `.badge`) so
-  light/dark is a single override block — Beeper's own history is a graveyard of one-off color bugs.
+§12 (GTK4/libadwaita implementation spec) removed 2026-11-22; see docs/architecture.md.
 
 ---
 

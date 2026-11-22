@@ -1,5 +1,9 @@
 # 01 — Environment & Toolchain Recon
 
+> **2026-11-14 recon, kept as history.** The UI is Rune since ADR 0001
+> ([docs/decisions/ui-toolkit.md](../decisions/ui-toolkit.md)); the GTK conclusions below are
+> superseded. Host facts (machine, compositor, Fractal baseline) still describe the setup.
+
 Recon date: 2026-11-14. Host `diogenes` (Framework 13 AMD). No secrets recorded; Fractal
 session tokens were never read or printed.
 
@@ -12,7 +16,7 @@ session tokens were never read or printed.
   - Apps are launched into transient `app-Hyprland-*.scope` systemd user scopes (useful for memory accounting).
 - Monitor: eDP-1 2256x1504 @ 60 Hz, scale 1.5667.
 - Secret Service available: `org.freedesktop.secrets` → `.ksecretd-wrapp` (KDE ksecretd). No `gnome-keyring-daemon` binary on PATH.
-- Disk: root 211 G, **16 G free (93 % used)** — build-artifact space is the tightest constraint. Swap 16 G (unused).
+- Disk (2026-11-14, historical): root 211 G, **16 G free (93 % used)** — build-artifact space is the tightest constraint. Swap 16 G (unused). On 2026-11-22 `df -h /` showed 11 G free (95 % used); see [docs/AGENT-RULES.md](../AGENT-RULES.md) for the current disk rules.
 
 ## Hardware
 
@@ -88,11 +92,15 @@ Only `sqlite-3.53.3-dev` outputs are already in the store; gtk4/libadwaita `-dev
 
 ## Implications for beeper-lite (facts → consequences)
 
-- GTK4 4.22 + libadwaita 1.9 native build is the lowest-friction stack here (genuinely present, Hyprland-friendly, no WebKit); `gtk4-rs 0.11` / `libadwaita-rs 0.9` match those versions.
+The original bullets here recommended GTK4/libadwaita; that was reversed by ADR 0001 (Rune) and
+the GTK app was removed on 2026-11-21. The facts that still hold:
+
 - `matrix-sdk 0.19.1` + `matrix-sdk-sqlite` is available and is what Fractal uses; it does not expose Beeper's bridge metadata by itself.
-- Devshell must supply `pkg-config`, `gtk4.dev`, `libadwaita.dev`, `gstreamer.dev`, `sqlite.dev`, `openssl.dev` (+ optional `clippy`, `rustfmt`); no rustup in the loop.
+- The toolchain comes from Nix (`nix develop`), never rustup. The devshell supplies `clippy`,
+  `rustfmt`, `pkg-config`, `openssl`, `sqlite` and Rune's GUI stack (`libxkbcommon`, `wayland`,
+  `vulkan-loader`, `fontconfig`); see `flake.nix`.
 - Fractal's real-world memory (~0.4 GB idle / 1.2 GB peak with ~900 rooms) is the bar a "lightweight" clone should beat measurably.
-- 16 GB free disk + kache: heavy debug builds with `-g` will be tight; keep `target/` lean or use release-with-debuginfo sparingly.
+- Disk is tight and `kache` wraps rustc: keep `target/` lean and use release-with-debuginfo sparingly (see [kache-investigation.md](kache-investigation.md)).
 
 ## Open items
 
@@ -106,8 +114,8 @@ Only `sqlite-3.53.3-dev` outputs are already in the store; gtk4/libadwaita `-dev
 
 Method: read-only live observation. Fractal 14.1 launched on the real account, driven by
 synthetic keyboard input (`wtype` over the Wayland virtual-keyboard protocol) with window
-focus set via `hyprctl` (Hyprland 0.57 Lua dispatch: `hyprctl dispatch 'hl.dsp.focus({window=…})'`),
-screenshots via `grim`. **Nothing was sent, no reactions, no reactions/settings changed**; two
+focus set via `hyprctl` (Hyprland 0.57 Lua dispatch, syntax as recorded and not re-verified: `hyprctl dispatch 'hl.dsp.focus({window=…})'`),
+screenshots via `grim`. **Nothing was sent, no reactions added, no settings changed**; two
 already-read rooms were opened (a read receipt is emitted by the client on room open, unavoidable).
 Fractal was quit afterwards, `input:follow_mouse` was restored to 1, scratch apps closed.
 

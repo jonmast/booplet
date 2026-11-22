@@ -3,8 +3,9 @@
 //! Accounts and the login/add-account wizard, driven through Rune's own
 //! `Runtime` — not screenshots.
 //!
-//! Each test names a finding from `docs/qa/probes/accounts-wizard.md` and
-//! proves the port's behaviour:
+//! Each test names a finding from the GTK-era accounts/wizard QA probe (removed
+//! 2026-11-22; `git log -- docs/qa/probes/accounts-wizard.md`) and proves the
+//! behaviour:
 //!
 //! * P1-1 / P2-2 — Escape closes exactly one layer (sheet, then surface) and
 //!   never closes the window behind the wizard;

@@ -931,6 +931,10 @@ Notably **absent** from the unauthenticated response (this matters):
   portable path (plain `/sync`, account-data inbox state). Do not hard-fail if a flag is
   missing.
 
+> **Measured 2026-11-14, against the real account:** Beeper's SSS endpoint returns only the
+> Synapse "shell" rooms (~12 of 245), not the bridged rooms. Booplet therefore uses classic
+> `/sync`; the SSS conclusion below is about protocol support, not usability.
+
 Conclusions:
 
 - **Simplified Sliding Sync (MSC4186) is supported natively.** No proxy, no MSC3575.
@@ -1151,8 +1155,9 @@ Observed in Fractal/iamb/Element threads and visible in the source above.
 27. **Custom labels** (`/v1/labels`; Beeper Desktop labels are separate from tags).
 28. **Push**: MSC4174 webpush + Beeper's push gateway conventions
     (reference client exports per-room mute/archive blocks to its gateway).
-29. **Simplified Sliding Sync** — optional (server supports it), but a real win for
-    instant launch with 1000+ rooms; classic `/sync` is fine for v1.
+29. **Simplified Sliding Sync** — not usable today: measured 2026-11-14, Beeper's SSS returns
+    only the Synapse shell rooms (~12 of 245), so Booplet uses classic `/sync`. Revisit only if
+    Beeper starts serving bridged rooms over SSS.
 30. **Desktop API compatibility layer** (`/v1/*` + MCP) to inherit the existing tool
     ecosystem.
 

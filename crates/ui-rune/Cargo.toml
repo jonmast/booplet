@@ -20,9 +20,9 @@ default = []
 # The read-only live backend (booplet-core + matrix-sdk). Never on by
 # default: mock builds, snapshots and tests must not open a session.
 live = ["booplet-ui-model/live"]
-# Outgoing messages. The account is READ-ONLY by policy; this feature is the
-# one opt-in exception. It must never be enabled by default and no agent may run
-# it against the live account.
+# The read-write client (sends, replies, attachments, reactions; see PLAN.md
+# "Builds and account writes"). Never on by default, so `live` stays read-only,
+# and no agent may run it against the live account.
 live-send = ["live", "booplet-core/live-send", "booplet-ui-model/live-send"]
 # HEIC/HEIF stills (the iPhone's default photo format), decoded through the
 # system libheif — the same C library the retired GTK app used. Off by default: it is

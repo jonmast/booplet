@@ -5,15 +5,26 @@ Date: 2026-11-14
 Author: research subagent
 Scope: Linux/GNOME (Wayland) first, cross-platform as a secondary goal
 
+> **Superseded on two points (2026-11-22).** UI: Rune was chosen over GTK4 (ADR 0001,
+> [docs/decisions/ui-toolkit.md](../decisions/ui-toolkit.md)); the GTK app was removed on
+> 2026-11-21. Sync: Beeper's SSS returns only ~12 of 245 rooms (measured 2026-11-14,
+> [02-beeper-protocol.md §5](02-beeper-protocol.md)), so Booplet uses classic `/sync`, not
+> `SyncService`/`RoomListService`. Still valid: the probe table (§3.2), the `/relations` gap
+> (§3.3) and the memory numbers (§6).
+
 ---
 
 ## 0. TL;DR
 
-**Recommended stack: Rust + `matrix-rust-sdk` (`matrix-sdk-ui`: `SyncService` +
-`RoomListService` + `Timeline`) + GTK4/libadwaita via `gtk4-rs`, greenfield app
-("harvest, don't fork" Fractal), AGPL-3.0-or-later.**
+**What was built:** Rust + `matrix-rust-sdk` with classic `/sync`, a UI-agnostic
+`booplet-core`, and a Rune UI (`booplet-rune`); greenfield ("harvest, don't fork"
+Fractal), AGPL-3.0-or-later.
 
-Two findings drive this:
+*Original 2026-11-14 recommendation (history):* Rust + `matrix-sdk-ui` (`SyncService` +
+`RoomListService` + `Timeline`) + GTK4/libadwaita via `gtk4-rs`. Both the GTK choice and
+the sliding-sync premise (finding 1 below) were later reversed.
+
+Two findings drove the original recommendation:
 
 1. **Beeper's homeserver does support Simplified Sliding Sync (MSC4186).**
    `https://matrix.beeper.com/_matrix/client/versions` advertises
@@ -348,8 +359,13 @@ and the matrix-sdk "linked chunks grow over time" issue
 
 ## 7. Recommendation and rationale
 
-**Choose A. Rust + `matrix-sdk-ui` + GTK4/libadwaita. Greenfield, with Fractal as
-a code donor.**
+**Outcome:** the greenfield Rust + `matrix-sdk` choice and the UI-agnostic core (point 5)
+held. The UI became Rune (ADR 0001), not GTK4 (point 3), and sync is classic `/sync`
+because Beeper's SSS returns only a handful of rooms (point 1). The original text follows
+as history.
+
+*Original recommendation:* **Choose A. Rust + `matrix-sdk-ui` + GTK4/libadwaita. Greenfield,
+with Fractal as a code donor.**
 
 Rationale, in order of weight:
 
@@ -369,7 +385,7 @@ Rationale, in order of weight:
 4. **Greenfield beats forking** because the fork's architecture is the problem,
    and because 89k LOC of someone else's GTK app is a bigger learning cost than
    porting the ~10 modules we actually need. Fractal stays useful as reference.
-5. **A UI-agnostic core is the hedge.** Put Matrix logic in `beeper-lite-core`
+5. **A UI-agnostic core is the hedge.** Put Matrix logic in a core crate (now `booplet-core`)
    (no GTK types). If cross-platform or a web/mobile frontend later matters, add a
    Slint/iced/WASM frontend against the same core — this is exactly how gomuks
    (Go) and Sable (WASM) stay portable, and it costs little to design in now.
@@ -378,7 +394,7 @@ Rationale, in order of weight:
 (GPL-3.0) *and* gomuks code (AGPL-3.0), which is worth more than permissive
 licensing for a one-person project.
 
-### Proposed shape
+### Proposed shape (history; actual layout: `crates/{core,cli,ui-model,ui-rune}`)
 
 ```
 beeper-lite/

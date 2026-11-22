@@ -46,7 +46,7 @@ Rename the product to **Booplet** — "a little boop", a play on the beep-boop r
 - **Status: accepted by the owner.** The code rename is complete. Domain and trademark
   checks are still open; the owner accepted the name anyway.
 - Crates: `booplet-core`, `booplet-cli`, `booplet-app`, `booplet-ui-model`,
-  `booplet-rune`.
+  `booplet-rune` (the GTK `booplet-app`/`booplet-gtk` were later removed; see the amendment).
 - Binaries: the CLI is `booplet`; the Rune app is `booplet-rune`; the GTK app is
   `booplet-gtk` (the CLI and an app must not share a binary name — they use the same
   target dir).
@@ -61,3 +61,12 @@ Rename the product to **Booplet** — "a little boop", a play on the beep-boop r
   wire identifier `appType = "beeper-lite"` in `crates/core/src/api.rs`, the GitHub
   repository name/URLs, and historical logs.
 
+### Amendment (2026-11-22)
+
+- The GTK app was removed on 2026-11-21 (`babbc31`, booplet-e6y). `booplet-app` and
+  `booplet-gtk` no longer exist.
+- Crates are now `crates/{core,cli,ui-model,ui-rune}` = `booplet-core`, `booplet-cli`,
+  `booplet-ui-model`, `booplet-rune`.
+- Binaries: the CLI is still `booplet` (cargo). The app binary is `booplet-rune`;
+  `nix/package.nix` builds only `booplet-rune` and installs a launcher script named `booplet`
+  (desktop entry `booplet.desktop`) that execs it, so in a Nix install `booplet` is the app.

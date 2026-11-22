@@ -1,7 +1,10 @@
 # Rune live timeline — order, reply quotes, newest tail and the avatar anchor
 
+> **Historical QA record (2026-11-16 run).** Package names are updated to `booplet-*`; env knobs are now `BOOPLET_*` (`BEEPER_LIVE` is unchanged); the `bl` CLI is now `booplet`; the GTK app it mentions was removed on 2026-11-21. Current behaviour: [docs/architecture.md](../architecture.md).
+> `9286568` predates the history rewrite and is not in this repo.
+
 2026-11-16 · branch `ui/rune` @ `9286568` + this change · debug build
-(`cargo build -p beeper-lite-rune --features live`; `live-send` stayed **off**).
+(`cargo build -p booplet-rune --features live`; `live-send` stayed **off**).
 
 Live **read-only** run against the real Beeper account: no sends, reactions,
 receipts/read markers, typing, presence, edits, redactions or account-data
@@ -133,11 +136,11 @@ the first open of an inverted room pays one reseed; later opens are warm.
 
 Gates run on the final tree:
 
-- `cargo test -p beeper-lite-ui-model -p beeper-lite-rune` — green.
-- `cargo test -p beeper-lite-ui-model --features live` — 36 + 3 tests, green.
-- `cargo check -p beeper-lite-ui-model --features live` — green.
-- `cargo test -p beeper-lite-core` — green (the new event-cache test included).
-- `cargo check -p beeper-lite-app` (GTK) — green.
+- `cargo test -p booplet-ui-model -p booplet-rune` — green.
+- `cargo test -p booplet-ui-model --features live` — 36 + 3 tests, green.
+- `cargo check -p booplet-ui-model --features live` — green.
+- `cargo test -p booplet-core` — green (the new event-cache test included).
+- the GTK app's `cargo check` (app since removed) — green.
 - `scripts/check-readonly.sh`, `scripts/qa/check-rune-pin.sh` — green.
 
 ## Goldens
@@ -167,11 +170,8 @@ close-ups without a reacted first bubble are pixel-identical.
 
 ## Follow-ups
 
-- The **GTK app** shares `core::eventcache::seed_from_history`, so new seeds are
-  fixed for it too. It does not yet have the inverted-cache envelope check; a
-  room cached by the old seed stays inverted for GTK until its cache is
-  rebuilt. Porting the `CacheTail` check to `crates/app/src/live/timeline.rs`
-  is the natural follow-up.
+- ~~Port the `CacheTail` check to the GTK app (`crates/app/src/live/timeline.rs`).~~
+  Moot: the GTK app was removed on 2026-11-21.
 - On a seeded room the initial history fill stopped after two pages in the
   10 s probe (27 visible rows, no further `fill paginated` line before exit).
   This is older-history pagination, not the reported newest-tail defect; it was

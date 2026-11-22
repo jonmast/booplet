@@ -1,8 +1,12 @@
 # Agent Instructions
 
-Booplet: read-only Beeper desktop client in Rust (`crates/core`, `crates/cli`,
-`crates/ui-model`, `crates/ui-rune`; Rune is the only UI). Product constraints live in
-[PLAN.md](PLAN.md); progress in [docs/STATUS.md](docs/STATUS.md).
+Booplet: Beeper desktop client in Rust (`crates/core`, `crates/cli`,
+`crates/ui-model`, `crates/ui-rune`; Rune is the only UI). The default and `live`
+builds are read-only; the `live-send` build is the full read-write client, and
+agents never run it against the real account. Product constraints live in
+[PLAN.md](PLAN.md); progress in [docs/STATUS.md](docs/STATUS.md). Standing rules
+(one live process via `/tmp/blqa/live.lock`, disk, subagents) are in
+[docs/AGENT-RULES.md](docs/AGENT-RULES.md).
 
 ## Build and check
 
@@ -14,10 +18,11 @@ cargo clippy --workspace --all-targets
 scripts/check-readonly.sh
 ```
 
-`check-readonly.sh` must exit 0. It enforces the read-only guarantee: no sends,
-reactions, typing, receipts/read markers, edits, redactions or account-data
-writes outside the single feature-gated `live-send` modules. Do not add writes
-to make a test pass.
+`check-readonly.sh` must exit 0. It enforces that every account write (sends,
+reactions, typing, receipts/read markers, edits, redactions, account-data) sits
+in feature-gated `live-send` code, so the default and `live` builds cannot
+write. New writes the UI needs belong in that gated code (see booplet-sr9);
+never add an ungated write to make a test pass.
 
 ## Issue tracking
 

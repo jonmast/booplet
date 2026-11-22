@@ -1,12 +1,19 @@
 # Bake-off review B — independent scoring
 
+> **History (2026-11-15 bake-off review).** The reviewed SHAs predate the 2026-11-16 history
+> rewrite and are not in this repo (the bake-off code survives on the `exp/<tk>-bake` branches);
+> `scripts/qa-measure.sh`, `/tmp/rune-bake` and the cited logs are gone. The brief
+> (`BAKEOFF.md`) and the review rubric (`REVIEW.md`) were deleted on 2026-11-22; read them with
+> `git log --all -- docs/experiments/BAKEOFF.md docs/experiments/REVIEW.md`. Outcome: Rune,
+> ADR 0001 ([docs/decisions/ui-toolkit.md](../decisions/ui-toolkit.md)).
+
 *Reviewer B. Scores were fixed before reading `review-a.md`; the disagreement section at the end
 was added afterwards. Nothing was built for this review: 15 GB free, so I read the four reports,
 the slices' source, the screenshots/videos, and the toolkit sources in `~/.cargo` (registry +
 git checkouts). No `cargo clean`, no release build, no live account.*
 
-Inputs read: `docs/experiments/BAKEOFF.md`, `docs/research/ui-toolkit-survey.md`, the four
-`docs/experiments/<toolkit>/REPORT.md`, and `git -C /home/jon/beeper-lite-wt/<t>` for each slice.
+Inputs read: the brief `BAKEOFF.md` (deleted, see above), `docs/research/ui-toolkit-survey.md`, the four
+`docs/experiments/<toolkit>/REPORT.md` (now `git show exp/<tk>-bake:docs/experiments/<tk>/REPORT.md`), and `git -C /home/jon/beeper-lite-wt/<t>` for each slice.
 Claim-level checks are cited inline; anything I could not check is marked **unverified**.
 
 ---

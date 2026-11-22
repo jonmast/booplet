@@ -1,0 +1,420 @@
+# Booplet architecture (Rune app)
+
+Booplet is a Beeper desktop client in Rust. Rune is the only UI (decision:
+[`decisions/ui-toolkit.md`](decisions/ui-toolkit.md)). The GTK app (`crates/app`) was removed on
+2026-11-21 (booplet-e6y). Product constraints are in [`PLAN.md`](../PLAN.md), standing agent
+rules in [`AGENT-RULES.md`](AGENT-RULES.md), progress in [`STATUS.md`](STATUS.md), and work is
+tracked in Beads (`bd`). This document describes how the code is put together and the rules for
+changing it. Where code differs from this document, the code is correct; fix the document.
+
+## 1. Crates and modules
+
+```
+crates/core       auth, session, sync, roomlist, inbox state, event cache, emoji data, media ids
+crates/cli        the `booplet` CLI (inbox-report, sync checks)
+crates/ui-model   plain, UI-agnostic view models, fixtures and backend adapters
+crates/ui-rune    the Rune app (bin `booplet-rune`): one owner, one view function
+vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "Bumping Rune")
+```
+
+### `crates/ui-model/src`
+
+| Module | Role |
+|---|---|
+| `model.rs` | `Chat`, `Msg`, `Network`, `Tick`, `Media`/`MediaSpec`, `LinkPreview`, `InboxFilter`, `AccountState`, `inbox_order` |
+| `backend.rs` | the `Backend` trait and `BackendEvent`/`ChatDiff`: the one channel from the Matrix thread |
+| `mock.rs` | the deterministic 1,000-chat account, timelines, older pages and the event stream |
+| `seed.rs` | stable string hashing shared by fixtures and the live adapter (avatar colours) |
+| `fuzzy.rs` | subsequence scoring for the Ctrl+K switcher |
+| `cache.rs` | `BoundedCache` (entry LRU) and `WeightedCache` (byte-weighted LRU) for decoded media |
+| `live.rs` | the live adapter (feature `live`): session, roomlist, one timeline, media, gated writes |
+| `live_auth.rs` | in-app sign-in: email → emailed code → session → recovery code or skip |
+| `live_map.rs` | the one Matrix/Beeper event → `Msg` mapper |
+| `live_diff.rs` | `TimelineWindow`: matrix-sdk-ui `VectorDiff`s → visible-row `TimelineChange`s |
+| `live_media.rs` | fetching thumbnails, originals and avatars through matrix-sdk's media cache |
+| `live_send.rs` | the only outgoing module (feature `live-send`) |
+
+### `crates/ui-rune/src`
+
+| Module | Role |
+|---|---|
+| `lib.rs` | crate rules and the clippy denies |
+| `main.rs` | `AppSpec`, CLI flags (`--snap`/`--strip`/`--trace`/`--script`/`--scene`), wiring only |
+| `app.rs` | `AppState`, `AppMsg`, `update()`: the single owner; layout constants (`WIDE_AT`) |
+| `input.rs` | app-level key handler (delegates to `shortcuts`) and the per-frame poll |
+| `shortcuts.rs` | the one shortcut table (`ROWS`), the Escape layer stack, dispatch, help rows |
+| `help.rs` | the keyboard-shortcut sheet, rendered from `ROWS` |
+| `keys.rs` | typed element-key newtypes |
+| `anim.rs` | spring/fade/slide/presence/matched math; pure and unit-tested |
+| `motion.rs` | named transitions used by call sites |
+| `theme.rs` | palette, accents and type scale |
+| `util.rs` | clock/day/preview formatting, pure in `(ts, now)` |
+| `photos.rs` | procedural mock photos (real `Pixels` through the GPU path) |
+| `network_marks.rs` | network brand marks for badges and chips |
+| `inbox_chrome.rs` | inbox header, filter/network chips, favourites grid, empty states |
+| `inbox_row.rs` | one inbox row: avatar, name, preview, time, badges, hover actions |
+| `timeline_rows.rs` | row planning: sender runs, gaps, day dividers, galleries, reply targets |
+| `timeline_bubble.rs` | one bubble: quote, body/links, media variant, link card, meta, reactions, action bar |
+| `timeline_media.rs` | image/gallery/video/voice/sticker/file bubbles |
+| `timeline_reactions.rs` | reaction pills, the mine ring, the overflow chip |
+| `timeline_scroll.rs` | the scrollbar (Rune has none) |
+| `timeline_typing.rs` | the received typing indicator |
+| `timeline_menu.rs` | context menu, reaction picker, who-reacted and source-sheet state |
+| `timeline_blurhash.rs` | blurhash decode for placeholders |
+| `timeline_heic.rs` | HEIF container probe; libheif decode behind `heic` |
+| `unread_divider.rs` | the "New messages" divider (membership at load) |
+| `compose_mode.rs` | reply/edit mode, the staged attachment and the length budget |
+| `emoji.rs` | picker results and `:shortcode:` completion over `booplet_core::emoji` |
+| `attachment/` | the file-picker seam (`FilePicker`, `FakePicker`, the zenity/kdialog `SystemPicker`) |
+| `send_live.rs` | the composer's gated hand-off to the live send path |
+| `media_viewer.rs` | lightbox state: gallery, zoom/pan, textures, save, video |
+| `media_cache.rs` | the viewer's texture LRU (entries *and* bytes) |
+| `media_live.rs` | live-media planning: display sizes, cache keys, request de-duplication |
+| `media_audio.rs` | pure-Rust voice-note decode and the output-sink seam |
+| `media_voice.rs` | the voice-note transport and waveform |
+| `media_video.rs` | poster, transport and the external-player handoff |
+| `media_sticker.rs` | sticker rendering (texture / emoji / labelled card) |
+| `media_heic.rs` | the viewer's HEIF consumer |
+| `media_save.rs` | Save to Downloads and the PNG encoder |
+| `info_panel.rs` | chat-info breakpoint, people and shared-media lists |
+| `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state |
+| `notify.rs` | notification policy and the `Desktop` seam |
+| `settings.rs` | the settings model and the versioned store |
+| `wizard.rs`, `wizard_flows.rs`, `wizard_fields.rs`, `wizard_login.rs`, `wizard_qr.rs` | accounts surface, sign-in, add-account flows (mock-only), field validation, the QR picture |
+| `mac.rs` | macOS seams: menu bar, titlebar inset |
+| `*_scenes.rs`, `timeline_fixtures.rs` | headless `--scene` entry points and their fixtures |
+
+`view/` holds the pure view functions: `mod.rs` (root, responsive shell, toasts), `inbox.rs`,
+`timeline.rs`, `timeline_menu.rs`, `composer.rs`, `switcher.rs`, `lightbox.rs`, `info.rs`,
+`search.rs`, `settings.rs`, `accounts.rs`, `wizard.rs`, `wizard_login.rs` and `widgets.rs`
+(avatars, drawn icons, pills, chips).
+
+### `crates/ui-rune/tests`
+
+These are in-process tests on Rune's real `Runtime`. There is one file per area: `inbox`,
+`inbox_avatar`, `layout`, `keys`, `keys_shortcuts`, `timeline`, `timeline_render`,
+`timeline_open`, `timeline_meta`, `timeline_menu`, `unread_divider`, `composer`,
+`composer_emoji`, `composer_attach`, `media`, `info`, `search`, `notify`, `settings`,
+`theme_inputs`, `wizard`, `macos`, `live_integration`, `live_mapping` and
+`reactions_live_send`. Fixtures are in `tests/fixtures/`.
+
+## 2. State model
+
+- **One owner:** `AppState`. Handlers and `poll` receive `&mut AppState`, and the view is a pure
+  `&AppState -> El` function. There is no widget tree, no callback into a widget, and no
+  `RefCell`/`Rc<RefCell<_>>` or other interior mutability in UI code. A re-entrant signal handler
+  cannot be written, which removes the crash class that drove the port (GTK d55cf10).
+- **Messages:** every mutation is an `AppMsg` variant applied by `AppState::update`. A new
+  behaviour is a new variant plus one match arm. It is easy to grep for and can be unit-tested
+  with `Tx::default()`.
+- **No panicking calls on UI paths:** `lib.rs` denies clippy `unwrap_used`/`expect_used`/`panic`
+  outside tests. Lookups go by id and return `Option`. A missing id is a no-op and never acts on
+  the wrong chat.
+- **Typed keys:** Rune resolves `key()`, `Cx::layout()`, `scroll_*` and `matched()` by string, and
+  a typo fails silently. Every key is a newtype in `keys.rs`, `tests/keys.rs` asserts that the
+  keys resolve at runtime, and `scripts/qa/check-element-keys.sh` rejects literals.
+- **Backend boundary:** `Backend` is a *source*. `take_events()` is the only channel from the
+  Matrix thread. `AppSpec::setup` gives the window's `Waker` to `AppState::attach_waker`, which
+  passes it to the backend and the image decoder. A live window wakes when a sync event arrives,
+  and a window at rest asks for no frames.
+- **Builds and writes** (PLAN.md "Builds and account writes"):
+  - default: mock data. All tests, goldens and headless tooling use it.
+  - `live`: the real account, **read-only**. Its only writes are login/logout, device
+    verification and crypto key handling.
+  - `live-send` (`= ["live", "booplet-core/live-send", "booplet-ui-model/live-send"]`): this is
+    becoming the full read-write client (booplet-sr9, which may rename it). Today it can send
+    text, replies and one attachment, and toggle your own reaction. Every other write is still
+    refused with a toast until sr9 lands.
+  - Every write sits in feature-gated code, so the default and `live` builds cannot write.
+    `scripts/check-readonly.sh` enforces this. **Agents never run `live-send` against the
+    account.**
+  - The UI half of the gate: `AppState::can_compose` is
+    `cfg!(feature = "live-send") && backend.can_send()` on a live backend, and
+    `send_live::submit`/`retry` compile to `false` without the feature.
+
+## 3. Responsive shell
+
+`WIDE_AT = SIDEBAR_MIN (320) + CHAT_MIN (380) = 700` (`app.rs`). `AppState::wide()` is
+`width >= WIDE_AT`. The layout is computed from the current width on every frame. There is **no
+persisted mode and no compact pin**, and the settings store has no geometry keys. This follows
+from GTK 8fcbd17 (a stale compact pin).
+
+- **Wide (≥ 700):** the sidebar mounts with `motion::presence_sidebar` beside the chat.
+- **Compact (< 700):** a two-page stack. The inbox list is the root page, and the open chat
+  covers it with `motion::compact_page_forward`. The back button, Escape and Alt+Left return
+  (`Layer::CompactChat`, the bottom of the Escape stack). Ctrl/⌘+0 returns and focuses the list.
+  A resize across the breakpoint keeps the reader on the same page.
+- **No icon rail (deliberate divergence from GTK).** The rail duplicated the filter chips and
+  took about 150 pt of list space. Archive is the `Archived` chip. The six network buttons are
+  network chips with counts and a red dot for a disconnected account. Search, new chat and the
+  settings gear are the inbox header's three icon buttons (`InboxSearchKey`, `InboxNewChatKey`,
+  `InboxSettingsKey`). The header's unread badge counts the view you are in: the inbox total on
+  All and the archive total in Archive. The chips are one wrapping cluster (`filter_chips`). The
+  state chips have no numbers, because a count that appears would re-wrap the row and shift the
+  list under the pointer (`an_archive_removal_does_not_snap_the_rows_below`). Network counts sit
+  in a fixed-width slot. `tests/layout.rs` asserts that no `rail` node exists at any width.
+- **Favourites** are pins (the model has no separate flag). `inbox_chrome::favourites` draws up
+  to nine pins in a wrap grid, and its column count follows the pane width.
+- **Chat info** (`info_panel.rs`): `INFO_WIDE_AT = WIDE_AT + INFO_W`. Above that width the panel
+  is a 300 pt dock that the shell reserves, so the chat narrows. Below it the panel is a sheet.
+  Both are one element, and `poll` moves its target one frame after a resize (`drawn_width`), so
+  a dock↔sheet change animates instead of swapping. The `i` toggle sits inside the conversation
+  column, so it is not mounted or hit-testable while the compact inbox page is showing.
+- **macOS titlebar:** the shell reads `Cx::chrome_insets` and mounts a 28 pt `.window_drag()`
+  band. The inset is 0 on Linux, so goldens do not change.
+
+## 4. Motion
+
+- `anim.rs` owns the math: `Spring`, `Fade`, `slide`, `Presence` (enter/exit state machine),
+  `lerp_rect` for `matched`, `origin_scale`, `scaled_offset` and `bounce`. Every function takes
+  explicit `t`/`dt`, and tests assert values at chosen times instead of sleeping.
+- `motion.rs` names the transitions: `enter_pop`, `enter_smooth`, `presence_sidebar`,
+  `compact_page_forward`/`_back`, `switcher_card`, `latest_pill`, `pop_in`, `picker_growth`,
+  `overlay_fade`, `step_forward`/`step_back`, `sheet_rise`, `help_sheet`, `wait_pulse`,
+  `typing_dot`, `history`, `info_panel` and `find_bar`.
+- A call site is one or two lines, for example `.transition(motion::enter_pop())` and/or
+  `.motion(tok::motion::POP)`. View code contains no easing curves.
+- Lint invariants (`scripts/qa/rune-motion-lint.py` over a `--trace`): nothing animates outside
+  the window, no single run exceeds 1.2 s, and the end of the trace has zero animating elements.
+  Finite pulses such as the QR wait are bounded so the screen returns to zero frames.
+
+## 5. Live backend
+
+`crates/ui-model/src/live.rs` (feature `live`):
+
+1. loads the stored session from `booplet-core` and builds the Matrix client (or opens in-app
+   sign-in through `live_auth`);
+2. paints the inbox from the warm row cache, reconciles the local store, then runs
+   `ClassicRoomList` and maps `RoomDiff` to `ChatDiff` (pinned-first order preserved);
+3. opens **one** room timeline at a time. `eventcache::seed_from_history` runs first, so a chat
+   opens in one round-trip instead of matrix-sdk's 3 s `prev_batch` wait. A read-only `/messages`
+   tail probe rebuilds the cache when a sync dropped the room's newest events (the "stale tail"
+   repair);
+4. configures `track_read_marker_and_receipts(AllEvents)` so read state is *observed*. Nothing
+   sends a receipt or read marker; `check-readonly.sh` requires the explicit tracking call and
+   forbids the send APIs;
+5. applies matrix-sdk-ui diffs to `live_diff::TimelineWindow` and emits `TimelineChanges`. Only
+   the first page and the stale-tail repair send a full list. `app.rs` applies changes by
+   splice/update/drain;
+6. answers `request_older` with `paginate_backwards`.
+
+**Mapping:** `live_map.rs` handles per-message profiles (with `has_fallback` stripping),
+`com.beeper.message_send_status` ticks, reactions with sender names, replies, edits via
+`m.new_content`, redactions, UTDs, stickers, membership notices, read markers, link previews
+(including encrypted `og:image`) and media specs (encrypted files, thumbnails, aspect,
+blurhash). It is tested over recorded JSON in `ui-model/tests/live_mapping.rs`.
+
+**Media requests and caches:**
+
+- The timeline reports `on_visible_rows` to `AppState::media_window`. `media_live::MediaState`
+  plans the visible rows newest first, plus about one viewport of look-ahead on each side, with
+  at most `MAX_INFLIGHT = 10` fetches. A visible row can cancel a prefetch to take its slot. Keys
+  that leave the window are cancelled, and a chat switch cancels everything. A failed key is not
+  retried every frame.
+- Every bubble picture is fetched at one size, `BUBBLE_PX = 720`. A per-caller size once meant
+  the request and the paint used different keys, so a live sticker arrived and never drew.
+- Decoded textures sit in a `WeightedCache` with an 8 MiB budget (`MEDIA_BYTES`) for
+  *off-screen* pictures. Visible pictures are pinned. Entries are re-weighed when Rune reports
+  the real decoded size, because a server can answer a thumbnail request with a large original.
+- Blobs arrive as `BackendEvent::Media`/`MediaFailed` and decode on Rune's `ImageCache` worker.
+  The view paints through `AppState::{bubble_image, preview_image, avatar_image}`. Live inbox
+  room avatars use the same pipeline (`tests/inbox_avatar.rs`).
+- `live_media` fetches a thumbnail with a fallback to the full file. `Fetch::ThumbnailOnly`
+  (used by the lightbox filmstrip) never falls back to originals.
+
+**Writes (`live-send`):** `live_send.rs` is the only file that may name the SDK's send APIs. Its
+typed surface is `send_text`, `send_reply`, `send_attachment` (`Upload`: one file or pasted PNG,
+caption, optional reply, the UI's transaction id), `react` (own-reaction toggle via
+`Timeline::toggle_reaction`), and `retry`. `Outbox` maps transaction ids to `SendHandle`s and is
+bounded at 64. matrix-sdk-ui's timeline owns the local echo, so there is no second UI echo.
+`retry` unwedges the *same* queued event (same transaction id, no second upload). `SendRejected`
+and `AttachmentRejected` return the draft or the staged row when the queue refuses before an echo
+exists. `send_attachment` checks `load_or_fetch_max_upload_size()` before any bytes leave.
+`Tick::Sending` maps `NotSentYet` and Beeper `PENDING`, and `merge_tick` never moves a tick
+backwards. Tests use `MatrixMockServer` on loopback only (`ui-model/tests/live_send.rs`). The
+user's live recipe is `docs/qa/rune-live-attach.md`.
+
+**Persistence:** `ui-state.json` holds `last_chat` (`BOOPLET_UI_STATE` overrides the path).
+`ui-settings.json` (`settings::STORE_VERSION = 3`) holds appearance, notification and privacy
+preferences and the 24-entry MRU (`recent`). A corrupt store resets and is kept as `.corrupt`
+with a banner. Older versions migrate, and a newer version is never overwritten. Fixtures and
+headless runs open **no** store.
+
+## 6. Media (why the viewer is the way it is)
+
+- **Lightbox state:** `media_viewer::Viewer` owns the gallery, index, zoom/pan, textures and
+  saved path. `AppState.lightbox` mirrors the current item's id, so the bubble's `matched` slot
+  and the Escape table read one value. The picture keeps `MatchedPhotoKey(message id)` in the
+  bubble and in the overlay, so it flies in and out, including from a gallery cell. Zoom is
+  `El::scale` and pan is `El::offset`, clamped in the view. The stage clips, so a zoomed portrait
+  cannot paint over the header.
+- **Textures:** the viewer requests `view:`-prefixed blobs at `VIEW_PX = 1280` into its own
+  `media_cache::TextureCache` (6 entries **and** 48 MB), which clears on close. The filmstrip
+  reuses a resident bubble texture or requests `view:thumb:<mxc>:112` into an 8 MiB cache.
+- **Voice:** `media_audio` decodes in pure Rust (`symphonia` for Ogg/Vorbis, MP3, AAC, WAV and
+  FLAC; `opuscule` for Opus). Decode is synchronous: a first note costs about 20 ms in a release
+  build before it starts. A note over 30 minutes (`MAX_SECONDS`) is refused from the container
+  header before decoding. The sink is `cpal` on **Linux only** and is built lazily on first play.
+  `FakeSink` is used in tests and headless runs, and the real sink's constructor panics under the
+  test harness. A live note requests its original as an `audio:` key. **macOS voice notes are
+  silent** (no sink is linked there).
+- **Video:** this crate has no decoder and GStreamer is ruled out. The lightbox shows the poster
+  (the bridge thumbnail or blurhash), the length, **Save…**, and **Open in player** once the bytes
+  are here (`media_video::ExternalPlayer`: `xdg-open` on a staged copy in the app's temp folder,
+  one file per media key, stale files swept after ten minutes). A saved clip is also handed to
+  `rune::Player`, which plays in place on macOS/Windows and reports `Failed` on Linux. There is no
+  frame extraction from the clip.
+- **Save:** writes into Downloads as `beeper-<kind>-<id>.<ext>` and never overwrites. There is
+  no portal and no dialog. `media_save_dir` is `None` in fixtures, so tests cannot write to the
+  developer's folder.
+- **HEIC:** decoded through libheif only with `--features heic`. Otherwise the box shows a
+  labelled, blurhash-tinted placeholder. Release builds enable `heic`.
+- **Desktop seams:** the file picker, audio sink and external player are traits with fakes. The
+  real implementations panic if constructed under the test harness, so no test can open a
+  portal, a device or a process.
+- **Known limits:** zoom is buttons/keys only, because Rune has no wheel handler on a plain
+  element. On a narrow window the filmstrip shows a window of thumbs with an "N more" chip. The
+  gallery is the loaded page, not the whole room. Animated (Lottie) stickers fall back to the
+  labelled card.
+
+## 7. Keyboard and layers
+
+- `shortcuts::ROWS` is the only place a chord is written. Chords are Rune `Keybind` literals
+  (`mod+k`), which resolve to ⌘ on macOS and Ctrl elsewhere. The help sheet and `mac::MENU` read
+  the same rows. ⌘/Ctrl+1…9 open the Nth chat of the filter; there are deliberately no
+  network-filter chords.
+- **Escape is one stack:** `shortcuts::layers(&state)` lists the open layers bottom to top
+  (`CompactChat`, `ComposerMode`, `Completion`, `AttachMenu`, `Picker`, `MessageMenu`,
+  `ReactionPicker`, `Reactors`, `Find`, `Info`, `GlobalSearch`, `Switcher`, `Lightbox`,
+  `Settings`, `Wizard`, `Source`, `Help`). `top_layer` alone decides what Escape closes, and one
+  press pops exactly one layer. A new overlay is added to this enum instead of handling Escape
+  itself.
+- Composer chords (⌘Z/A/C/V, Shift+Enter, Tab) stay in the field. `composer::input_key` calls
+  `shortcuts::on_input_key` first, so only app chords escape the field.
+
+## 8. Running and verifying
+
+Run inside `nix develop` from the repo root, using the shared `./target`. Never `cargo clean`,
+and keep at least 6 GB free.
+
+```sh
+cargo test --workspace                      # mock; no display, session or network
+cargo clippy --workspace --all-targets
+scripts/check-readonly.sh                   # must exit 0
+scripts/qa/check-rune-pin.sh                # vendored Rune integrity + pin
+
+scripts/qa/rune-snap.sh                     # build + golden matrix + scenes + motion lint
+scripts/qa/rune-snap-strict.sh              # fail if docs/qa/rune differs from the goldens
+scripts/qa/rune-idle.sh 60                  # idle CPU of a real window in a private headless sway
+
+# one frame at a virtual time, no window
+target/debug/booplet-rune --snap out.png --size 400x900 --scale 2 --theme dark --at 0.4
+target/debug/booplet-rune --snap shot.png --size 1000x800 --scene switcher --at 0.2
+target/debug/booplet-rune --strip sheet.png --script scripts/qa/rune-motion.json --every 4
+target/debug/booplet-rune --trace out.jsonl --script scripts/qa/rune-motion.json --duration 4.5
+python3 scripts/qa/rune-motion-lint.py out.jsonl --width 1000 --height 800
+
+# live, read-only: one live process at a time (docs/AGENT-RULES.md)
+mkdir -p /tmp/blqa && flock -n /tmp/blqa/live.lock cargo run -p booplet-rune --features live
+```
+
+- Snapshots are **offscreen**: `--snap` uses the app's own renderer, with a throwaway HOME/XDG
+  tree (`scripts/qa/lib.sh`). The mock clock is frozen with `BOOPLET_NOW`, so a run that changes
+  nothing produces byte-identical goldens.
+- The matrix is `docs/qa/rune/wide-{400,700,1000,1400}-{1,1.5,2}x.png`. 400 is compact, 700 is
+  exactly `WIDE_AT` (the sidebar mounts), and 1000/1400 are wide. Scenes (`scene-*.png`) are
+  registered in `rune-snap.sh`, and each motion script in `scripts/qa/*.json` produces a strip
+  and a linted trace.
+- `live` builds compile out the mock, scenes and add-account flows, and the tooling flags exit 2.
+- Live screenshots go only in `docs/qa/live/` (gitignored).
+- CI: `.github/workflows/ui-rune.yml` (gates, `--locked --offline` build, tests, strict
+  snapshots on Mesa lavapipe) and `release.yml`.
+- macOS: `scripts/mac-app` builds and signs `dist/Booplet.app`. See
+  [`port/macos.md`](port/macos.md) for notarization and the smoke checklist.
+
+### Trace schema (for lint authors)
+
+The first line is `{"type":"header","width","height","hz","scale","units":"pt","clock":"virtual"}`.
+Each frame is `{"t": ms, "n":1, "e":[[id,x,y,w,h,opacity,radius,flags],…], "m":[{"id","nm",…}],
+"g":[gone ids], "quality":{"animating":bool,"why":[…]}, "tk":[…], "ev":[…]}`. In `flags`, bit 0
+is `ANIMATED`, bit 1 `SCROLLING` and bit 2 `CLIPPED`. `e` rows are written only when an
+element's state changes, so a lint must carry the last state forward. Elements are keyed or
+trace-named.
+
+### Performance budgets
+
+| Measure | Budget |
+|---|---|
+| RSS, mock | ≤ 150 MB |
+| RSS, live | ≤ 250 MB (`docs/qa/rune-live-rss.md`) |
+| Start to interactive | < 1 s |
+| Idle CPU | 0: the trace ends in idle frames; `rune-idle.sh` measures a real window |
+| Inbox and timeline scroll | 60 fps |
+
+### Manual QA scenarios
+
+Mock scenarios are driven headlessly with `--script`/`--trace` or in-process tests. Live
+scenarios are read-only and run one process at a time.
+
+1. **Inbox (mock):** step through every filter chip, use ↑/↓/Home/End/Enter, and archive then
+   unarchive the cursor row. *Pass:* pinned-first then newest at each step, the archived row
+   moves between All and Archive, the cursor is not lost, and the trace lints clean.
+2. **Breakpoint sweep (mock):** go 400 → 699 → 700 → 1000 and back with a chat open. *Pass:* the
+   sidebar mounts at 700, the page survives each crossing, and nothing is clipped or at negative
+   x (`tests/layout.rs`).
+3. **Escape layering (mock):** open Settings → Manage accounts → Add account → shortcut sheet,
+   then press Escape repeatedly with a wizard field focused. *Pass:* one layer closes per press,
+   the composer keeps its draft, and toasts stay on top.
+4. **Live inbox (read-only):** compare the first paint with `booplet inbox-report`. *Pass:* same
+   order and timestamps, no raw `@user:server` labels, DMs have no sender prefix.
+5. **Live media (read-only):** open a chat with an image, a sticker and a link preview, then
+   switch chats. *Pass:* each key is requested once, paints a decoded texture and is cancelled on
+   switch (`docs/qa/rune-live-media.md`).
+6. **Live send (user only):** `docs/qa/rune-live-attach.md`. Agents must not run it.
+
+## 9. Conventions
+
+1. **Change state only through `AppMsg`.** The view never mutates `AppState`. Use
+   `.on_press_tx`/`.on_submit`/`on_input_change` to call `s.update(...)`.
+2. **Keys are newtypes.** Add them to `keys.rs` and use them in the view and the test. Never pass
+   a literal to `key`, `scroll_*`, `Cx::layout*` or `matched`.
+3. **Rows carry ids, never indices.** A virtual row's handler finds its item by id.
+4. **Motion goes through `motion::*`.** Use presence for mount/unmount, springs for in-place
+   changes and `history()` for back-pagination. No new easing curves.
+5. **Selectable text** needs `selection_group(true)` on the conversation container. A new bubble
+   variant keeps the body's `MessageBodyKey`. Do not put a hover handler on a whole row (§10).
+6. **Writes live only in gated code.** No matrix-sdk outgoing API outside `live_send.rs` (and its
+   gated callers in `live.rs`/`send_live.rs`). Never add an ungated write to make a test pass.
+7. **No `unwrap`/`expect`/`panic!` outside tests, and no `RefCell`.** Use `Option` and return
+   early.
+8. **Desktop side effects go behind a seam** with a fake (picker, audio sink, external player,
+   notifications), and the real implementation must refuse to run under the test harness.
+9. **Every visible feature gets an in-process test *and* a snapshot scene.** A screenshot alone
+   is not evidence: the bake-off shipped three identical composer PNGs.
+10. **Keep files under about 800 lines** where practical, splitting by capability and updating
+    §1. `app.rs`, `live.rs`, `media_live.rs`, `settings.rs`, `shortcuts.rs`, `timeline_bubble.rs`,
+    `wizard.rs` and several views are already over this limit.
+
+**Gates for every change:** `cargo test --workspace` and clippy pass, `check-readonly.sh` and
+`check-rune-pin.sh` pass, new or changed screens have a golden in `docs/qa/rune/`, motion scenes
+pass the lint, and there is no new `unwrap`/`expect`/`panic!`/`RefCell` outside tests.
+
+## 10. Known issues and Rune limits
+
+- **ZWJ family emoji** (👨‍👩‍👧‍👦) draws monochrome. That is the font's own artwork, not a
+  fallback bug: HarfRust composes it into one `NotoColorEmoji.ttf` glyph whose CBDT bitmap is
+  greyscale, and no other installed face composes the family. `scripts/qa/rune-emoji-colour.py`
+  fails on a real monochrome-fallback regression and treats this glyph as expected.
+- **A row-level hover handler swallows its children's presses.** `on_hover_change` on a timeline
+  row stopped presses on the link card and text-selection drags from working. A message's action
+  bar therefore opens on a **click** on the bubble (`AppMsg::ShowActions`), not on hover. This is
+  worth a Rune issue.
+- **Fractional scaling** is only proven through Rune's offscreen renderer. A compositor run is
+  part of manual QA, not the unit gates.
+- **Notifications are in-app only.** `notify::Desktop` has only the `Noop` implementation (tests
+  install a recorder), so nothing posts to the OS.
+- **Global search on live** only sees the open chat's loaded timeline. The mock index is empty
+  on a live backend, so results are never fabricated.
+- **A failed send retried after a restart** has no `SendHandle` (the `Outbox` is memory-only).
+  It falls back to a fresh queued send only while the room stays open.
+- **Attachment progress** is time-based. The SDK's queued upload exposes no per-byte progress.

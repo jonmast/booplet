@@ -1,10 +1,14 @@
 # Live read-only verification — 2026-11-14
 
+> **Historical QA record (2026-11-14 and later run).** Package names are updated to `booplet-*`; env knobs are now `BOOPLET_*` (`BEEPER_LIVE` is unchanged); the `bl` CLI is now `booplet`; the GTK app it mentions was removed on 2026-11-21. Current behaviour: [docs/architecture.md](../architecture.md).
+> The fixes below landed in the GTK app's `crates/app/src/live/`; the live adapter is now
+> `crates/ui-model/src/live.rs`.
+
 Agent: live-verification agent. Account: real Beeper account, device
 `beeperlite_f324ce90` (verified by emoji SAS). Strictly read-only: no messages,
 reactions, typing, receipts/read markers, edits, redactions or account-data
-writes were performed. Screenshots are local only (`docs/qa/live/`, gitignored)
-because they contain private messages.
+writes were performed. Screenshots were local only (`docs/qa/live/`, gitignored)
+because they contain private messages; they no longer exist.
 
 ## Account / session state
 
@@ -209,13 +213,13 @@ Visual/data problems seen in the live run:
 
 ```console
 cd /home/jon/beeper-lite && nix develop
-bl status
-bl sync-report
-bl inbox-report --sample 25 --json
-bl key-report                    # add --try-backup for on-demand key GETs
-bl timeline-report --rooms 3     # item counts/kinds only, no bodies
-bl utd-watch --rooms 8 --pages 5 --raw   # deep history UTD scan
-bl media-report <room-id>        # live media request results, metadata only
+booplet status                        # the CLI (crate booplet-cli), formerly `bl`
+booplet sync-report
+booplet inbox-report --sample 25 --json
+booplet key-report                    # add --try-backup for on-demand key GETs
+booplet timeline-report --rooms 3     # item counts/kinds only, no bodies
+booplet utd-watch --rooms 8 --pages 5 --raw   # deep history UTD scan
+booplet media-report <room-id>        # live media request results, metadata only
 ```
 
 All commands are read-only; `bl key-report --try-backup` issues
@@ -228,7 +232,7 @@ write to any room.
 The PNG re-encode from the previous round was necessary but not sufficient:
 live photos still showed only the gradient/broken-image card. A read-only app
 run (headless sway, real store, `BEEPER_MEDIA_TRACE=1`) produced the evidence.
-Screenshots are local only: `docs/qa/live/media-fixed.png` (SMS photo),
+Screenshots were local only and no longer exist: `docs/qa/live/media-fixed.png` (SMS photo),
 `media-signal-gallery.png` (Signal photo pair + avatars),
 `media-heic-unsupported.png` (WhatsApp HEIC).
 

@@ -1,6 +1,14 @@
 # macOS port — platform audit and core changes
 
-Status: core + CLI are platform-neutral and `beeper-lite-core` type-checks for
+> **History (2026-11-15 core audit).** The current macOS state is in
+> [docs/port/macos.md](../port/macos.md). Since this audit the product was renamed to Booplet
+> (ADR 0002, [docs/decisions/app-name.md](../decisions/app-name.md)): crates are `booplet-*`,
+> the data/cache dir and the Secret Service/Keychain service are `booplet`, the override is
+> `BOOPLET_DATA_DIR`, and `core::migrate` moves the old `beeper-lite` dir and secret once.
+> The GTK app (`crates/app`) was removed on 2026-11-21; the UI is Rune (ADR 0001).
+> Names below are updated; `crates/app` references, test names and line numbers are history.
+
+Status: core + CLI are platform-neutral and `booplet-core` type-checks for
 `aarch64-apple-darwin` on this Linux host. The GTK app is intentionally not
 ported (it is being replaced); its non-UI live backend is audited below.
 Date: 2026-11-15.
@@ -15,16 +23,17 @@ macOS is the planned second target (PLAN.md "Platforms").
   `org.freedesktop.secrets` backend with **byte-identical attributes** (proven by
   a unit test), macOS uses the login Keychain via `keyring` 3.x `apple-native`.
 * Standard paths now come from `directories`, which resolves the historical
-  Linux paths exactly (`$XDG_DATA_HOME/beeper-lite`, else
-  `~/.local/share/beeper-lite`; asserted by a test). macOS gets
-  `~/Library/Application Support/beeper-lite` and `~/Library/Caches/beeper-lite`.
+  Linux paths exactly (`$XDG_DATA_HOME/booplet`, else
+  `~/.local/share/booplet`; asserted by a test; originally `beeper-lite`, migrated by
+  `core::migrate`). macOS gets
+  `~/Library/Application Support/booplet` and `~/Library/Caches/booplet`.
   (Edge case: with `HOME` unset, `directories` uses the passwd home while the old
   code returned an error; no configured install changes path.)
 * Linux-only code is `cfg`-gated: `/proc` RSS, the Secret Service crate and its
   D-Bus stack. `std::os::unix` permissions and `libc::umask` are Unix-wide, not
   Linux-only, and stay.
 * Verification: Linux tests/builds pass, the live Beeper session still loads,
-  and `nix develop .#macos-check -c cargo check -p beeper-lite-core --target
+  and `nix develop .#macos-check -c cargo check -p booplet-core --target
   aarch64-apple-darwin` passes.
 * Remaining work is UI/media/packaging: toolkit, GStreamer vs AVFoundation,
   notifications, `.app` bundling, signing/notarization.
@@ -39,9 +48,9 @@ Line numbers are current unless marked "was" (files changed by this task).
 | Secret item attributes `application` + `key` + `dir` | `crates/core/src/secrets/linux.rs:131-147` (was `secrets.rs:259-271`) | Frozen by the live session record | Keychain (service, account = `key|scope`) | **Done**: Linux layout untouched; unit test asserts the exact bytes. |
 | Pre-scope ("legacy") item adoption | `crates/core/src/secrets/linux.rs:103-128` (was `secrets.rs:231-257`) | Older records lack `dir` | n/a (new platform) | Linux-only path kept as-is; no Keychain legacy. |
 | 0600 secret-file fallback | `crates/core/src/secrets.rs:93-210` (was `secrets.rs:122-164,274-316`) | POSIX mode bits | Same (`std::os::unix` exists on macOS) | **Done**: shared fallback for both backends; `cfg(unix)` not `cfg(linux)`. |
-| Data dir / XDG env | `crates/core/src/config.rs:127-133` (was `config.rs:112-120`) | `$XDG_DATA_HOME` or `~/.local/share` | `~/Library/Application Support/beeper-lite` | **Done**: `directories::ProjectDirs`; Linux path compatibility test. |
-| Cache dir | `crates/core/src/config.rs:57` (new) | No core cache dir; app stages media in `/tmp` | `~/Library/Caches/beeper-lite` | **Done**: `Config::default_cache_dir()`; app not migrated yet. |
-| `BEEPERLITE_DATA_DIR` override | `crates/core/src/config.rs:28`, `crates/core/src/emoji.rs:352` | Env override wins over XDG | Same semantics | **Done**: preserved on every platform. |
+| Data dir / XDG env | `crates/core/src/config.rs:127-133` (was `config.rs:112-120`) | `$XDG_DATA_HOME` or `~/.local/share` | `~/Library/Application Support/booplet` | **Done**: `directories::ProjectDirs`; Linux path compatibility test. |
+| Cache dir | `crates/core/src/config.rs:57` (new) | No core cache dir; app stages media in `/tmp` | `~/Library/Caches/booplet` | **Done**: `Config::default_cache_dir()`; app not migrated yet. |
+| `BOOPLET_DATA_DIR` override (was `BEEPERLITE_DATA_DIR`) | `crates/core/src/config.rs:28`, `crates/core/src/emoji.rs:352` | Env override wins over XDG | Same semantics | **Done**: preserved on every platform. |
 | Duplicated XDG logic for emoji recents | `crates/core/src/emoji.rs:349-356` | Re-implemented XDG/HOME | Uses core path helper | **Done**: now `Config::default_data_dir()`. |
 | `/proc/self/status` RSS/peak | `crates/core/src/util.rs:101-126` (was `101-117`), `crates/core/src/report.rs:735`, `crates/cli/src/main.rs:1772,1961` | procfs | `footprint`, `ps`, `libproc` | **Done**: returns `None` off Linux; reports/JSON omit the field instead of failing. |
 | `std::os::unix` permissions | `crates/core/src/secrets.rs:189`, `crates/core/src/config.rs:163`, `crates/core/src/roomlist.rs:602` | None (Unix-wide, not Linux-only) | Same APIs on macOS | No change needed; 0700 dirs/0600 files are valid on macOS. |
@@ -89,27 +98,30 @@ therefore keeps `secret-service`; `keyring` is compiled only for
 
 ### macOS Keychain mapping
 
-* service: `beeper-lite` (same id as the Linux `application` attribute)
+* service: `booplet` (same id as the Linux `application` attribute; was `beeper-lite`
+  before ADR 0002, copied once by `core::migrate`)
 * account: `"{key}|{canonical data dir}"`, e.g. `session|/Users/me/Library/...`
 * secret: the same JSON session record / encrypted-store passphrase bytes
 * on failure it falls back to the same 0600 file as Linux.
 
-This keeps throwaway stores (`BEEPERLITE_DATA_DIR`) isolated without changing
+This keeps throwaway stores (`BOOPLET_DATA_DIR`) isolated without changing
 the Linux key format.
 
 ## Compatibility evidence (Linux)
 
 1. Unit test `secrets::linux::tests::lookup_attributes_are_byte_identical_to_the_live_record`
    asserts the scoped map is exactly
-   `[("application","beeper-lite"), ("dir","<canonical data dir>"), ("key","session")]`
-   and the legacy map is exactly `[("application","beeper-lite"), ("key","session")]`.
+   `[("application","booplet"), ("dir","<canonical data dir>"), ("key","session")]`
+   and the legacy map is exactly `[("application","booplet"), ("key","session")]`
+   (`beeper-lite` at the time of this audit).
 2. Unit test `secrets::linux::tests::item_label_is_unchanged` asserts
-   `beeper-lite session` (the Secret Service item label).
+   `beeper-lite session` (the Secret Service item label; now `booplet session`, test
+   `item_label_uses_the_new_service`).
 3. Unit test `config::tests::linux_data_and_cache_paths_are_unchanged` compares
    `directories` output with the old XDG/HOME logic.
-4. `cargo test -p beeper-lite-core` passes (88 unit tests + integration tests
+4. `cargo test -p booplet-core` passes (88 unit tests + integration tests
    excluding the opt-in live Secret Service test).
-5. `cargo build -p beeper-lite-cli` and `cargo build -p beeper-lite-app` pass.
+5. `cargo build -p booplet-cli` and the GTK app build (since removed) passed.
 6. `scripts/check-readonly.sh` passes.
 7. `bl inbox-report` was run once against the live account (no other live
    process running): the session loaded from Secret Service, all 245 rooms and
@@ -121,7 +133,7 @@ the Linux key format.
 `flake.nix` now has an optional shell:
 
 ```sh
-nix develop .#macos-check -c cargo check -p beeper-lite-core --target aarch64-apple-darwin
+nix develop .#macos-check -c cargo check -p booplet-core --target aarch64-apple-darwin
 # Finished `dev` profile ... in 1m 41s (exit 0)
 ```
 
@@ -150,13 +162,14 @@ Limitations:
 * `cargo check` does **not** link. Building/running a real binary, running
   `security-framework`/Keychain code, and any `.app` work still require a real
   Mac or an osxcross/WSL setup with an Apple SDK.
-* The live `cargo test -p beeper-lite-core --test secrets -- --ignored` needs a
+* The live `cargo test -p booplet-core --test secrets -- --ignored` needs a
   real Keychain; it is `#[ignore]` and platform-asserts the backend.
 
 ## What remains for macOS
 
-1. **UI toolkit decision** (already outstanding in PLAN.md): native feel,
-   Cmd shortcuts, `NSApplication` lifecycle, menu bar, `.app` bundle.
+1. ~~**UI toolkit decision**~~ — made: Rune (ADR 0001). Native feel, Cmd shortcuts,
+   `NSApplication` lifecycle, menu bar and the `.app` bundle are tracked in
+   [docs/port/macos.md](../port/macos.md).
 2. **Media**: replace GStreamer/GtkVideo with AVFoundation or ship the GStreamer
    framework; audio sinks, permissions (microphone for voice notes), file
    staging under `Config::default_cache_dir()`.

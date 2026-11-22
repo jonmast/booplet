@@ -2,23 +2,28 @@
 
 Booplet — a lightweight client for your Beeper inbox.
 
-A lightweight, Beeper-native Linux desktop client (Rust). Phase 1 is a
-**read-only spike**: prove Beeper login, recovery-code verification, Simplified
-Sliding Sync over the full account, bridge-state/account classification, inbox
-semantics and E2EE decryption, then measure startup time and memory.
+A lightweight, Beeper-native desktop client for Linux (macOS second) in Rust,
+built on the Rune UI toolkit: one unified inbox across your Beeper networks,
+end-to-end encryption unlocked with your Beeper recovery code, and a compact
+side-window layout — at a fraction of Beeper Desktop's memory.
 
 - Binding constraints and product direction: [PLAN.md](PLAN.md)
 - Research: [docs/research/02-beeper-protocol.md](docs/research/02-beeper-protocol.md),
   [docs/research/03-tech-stack.md](docs/research/03-tech-stack.md)
 - Current progress and measurements: [docs/STATUS.md](docs/STATUS.md)
 
-## Read-only guarantee
+## Builds and account writes
 
-The live account is **never** mutated: no sends, reactions, typing, receipts or
-read markers, edits, redactions, room changes or account-data writes. Only the
-login/logout calls and the device-key upload inherent in recovery-code
-verification are writes. `scripts/check-readonly.sh` greps the source for
-forbidden APIs.
+| Features | Data | Writes to the account |
+|---|---|---|
+| (none) | mock chats | none — tests, goldens and headless tooling |
+| `live` | your account | none: read-only (only login/logout, device verification and key handling) |
+| `live,live-send` | your account | everything the UI offers, when you do it: messages, reactions, receipts, inbox actions… |
+
+Every account write lives in feature-gated code, and
+`scripts/check-readonly.sh` greps the source so the default and `live` builds
+cannot write. `live-send` is becoming the full read-write client (renaming the
+feature is tracked in booplet-sr9).
 
 ## Layout
 
@@ -50,13 +55,15 @@ Use the devshell's Rust toolchain (Nix-managed; rustup is not used). The shared
 ```console
 booplet login        # Beeper email + 6-digit code (interactive)
 booplet recover      # Beeper recovery code, hidden input
-booplet sync-report  # read-only sync + classification + timing/RSS report
+booplet verify       # emoji verification against another of your devices
 booplet status       # local session/E2EE state
 booplet logout
 booplet probe        # unauthenticated endpoint reachability check
 ```
 
-`booplet sync-report --json` prints machine-readable output.
+Read-only diagnostics: `sync-report`, `inbox-report`, `inspect`, `key-report`,
+`media-report`, `timeline-report`, `utd-watch`; `import-keys` imports an
+Element/Fractal room-key export (`booplet help <command>`). The app has its own sign-in, so the CLI is not needed to use it.
 
 ## Release builds
 
@@ -73,7 +80,7 @@ published as a draft release:
   Homebrew on the target Mac.
 
 The build never starts the app or talks to an account. `live-send` is compiled
-in to match the feature set the owner runs; see the read-only guarantee above.
+in to match the feature set the owner runs; see "Builds and account writes" above.
 
 ## License
 

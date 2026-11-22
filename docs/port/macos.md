@@ -1,4 +1,4 @@
-# macOS — the Rune app, packaging and signing (P10)
+# macOS — the Rune app, packaging and signing
 
 Status: **compile-checked for `aarch64-apple-darwin` from this Linux host; not
 linked and not run.** The `.app` recipe, the menu/titlebar wiring and the smoke
@@ -120,7 +120,7 @@ Mac. The C dependencies (`aws-lc-sys`, bundled SQLite) build with Apple's clang;
 the `macos-check` shell only used Zig because this host has no Darwin compiler.
 
 ```sh
-git checkout ui/rune && git pull --ff-only
+git switch main && git pull --ff-only
 scripts/mac-app                     # cargo build --release, then dist/Booplet.app
 open dist/Booplet.app
 ```
@@ -130,7 +130,7 @@ Other invocations:
 ```sh
 scripts/mac-app --features live      # read-only live backend
 scripts/mac-app --features live,live-send,heic
-                                      # release shape; needs Homebrew libheif
+                                      # release shape (read-write); needs Homebrew libheif
 scripts/mac-app --sign "Developer ID Application: …" --entitlements entitlements.plist
 scripts/mac-app --no-build --open    # repackage/reopen an existing release binary
 ```
@@ -308,8 +308,9 @@ failures are the first real data this port gets on AppKit.
 6. **Signed in.** One Keychain prompt ("… wants to access key … in your
    keychain") or an item created on first save; choose **Always Allow**; the
    inbox fills from the live account. Quit and relaunch: no second prompt and no
-   sheet. This is a live-send build, so typing and Enter send to the real
-   account — do not test-send unless you mean it. Linking chat networks
+   sheet. This is the read-write build (`live-send`), so everything you do — sending,
+   reacting, archiving, reading — happens on the real account. Agents never run
+   it. Linking chat networks
    (WhatsApp etc.) is not available in the live app yet.
 
    A plain `scripts/mac-app` build (no features) is still the deterministic
@@ -317,9 +318,9 @@ failures are the first real data this port gets on AppKit.
    media/emoji/stickers render, the emoji picker inserts glyphs. Emoji are
    colour (Apple Color Emoji via CoreText), including flags and skin tones. The
    known family ZWJ glyph is monochrome because of the font artwork (see
-   `docs/port/rune-port.md` §5), not a Mac regression.
-7. **Resize across the breakpoint.** Drag the window through 748 pt in both
-   directions: the sidebar slides in/out at 748, the chat never loses the
+   `docs/architecture.md` §10), not a Mac regression.
+7. **Resize across the breakpoint.** Drag the window through 700 pt in both
+   directions: the sidebar slides in/out at 700, the chat never loses the
    composer, no stale "compact" pin survives a re-widen. Try 400 pt narrow and
    1400 pt wide; open the chat info panel (i) at both widths (dock vs sheet).
 8. **Emoji and text at Retina.** On a 2x display check text, emoji and the
@@ -368,6 +369,5 @@ desktop.
   Video/voice playback uses the port's Rust paths and is only proven on Linux.
 * Universal binary, Intel Macs and macOS 26 Liquid Glass are untested. Minimum is
   11.0 per Rune's own `macos.11.0` build target.
-* The Darwin cross-check is a local gate only: no CI job runs it yet (the CI
-  workflow is P9's, and the `rust-overlay` toolchain closure is ~1.4 GB on a
-  stock runner). It also does not link, so it cannot catch an AppKit link error.
+* The Darwin cross-check is a local gate only: no CI job runs it yet (the
+  `rust-overlay` toolchain closure is ~1.4 GB on a stock runner). It also does not link, so it cannot catch an AppKit link error.

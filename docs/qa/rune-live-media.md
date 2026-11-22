@@ -1,22 +1,24 @@
 # Rune live media and HEIC — Batch A (probe 8), 2026-11-16
 
-Live **read-only** run of `beeper-lite-rune --features live` against the real Beeper account:
+> **Historical QA record (2026-11-16 run).** Package names are updated to `booplet-*`; env knobs are now `BOOPLET_*` (`BEEPER_LIVE` is unchanged); the `bl` CLI is now `booplet`; the GTK app it mentions was removed on 2026-11-21. Current behaviour: [docs/architecture.md](../architecture.md).
+
+Live **read-only** run of `booplet-rune --features live` against the real Beeper account:
 no sends, reactions, receipts, typing, presence, edits, redactions or account-data writes. The
-`live-send` feature stayed off. Probe 8 (`docs/port/parity-audit.md`, "rune-live-media").
+`live-send` feature stayed off. Probe 8 (from the former `docs/port/parity-audit.md`, "rune-live-media").
 
 Screenshots were kept **local only** in `/tmp/blqa/live/` and are not committed: they contain real
 message content and contacts. This file carries counts, hashes, formats and timings only.
 
 ## Method
 
-- Build: debug `cargo build -p beeper-lite-rune --features live` (shared target dir), copied to
+- Build: debug `cargo build -p booplet-rune --features live` (shared target dir), copied to
   `/tmp/blqa/bin/rune-live` so another agent rebuilding `target/debug` could not replace it with a
   mock-only binary mid-run. The RSS/timing numbers also have a **release** build
   (`--release`, same feature) copied beside it; its `target/release` artefacts were deleted after
   the measurement.
 - Runs are headless: Rune's own offscreen renderer (`--snap --realtime --script`), never a window
   on the user's compositor; no display, no portals (`XDG_RUNTIME_DIR` private under `/tmp/blqa`).
-- One live process at a time: `pgrep -af 'target/debug/beeper-lite-rune|target/(debug|release)/bl'`
+- One live process at a time: `pgrep -af 'target/debug/booplet-rune|target/(debug|release)/bl'`
   was checked before every run (a mock snapshot from another agent is not an app process), and
   every run held `flock -n /tmp/blqa/live.lock` for its whole duration.
 - `BEEPER_TIMELINE_TRACE=1` prints per-room media counts, one line per fetch (hashed key, bytes,
@@ -76,7 +78,7 @@ The nix devshell does not put libheif on its link path, but the store has
 ```sh
 HEIFLIB=$(dirname "$(find /nix/store -path '*libheif-1.23.1-lib/lib/libheif.so' | head -1)")
 LIBRARY_PATH=$HEIFLIB LD_LIBRARY_PATH=$HEIFLIB \
-  cargo test -p beeper-lite-rune --features heic heic
+  cargo test -p booplet-rune --features heic heic
 ```
 
 the crate builds and links, and both the container probe and the decoder pass:
@@ -92,7 +94,7 @@ the crate builds and links, and both the container probe and the decoder pass:
 
 No live event on this account served HEIC bytes: the iPhone photos arrived as server-side JPEG
 thumbnails, so the live screenshot of a HEIC still remains unverified. The WhatsApp HEIC that the
-GTK app hit (87 MB original, undecodable) is the case the 12 MB fallback cap and the labelled box
+GTK app (since removed) hit (87 MB original, undecodable) is the case the 12 MB fallback cap and the labelled box
 are for.
 
 ## Live numbers (debug build, 1000×800, 1×)
@@ -109,7 +111,7 @@ are for.
 | peak RSS, same scenario, **release** | **248.8 MiB** (254,816 KiB); a repeat run under heavier CPU load read 250.0 MiB (256,024 KiB) |
 | release timeline | 22/3 MB at start → 177 MB once the inbox and first chat painted → 211 MB after the first media opens → a 249 MB plateau from ~15 s through the 12 s idle |
 | release frames | 2,041 frames at 60 fps, frame CPU mean 1.45 ms (p50 1.15, p95 3.08), 1,179 at-rest frames |
-| budget | ≤ 250 MB live (`docs/port/rune-port.md` §perf) |
+| budget | ≤ 250 MB live (`docs/architecture.md`, "Performance budgets") |
 
 **Release RSS is at the budget, not comfortably under it.** The first release run passed at
 248.8 MiB; a second run in the same scenario read 250.0 MiB (24 KiB over) while other agents were
@@ -138,10 +140,11 @@ at fixed coordinates; none carries a room name or id.
 2. **No live HEIC sample**; the feature path is proven with a fixture only.
 3. **Release RSS headroom.** At the 250 MB budget (248.8–250.0 MiB across two runs); the
    follow-up is to profile the ten opened rooms' retention, not the texture cache.
-4. **Inbox room avatars** are still gradient initials. Message sender avatars are fetched and
-   painted live, but the sidebar has no `on_visible_rows` hook and `chat_avatar` takes no state;
-   wiring that touches the inbox files owned by Batch D.
+4. ~~**Inbox room avatars** are still gradient initials.~~ Since fixed: the live backend keeps
+   each room's avatar mxc (`LiveBackend::avatar_mxc`/`request_avatar` in
+   `crates/ui-model/src/live.rs`) and the inbox fetches one per visible row
+   (`crates/ui-rune/tests/inbox_avatar.rs`).
 5. **Voice/video bytes** are no longer prefetched (they were, wastefully). Playback and save still
-   fetch on demand, and Linux audio/video playback remains Batch C's gap.
+   fetch on demand, and Linux audio/video playback remained Batch C's gap at the time.
 6. The `media: first picture painted` metric excludes avatar and viewer textures by key prefix; it
    measures the first *bubble/link* texture per chat.

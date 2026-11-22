@@ -1,12 +1,13 @@
-# booplet-rune
+# booplet-rune — Booplet's Rune UI
 
-The Rune port of Booplet: inbox, virtualised timeline, multi-line composer,
-Ctrl+K switcher and the responsive shell.
+Booplet's only UI: inbox, virtualised timeline, multi-line composer, Ctrl+K
+switcher, media viewer, settings and the responsive shell.
 
-- Architecture, conventions, verification and the parallel work packages:
-  [`docs/port/rune-port.md`](../../docs/port/rune-port.md)
+- Architecture, conventions and verification:
+  [`docs/architecture.md`](../../docs/architecture.md)
 - Why Rune: [`docs/decisions/ui-toolkit.md`](../../docs/decisions/ui-toolkit.md)
-- Bake-off numbers and screenshots: [`docs/experiments/rune/REPORT.md`](../../docs/experiments/rune/REPORT.md)
+- macOS bundle: [`scripts/mac-app`](../../scripts/mac-app) and
+  [`docs/port/macos.md`](../../docs/port/macos.md)
 
 ```sh
 # tests (mock; no display, session or network)
@@ -32,7 +33,8 @@ session is kept in the Keychain (macOS) / Secret Service (Linux); sign-in codes
 are never stored or logged. Recovery unlock can take a few minutes. A `booplet`
 CLI login is not needed for the app.
 
-`live-send` is off by default and must never be run by an agent
-(`scripts/check-readonly.sh`). The release adds it:
-`--features live,live-send`. Linking chat networks (WhatsApp etc.) is not
-available in the live app yet.
+`--features live` alone is read-only. `live-send` adds the account writes (it
+is becoming the full read-write client, booplet-sr9); it is off by default,
+gated by `scripts/check-readonly.sh`, and must never be run by an agent. The
+release and the Nix package use `--features live,live-send,heic`. Linking chat
+networks (WhatsApp etc.) is not available in the live app yet.
