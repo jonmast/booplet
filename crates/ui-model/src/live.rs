@@ -55,7 +55,7 @@ use crate::live_map::{
 };
 use crate::live_media::{self, Fetch};
 use crate::model::{
-    Account, AccountState, Chat, Media, MediaSpec, Msg, Network, Tick, inbox_order,
+    Account, AccountState, Avatar, Chat, Media, MediaSpec, Msg, Network, Tick, inbox_order,
 };
 
 /// How many visible rows an opened chat should have before the initial
@@ -122,7 +122,7 @@ pub(crate) struct SessionShared {
     pub(crate) session_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
     /// `room id -> avatar mxc`, from the room list rows (the row cache keeps it,
     /// the plain `Chat` shape does not).
-    pub(crate) avatars: Arc<Mutex<HashMap<String, String>>>,
+    pub(crate) avatars: Arc<Mutex<HashMap<String, Avatar>>>,
 }
 
 impl SessionShared {
@@ -661,7 +661,7 @@ fn diff_rows(diffs: &[RoomDiff]) -> usize {
 fn publish(
     events: &Events,
     chats: Arc<Mutex<Vec<Chat>>>,
-    avatars: &Arc<Mutex<HashMap<String, String>>>,
+    avatars: &Arc<Mutex<HashMap<String, Avatar>>>,
     diffs: Vec<RoomDiff>,
 ) {
     let mut out = Vec::with_capacity(diffs.len());
@@ -705,27 +705,37 @@ fn publish(
     }
 }
 
-fn note_avatars(avatars: &Arc<Mutex<HashMap<String, String>>>, rows: &[RoomRow]) {
+fn note_avatars(avatars: &Arc<Mutex<HashMap<String, Avatar>>>, rows: &[RoomRow]) {
     let mut map = avatars.lock().unwrap_or_else(|e| e.into_inner());
     map.clear();
     for row in rows {
-        if let Some(url) = row.avatar_url.as_deref().filter(|u| !u.is_empty()) {
-            map.insert(row.room_id.clone(), url.to_owned());
+        if let Some(avatar) = avatar_from_row(row) {
+            map.insert(row.room_id.clone(), avatar);
         }
     }
 }
 
-fn note_avatar(avatars: &Arc<Mutex<HashMap<String, String>>>, row: &RoomRow) {
+fn note_avatar(avatars: &Arc<Mutex<HashMap<String, Avatar>>>, row: &RoomRow) {
     if let Ok(mut map) = avatars.lock() {
-        match row.avatar_url.as_deref().filter(|u| !u.is_empty()) {
-            Some(url) => {
-                map.insert(row.room_id.clone(), url.to_owned());
+        match avatar_from_row(row) {
+            Some(avatar) => {
+                map.insert(row.room_id.clone(), avatar);
             }
             None => {
                 map.remove(&row.room_id);
             }
         }
     }
+}
+
+/// The row's chat avatar: its mxc URI plus the encrypted `avatar_file` when
+/// Beeper sent one instead of a plain avatar.
+fn avatar_from_row(row: &RoomRow) -> Option<Avatar> {
+    let mxc = row.avatar_url.as_deref().filter(|url| !url.is_empty())?;
+    Some(match &row.avatar_file {
+        Some(json) => Avatar::encrypted(mxc, json.clone()),
+        None => Avatar::plain(mxc),
+    })
 }
 
 fn chat_from_row(row: &RoomRow) -> Chat {
@@ -1027,7 +1037,7 @@ impl Backend for LiveBackend {
         true
     }
 
-    fn avatar_mxc(&self, chat_id: &str) -> Option<String> {
+    fn avatar(&self, chat_id: &str) -> Option<Avatar> {
         self.shared
             .avatars
             .lock()
@@ -1036,12 +1046,13 @@ impl Backend for LiveBackend {
     }
 
     fn request_avatar(&self, chat_id: &str, px: u32) {
-        let Some(mxc) = self.avatar_mxc(chat_id) else {
+        let Some(avatar) = self.avatar(chat_id) else {
             return;
         };
+        let spec = avatar.spec();
         self.request_media(MediaRequest {
-            key: MediaSpec::avatar(mxc.clone()).cache_key(px),
-            spec: MediaSpec::avatar(mxc),
+            key: spec.cache_key(px),
+            spec,
             px,
         });
     }
@@ -1866,13 +1877,16 @@ fn decode_item(item: &TimelineItem, ctx: &MapContext) -> EventInput {
         .unwrap_or_else(|| item.unique_id().0.clone());
     let timestamp_ms = i64::try_from(u64::from(event.timestamp().0)).unwrap_or(0);
     let sender_id = event.sender().to_string();
-    let (sender_name, avatar_url) = match event.sender_profile() {
+    let (sender_name, avatar) = match event.sender_profile() {
         TimelineDetails::Ready(profile) => (
             profile
                 .display_name
                 .clone()
                 .filter(|n| !n.trim().is_empty()),
-            profile.avatar_url.as_ref().map(ToString::to_string),
+            profile
+                .avatar_url
+                .as_ref()
+                .map(|url| Avatar::plain(url.to_string())),
         ),
         _ => (None, None),
     };
@@ -1925,7 +1939,7 @@ fn decode_item(item: &TimelineItem, ctx: &MapContext) -> EventInput {
         event_id,
         sender_id,
         sender_name,
-        avatar_url,
+        avatar,
         own,
         timestamp_ms,
         kind,
@@ -2069,7 +2083,7 @@ fn blank(id: String, kind: Kind) -> EventInput {
         event_id: id,
         sender_id: String::new(),
         sender_name: None,
-        avatar_url: None,
+        avatar: None,
         own: false,
         timestamp_ms: 0,
         kind,
@@ -2261,6 +2275,55 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
+    fn room_row(avatar_url: Option<&str>, avatar_file: Option<Value>) -> RoomRow {
+        // The cache row's defaults fill every other field.
+        let mut value = serde_json::json!({
+            "room_id": "!r:beeper.local",
+            "name": "Room",
+            "chat_type": "dm",
+        });
+        if let Some(url) = avatar_url {
+            value["avatar_url"] = Value::String(url.to_owned());
+        }
+        if let Some(file) = avatar_file {
+            value["avatar_file"] = file;
+        }
+        serde_json::from_value(value).expect("room row fixture")
+    }
+
+    #[test]
+    fn a_plain_chat_avatar_carries_no_key() {
+        let row = room_row(Some("mxc://beeper.com/room"), None);
+        let avatar = avatar_from_row(&row).expect("avatar");
+        assert_eq!(avatar.mxc, "mxc://beeper.com/room");
+        assert!(avatar.encrypted.is_none());
+        assert_eq!(
+            avatar.spec().cache_key(40),
+            MediaSpec::avatar("mxc://beeper.com/room").cache_key(40),
+            "the sidebar's key is the same one its fetch answers with"
+        );
+    }
+
+    #[test]
+    fn an_encrypted_chat_avatar_carries_its_file() {
+        let file = serde_json::json!({
+            "url": "mxc://beeper.com/room-enc",
+            "key": { "kty": "oct", "alg": "A256CTR", "k": "b64key", "ext": true },
+            "iv": "b64iv",
+            "hashes": { "sha256": "b64hash" },
+            "v": "v2"
+        });
+        let row = room_row(Some("mxc://beeper.com/room-enc"), Some(file));
+        let avatar = avatar_from_row(&row).expect("avatar");
+        assert_eq!(avatar.mxc, "mxc://beeper.com/room-enc");
+        let carried = avatar.encrypted.as_ref().expect("file carried");
+        assert_eq!(carried.json["v"], "v2");
+        assert!(avatar.spec().is_encrypted());
+
+        // A row with no avatar at all still yields nothing.
+        assert!(avatar_from_row(&room_row(None, None)).is_none());
+    }
+
     #[test]
     fn a_running_bridge_with_no_login_is_not_a_set_up_account() {
         // booplet-vh0: Beeper lists the cloud iMessage bridge as RUNNING for an
@@ -2429,7 +2492,7 @@ mod tests {
             event_id: id.into(),
             sender_id: "@mel:beeper.com".into(),
             sender_name: Some("Mel".into()),
-            avatar_url: None,
+            avatar: None,
             own: false,
             timestamp_ms: 1_700_000_000_000,
             kind: Kind::Message {

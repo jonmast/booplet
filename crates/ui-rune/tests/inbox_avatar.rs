@@ -18,7 +18,7 @@ use booplet_rune::keys::{ChatAvatarKey, ChatHeaderAvatarKey};
 use booplet_rune::media_live::{MAX_INFLIGHT, MEDIA_BYTES, REQUEST_SCALE, avatar_px};
 use booplet_rune::view;
 use booplet_ui_model::backend::{Backend, MediaRequest};
-use booplet_ui_model::model::{Chat, MediaSpec, Msg, Network};
+use booplet_ui_model::model::{Avatar, Chat, MediaSpec, Msg, Network};
 use rune::{Env, Runtime};
 
 fn chats(n: usize) -> Vec<Chat> {
@@ -64,11 +64,11 @@ impl Backend for AvatarBackend {
         Vec::new()
     }
 
-    fn avatar_mxc(&self, chat_id: &str) -> Option<String> {
+    fn avatar(&self, chat_id: &str) -> Option<Avatar> {
         self.chats
             .iter()
             .any(|c| c.id == chat_id)
-            .then(|| mxc(chat_id))
+            .then(|| Avatar::plain(mxc(chat_id)))
     }
 
     fn request_media(&self, request: MediaRequest) {

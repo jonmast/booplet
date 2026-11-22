@@ -505,7 +505,7 @@ mod tests {
                 "@maya:beeper.com".into()
             },
             sender_name: Some("Maya".into()),
-            avatar_url: None,
+            avatar: None,
             own,
             timestamp_ms: 1_700_000_000_000,
             kind: Kind::Message {
@@ -610,7 +610,7 @@ mod tests {
             event_id: "divider".into(),
             sender_id: String::new(),
             sender_name: None,
-            avatar_url: None,
+            avatar: None,
             own: false,
             timestamp_ms: 1_700_000_000_000,
             kind: Kind::Hidden,
@@ -623,7 +623,7 @@ mod tests {
             event_id: "$status1".into(),
             sender_id: "@me:beeper.com".into(),
             sender_name: None,
-            avatar_url: None,
+            avatar: None,
             own: false,
             timestamp_ms: 1_700_000_000_000,
             kind: Kind::SendStatus {
@@ -969,7 +969,7 @@ mod tests {
             event_id: "$status".into(),
             sender_id: String::new(),
             sender_name: None,
-            avatar_url: None,
+            avatar: None,
             own: false,
             timestamp_ms: 0,
             kind: Kind::SendStatus {

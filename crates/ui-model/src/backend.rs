@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use crate::live_diff::TimelineChange;
-use crate::model::{Account, Chat, MediaSpec, Msg};
+use crate::model::{Account, Avatar, Chat, MediaSpec, Msg};
 
 /// The UI's wake handle: a background thread calls it when it has queued work
 /// for `AppSpec::poll` to drain. Rune hands one out in `AppSpec::setup`; the
@@ -342,14 +342,15 @@ pub trait Backend {
     /// Lazily fetch an avatar; the UI calls this when a row is first mounted.
     fn request_avatar(&self, _chat_id: &str, _px: u32) {}
 
-    /// The room avatar (`mxc://…`) the backend knows for `chat_id`, if any.
+    /// The room avatar the backend knows for `chat_id`, if any: a plain
+    /// `mxc://` URI or an encrypted `avatar_file`.
     ///
     /// The plain [`Chat`] shape carries a seed for the procedural gradient, not
-    /// the room's media URI. The live adapter's room list keeps the URI, so the
-    /// inbox avatar planner can compute the same texture key
-    /// ([`MediaSpec::cache_key`]) its fetch will answer with. A backend whose
-    /// rows are mock or paint procedural avatars returns `None`.
-    fn avatar_mxc(&self, _chat_id: &str) -> Option<String> {
+    /// the room's media URI. The live adapter's room list keeps the URI (and the
+    /// encrypted file's key), so the inbox avatar planner can compute the same
+    /// texture key ([`MediaSpec::cache_key`]) its fetch will answer with. A
+    /// backend whose rows are mock or paint procedural avatars returns `None`.
+    fn avatar(&self, _chat_id: &str) -> Option<Avatar> {
         None
     }
 

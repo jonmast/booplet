@@ -27,7 +27,7 @@ use std::ops::Range;
 
 use booplet_ui_model::backend::MediaRequest;
 use booplet_ui_model::cache::WeightedCache;
-use booplet_ui_model::model::{MediaSpec, Msg};
+use booplet_ui_model::model::{Avatar, MediaSpec, Msg};
 use rune::{Image, ImageCache};
 
 /// Bubbles never ask for more than this many layout points wide.
@@ -315,7 +315,7 @@ fn plan_row(
 }
 
 fn plan_avatar_row(
-    rows: &[(String, String)],
+    rows: &[(String, Avatar)],
     index: usize,
     px: u32,
     ordered: &mut Vec<Planned>,
@@ -325,13 +325,13 @@ fn plan_avatar_row(
     if ordered.len() >= MAX_WINDOW_SPECS {
         return;
     }
-    let Some((_, mxc)) = rows.get(index) else {
+    let Some((_, avatar)) = rows.get(index) else {
         return;
     };
-    if mxc.is_empty() {
+    if avatar.is_empty() {
         return;
     }
-    let spec = MediaSpec::avatar(mxc.clone());
+    let spec = avatar.spec();
     let key = spec.cache_key(px);
     if wanted.insert(key.clone()) {
         sizes.insert(key.clone(), texture_bytes(px, 1.0, true));
@@ -368,11 +368,8 @@ fn specs_of(msg: &Msg, max_w: f32) -> Vec<(MediaSpec, u32)> {
         // A link card draws its image much smaller than a bubble.
         out.push((image.clone(), link_px()));
     }
-    if let Some(mxc) = msg.sender_avatar.as_deref().filter(|m| !m.is_empty()) {
-        out.push((
-            MediaSpec::avatar(mxc),
-            avatar_px(SENDER_AVATAR_PT, REQUEST_SCALE),
-        ));
+    if let Some(avatar) = msg.sender_avatar.as_ref().filter(|a| !a.is_empty()) {
+        out.push((avatar.spec(), avatar_px(SENDER_AVATAR_PT, REQUEST_SCALE)));
     }
     out
 }
@@ -748,7 +745,7 @@ impl MediaState {
     /// answers with, so the row can paint it the moment it lands.
     pub fn plan_inbox_avatars(
         &mut self,
-        rows: &[(String, String)],
+        rows: &[(String, Avatar)],
         visible: Range<usize>,
         px: u32,
     ) -> Plan {
@@ -824,12 +821,12 @@ impl MediaState {
     /// [`MediaState::header_wanted`] means neither the timeline plan nor the
     /// sidebar plan can cancel it, and the header keeps drawing the room photo
     /// even when the inbox row that shares the texture scrolls away.
-    pub fn plan_header_avatar(&mut self, mxc: Option<&str>, px: u32) -> Plan {
+    pub fn plan_header_avatar(&mut self, avatar: Option<&Avatar>, px: u32) -> Plan {
         let mut ordered: Vec<Planned> = Vec::new();
         let mut wanted: HashSet<String> = HashSet::new();
         let mut sizes: HashMap<String, usize> = HashMap::new();
-        if let Some(mxc) = mxc.filter(|m| !m.is_empty()) {
-            let spec = MediaSpec::avatar(mxc.to_string());
+        if let Some(avatar) = avatar.filter(|a| !a.is_empty()) {
+            let spec = avatar.spec();
             let key = spec.cache_key(px);
             if wanted.insert(key.clone()) {
                 sizes.insert(key.clone(), texture_bytes(px, 1.0, true));
@@ -1505,8 +1502,8 @@ mod tests {
 
         // A screenful of room avatars arrives. The old count LRU (12) evicted
         // one bubble per avatar; the byte budget has room for all of them.
-        let avatars: Vec<(String, String)> = (0..10)
-            .map(|i| (format!("room-{i}"), format!("mxc://beeper.com/a{i}")))
+        let avatars: Vec<(String, Avatar)> = (0..10)
+            .map(|i| (format!("room-{i}"), Avatar::plain(format!("mxc://beeper.com/a{i}"))))
             .collect();
         let plan = media.plan_inbox_avatars(&avatars, 0..10, 80);
         assert_eq!(plan.start.len(), 10);

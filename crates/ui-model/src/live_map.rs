@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use crate::model::{
-    EncryptedFile, LinkPreview, Media, MediaSpec, MediaThumb, Msg, Network, Reaction, ReplyRef,
-    Tick,
+    Avatar, EncryptedFile, LinkPreview, Media, MediaSpec, MediaThumb, Msg, Network, Reaction,
+    ReplyRef, Tick,
 };
 
 // ---------------------------------------------------------------------------
@@ -83,8 +83,9 @@ pub struct EventInput {
     pub sender_id: String,
     /// Display name from the room-member profile, when it is ready.
     pub sender_name: Option<String>,
-    /// Avatar from the room-member profile (`mxc://`).
-    pub avatar_url: Option<String>,
+    /// Avatar from the room-member profile or the event's per-message profile,
+    /// plain or encrypted (`avatar_file`).
+    pub avatar: Option<Avatar>,
     /// Sent by this account (bubble on the right, ticks).
     pub own: bool,
     /// Milliseconds since the epoch.
@@ -104,7 +105,7 @@ impl EventInput {
             event_id: event_id.into(),
             sender_id: String::new(),
             sender_name: None,
-            avatar_url: None,
+            avatar: None,
             own: false,
             timestamp_ms: 0,
             kind: Kind::Message {
@@ -222,7 +223,7 @@ pub fn map_event(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String
             msg.sender = profile_name
                 .clone()
                 .unwrap_or_else(|| sender_name(input, input.sender_name.as_deref()));
-            msg.sender_avatar = profile_avatar.or_else(|| input.avatar_url.clone());
+            msg.sender_avatar = profile_avatar.or_else(|| input.avatar.clone());
             let mut body = content
                 .get("body")
                 .and_then(Value::as_str)
@@ -282,7 +283,7 @@ fn base_row(input: &EventInput, ts: i64) -> Msg {
         ts,
     );
     msg.sender_id = Some(input.sender_id.clone());
-    msg.sender_avatar = input.avatar_url.clone();
+    msg.sender_avatar = input.avatar.clone();
     msg
 }
 
@@ -417,8 +418,8 @@ pub fn send_status(content: &Value) -> Option<(String, Tick)> {
     Some((target, tick))
 }
 
-/// `(displayname, avatar_url, has_fallback)` from `com.beeper.per_message_profile`.
-pub fn per_message_profile(content: &Value) -> (Option<String>, Option<String>, bool) {
+/// `(displayname, avatar, has_fallback)` from `com.beeper.per_message_profile`.
+pub fn per_message_profile(content: &Value) -> (Option<String>, Option<Avatar>, bool) {
     let Some(profile) = content.get("com.beeper.per_message_profile") else {
         return (None, None, false);
     };
@@ -427,10 +428,10 @@ pub fn per_message_profile(content: &Value) -> (Option<String>, Option<String>, 
         .and_then(Value::as_str)
         .map(str::to_owned)
         .filter(|n| !n.trim().is_empty());
-    let avatar = profile
-        .get("avatar_url")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    let avatar = Avatar::from_fields(
+        profile.get("avatar_url").and_then(Value::as_str),
+        profile.get("avatar_file"),
+    );
     let has_fallback = profile
         .get("has_fallback")
         .and_then(Value::as_bool)
@@ -810,7 +811,56 @@ mod tests {
         let row = mapped.row.expect("row");
         assert_eq!(row.sender, "Deploy Bot");
         assert_eq!(row.body, "shipped v1.2");
-        assert_eq!(row.sender_avatar.as_deref(), Some("mxc://beeper.com/abc"));
+        assert_eq!(
+            row.sender_avatar.as_ref().map(|avatar| avatar.mxc.as_str()),
+            Some("mxc://beeper.com/abc")
+        );
+        assert!(
+            row.sender_avatar
+                .as_ref()
+                .is_some_and(|avatar| avatar.encrypted.is_none()),
+            "a plain avatar_url stays plain"
+        );
+    }
+
+    #[test]
+    fn a_per_message_profile_encrypted_avatar_is_carried_for_decryption() {
+        let content = json!({
+            "msgtype": "m.text",
+            "body": "hi",
+            "com.beeper.per_message_profile": {
+                "displayname": "Deploy Bot",
+                "avatar_file": {
+                    "url": "mxc://beeper.com/encrypted-bot",
+                    "key": {
+                        "kty": "oct",
+                        "key_ops": ["decrypt"],
+                        "alg": "A256CTR",
+                        "k": "b64key",
+                        "ext": true
+                    },
+                    "iv": "b64iv",
+                    "hashes": { "sha256": "b64hash" },
+                    "v": "v2"
+                },
+                "has_fallback": false
+            }
+        });
+        let input = EventInput::message("$m", content);
+        let mapped = map_event(&input, &ctx(), &HashMap::new());
+        let row = mapped.row.expect("row");
+        let avatar = row.sender_avatar.as_ref().expect("encrypted avatar");
+        assert_eq!(avatar.mxc, "mxc://beeper.com/encrypted-bot");
+        let file = avatar.encrypted.as_ref().expect("file kept for decryption");
+        assert_eq!(file.json["v"], "v2");
+        assert_eq!(file.json["url"], "mxc://beeper.com/encrypted-bot");
+        // The texture key is unchanged by encryption: the UI looks the picture
+        // up by the avatar's mxc and only the fetch needs the key.
+        assert_eq!(
+            avatar.spec().cache_key(32),
+            MediaSpec::avatar("mxc://beeper.com/encrypted-bot").cache_key(32)
+        );
+        assert!(avatar.spec().is_encrypted());
     }
 
     #[test]

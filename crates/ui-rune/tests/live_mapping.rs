@@ -30,7 +30,7 @@ fn timed(id: &str, ts: i64) -> EventInput {
         event_id: id.into(),
         sender_id: "@maya:beeper.com".into(),
         sender_name: Some("Maya".into()),
-        avatar_url: None,
+        avatar: None,
         own: false,
         timestamp_ms: ts * 1_000,
         kind: Kind::Message {

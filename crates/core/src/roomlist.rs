@@ -76,8 +76,15 @@ pub struct RoomRow {
     pub network: Option<String>,
     #[serde(default)]
     pub network_display: Option<String>,
+    /// The chat avatar's `mxc://` URI. For an encrypted avatar this is the
+    /// `url` inside [`RoomRow::avatar_file`].
     #[serde(default)]
     pub avatar_url: Option<String>,
+    /// Encrypted chat avatar (`avatar_file`, an `EncryptedFileInfo`). Kept as
+    /// verbatim JSON so the row cache and the UI's media layer can decrypt it
+    /// without this crate owning Matrix media types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar_file: Option<serde_json::Value>,
     pub chat_type: ChatType,
     #[serde(default)]
     pub is_space: bool,
@@ -188,6 +195,7 @@ impl RoomRow {
         }
         if self.avatar_url.is_none() {
             self.avatar_url = old.avatar_url.clone();
+            self.avatar_file = old.avatar_file.clone();
         }
         if self.network.is_none() {
             self.network = old.network.clone();
@@ -1496,7 +1504,17 @@ impl ClassicRoomList {
         let class = classify(&facts, &self.known_bridges, now);
         let caps = crate::features::room_capabilities(room).await;
         let name = display_name(&facts, room);
-        let avatar_url = bridge_avatar(&facts).or_else(|| room.avatar_url().map(|u| u.to_string()));
+        // Beeper can send an encrypted avatar (`avatar_file`) instead of a
+        // plain `avatar_url`; the encrypted one wins when both are present
+        // because the plain URI then needs the file's key to decode.
+        let avatar = match bridge_avatar(&facts) {
+            Some(pick) => Some(pick),
+            None => room_avatar(room).await,
+        };
+        let (avatar_url, avatar_file) = match avatar {
+            Some(pick) => (Some(pick.mxc), pick.file),
+            None => (None, None),
+        };
 
         let preview = match update {
             Some(update) => preview_from_events(&update.timeline.events, &self.me)
@@ -1517,6 +1535,7 @@ impl ClassicRoomList {
             network: class.network.clone(),
             network_display: class.network_display.clone(),
             avatar_url,
+            avatar_file,
             chat_type: class.chat_type,
             is_space: class.chat_type == ChatType::Space,
             hidden: class.hidden,
@@ -1626,13 +1645,71 @@ fn needs_sender_resolution(row: &RoomRow) -> bool {
         && row.has_preview()
 }
 
-fn bridge_avatar(facts: &RoomFacts) -> Option<String> {
-    facts
-        .bridge
-        .as_ref()
-        .and_then(|b| b.channel.as_ref())
-        .and_then(|c| c.avatar_url.clone())
-        .filter(|url| !url.trim().is_empty())
+/// A chat avatar: a plain `mxc://` URI or an encrypted `avatar_file`.
+#[derive(Debug, Clone, PartialEq)]
+struct AvatarPick {
+    mxc: String,
+    /// Verbatim `EncryptedFileInfo` when the avatar is encrypted.
+    file: Option<serde_json::Value>,
+}
+
+/// Choose the avatar described by an `avatar_url` / `avatar_file` pair.
+///
+/// An `avatar_file` wins over a plain `avatar_url`: when both are present the
+/// URL is the same blob and only the file carries the key, so fetching the URL
+/// alone would paint ciphertext. A file without its own `url` falls back to the
+/// sibling URL (the `file` + `url` shape `m.room.avatar` uses).
+fn pick_avatar(url: Option<&str>, file: Option<&serde_json::Value>) -> Option<AvatarPick> {
+    let non_empty = |value: &str| !value.trim().is_empty();
+    if let Some(file) = file.filter(|file| file.is_object()) {
+        let file_url = file.get("url").and_then(|url| url.as_str());
+        if let Some(mxc) = file_url.or(url).filter(|mxc| non_empty(mxc)) {
+            return Some(AvatarPick {
+                mxc: mxc.to_owned(),
+                file: Some(file.clone()),
+            });
+        }
+    }
+    url.filter(|url| non_empty(url)).map(|mxc| AvatarPick {
+        mxc: mxc.to_owned(),
+        file: None,
+    })
+}
+
+/// The room's avatar, including an encrypted `m.room.avatar` `file` /
+/// `avatar_file` that the typed SDK accessor drops. Falls back to the cached
+/// plain URI when the state read yields nothing.
+async fn room_avatar(room: &Room) -> Option<AvatarPick> {
+    use matrix_sdk::ruma::events::StateEventType;
+
+    if let Ok(events) = room.get_state_events(StateEventType::RoomAvatar).await {
+        for raw in events {
+            let Ok(value) = serde_json::to_value(&raw) else {
+                continue;
+            };
+            let Some(content) = value.get("content") else {
+                continue;
+            };
+            let pick = pick_avatar(
+                content.get("url").and_then(|url| url.as_str()),
+                content
+                    .get("avatar_file")
+                    .or_else(|| content.get("file")),
+            );
+            if pick.is_some() {
+                return pick;
+            }
+        }
+    }
+    room.avatar_url().map(|url| AvatarPick {
+        mxc: url.to_string(),
+        file: None,
+    })
+}
+
+fn bridge_avatar(facts: &RoomFacts) -> Option<AvatarPick> {
+    let channel = facts.bridge.as_ref().and_then(|b| b.channel.as_ref())?;
+    pick_avatar(channel.avatar_url.as_deref(), channel.avatar_file.as_ref())
 }
 
 /// Beeper's canonical name: bridge remote name, then `m.room.name`, then a
@@ -1700,13 +1777,19 @@ pub fn network_counts(rows: &[RoomRow]) -> Vec<(String, usize)> {
 mod preview_retry_tests {
     use super::*;
 
-    fn row(utd: bool, checked: bool, session: Option<&str>, key_missing: bool) -> RoomRow {
+    pub(super) fn row(
+        utd: bool,
+        checked: bool,
+        session: Option<&str>,
+        key_missing: bool,
+    ) -> RoomRow {
         RoomRow {
             room_id: "!r:beeper.local".to_owned(),
             name: "Room".to_owned(),
             network: Some("whatsapp".to_owned()),
             network_display: None,
             avatar_url: None,
+            avatar_file: None,
             chat_type: ChatType::Dm,
             is_space: false,
             hidden: false,
@@ -1909,5 +1992,120 @@ mod preview_retry_tests {
             "no UUID can survive as a display label"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod avatar_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A `avatar_file` fixture in the wire shape Beeper sends
+    /// (`EncryptedFileInfo` = `EncryptedFile` plus its own `url`).
+    fn avatar_file() -> serde_json::Value {
+        json!({
+            "url": "mxc://beeper.com/encrypted-avatar",
+            "key": {
+                "kty": "oct",
+                "key_ops": ["decrypt"],
+                "alg": "A256CTR",
+                "k": "b64keymaterial",
+                "ext": true
+            },
+            "iv": "b64iv",
+            "hashes": { "sha256": "b64hash" },
+            "v": "v2"
+        })
+    }
+
+    #[test]
+    fn a_plain_avatar_url_is_a_plain_pick() {
+        let pick = pick_avatar(Some("mxc://beeper.com/plain"), None).expect("plain avatar");
+        assert_eq!(pick.mxc, "mxc://beeper.com/plain");
+        assert_eq!(pick.file, None);
+    }
+
+    #[test]
+    fn an_encrypted_avatar_file_supplies_its_own_mxc() {
+        let file = avatar_file();
+        let pick = pick_avatar(None, Some(&file)).expect("encrypted avatar");
+        assert_eq!(pick.mxc, "mxc://beeper.com/encrypted-avatar");
+        assert_eq!(
+            pick.file.as_ref(),
+            Some(&file),
+            "the verbatim file is carried for decryption"
+        );
+    }
+
+    #[test]
+    fn an_encrypted_file_wins_over_a_sibling_plain_url() {
+        // When both are present the URL points at the same (encrypted) blob;
+        // fetching it without the file's key would paint ciphertext.
+        let file = avatar_file();
+        let pick = pick_avatar(Some("mxc://beeper.com/plain"), Some(&file))
+            .expect("encrypted avatar wins");
+        assert_eq!(pick.mxc, "mxc://beeper.com/encrypted-avatar");
+        assert!(pick.file.is_some());
+    }
+
+    #[test]
+    fn a_file_without_a_url_borrows_the_sibling_url() {
+        // `m.room.avatar` can put the mxc in `url` and only the key in `file`.
+        let key_only = json!({
+            "key": { "kty": "oct", "alg": "A256CTR", "k": "b64key", "ext": true },
+            "iv": "b64iv",
+            "hashes": { "sha256": "b64hash" },
+            "v": "v2"
+        });
+        let pick = pick_avatar(Some("mxc://beeper.com/shared"), Some(&key_only)).expect("pick");
+        assert_eq!(pick.mxc, "mxc://beeper.com/shared");
+        assert!(pick.file.is_some());
+    }
+
+    #[test]
+    fn empty_or_malformed_avatars_are_ignored() {
+        assert_eq!(pick_avatar(None, None), None);
+        assert_eq!(pick_avatar(Some("  "), None), None);
+        assert_eq!(pick_avatar(None, Some(&json!("not-an-object"))), None);
+        assert_eq!(
+            pick_avatar(None, Some(&json!({"url": ""}))),
+            None,
+            "a file without a usable mxc is not an avatar"
+        );
+    }
+
+    #[test]
+    fn an_encrypted_avatar_survives_the_row_cache() {
+        let mut cached = super::preview_retry_tests::row(false, true, None, false);
+        cached.avatar_url = Some("mxc://beeper.com/encrypted-avatar".to_owned());
+        cached.avatar_file = Some(avatar_file());
+
+        let json = serde_json::to_value(&cached).expect("serialise row");
+        let restored: RoomRow = serde_json::from_value(json).expect("deserialise row");
+        assert_eq!(restored.avatar_url, cached.avatar_url);
+        assert_eq!(restored.avatar_file, cached.avatar_file);
+    }
+
+    #[test]
+    fn an_older_cache_row_without_avatar_file_still_loads() {
+        let mut old = serde_json::to_value(super::preview_retry_tests::row(false, true, None, false))
+            .expect("row json");
+        old.as_object_mut()
+            .expect("row object")
+            .remove("avatar_file");
+        let restored: RoomRow = serde_json::from_value(old).expect("old row loads");
+        assert_eq!(restored.avatar_file, None);
+    }
+
+    #[test]
+    fn merge_keeps_a_cached_encrypted_avatar_when_the_update_has_none() {
+        let mut cached = super::preview_retry_tests::row(false, true, None, false);
+        cached.avatar_url = Some("mxc://beeper.com/encrypted-avatar".to_owned());
+        cached.avatar_file = Some(avatar_file());
+        let fresh = super::preview_retry_tests::row(false, true, None, false);
+
+        let merged = fresh.merge(&cached);
+        assert_eq!(merged.avatar_url, cached.avatar_url);
+        assert_eq!(merged.avatar_file, cached.avatar_file);
     }
 }

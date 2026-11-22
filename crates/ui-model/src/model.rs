@@ -261,6 +261,75 @@ pub struct EncryptedFile {
     pub json: serde_json::Value,
 }
 
+/// A chat or sender avatar: a plain `mxc://` URI or an encrypted
+/// `avatar_file` (`EncryptedFileInfo`, whose own `url` carries the mxc).
+///
+/// Kept as one value so the mxc and its key cannot drift apart: the media
+/// layer needs both, and the texture cache keys on the mxc either way.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Avatar {
+    pub mxc: String,
+    pub encrypted: Option<EncryptedFile>,
+}
+
+impl Avatar {
+    /// A plain, unencrypted avatar.
+    pub fn plain(mxc: impl Into<String>) -> Avatar {
+        Avatar {
+            mxc: mxc.into(),
+            encrypted: None,
+        }
+    }
+
+    /// An encrypted avatar with its verbatim `avatar_file` JSON.
+    pub fn encrypted(mxc: impl Into<String>, json: serde_json::Value) -> Avatar {
+        Avatar {
+            mxc: mxc.into(),
+            encrypted: Some(EncryptedFile { json }),
+        }
+    }
+
+    /// The wire shape `{"avatar_url": …, "avatar_file": {…}}`: an encrypted
+    /// file wins over its sibling URL (the URL is the same blob, and only the
+    /// file has the key). A file without a `url` borrows the sibling URL.
+    pub fn from_fields(
+        url: Option<&str>,
+        file: Option<&serde_json::Value>,
+    ) -> Option<Avatar> {
+        let non_empty = |value: &str| !value.trim().is_empty();
+        if let Some(file) = file.filter(|file| file.is_object()) {
+            let file_url = file.get("url").and_then(|url| url.as_str());
+            if let Some(mxc) = file_url.or(url).filter(|mxc| non_empty(mxc)) {
+                return Some(Avatar::encrypted(mxc, file.clone()));
+            }
+        }
+        url.filter(|url| non_empty(url)).map(Avatar::plain)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.mxc.trim().is_empty()
+    }
+
+    /// A square-crop media request for this avatar.
+    pub fn spec(&self) -> MediaSpec {
+        let mut spec = MediaSpec::avatar(self.mxc.clone());
+        spec.encrypted = self.encrypted.clone();
+        spec
+    }
+}
+
+impl From<&str> for Avatar {
+    fn from(mxc: &str) -> Avatar {
+        Avatar::plain(mxc)
+    }
+}
+
+impl From<String> for Avatar {
+    fn from(mxc: String) -> Avatar {
+        Avatar::plain(mxc)
+    }
+}
+
 /// A smaller copy of a media blob (an encrypted `thumbnail_file`, a link
 /// preview's `og:image`), so a bubble can paint something before the full file
 /// arrives.
@@ -408,8 +477,9 @@ pub struct Msg {
     pub redacted: bool,
     /// Encrypted event we cannot read yet: a quiet placeholder, not a failure.
     pub utd: bool,
-    /// Sender avatar (`mxc://`), from the per-message profile or the room member.
-    pub sender_avatar: Option<String>,
+    /// Sender avatar, from the per-message profile or the room member. Plain
+    /// or encrypted (`com.beeper.per_message_profile.avatar_file`).
+    pub sender_avatar: Option<Avatar>,
 }
 
 impl Msg {
@@ -731,6 +801,50 @@ pub fn inbox_order(a: &Chat, b: &Chat) -> std::cmp::Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn avatar_fields_prefer_the_encrypted_file() {
+        let file = serde_json::json!({
+            "url": "mxc://beeper.com/enc",
+            "key": { "kty": "oct", "alg": "A256CTR", "k": "b64key", "ext": true },
+            "iv": "b64iv",
+            "hashes": { "sha256": "b64hash" },
+            "v": "v2"
+        });
+        let plain = Avatar::from_fields(Some("mxc://beeper.com/plain"), None).expect("plain");
+        assert_eq!(plain.mxc, "mxc://beeper.com/plain");
+        assert!(plain.encrypted.is_none());
+
+        let encrypted =
+            Avatar::from_fields(Some("mxc://beeper.com/plain"), Some(&file)).expect("encrypted");
+        assert_eq!(encrypted.mxc, "mxc://beeper.com/enc");
+        assert!(encrypted.encrypted.is_some());
+
+        let only_file = Avatar::from_fields(None, Some(&file)).expect("file only");
+        assert_eq!(only_file.mxc, "mxc://beeper.com/enc");
+
+        // `m.room.avatar` can put the mxc in `url` and only the key in `file`.
+        let key_only = serde_json::json!({ "v": "v2", "iv": "x", "key": {}, "hashes": {} });
+        let borrowed =
+            Avatar::from_fields(Some("mxc://beeper.com/shared"), Some(&key_only)).expect("borrow");
+        assert_eq!(borrowed.mxc, "mxc://beeper.com/shared");
+        assert!(borrowed.encrypted.is_some());
+
+        assert!(Avatar::from_fields(None, None).is_none());
+        assert!(Avatar::from_fields(Some(""), None).is_none());
+        assert!(Avatar::from_fields(None, Some(&serde_json::json!("nope"))).is_none());
+        assert!(Avatar::from_fields(None, Some(&serde_json::json!({ "url": "" }))).is_none());
+    }
+
+    #[test]
+    fn an_avatar_spec_is_a_square_crop_with_the_same_key_either_way() {
+        let plain = Avatar::plain("mxc://beeper.com/a");
+        let encrypted = Avatar::encrypted("mxc://beeper.com/a", serde_json::json!({}));
+        assert!(plain.spec().avatar && !plain.spec().is_encrypted());
+        assert!(encrypted.spec().avatar && encrypted.spec().is_encrypted());
+        assert_eq!(plain.spec().cache_key(40), encrypted.spec().cache_key(40));
+        assert!(Avatar::default().is_empty());
+    }
 
     #[test]
     fn bridge_ids_map_to_the_six_badges() {

@@ -937,8 +937,8 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
                     // every mock row).
                     match msg
                         .sender_avatar
-                        .as_deref()
-                        .and_then(|mxc| s.avatar_image(mxc, 26.0))
+                        .as_ref()
+                        .and_then(|avatar| s.avatar_image(&avatar.mxc, 26.0))
                     {
                         Some(image) => el()
                             .size(26.0, 26.0)

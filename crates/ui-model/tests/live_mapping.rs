@@ -12,7 +12,7 @@ use booplet_ui_model::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
 use booplet_ui_model::live_map::{
     EventInput, Kind, MapContext, ReactionInput, ReplyInput, SendState, kind_from_json, map_event,
 };
-use booplet_ui_model::model::{Media, Msg, Network, Tick};
+use booplet_ui_model::model::{Avatar, Media, Msg, Network, Tick};
 use serde_json::Value;
 
 const RICH: &str = include_str!("fixtures/live/rich.json");
@@ -61,7 +61,7 @@ fn input(event: &Value) -> EventInput {
         event_id: raw["event_id"].as_str().unwrap_or_default().to_owned(),
         sender_id: raw["sender"].as_str().unwrap_or_default().to_owned(),
         sender_name: event["sender_name"].as_str().map(str::to_owned),
-        avatar_url: event["avatar_url"].as_str().map(str::to_owned),
+        avatar: event["avatar_url"].as_str().map(Avatar::plain),
         own: event["own"].as_bool().unwrap_or(false),
         timestamp_ms: raw["origin_server_ts"].as_i64().unwrap_or(0),
         kind,
@@ -135,7 +135,7 @@ fn recorded_beeper_events_map_to_rich_rows() {
     assert_eq!(text.sender, "Deploy Bot");
     assert_eq!(text.body, "shipped v1.2\nAll checks green.");
     assert_eq!(
-        text.sender_avatar.as_deref(),
+        text.sender_avatar.as_ref().map(|avatar| avatar.mxc.as_str()),
         Some("mxc://beeper.com/bot-avatar")
     );
     let preview = text.link_preview.as_ref().expect("link preview");
@@ -171,7 +171,7 @@ fn recorded_beeper_events_map_to_rich_rows() {
     assert!(photo.edited);
     assert_eq!(photo.body, "31da.jpg");
     assert_eq!(
-        photo.sender_avatar.as_deref(),
+        photo.sender_avatar.as_ref().map(|avatar| avatar.mxc.as_str()),
         Some("mxc://beeper.com/avatar-maya")
     );
     let spec = photo.media_spec.as_ref().expect("media spec");

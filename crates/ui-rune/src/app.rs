@@ -2176,8 +2176,8 @@ impl AppState {
     /// per room, downsampled for the smaller cell. The chat header draws the
     /// same texture at 34 pt.
     pub fn chat_avatar_image(&self, chat_id: &str) -> Option<&rune::Image> {
-        let mxc = self.backend.avatar_mxc(chat_id)?;
-        let key = MediaSpec::avatar(mxc).cache_key(crate::media_live::avatar_px(
+        let avatar = self.backend.avatar(chat_id)?;
+        let key = avatar.spec().cache_key(crate::media_live::avatar_px(
             crate::inbox_row::ROW_AVATAR_PT,
             crate::media_live::REQUEST_SCALE,
         ));
@@ -2193,12 +2193,12 @@ impl AppState {
         if !self.backend.is_live() || self.selected.is_empty() {
             return;
         }
-        let mxc = self.backend.avatar_mxc(&self.selected);
+        let avatar = self.backend.avatar(&self.selected);
         let px = crate::media_live::avatar_px(
             crate::inbox_row::ROW_AVATAR_PT,
             crate::media_live::REQUEST_SCALE,
         );
-        let plan = self.media.plan_header_avatar(mxc.as_deref(), px);
+        let plan = self.media.plan_header_avatar(avatar.as_ref(), px);
         for key in plan.cancel {
             self.backend.cancel_media(&key);
         }
@@ -2232,11 +2232,11 @@ impl AppState {
         let ids = self.visible_ids();
         // The planner looks ahead by one viewport each way, so it needs the
         // avatar rows around the window, not only the visible ones. A chat
-        // without a photo keeps its place with an empty URI so the margin's
+        // without a photo keeps its place with an empty avatar so the margin's
         // row indices stay aligned with the list.
         let mut rows = Vec::with_capacity(ids.len());
         for id in &ids {
-            rows.push((id.clone(), self.backend.avatar_mxc(id).unwrap_or_default()));
+            rows.push((id.clone(), self.backend.avatar(id).unwrap_or_default()));
         }
         let px = crate::media_live::avatar_px(
             crate::inbox_row::ROW_AVATAR_PT,

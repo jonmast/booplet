@@ -20,6 +20,9 @@ pub struct BridgeSection {
     pub displayname: Option<String>,
     #[serde(default)]
     pub avatar_url: Option<String>,
+    /// Encrypted `avatar_file` (`EncryptedFileInfo`): the mxc is its `url`.
+    #[serde(default)]
+    pub avatar_file: Option<serde_json::Value>,
     #[serde(default)]
     pub external_url: Option<String>,
 }
