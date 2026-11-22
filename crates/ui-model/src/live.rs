@@ -54,9 +54,7 @@ use crate::live_map::{
     self, EventInput, Kind, MapContext, Membership, ReactionInput, ReplyInput, SendState,
 };
 use crate::live_media::{self, Fetch};
-use crate::model::{
-    Account, AccountState, Avatar, Chat, Media, MediaSpec, Msg, Network, Tick, inbox_order,
-};
+use crate::model::{Account, AccountState, Avatar, Chat, Media, Msg, Network, Tick, inbox_order};
 
 /// How many visible rows an opened chat should have before the initial
 /// pagination loop stops. A tall window shows roughly 20–30 bubbles.
@@ -2299,7 +2297,7 @@ mod tests {
         assert!(avatar.encrypted.is_none());
         assert_eq!(
             avatar.spec().cache_key(40),
-            MediaSpec::avatar("mxc://beeper.com/room").cache_key(40),
+            Avatar::plain("mxc://beeper.com/room").spec().cache_key(40),
             "the sidebar's key is the same one its fetch answers with"
         );
     }
