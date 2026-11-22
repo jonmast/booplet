@@ -509,3 +509,44 @@ acceptance criteria.
 Steps 1–2 are the acceptance criteria for booplet-184; 3 delivers them to the
 OS; 4 is booplet-e16. Do not close 184 before 3 is verified live by the user
 (agents never run against the real account).
+
+## 9. What shipped (2026-11-22)
+
+Implemented for booplet-184, read-only throughout. Where it differs from the
+design above:
+
+- **Trigger.** `ClassicRoomList::handle_response` (unchanged signature) fills
+  `SyncOutcome.arrivals` via `roomlist::arrival_from(old, row)`, comparing
+  `ts_ms` *and* the row's identity rules: no message (`ts_ms == 0`), our own
+  echo (`preview_own`), a redacted newest message (`preview_deleted`), a space
+  and a hidden room are never arrivals; a moved `highlights` count marks a
+  mention. The loop in `run` keeps a per-generation `baseline` that drops the
+  first response, and `roomlist::live_arrivals` (pure, unit-tested) drops
+  anything timestamped before the stream went live minus a 60 s skew allowance.
+  The 60 s rule is in from the start: the research called it optional, but a
+  reconnect whose backlog spans several responses needs it. It also covers a
+  message that arrives during a brief hiccup (arrival ~20 s late still notifies).
+- **Emission order.** Diffs, then reconcile diffs, then accounts, then
+  `RoomListEvent::Arrived`; `live.rs` publishes `BackendEvent::Arrived` after
+  the `ChatDiffs` of the same batch.
+- **Policy.** `Policy` grew `preview`, `sound` and `mentions_only` and is derived
+  from the settings store (`notify::policy_from`), not a stored field. The
+  open-chat rule now needs `window_focused` (`AppSpec::on_focus`), which starts
+  `true` (a launched window is focused). "Only mentions and replies" silences a
+  DM that does not name you too, matching the pane's own wording ("Silence
+  everything that does not name you").
+- **Delivery.** One zbus 6 session connection on a thread with a current-thread
+  Tokio runtime. The portal is preferred on Wayland and probed by reading its
+  `version` property (the frontend exports the interface only when a backend
+  implements it); otherwise `org.freedesktop.Notifications`, warmed with
+  `GetServerInformation` so its `ActionInvoked` stream can subscribe. Portal id
+  `chat:<room_id>`; the daemon path remembers `replaces_id` per chat and the
+  reverse map a click needs. Clicks are queued and drained in `AppState::poll`
+  (which also runs for a hidden window), selecting the chat before
+  `AppHandle::activate(token)` / `open()`.
+- **Settings copy.** The Notifications pane's closing note now says where the
+  notification comes from; the golden is regenerated.
+- **Not done / follow-ups.** macOS and Windows delivery; withdrawing a
+  notification when the chat is read or the window comes forward; a "test
+  notification" button; the tray/hide half (booplet-e16). `notify_desktop` is
+  Linux-only, so the macOS cross-check is untouched.

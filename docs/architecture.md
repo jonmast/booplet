@@ -81,6 +81,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `info_panel.rs` | chat-info breakpoint, people and shared-media lists |
 | `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state (the matcher itself is re-exported from `ui-model`) |
 | `notify.rs` | notification policy and the `Desktop` seam |
+| `notify_desktop.rs` | the real notifier: XDG portal / `org.freedesktop.Notifications` over D-Bus (Linux; booplet-184) |
 | `settings.rs` | the settings model and the versioned store |
 | `wizard.rs`, `wizard_flows.rs`, `wizard_fields.rs`, `wizard_login.rs`, `wizard_qr.rs` | accounts surface, sign-in, add-account flows (mock-only), field validation, the QR picture |
 | `mac.rs` | macOS seams: menu bar, titlebar inset |
@@ -271,9 +272,28 @@ following `m.text` in the same send queue (booplet-doi: gmessages RCS advertises
 backwards. Tests use `MatrixMockServer` on loopback only (`ui-model/tests/live_write.rs`). The
 user's live recipe is `docs/qa/rune-live-attach.md`.
 
+**Arrivals and notifications (booplet-184).** A live backend publishes inbox *diffs*, not
+timeline appends, so "a message arrived" is detected where the row is rebuilt:
+`ClassicRoomList::handle_response` compares each rebuilt `RoomRow.ts_ms` (the newest *real*
+message) with the row it replaces before `upsert`, and emits `RoomListEvent::Arrived` after the
+batch's diffs. `live.rs` forwards it as `BackendEvent::Arrived`, so the UI row is already up to
+date. Quiet by construction: `arrival_from` ignores our own echo from another device, a redacted
+newest message, hidden rooms and spaces; the sync loop drops the first response of every
+sync-stream generation (cold start, warm start, reconnect) and anything timestamped before it went
+live, and the cache/store/preview passes never produce arrivals. `AppState::notify_arrival`
+builds `notify::Incoming` from the arrival alone and the policy (`notify::policy_from`) reads the
+Notifications settings page — enable, previews, sound, mentions-only and the per-account rows. The
+open chat only counts as on screen while the window has focus (`AppSpec::on_focus`). Delivery goes
+through `notify_desktop::SystemDesktop` in a live Linux build: the XDG portal on Wayland (whose
+`ActionInvoked` carries the activation token `AppHandle::activate` needs) with
+`org.freedesktop.Notifications` as the fallback, one thread and session-bus connection, per-chat
+replacement, and a click queue that `poll` drains — it selects the chat and opens the window. A
+click writes nothing to the account; read markers still require `can_write`.
+
 **Persistence:** `ui-state.json` holds `last_chat` (`BOOPLET_UI_STATE` overrides the path).
 `ui-settings.json` (`settings::STORE_VERSION = 3`) holds appearance, notification and privacy
-preferences and the 24-entry MRU (`recent`). A corrupt store resets and is kept as `.corrupt`
+preferences and the 24-entry MRU (`recent`). The Notifications page is not decoration: the policy
+is derived from it on every decision (`AppState::policy_for`). A corrupt store resets and is kept as `.corrupt`
 with a banner. Older versions migrate, and a newer version is never overwritten. Fixtures and
 headless runs open **no** store.
 
@@ -453,8 +473,12 @@ pass the lint, and there is no new `unwrap`/`expect`/`panic!`/`RefCell` outside 
   worth a Rune issue.
 - **Fractional scaling** is only proven through Rune's offscreen renderer. A compositor run is
   part of manual QA, not the unit gates.
-- **Notifications are in-app only.** `notify::Desktop` has only the `Noop` implementation (tests
-  install a recorder), so nothing posts to the OS.
+- **Desktop notifications are Linux-only and one-way.** `notify_desktop` speaks the freedesktop
+  interfaces; macOS and Windows keep `notify::Noop` (the `UNUserNotificationCenter` half needs the
+  signed bundle). Nothing withdraws a notification when the chat is read or the app comes forward,
+  a Wayland session whose portal has no notification backend falls back to the daemon, and a
+  daemon click has no activation token (the compositor may only mark the window urgent). Closing
+  to a tray is booplet-e16.
 - **Global search on live** only sees the open chat's loaded timeline. The mock index is empty
   on a live backend, so results are never fabricated. (The in-chat find bar is different: it
   walks the open room's decrypted history, booplet-qcv; global indexing is booplet-2th.)

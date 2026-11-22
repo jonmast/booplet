@@ -501,18 +501,27 @@ fn our_own_echo_a_redaction_and_a_silent_row_are_not_arrivals() {
 
     let mut own = moved(&old);
     own.preview_own = true;
-    assert!(arrival_from(Some(&old), &own).is_none(), "another device's send");
+    assert!(
+        arrival_from(Some(&old), &own).is_none(),
+        "another device's send"
+    );
 
     let mut deleted = moved(&old);
     deleted.preview_deleted = true;
-    assert!(arrival_from(Some(&old), &deleted).is_none(), "redacted newest");
+    assert!(
+        arrival_from(Some(&old), &deleted).is_none(),
+        "redacted newest"
+    );
 
     let mut hidden = moved(&old);
     hidden.hidden = true;
     assert!(arrival_from(Some(&old), &hidden).is_none(), "hidden room");
 
     let space = row("!space:beeper.com");
-    assert!(arrival_from(None, &space).is_none(), "a space is not a chat");
+    assert!(
+        arrival_from(None, &space).is_none(),
+        "a space is not a chat"
+    );
 
     let mut empty = old.clone();
     empty.ts_ms = 0;
@@ -525,11 +534,14 @@ fn a_moved_highlight_count_marks_the_arrival_a_mention() {
     let mut next = moved(&old);
     next.highlights = old.highlights + 1;
     let arrival = arrival_from(Some(&old), &next).expect("arrival");
-    assert!(arrival.mention, "the server's highlight count is the mention");
+    assert!(
+        arrival.mention,
+        "the server's highlight count is the mention"
+    );
     assert!(arrival.chat_type == ChatType::Group);
 
     // A highlight that did not move is not a mention (an old unread mention).
-    let mut stale = moved(&old);
+    let stale = moved(&old);
     stale.highlights = old.highlights;
     assert!(!arrival_from(Some(&old), &stale).expect("arrival").mention);
 }

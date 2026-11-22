@@ -80,6 +80,9 @@ pub struct SystemDesktop {
 impl SystemDesktop {
     /// Start the notifier thread. Panics under the test harness by design: no
     /// test may post a real notification.
+    // No `Default`: constructing one is a desktop side effect, and a default
+    // that panics under the harness would only hide that.
+    #[allow(clippy::new_without_default)]
     pub fn new() -> SystemDesktop {
         refuse_in_tests();
         let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
@@ -306,10 +309,8 @@ impl Daemon {
         // A daemon is normally activated on demand: this starts it, which also
         // makes the name owned in time for the signal subscription, and answers
         // with its identity. A bus with no daemon installed times out.
-        let probe = proxy.call::<_, _, (String, String, String, String)>(
-            "GetServerInformation",
-            &(),
-        );
+        let probe =
+            proxy.call::<_, _, (String, String, String, String)>("GetServerInformation", &());
         match tokio::time::timeout(RPC_TIMEOUT, probe).await {
             Ok(Ok(_)) => Some(Daemon { proxy }),
             _ => None,
@@ -344,10 +345,7 @@ fn portal_notification(note: &Note) -> HashMap<&'static str, Variant<'static>> {
     map.insert("icon", Variant::from(APP_ICON));
     map.insert("category", Variant::from(CATEGORY));
     map.insert("default-action", Variant::from("open"));
-    map.insert(
-        "default-action-target",
-        Variant::from(note.chat_id.clone()),
-    );
+    map.insert("default-action-target", Variant::from(note.chat_id.clone()));
     map.insert(
         "priority",
         Variant::from(if note.low_priority { "low" } else { "normal" }),
@@ -479,8 +477,7 @@ async fn listen(
 ) {
     let mut signals = signals;
     while let Some(message) = signals.next().await {
-        if let Some(click) = portal_click(&message).or_else(|| daemon_click(&message, &by_id))
-        {
+        if let Some(click) = portal_click(&message).or_else(|| daemon_click(&message, &by_id)) {
             deliver_click(click, &clicks, &wake);
         }
     }
@@ -559,7 +556,10 @@ mod tests {
             Some(1)
         );
         assert!(
-            hints.get("suppress-sound").and_then(|v| bool::try_from(v).ok()) == Some(true),
+            hints
+                .get("suppress-sound")
+                .and_then(|v| bool::try_from(v).ok())
+                == Some(true),
             "a silent preference is explicit"
         );
     }
@@ -574,10 +574,7 @@ mod tests {
         assert_eq!(summary, "Family · Maya");
         assert_eq!(body, "dinner at seven");
         assert_eq!(actions, ["default", "Open"]);
-        assert_eq!(
-            text(&hints, "desktop-entry").as_deref(),
-            Some("booplet")
-        );
+        assert_eq!(text(&hints, "desktop-entry").as_deref(), Some("booplet"));
         assert_eq!(timeout, -1, "the server's own expiry");
     }
 

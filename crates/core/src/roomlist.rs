@@ -1381,7 +1381,7 @@ impl ClassicRoomList {
                         Some(Ok(response)) => {
                             progressed = true;
                             backoff = Duration::from_secs(1);
-                            let mut outcome = self.handle_response(&response).await;
+                            let outcome = self.handle_response(&response).await;
                             let catch_up = baseline;
                             if baseline {
                                 baseline = false;

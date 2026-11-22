@@ -252,7 +252,10 @@ fn a_live_arrival_notifies_a_dm_unless_the_open_chat_has_focus() {
     if let Some(open) = open {
         recorder.clear();
         state.notify_arrival(&arrival(&open, "you are looking at this"));
-        assert!(recorder.notes().is_empty(), "the open focused chat is quiet");
+        assert!(
+            recorder.notes().is_empty(),
+            "the open focused chat is quiet"
+        );
         assert_eq!(
             state.last_decision.map(|d| d.reason),
             Some(Reason::OnScreen)
@@ -349,16 +352,13 @@ fn the_settings_page_is_honoured() {
     // A per-account override silences just that account.
     recorder.clear();
     state.settings.notifications.preview = true;
-    state
-        .settings
-        .accounts
-        .insert(
-            chat.network.id().to_string(),
-            AccountNotify {
-                notify: false,
-                preview: true,
-            },
-        );
+    state.settings.accounts.insert(
+        chat.network.id().to_string(),
+        AccountNotify {
+            notify: false,
+            preview: true,
+        },
+    );
     state.notify_arrival(&arrival(&chat, "from the silenced account"));
     assert!(
         recorder.notes().is_empty(),
@@ -377,7 +377,11 @@ fn a_low_priority_room_is_a_quiet_note_and_the_sound_switch_is_passed_on() {
     low.low_priority = true;
     state.notify_arrival(&low);
     let notes = recorder.notes();
-    assert_eq!(notes.len(), 1, "low priority is less interruption, not none");
+    assert_eq!(
+        notes.len(),
+        1,
+        "low priority is less interruption, not none"
+    );
     assert!(notes[0].low_priority, "the notifier shows it quietly");
     assert!(notes[0].sound, "the sound preference reaches the note");
 }
@@ -419,8 +423,11 @@ fn a_backend_arrival_event_reaches_the_policy_through_the_channel() {
     rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
 
-    tx.send(BackendEvent::Arrived(vec![arrival(&chat, "from the phone")]))
-        .expect("the backend channel is open");
+    tx.send(BackendEvent::Arrived(vec![arrival(
+        &chat,
+        "from the phone",
+    )]))
+    .expect("the backend channel is open");
     rt.frame(1.0 / 60.0);
     let notes = recorder.notes();
     assert_eq!(notes.len(), 1, "the event notified: {notes:?}");

@@ -188,6 +188,41 @@ write itself is in). Multi-file sends go as one media event per file, not an
 MSC4274 gallery event. Agents test write paths against mock servers only; the
 user verifies them live.
 
+## Desktop notifications
+
+Live builds post real desktop notifications (booplet-184). There are two halves:
+
+- **The trigger** is the inbox sync, not the timeline: a live backend publishes row diffs, so
+  `ClassicRoomList::handle_response` compares the rebuilt row's newest real-message timestamp
+  with the row it replaces and publishes `Arrived` after the batch's diffs. Receipts, edits,
+  reactions, redactions and unread changes never move that timestamp, and our own message from
+  another device is dropped. The first response of every sync-stream generation (cold start,
+  warm start, reconnect) and anything timestamped before the stream went live are catch-up and
+  never notify, so startup and backfill are silent.
+- **The policy** (`crates/ui-rune/src/notify.rs`) notifies for a DM or a group mention; a plain
+  group message only moves the row's badge; a muted chat, your own echo, and the open chat while
+  the window has focus are quiet. The Notifications settings page drives it: enable, previews
+  (a placeholder body when off), sound, "only mentions and replies", and the per-account rows.
+  A low-priority room is a quiet note (`priority: low` / `urgency: 0`), and an undecryptable
+  message says so instead of showing ciphertext.
+- **Delivery** (`crates/ui-rune/src/notify_desktop.rs`) is the XDG notification portal on
+  Wayland — whose `ActionInvoked` carries the activation token the compositor needs to let the
+  window take focus — with `org.freedesktop.Notifications` as the fallback. One busy chat
+  replaces its own notification instead of stacking. A click selects the chat, then opens and
+  focuses the window. Nothing is written to the account: a read-only `live` build never marks
+  the chat read (read markers still need `can_write`, booplet-9yd).
+
+The notifier runs on its own thread and session-bus connection and answers `false` when there is
+no session bus, so a missed notification server costs nothing. Tests and headless tooling install
+a recorder (`notify::Noop` by default) and cannot construct the real notifier.
+
+**The user's live check (Hyprland):** with the window unfocused, a DM from the phone shows one
+notification; clicking it opens that chat in a focused window; a second message in the same chat
+replaces the first instead of stacking; a muted chat, your own message from another device, and
+the open *focused* chat produce none; a group mention notifies and a plain group message only
+badges; turning desktop notifications off (or one account's switch) makes it quiet. Not yet
+verified live by the agent — agents never run the write build and never post from tests.
+
 ## E2EE recovery and verification
 
 Preferred: the recovery code, in the app's sign-in flow or `booplet recover`.
@@ -213,7 +248,9 @@ to-device events only; nothing is posted to a room.
 Open, tracked:
 
 - Write build incomplete (see above): booplet-sr9, booplet-9yd.
-- Desktop notifications: booplet-184.
+- Desktop notifications (booplet-184) wait on the user's live check; macOS/Windows delivery and
+  closing to a tray are booplet-e16 and later.
+- A notification is not withdrawn when its chat is read or the window comes forward.
 - Search: in-chat over full history (booplet-qcv) is implemented and mock-tested; it still
   needs the user's read-only live check. Global message search is booplet-2th.
 - New chat from the + button: booplet-k6o.

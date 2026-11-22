@@ -32,8 +32,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use booplet_core::roomlist::Arrival;
 use booplet_core::classify::ChatType;
+use booplet_core::roomlist::Arrival;
 use booplet_ui_model::model::Msg;
 
 use crate::settings::{AccountNotify, Notifications};

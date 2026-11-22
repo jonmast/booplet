@@ -713,8 +713,9 @@ fn notifications(s: &AppState, sk: &Skin, inner: f32) -> El {
                 ),
         )
         .child(note(
-            "Delivery lands with the notification package; these preferences are \
-             stored now so the policy can read them.",
+            "Desktop notifications go through the session's notification server \
+             (the XDG portal on Wayland, the freedesktop daemon elsewhere). \
+             Without one, only the in-app toast appears.",
             sk,
             inner,
         ))

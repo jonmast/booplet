@@ -225,9 +225,7 @@ fn ready_warm_up(app: rune::App<AppState>) -> rune::App<AppState> {
     // The notification policy treats the open chat as on screen only while the
     // window really has focus; an open chat behind another application still
     // notifies (booplet-184).
-    .on_focus(|s: &mut AppState, focused: bool, _tx: &mut rune::Tx| {
-        s.set_window_focused(focused)
-    })
+    .on_focus(|s: &mut AppState, focused: bool, _tx: &mut rune::Tx| s.set_window_focused(focused))
     // Flush the local read floors and the open chat while the window still
     // has state: without receipts the next launch relies on them.
     .on_close(|s: &mut AppState, _tx: &mut rune::Tx| s.closing())
