@@ -1,0 +1,124 @@
+{
+  "id": "fi.mau.whatsapp.capabilities.2026_11_17+ffmpeg",
+  "formatting": {
+    "bold": 2,
+    "italic": 2,
+    "strikethrough": 2,
+    "inline_code": 2,
+    "code_block": 2,
+    "user_link": 2,
+    "unordered_list": 2,
+    "ordered_list": 2,
+    "ordered_list.start": 2,
+    "blockquote": 2,
+    "inline_link": 1,
+    "headers": 1
+  },
+  "file": {
+    "m.image": {
+      "mime_types": {
+        "image/jpeg": 2,
+        "image/png": 1,
+        "image/webp": 1,
+        "image/gif": 1
+      },
+      "caption": 2,
+      "max_caption_length": 65536,
+      "max_size": 2097152000
+    },
+    "m.audio": {
+      "mime_types": {
+        "audio/mpeg": 2,
+        "audio/mp4": 2,
+        "audio/ogg": 2,
+        "audio/aac": 2,
+        "audio/amr": 2
+      },
+      "caption": -1,
+      "max_size": 2097152000
+    },
+    "org.matrix.msc3245.voice": {
+      "mime_types": {
+        "audio/ogg; codecs=opus": 2,
+        "audio/ogg": 0
+      },
+      "caption": -1,
+      "max_size": 2097152000
+    },
+    "m.sticker": {
+      "mime_types": {
+        "image/webp": 2,
+        "image/png": 1,
+        "image/jpeg": 1,
+        "video/lottie+json": 1
+      },
+      "caption": -1,
+      "max_size": 2097152000
+    },
+    "fi.mau.gif": {
+      "mime_types": {
+        "video/mp4": 2,
+        "image/gif": 1
+      },
+      "caption": 2,
+      "max_caption_length": 65536,
+      "max_size": 2097152000
+    },
+    "m.video": {
+      "mime_types": {
+        "video/mp4": 2,
+        "video/3gpp": 2,
+        "video/webm": 1,
+        "video/quicktime": 1
+      },
+      "caption": 2,
+      "max_caption_length": 65536,
+      "max_size": 2097152000
+    },
+    "m.file": {
+      "mime_types": {
+        "*/*": 2
+      },
+      "caption": 2,
+      "max_caption_length": 65536,
+      "max_size": 2097152000
+    }
+  },
+  "state": {
+    "m.room.name": {
+      "level": 2
+    },
+    "m.room.avatar": {
+      "level": 2
+    },
+    "m.room.topic": {
+      "level": 2
+    },
+    "com.beeper.disappearing_timer": {
+      "level": 2
+    }
+  },
+  "member_actions": {
+    "invite": 2,
+    "kick": 2,
+    "leave": 2
+  },
+  "max_text_length": 65536,
+  "location_message": 2,
+  "poll": 2,
+  "poll_end": 0,
+  "poll_hidden_votes": 0,
+  "poll_duplicate_options": 0,
+  "poll_max_options": 12,
+  "poll_option_max_length": 100,
+  "reply": 2,
+  "edit": 2,
+  "edit_max_age": 900,
+  "delete": 2,
+  "delete_max_age": 172800,
+  "reaction": 2,
+  "reaction_count": 1,
+  "read_receipts": true,
+  "typing_notifications": true,
+  "delete_chat": true
+}

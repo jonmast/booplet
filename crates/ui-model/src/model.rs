@@ -4,6 +4,7 @@
 //! `ChatData`/`MsgData` fields (so the port could be compared side by side)
 //! while staying free of GObject or Rune types.
 
+use booplet_core::features::RoomCapabilities;
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -142,9 +143,10 @@ pub struct Chat {
     /// Already formatted for the row (`You: …`, `Sheila: …`, DM without prefix).
     pub preview: String,
     pub tick: Tick,
-    /// `com.beeper.room_features` — the composer greys out when false.
-    pub can_send_text: bool,
-    pub can_reply: bool,
+    /// `com.beeper.room_features`: which actions this room's network offers.
+    /// The composer, menus and attach picker grey out the rest; a native room
+    /// (no event) allows everything.
+    pub caps: RoomCapabilities,
 }
 
 impl Chat {
@@ -191,8 +193,7 @@ impl Chat {
             draft: false,
             preview: String::new(),
             tick: Tick::None,
-            can_send_text: true,
-            can_reply: true,
+            caps: RoomCapabilities::default(),
         }
     }
 }

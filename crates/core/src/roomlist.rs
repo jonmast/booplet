@@ -43,6 +43,7 @@ use tracing::{debug, info, warn};
 use crate::bridges::{BRIDGE_STATE_EVENT, BridgeInventory, BridgeStateSource, parse_bridge_state};
 use crate::classify::{ChatType, RoomFacts, classify};
 use crate::config::Config;
+use crate::features::RoomCapabilities;
 use crate::report::room_facts;
 use crate::util::{
     fallback_sender_name, is_displayable_name, looks_like_service_user, now_ms, preview_body,
@@ -153,17 +154,11 @@ pub struct RoomRow {
     pub archived: bool,
     #[serde(default)]
     pub low_priority: bool,
-    /// `com.beeper.room_features`: plain text messages are supported. Older
-    /// caches (and native rooms without the event) default to `true`.
-    #[serde(default = "default_true")]
-    pub can_send_text: bool,
-    /// `com.beeper.room_features`: replying to a specific event is supported.
-    #[serde(default = "default_true")]
-    pub can_reply: bool,
-}
-
-fn default_true() -> bool {
-    true
+    /// `com.beeper.room_features`: every action the UI offers for this room.
+    /// An older cache (and a native room without the event) defaults to the
+    /// native-room [`RoomCapabilities`], which allows everything.
+    #[serde(default)]
+    pub caps: RoomCapabilities,
 }
 
 impl RoomRow {
@@ -1568,8 +1563,7 @@ impl ClassicRoomList {
             muted: class.inbox.muted,
             archived: class.inbox.archived,
             low_priority: class.inbox.low_priority,
-            can_send_text: caps.text,
-            can_reply: caps.reply,
+            caps,
         };
         if let Some(preview) = preview {
             apply_preview(&mut row, &preview);
@@ -1813,8 +1807,7 @@ mod preview_retry_tests {
             muted: false,
             archived: false,
             low_priority: false,
-            can_send_text: true,
-            can_reply: true,
+            caps: RoomCapabilities::default(),
         }
     }
 

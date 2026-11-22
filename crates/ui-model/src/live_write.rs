@@ -92,6 +92,15 @@ impl fmt::Display for SendError {
 
 impl std::error::Error for SendError {}
 
+/// The room's live `com.beeper.room_features` capabilities.
+///
+/// Every write re-reads the event from local state instead of trusting the
+/// inbox row the UI clicked: the row is a cache, and this path is the guarantee
+/// that an unsupported action is never queued, even if the UI offered it.
+async fn capabilities(timeline: &Timeline) -> booplet_core::features::RoomCapabilities {
+    booplet_core::features::room_capabilities(timeline.room()).await
+}
+
 /// Send `body` as an `m.room.message`/`m.text`.
 ///
 /// Returns matrix-sdk's send handle. The timeline's local echo for this message
@@ -99,6 +108,9 @@ impl std::error::Error for SendError {}
 /// is how [`Outbox`] learns the transaction id behind a failed bubble.
 pub async fn send_text(timeline: &Timeline, body: &str) -> Result<SendHandle, SendError> {
     check_body(body)?;
+    if !capabilities(timeline).await.text {
+        return Err(SendError::new("this chat does not accept text messages"));
+    }
     let content = RoomMessageEventContentWithoutRelation::new(MessageType::Text(
         TextMessageEventContent::plain(body.to_owned()),
     ));
@@ -119,6 +131,9 @@ pub async fn send_reply(
     in_reply_to: &str,
 ) -> Result<SendHandle, SendError> {
     check_body(body)?;
+    if !capabilities(timeline).await.reply {
+        return Err(SendError::new("this chat does not accept replies"));
+    }
     let event_id = OwnedEventId::try_from(in_reply_to)
         .map_err(|_| SendError::new("the reply target is not an event id"))?;
     let content = RoomMessageEventContentWithoutRelation::new(MessageType::Text(
@@ -167,11 +182,32 @@ impl Upload<'_> {
 /// matrix-sdk) and refuses a larger file without posting any bytes. The event
 /// itself is queued (`use_send_queue`), so the timeline owns one local echo and
 /// `retry` can unwedge that exact event with the same transaction id.
+///
+/// The room's `com.beeper.room_features` gates the media type and the caption:
+/// when the type's `caption` is not supported (gmessages RCS advertises `-2`),
+/// the upload goes without an MSC2530 caption and the caption follows as its
+/// own `m.text` in the same send queue.
 pub async fn send_attachment(timeline: &Timeline, upload: &Upload<'_>) -> Result<(), SendError> {
-    if let Some(caption) = upload.caption
-        && !caption.trim().is_empty()
-    {
+    let caption = upload.caption.filter(|caption| !caption.trim().is_empty());
+    if let Some(caption) = caption {
         check_body(caption)?;
+    }
+    // `com.beeper.room_features` decides both whether the media type is
+    // accepted and whether the caption may ride on it. bridgev2 rejects an
+    // `m.image` whose `filename` is set and `body != filename` when the type's
+    // `caption` level is -2 (`ErrCaptionsNotAllowed`), and drops it silently at
+    // -1. gmessages advertises exactly that for RCS, so a captioned picture
+    // there must become a picture plus a text message (booplet-doi).
+    let caps = capabilities(timeline).await;
+    let support = caps.files.for_mime(upload.mime);
+    if !support.send {
+        return Err(SendError::new(
+            "this chat does not accept that kind of attachment",
+        ));
+    }
+    let split_caption = caption.is_some() && !support.caption;
+    if split_caption && !caps.text {
+        return Err(SendError::new("this chat cannot carry a caption"));
     }
     let bytes = upload.data()?;
     let limit = timeline
@@ -191,7 +227,7 @@ pub async fn send_attachment(timeline: &Timeline, upload: &Upload<'_>) -> Result
         .parse()
         .map_err(|_| SendError::new("the attachment has an invalid MIME type"))?;
     let mut config = AttachmentConfig::default();
-    if let Some(caption) = upload.caption.filter(|c| !c.trim().is_empty()) {
+    if let Some(caption) = caption.filter(|_| !split_caption) {
         config.caption = Some(TextMessageEventContent::plain(caption.to_owned()));
     }
     if let Some(in_reply_to) = upload.in_reply_to {
@@ -208,7 +244,17 @@ pub async fn send_attachment(timeline: &Timeline, upload: &Upload<'_>) -> Result
         .send_attachment(source, mime, config)
         .use_send_queue()
         .await
-        .map_err(|e| SendError::new(format!("attachment: {e}")))
+        .map_err(|e| SendError::new(format!("attachment: {e}")))?;
+    if let Some(caption) = caption.filter(|_| split_caption) {
+        // The caption is a second event in the same room send queue, so it is
+        // ordered behind the upload (the queue sends requests in order, even
+        // while the image is wedged). It gets its own event and its own
+        // transaction id; only the image carries the reply relation. Everything
+        // that can fail on content (length, MIME, target) was checked before
+        // the image was queued.
+        send_text(timeline, caption).await?;
+    }
+    Ok(())
 }
 
 /// The text/reply request surface of the live account. There is deliberately no
@@ -243,6 +289,9 @@ impl Request<'_> {
 /// not-yet-sent local echo's transaction id (the timeline resolves both).
 /// Returns `true` when a reaction was added, `false` when one was removed.
 pub async fn react(timeline: &Timeline, item_id: &str, key: &str) -> Result<bool, SendError> {
+    if !capabilities(timeline).await.react {
+        return Err(SendError::new("this chat does not accept reactions"));
+    }
     check_reaction_key(key)?;
     let target = reaction_target(item_id)?;
     timeline
@@ -289,6 +338,9 @@ pub async fn edit_message(
     body: &str,
 ) -> Result<(), SendError> {
     check_body(body)?;
+    if !capabilities(timeline).await.edit {
+        return Err(SendError::new("this chat does not accept edits"));
+    }
     let event_id = OwnedEventId::try_from(event_id)
         .map_err(|_| SendError::new("the edit target is not an event id"))?;
     check_own(timeline, &event_id, true).await?;
@@ -309,6 +361,9 @@ pub async fn edit_message(
 /// The same ownership lookup guards the call: a row sent by somebody else is
 /// refused before the send queue sees it.
 pub async fn redact_message(timeline: &Timeline, event_id: &str) -> Result<(), SendError> {
+    if !capabilities(timeline).await.delete {
+        return Err(SendError::new("this chat does not accept deletions"));
+    }
     let event_id = OwnedEventId::try_from(event_id)
         .map_err(|_| SendError::new("the redaction target is not an event id"))?;
     check_own(timeline, &event_id, false).await?;

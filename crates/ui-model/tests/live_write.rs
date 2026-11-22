@@ -25,7 +25,9 @@ use booplet_ui_model::live_write::{
     send_reply, send_text, set_archived, set_marked_unread, set_muted, set_pinned, set_typing,
 };
 use futures_util::StreamExt;
+use matrix_sdk::ruma::events::AnySyncStateEvent;
 use matrix_sdk::ruma::events::RoomAccountDataEventType;
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{event_id, mxc_uri, room_id, user_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
@@ -34,6 +36,41 @@ use matrix_sdk_ui::timeline::{RoomExt, TimelineItem};
 use serde_json::{Value, json};
 use wiremock::matchers::{method, path_regex};
 use wiremock::{Mock, ResponseTemplate};
+
+/// A room whose state carries one `com.beeper.room_features` event with
+/// `content` (the JSON form of bridgev2's `event.RoomFeatures`). `None` leaves
+/// the room native, i.e. every capability allowed.
+async fn setup_with_features(content: Option<Value>) -> (MatrixMockServer, matrix_sdk::Room) {
+    let server = MatrixMockServer::new().await;
+    let client = server.client_builder().build().await;
+    server.mock_room_state_encryption().plain().mount().await;
+    let room_id = room_id!("!live-write:example.org");
+    let factory = EventFactory::new()
+        .room(room_id)
+        .sender(user_id!("@alice:example.org"));
+    let mut builder = JoinedRoomBuilder::new(room_id).add_timeline_event(
+        factory
+            .text_msg("the original")
+            .event_id(event_id!("$original"))
+            .into_raw_sync(),
+    );
+    if let Some(content) = content {
+        let raw = json!({
+            "type": "com.beeper.room_features",
+            "state_key": "",
+            "content": content,
+            "event_id": "$room-features",
+            "sender": "@bridge:example.org",
+            "origin_server_ts": 0,
+        })
+        .to_string();
+        let event: Raw<AnySyncStateEvent> =
+            Raw::from_json_string(raw).expect("room features state event");
+        builder = builder.add_state_event(event);
+    }
+    let room = server.sync_room(&client, builder).await;
+    (server, room)
+}
 
 async fn setup() -> (MatrixMockServer, matrix_sdk::Room) {
     let server = MatrixMockServer::new().await;
@@ -715,6 +752,216 @@ async fn a_failed_upload_retries_the_same_transaction_id() {
         1,
         "the retry re-uses the uploaded media"
     );
+    assert_no_receipts_or_typing(&server).await;
+}
+
+// ---------------------------------------------------------------------------
+// booplet-doi: a captioned image where the bridge rejects MSC2530 captions
+// ---------------------------------------------------------------------------
+
+/// gmessages RCS advertises `file."m.image".caption = -2`; bridgev2 answers
+/// `ErrCaptionsNotAllowed` for an `m.image` whose `filename` is set and
+/// `body != filename`. The write path must send the picture alone and the
+/// caption as its own `m.text` (the image keeps the UI's transaction id).
+#[tokio::test]
+async fn a_rejected_caption_is_split_into_the_picture_and_a_text_message() {
+    let (server, room) = setup_with_features(Some(json!({
+        "reply": 2,
+        "file": {"m.image": {"caption": -2}}
+    })))
+    .await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let (_items, mut stream) = timeline.subscribe().await;
+    mock_upload_limit(&server, 1024).await;
+    server
+        .mock_upload()
+        .ok(mxc_uri!("mxc://example.org/captioned"))
+        .expect(1)
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$picture"))
+        .up_to_n_times(1)
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$caption"))
+        .expect(1)
+        .mount()
+        .await;
+
+    send_attachment(
+        &timeline,
+        &Upload {
+            name: "holiday.png",
+            mime: "image/png",
+            path: None,
+            bytes: Some(b"\x89PNG fake bytes for the split"),
+            caption: Some("on the beach"),
+            in_reply_to: None,
+            txn: "txn-split-caption",
+        },
+    )
+    .await
+    .expect("queue the picture and its caption");
+
+    let (txn, _) = first_local_echo(&mut stream).await;
+    assert_eq!(txn, "txn-split-caption", "the image keeps the UI's txn");
+
+    wait_for_sends(&server, 2).await;
+    assert_eq!(upload_requests(&server).await, 1, "one upload, not two");
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 2, "picture then caption: {sends:?}");
+
+    let picture = &sends[0].1;
+    assert_eq!(picture["msgtype"], json!("m.image"), "body={picture}");
+    assert_eq!(
+        picture["body"],
+        json!("holiday.png"),
+        "no MSC2530 caption: body is the file name, not the caption"
+    );
+    assert!(
+        picture.get("filename").is_none(),
+        "bridgev2's caption check needs filename absent: {picture}"
+    );
+    assert!(
+        picture.get("m.relates_to").is_none(),
+        "no relation on a non-reply: {picture}"
+    );
+
+    let caption = &sends[1].1;
+    assert_eq!(caption["msgtype"], json!("m.text"), "body={caption}");
+    assert_eq!(caption["body"], json!("on the beach"), "body={caption}");
+    assert!(
+        caption.get("filename").is_none(),
+        "the caption is a plain text message: {caption}"
+    );
+    assert_ne!(
+        sends[0].0, sends[1].0,
+        "two events never share one transaction id"
+    );
+    assert_no_receipts_or_typing(&server).await;
+}
+
+/// gmessages SMS/MMS advertises `caption = 2`, so the same send stays one
+/// MSC2530 event (body = caption, filename = the file name).
+#[tokio::test]
+async fn an_accepted_caption_stays_one_msc2530_event() {
+    let (server, room) = setup_with_features(Some(json!({
+        "file": {"m.image": {"caption": 2}}
+    })))
+    .await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    mock_upload_limit(&server, 1024).await;
+    server
+        .mock_upload()
+        .ok(mxc_uri!("mxc://example.org/sms-caption"))
+        .expect(1)
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$sms-caption"))
+        .expect(1)
+        .mount()
+        .await;
+
+    send_attachment(
+        &timeline,
+        &Upload {
+            name: "holiday.png",
+            mime: "image/png",
+            path: None,
+            bytes: Some(b"\x89PNG fake bytes for SMS"),
+            caption: Some("on the beach"),
+            in_reply_to: None,
+            txn: "txn-msc2530",
+        },
+    )
+    .await
+    .expect("queue the captioned picture");
+
+    wait_for_sends(&server, 1).await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 1, "one event: {sends:?}");
+    assert_eq!(sends[0].1["msgtype"], json!("m.image"));
+    assert_eq!(sends[0].1["body"], json!("on the beach"));
+    assert_eq!(sends[0].1["filename"], json!("holiday.png"));
+    assert_eq!(sends[0].0, "txn-msc2530");
+    assert_eq!(upload_requests(&server).await, 1);
+}
+
+/// The write path re-reads `com.beeper.room_features` and refuses an action the
+/// UI should never have offered, before any request leaves the client.
+#[tokio::test]
+async fn unsupported_actions_are_refused_before_any_request() {
+    let (server, room) = setup_with_features(Some(json!({
+        "reply": 0,
+        "reaction": 0,
+        "edit": 0,
+        "delete": 0,
+        "file": {"m.image": {"caption": 2}}
+    })))
+    .await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+
+    let refused = send_reply(&timeline, "hello", "$original").await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.message().contains("replies")),
+        "a reply is refused: {refused:?}"
+    );
+    let refused = react(&timeline, "$original", "👍").await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.message().contains("reactions")),
+        "a reaction is refused: {refused:?}"
+    );
+    let refused = edit_message(&timeline, "$original", "rewritten").await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.message().contains("edits")),
+        "an edit is refused: {refused:?}"
+    );
+    let refused = redact_message(&timeline, "$original").await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.message().contains("deletions")),
+        "a redaction is refused: {refused:?}"
+    );
+
+    // A media type with no `file` entry is bridgev2's `ErrUnsupportedMessageType`.
+    let refused = send_attachment(
+        &timeline,
+        &Upload {
+            name: "clip.mp4",
+            mime: "video/mp4",
+            path: None,
+            bytes: Some(b"not really a video"),
+            caption: None,
+            in_reply_to: None,
+            txn: "txn-no-video",
+        },
+    )
+    .await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.message().contains("attachment")),
+        "an unlisted media type is refused: {refused:?}"
+    );
+
+    assert!(
+        send_requests(&server).await.is_empty(),
+        "nothing reached /send"
+    );
+    assert_eq!(upload_requests(&server).await, 0, "nothing was uploaded");
     assert_no_receipts_or_typing(&server).await;
 }
 

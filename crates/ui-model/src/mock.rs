@@ -9,6 +9,7 @@
 use std::sync::mpsc::Receiver;
 
 use booplet_core::classify::ChatType;
+use booplet_core::features::RoomCapabilities;
 use booplet_core::roomlist::preview_line;
 use booplet_core::util::preview_body;
 
@@ -533,12 +534,30 @@ pub fn chats(count: usize) -> Vec<Chat> {
             draft,
             preview: preview_body(&preview, 120),
             tick,
-            can_send_text: true,
-            can_reply: net != Network::Sms,
+            caps: caps_for(net),
         });
     }
     out.sort_by(inbox_order);
     out
+}
+
+/// The capabilities a mock network's bridge would advertise.
+///
+/// SMS mirrors `mautrix/gmessages`' `smsCaps`: the network has no replies,
+/// edits, redactions or typing notifications, partial reactions, and MSC2530
+/// captions on every media type except voice. Every other mock network is a
+/// fully capable bridge (the native-room default), so the gating is visible on
+/// the SMS chats a scene opens and absent everywhere else.
+fn caps_for(net: Network) -> RoomCapabilities {
+    let mut caps = RoomCapabilities::default();
+    if net == Network::Sms {
+        caps.reply = false;
+        caps.edit = false;
+        caps.delete = false;
+        caps.typing = false;
+        caps.files.voice.caption = false;
+    }
+    caps
 }
 
 /// A plausible timeline for one chat: grouped by day, with group notices, reply

@@ -904,8 +904,7 @@ fn chat_from_row(row: &RoomRow) -> Chat {
     chat.pinned = row.pinned;
     chat.archived = row.archived;
     chat.preview = row.preview_line();
-    chat.can_send_text = row.can_send_text;
-    chat.can_reply = row.can_reply;
+    chat.caps = row.caps;
     if row.preview_own {
         chat.tick = Tick::Sent;
     }

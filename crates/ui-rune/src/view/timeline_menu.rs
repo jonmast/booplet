@@ -231,7 +231,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         "reply",
         "↩",
         "Reply",
-        true,
+        s.reply_block(),
         false,
         sk,
         move |s, tx| {
@@ -253,7 +253,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             "react-more",
             "☺",
             "React…",
-            true,
+            None,
             false,
             sk,
             move |s, tx| s.update(AppMsg::ReactionPicker(Some(react_id.clone())), tx),
@@ -262,13 +262,12 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
     menu = menu.child(separator(sk));
 
     let copy_id = msg.id.clone();
-    let copy_disabled = msg.body.is_empty();
     menu = menu.child(item(
         &msg.id,
         "copy-text",
         "⧉",
         "Copy text",
-        !copy_disabled,
+        msg.body.is_empty().then_some("Nothing to copy"),
         false,
         sk,
         move |s, tx| {
@@ -288,7 +287,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             "copy-link",
             "🔗",
             "Copy link",
-            true,
+            None,
             false,
             sk,
             move |s, tx| {
@@ -306,7 +305,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             "open-link",
             "↗",
             "Open link",
-            true,
+            None,
             false,
             sk,
             move |_s, tx| {
@@ -320,7 +319,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         "view-source",
         "{}",
         "View source",
-        true,
+        None,
         false,
         sk,
         move |s, tx| s.update(AppMsg::ShowSource(Some(source_id.clone())), tx),
@@ -334,7 +333,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             "edit",
             "✎",
             "Edit message",
-            true,
+            s.edit_block(msg),
             false,
             sk,
             move |s, tx| {
@@ -348,7 +347,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             "delete",
             "⌫",
             "Delete message",
-            true,
+            s.delete_block(msg),
             true,
             sk,
             move |s, tx| {
@@ -370,11 +369,12 @@ fn item(
     name: &str,
     glyph: &str,
     label: &str,
-    enabled: bool,
+    disabled: Option<&'static str>,
     danger: bool,
     sk: &Skin,
     f: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
+    let enabled = disabled.is_none();
     let fg = if !enabled {
         sk.faint.alpha(0.7)
     } else if danger {
@@ -396,7 +396,12 @@ fn item(
             Color::TRANSPARENT
         })
         .press_scale(if enabled { 0.985 } else { 1.0 })
-        .label(label.to_string())
+        // The label is the item's accessible name; a disabled item carries the
+        // reason so a screen reader (or a future tooltip) says why it is grey.
+        .label(match disabled {
+            Some(reason) => format!("{label} — {reason}"),
+            None => label.to_string(),
+        })
         .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
             if enabled {
                 f(s, tx);

@@ -488,6 +488,16 @@ pub struct AppState {
     pub last_decision: Option<crate::notify::Decision>,
 }
 
+/// Whether `ts` (seconds) is young enough for a capability with `max_age`.
+/// `None` means the bridge did not limit the action. A future timestamp (clock
+/// skew) counts as fresh.
+fn fresh_enough(ts: i64, max_age: Option<u64>) -> bool {
+    match max_age {
+        None => true,
+        Some(max_age) => crate::util::now_secs().saturating_sub(ts).max(0) as u64 <= max_age,
+    }
+}
+
 impl AppState {
     pub fn new() -> AppState {
         Self::binary(false)
@@ -982,9 +992,105 @@ impl AppState {
     /// same gated module as text (the `m.reaction` annotation, or a redaction
     /// of that account's own reaction event). Every other live build keeps
     /// reactions read-only, so the UI does not offer the action there; the mock
-    /// applies reactions locally and stays writable.
+    /// applies reactions locally and stays writable. `com.beeper.room_features`
+    /// is the network half: a bridge that advertises no reactions (`reaction`
+    /// absent or `0`) greys the picker out in every build.
     pub fn can_react(&self) -> bool {
-        self.can_write()
+        self.can_write() && self.caps().react
+    }
+
+    /// The open chat's `com.beeper.room_features`. A missing chat or a native
+    /// Matrix room (no event) allows everything, so a gate never disables an
+    /// action by accident.
+    pub fn caps(&self) -> booplet_core::features::RoomCapabilities {
+        self.selected_chat()
+            .map_or_else(Default::default, |chat| chat.caps)
+    }
+
+    /// Why replying is unavailable in the open chat, or `None` when it is
+    /// offered. The menu shows this as the disabled item's reason and the
+    /// handler toasts the same sentence.
+    pub fn reply_block(&self) -> Option<&'static str> {
+        (!self.caps().reply).then_some("Replies are not supported in this chat")
+    }
+
+    /// Why editing `msg` is unavailable, or `None` when the menu may offer it.
+    ///
+    /// The network gates the action (`edit`), and a bridge that advertises
+    /// `edit_max_age` cannot edit an older message. A message with no text has
+    /// nothing to put in the composer (the handler keeps its own toast for the
+    /// read-only build).
+    pub fn edit_block(&self, msg: &Msg) -> Option<&'static str> {
+        let caps = self.caps();
+        if !caps.edit {
+            return Some("Editing is not supported in this chat");
+        }
+        if !fresh_enough(msg.ts, caps.edit_max_age_secs) {
+            return Some("This message is too old to edit");
+        }
+        (msg.redacted || msg.body.trim().is_empty()).then_some("Nothing to edit on this message")
+    }
+
+    /// Why deleting `msg` is unavailable ([`Self::edit_block`]'s delete half:
+    /// `delete` and `delete_max_age`).
+    pub fn delete_block(&self, msg: &Msg) -> Option<&'static str> {
+        let caps = self.caps();
+        if !caps.delete {
+            return Some("Deleting is not supported in this chat");
+        }
+        if !fresh_enough(msg.ts, caps.delete_max_age_secs) {
+            return Some("This message is too old to delete");
+        }
+        None
+    }
+
+    /// Whether this network accepts one attach kind. Booplet sends a voice
+    /// note as `m.audio`, so the Voice item follows the audio capability (the
+    /// MSC3245 `voice` pseudo-type is not used yet).
+    pub fn supports_attach(&self, kind: AttachKind) -> bool {
+        let files = self.caps().files;
+        match kind {
+            AttachKind::Photo => files.image.send,
+            AttachKind::File => files.file.send,
+            AttachKind::Voice => files.audio.send,
+        }
+    }
+
+    /// Why the attach menu may not offer `kind`, or `None`.
+    pub fn attach_block(&self, kind: AttachKind) -> Option<&'static str> {
+        (!self.supports_attach(kind)).then_some("This chat does not accept that attachment")
+    }
+
+    /// Why the attach button is unavailable, or `None` when at least one kind
+    /// can be staged and the build can send.
+    pub fn attach_button_block(&self) -> Option<&'static str> {
+        if !self.can_compose() {
+            return Some("This build cannot send");
+        }
+        if !AttachKind::ALL
+            .iter()
+            .any(|kind| self.supports_attach(*kind))
+        {
+            return Some("This chat does not accept attachments");
+        }
+        None
+    }
+
+    /// The attach button: the composer may write and at least one kind is
+    /// accepted.
+    pub fn can_attach_any(&self) -> bool {
+        self.attach_button_block().is_none()
+    }
+
+    /// Whether `kind`'s caption goes as an MSC2530 caption in one event
+    /// (`true`) or as a separate `m.text` after the file (`false`).
+    pub fn caption_supported(&self, kind: AttachKind) -> bool {
+        let files = self.caps().files;
+        match kind {
+            AttachKind::Photo => files.image.caption,
+            AttachKind::File => files.file.caption,
+            AttachKind::Voice => files.audio.caption,
+        }
     }
 
     /// Tell the room the user is typing, or that they stopped.
@@ -995,7 +1101,11 @@ impl AppState {
     /// like the settings surface promises. Read-only and mock builds do nothing:
     /// the row under the timeline is a received list only.
     fn note_typing(&mut self, typing: bool) {
-        if !self.backend.is_live() || !self.can_write() || !self.settings.privacy.typing {
+        if !self.backend.is_live()
+            || !self.can_write()
+            || !self.settings.privacy.typing
+            || !self.caps().typing
+        {
             return;
         }
         let now = crate::util::now_secs().max(0) as f64;
@@ -2107,7 +2217,7 @@ impl AppState {
             return;
         };
         let chat_type = chat.chat_type();
-        let (can_text, can_reply) = (chat.can_send_text, chat.can_reply);
+        let (can_text, can_reply) = (chat.caps.text, chat.caps.reply);
         if !can_text {
             self.toast("This chat does not accept text messages".into());
             return;
@@ -2586,6 +2696,14 @@ impl AppState {
     /// redaction); a live-write build sends the redaction and lets the server's
     /// timeline echo clear the row.
     fn delete_locally(&mut self, msg_id: &str) {
+        // The network half: a bridge with no redaction capability (gmessages
+        // RCS has only `delete_for_me`) refuses before anything is queued.
+        if let Some(msg) = self.timeline.iter().find(|m| m.id == msg_id)
+            && let Some(reason) = self.delete_block(msg)
+        {
+            self.toast(reason.into());
+            return;
+        }
         if self.backend.is_live() {
             if !self.can_write() {
                 self.toast("Read-only account — deleting is disabled".into());
@@ -3435,6 +3553,10 @@ impl AppState {
     }
 
     fn start_reply(&mut self, sender: String, excerpt: String, msg_id: Option<String>) {
+        if let Some(reason) = self.reply_block() {
+            self.toast(reason.into());
+            return;
+        }
         self.mode = Some(crate::compose_mode::Mode::reply(sender, excerpt, msg_id));
         self.completion.close();
         self.picker.open = false;
@@ -3449,10 +3571,12 @@ impl AppState {
         let Some(msg) = self.timeline.iter().find(|m| m.id == id) else {
             return;
         };
-        // An edit needs text to put in the composer: a voice note or an image has none here
-        // (a caption edit is P2's timeline work), and a redacted row is not editable at all.
-        if msg.redacted || msg.body.trim().is_empty() {
-            self.toast("Nothing to edit on this message".into());
+        // The network half first: an unsupported edit or an older-than-the-
+        // bridge's-limit message never reaches the composer. An edit also needs
+        // text to put there: a voice note or an image has none here (a caption
+        // edit is P2's timeline work), and a redacted row is not editable.
+        if let Some(reason) = self.edit_block(msg) {
+            self.toast(reason.into());
             return;
         }
         let mode = crate::compose_mode::Mode::edit(msg, self.composer.text.clone());
@@ -3553,6 +3677,10 @@ impl AppState {
     /// the picker is allowed to touch the desktop, and it is the injected seam.
     fn stage_attach(&mut self, kind: AttachKind, tx: &mut Tx) {
         self.attach_menu = false;
+        if let Some(reason) = self.attach_block(kind) {
+            self.toast(reason.into());
+            return;
+        }
         if self.mode.is_some() {
             self.toast("Finish the edit or reply first".into());
             return;
@@ -3586,6 +3714,10 @@ impl AppState {
         // first (the multi-attachment half of the write build).
         for path in paths {
             let kind = AttachKind::for_path(path);
+            if let Some(reason) = self.attach_block(kind) {
+                self.toast(reason.into());
+                continue;
+            }
             match PickedFile::at(path.clone()) {
                 Some(picked) => self.stage_picked(picked, kind, tx),
                 None => self.toast(attachment::picker::Refusal::Unreadable.toast()),
@@ -3598,6 +3730,10 @@ impl AppState {
     /// Called from the composer field's `on_input_paste`, which returns `true`
     /// so the PNG is never typed into the draft as text.
     pub fn stage_pasted(&mut self, bytes: std::sync::Arc<[u8]>, tx: &mut Tx) {
+        if let Some(reason) = self.attach_block(AttachKind::Photo) {
+            self.toast(reason.into());
+            return;
+        }
         if self.mode.is_some() {
             self.toast("Finish the edit or reply first".into());
             return;

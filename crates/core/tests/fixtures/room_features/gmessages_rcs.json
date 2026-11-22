@@ -1,0 +1,75 @@
+{
+  "id": "fi.mau.gmessages.capabilities.2026_11_09.rcs+ffmpeg",
+  "formatting": {},
+  "file": {
+    "m.image": {
+      "mime_types": {
+        "image/png": 2,
+        "image/jpeg": 2,
+        "image/gif": 2,
+        "image/bmp": 2,
+        "image/wbmp": 2,
+        "image/webp": 2
+      },
+      "caption": -2,
+      "max_size": 104857600
+    },
+    "m.audio": {
+      "mime_types": {
+        "audio/aac": 2,
+        "audio/amr": 2,
+        "audio/mpeg": 2,
+        "audio/mp4": 2,
+        "audio/mp4-latm": 2,
+        "audio/3gpp": 2,
+        "audio/ogg": 2
+      },
+      "caption": -2,
+      "max_size": 104857600
+    },
+    "m.video": {
+      "mime_types": {
+        "video/mp4": 2,
+        "video/3gpp": 2,
+        "video/webm": 2
+      },
+      "caption": -2,
+      "max_size": 104857600
+    },
+    "m.file": {
+      "mime_types": {
+        "application/*": 2,
+        "text/*": 2
+      },
+      "caption": -2,
+      "max_size": 104857600
+    },
+    "org.matrix.msc3245.voice": {
+      "mime_types": {
+        "audio/ogg": 1,
+        "audio/mp4": 2
+      },
+      "caption": -2,
+      "max_size": 104857600
+    },
+    "fi.mau.gif": {
+      "mime_types": {
+        "image/gif": 2
+      },
+      "caption": -2,
+      "max_size": 104857600
+    }
+  },
+  "state": {
+    "m.room.name": {
+      "level": 2
+    }
+  },
+  "reply": 2,
+  "delete_for_me": true,
+  "reaction": 2,
+  "reaction_count": 1,
+  "read_receipts": true,
+  "typing_notifications": true,
+  "delete_chat": true
+}

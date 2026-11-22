@@ -570,21 +570,36 @@ fn action(
     name: &str,
     glyph: &str,
     label: &str,
+    disabled: Option<&'static str>,
     sk: &Skin,
     f: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
 ) -> El {
+    let enabled = disabled.is_none();
     el().key(MsgActionKey::new(format!("{msg_id}-{name}")).as_str())
         .size(23.0, 23.0)
         .radius(7.0)
         .center()
-        .hover(sk.hover)
-        .press_scale(0.9)
-        .label(label.to_string())
-        .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| f(s, tx))
+        .hover(if enabled {
+            sk.hover
+        } else {
+            Color::TRANSPARENT
+        })
+        .press_scale(if enabled { 0.9 } else { 1.0 })
+        // The label carries the reason a greyed control is unavailable, so the
+        // disabled state is explained rather than silent.
+        .label(match disabled {
+            Some(reason) => format!("{label} — {reason}"),
+            None => label.to_string(),
+        })
+        .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
+            if enabled {
+                f(s, tx);
+            }
+        })
         .child(
             text(glyph.to_string())
                 .font(TextStyle::new(11.5, 500.0))
-                .color(sk.dim)
+                .color(if enabled { sk.dim } else { sk.faint.alpha(0.7) })
                 .a11y_hidden(),
         )
 }
@@ -593,7 +608,7 @@ fn action(
 /// account only on a `live-write` build), reply, and — on your own — edit and
 /// delete. It mounts in flow under the bubble (so it never covers the body) and
 /// pops in, which is the affordance both reactions and replies need.
-fn action_bar(msg: &Msg, sk: &Skin, can_react: bool) -> El {
+fn action_bar(s: &AppState, msg: &Msg, sk: &Skin) -> El {
     let reply = (
         msg.sender.clone(),
         crate::util::one_line(&msg.body, 60),
@@ -615,14 +630,16 @@ fn action_bar(msg: &Msg, sk: &Skin, can_react: bool) -> El {
         .transition(crate::motion::pop_in(0.8))
         .motion(rune::tok::motion::POP);
     // A live account without `live-write` has no reaction write, so its hover
-    // bar offers reply/edit/delete only.
-    if can_react {
+    // bar omits the control. A network with no reaction capability keeps it,
+    // greyed out, so the limitation is visible instead of silent.
+    if s.can_react() {
         let react_id = msg.id.clone();
         bar = bar.child(action(
             &msg.id,
             "react",
             "❤",
             "React with ❤️",
+            None,
             sk,
             move |s, tx| {
                 s.update(
@@ -635,12 +652,23 @@ fn action_bar(msg: &Msg, sk: &Skin, can_react: bool) -> El {
                 )
             },
         ));
+    } else if !s.caps().react {
+        bar = bar.child(action(
+            &msg.id,
+            "react",
+            "❤",
+            "React",
+            Some("Reactions are not supported in this chat"),
+            sk,
+            |_s, _tx| {},
+        ));
     }
     bar = bar.child(action(
         &msg.id,
         "reply",
         "↩",
         "Reply",
+        s.reply_block(),
         sk,
         move |s, tx| {
             s.update(
@@ -662,6 +690,7 @@ fn action_bar(msg: &Msg, sk: &Skin, can_react: bool) -> El {
                 "edit",
                 "✎",
                 "Edit message",
+                s.edit_block(msg),
                 sk,
                 move |s, tx| s.update(AppMsg::EditMessage(edit_id.clone()), tx),
             ))
@@ -670,6 +699,7 @@ fn action_bar(msg: &Msg, sk: &Skin, can_react: bool) -> El {
                 "delete",
                 "⌫",
                 "Delete message",
+                s.delete_block(msg),
                 sk,
                 move |s, tx| s.update(AppMsg::DeleteLocally(del_id.clone()), tx),
             ));
@@ -882,7 +912,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             } else {
                 bar.justify_start()
             };
-            bar.child(action_bar(msg, sk, s.can_react()))
+            bar.child(action_bar(s, msg, sk))
         });
 
     // The avatar hangs off the *group's first bubble*, not off the row below it

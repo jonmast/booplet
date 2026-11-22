@@ -331,7 +331,8 @@ fn mode_bar(mode: &Mode, sk: &Skin) -> El {
 /// it never opens a file dialog (QA has no portal, and the live account is read-only).
 fn attach_button(s: &AppState, sk: &Skin) -> El {
     let open = s.attach_menu;
-    let can = s.can_compose();
+    let can = s.can_attach_any();
+    let blocked = s.attach_button_block();
     el().key(AttachButtonKey::raw())
         .size(ATTACH_SIZE, ATTACH_SIZE)
         .radius(ATTACH_SIZE / 2.0)
@@ -341,12 +342,13 @@ fn attach_button(s: &AppState, sk: &Skin) -> El {
         } else {
             Color::TRANSPARENT
         })
-        .hover(sk.hover)
-        .press_scale(0.9)
-        .label(if open {
-            "Close attachments"
-        } else {
-            "Attach a file"
+        .hover(if can { sk.hover } else { Color::TRANSPARENT })
+        .press_scale(if can { 0.9 } else { 1.0 })
+        // A greyed button still names why it cannot be used.
+        .label(match (open, blocked) {
+            (true, _) => "Close attachments".to_string(),
+            (false, Some(reason)) => format!("Attach a file — {reason}"),
+            (false, None) => "Attach a file".to_string(),
         })
         .child(
             text("📎")
@@ -371,6 +373,10 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
     for (i, kind) in AttachKind::ALL.iter().enumerate() {
         let index = i;
         let kind = *kind;
+        // `com.beeper.room_features` greys out a media type this network does
+        // not accept (SMS has no voice entry, a text-only bridge has none at
+        // all); the item stays visible so the limitation is explained.
+        let blocked = s.attach_block(kind);
         list = list.child(
             row()
                 .key(AttachOptionKey::new(i.to_string()))
@@ -380,9 +386,16 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
                 .gap(10.0)
                 .items_center()
                 .radius(8.0)
-                .hover(sk.hover)
-                .press_scale(0.98)
-                .label(kind.label())
+                .hover(if blocked.is_none() {
+                    sk.hover
+                } else {
+                    Color::TRANSPARENT
+                })
+                .press_scale(if blocked.is_none() { 0.98 } else { 1.0 })
+                .label(match blocked {
+                    Some(reason) => format!("{} — {reason}", kind.label()),
+                    None => kind.label().to_string(),
+                })
                 .child(
                     el().size(26.0, 26.0)
                         .radius(7.0)
@@ -391,6 +404,11 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
                         .child(
                             text(kind.glyph())
                                 .font(TextStyle::new(13.0, 400.0))
+                                .color(if blocked.is_some() {
+                                    sk.faint.alpha(0.7)
+                                } else {
+                                    sk.text
+                                })
                                 .a11y_hidden(),
                         ),
                 )
@@ -399,20 +417,28 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
                         .grow(1.0)
                         .min_w(0.0)
                         .gap(1.0)
+                        .child(text(kind.label()).font(TextStyle::new(12.0, 600.0)).color(
+                            if blocked.is_some() {
+                                sk.faint.alpha(0.7)
+                            } else {
+                                sk.text
+                            },
+                        ))
                         .child(
-                            text(kind.label())
-                                .font(TextStyle::new(12.0, 600.0))
-                                .color(sk.text),
-                        )
-                        .child(
-                            text(kind.hint())
-                                .font(TextStyle::new(10.0, 400.0))
-                                .color(sk.faint)
-                                .truncate(),
+                            text(if blocked.is_some() {
+                                "Not supported in this chat".to_string()
+                            } else {
+                                kind.hint().to_string()
+                            })
+                            .font(TextStyle::new(10.0, 400.0))
+                            .color(sk.faint)
+                            .truncate(),
                         ),
                 )
                 .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-                    s.update(AppMsg::StageAttach(AttachKind::ALL[index]), tx)
+                    if blocked.is_none() {
+                        s.update(AppMsg::StageAttach(AttachKind::ALL[index]), tx);
+                    }
                 }),
         );
     }
@@ -504,6 +530,11 @@ fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
                 .child(
                     text(if s.composer.text.trim().is_empty() {
                         format!("{} · add a caption below", staged.detail())
+                    } else if !s.caption_supported(staged.kind) {
+                        // The bridge rejects or drops MSC2530 captions on this
+                        // media type, so the write path sends the caption as a
+                        // following text message (booplet-doi).
+                        format!("{} · caption follows as its own message", staged.detail())
                     } else {
                         staged.detail()
                     })
