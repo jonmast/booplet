@@ -2571,8 +2571,12 @@ impl AppState {
     }
 
     fn react(&mut self, chat_id: &str, msg_id: &str, emoji: &str) {
-        if !self.can_react() {
+        if !self.can_write() {
             self.toast("Read-only account — reactions are disabled".into());
+            return;
+        }
+        if !self.caps().react {
+            self.toast("Reactions are not supported in this chat".into());
             return;
         }
         if chat_id != self.selected {

@@ -10,7 +10,7 @@ changing it. Where code differs from this document, the code is correct; fix the
 ## 1. Crates and modules
 
 ```
-crates/core       auth, session, sync, roomlist, inbox state, event cache, emoji data, media ids
+crates/core       auth, session, sync, roomlist, room capabilities, inbox state, event cache, emoji data, media ids
 crates/cli        the `booplet` CLI (inbox-report, sync checks)
 crates/ui-model   plain, UI-agnostic view models, fixtures and backend adapters
 crates/ui-rune    the Rune app (bin `booplet-rune`): one owner, one view function
@@ -97,8 +97,8 @@ These are in-process tests on Rune's real `Runtime`. There is one file per area:
 `inbox_avatar`, `layout`, `keys`, `keys_shortcuts`, `timeline`, `timeline_render`,
 `timeline_open`, `timeline_meta`, `timeline_menu`, `unread_divider`, `composer`,
 `composer_emoji`, `composer_attach`, `media`, `info`, `search`, `notify`, `settings`,
-`theme_inputs`, `wizard`, `macos`, `live_integration`, `live_mapping` and
-`reactions_live_write`. Fixtures are in `tests/fixtures/`.
+`theme_inputs`, `wizard`, `macos`, `capabilities`, `live_integration`, `live_mapping`
+and `reactions_live_write`. Fixtures are in `tests/fixtures/`.
 
 ## 2. State model
 
@@ -238,6 +238,21 @@ blurhash). It is tested over recorded JSON in `ui-model/tests/live_mapping.rs`.
 - `live_media` fetches a thumbnail with a fallback to the full file. `Fetch::ThumbnailOnly`
   (used by the lightbox filmstrip) never falls back to originals.
 
+**Room capabilities (`com.beeper.room_features`):** `booplet_core::features` parses
+the bridgev2 `event.RoomFeatures` content (`reply`, `edit`/`edit_max_age`,
+`delete`/`delete_max_age`, `reaction`, `typing_notifications`, the `file` map per
+msgtype with its `caption` level, and the `formatting` map) on the upstream
+five-value scale: `-2` rejected, `-1` dropped, `0` unsupported, `1` partial, `2`
+full. Only a level above zero is offered (partial counts); an absent top-level
+entry is `0`, an absent `file` entry is `-2` (bridgev2 rejects the msgtype), and
+no event at all is a native room where everything is supported. `RoomRow` and
+`Chat` carry the result, so the inbox cache, the menus, the composer and the
+attach picker read one value. The UI greys out (never hides) an unsupported
+action and puts the reason in the element's label; `AppState::caps` and the
+`*_block` helpers are the one gate, and the handlers refuse with the same
+sentence. `live_write` re-reads the event before every write and refuses
+independently, so a stale row cannot make an unsupported write.
+
 **Writes (`live-write`):** `live_write.rs` is the only file that may name the SDK's mutating APIs.
 Its typed surface is `send_text`, `send_reply`, `send_attachment` (`Upload`: one file or pasted
 PNG, caption, optional reply, the UI's transaction id), `react` (own-reaction toggle via
@@ -247,7 +262,11 @@ PNG, caption, optional reply, the UI's transaction id), `react` (own-reaction to
 bounded at 64. matrix-sdk-ui's timeline owns the local echo, so there is no second UI echo.
 `retry` unwedges the *same* queued event (same transaction id, no second upload). `SendRejected`
 and `AttachmentRejected` return the draft or the staged row when the queue refuses before an echo
-exists. `send_attachment` checks `load_or_fetch_max_upload_size()` before any bytes leave.
+exists. `send_attachment` checks `load_or_fetch_max_upload_size()` before any bytes leave,
+refuses a media type the room does not list, and on a type whose `caption` level is
+not supported sends the file without an MSC2530 caption and the caption as a
+following `m.text` in the same send queue (booplet-doi: gmessages RCS advertises
+`file."m.image".caption = -2`, and bridgev2 rejects that shape).
 `Tick::Sending` maps `NotSentYet` and Beeper `PENDING`, and `merge_tick` never moves a tick
 backwards. Tests use `MatrixMockServer` on loopback only (`ui-model/tests/live_write.rs`). The
 user's live recipe is `docs/qa/rune-live-attach.md`.

@@ -58,8 +58,11 @@ Measured on the live account on 2026-11-14 (read-only).
   (e.g. a WhatsApp channel) stays visible.
 - **Google Messages** bridge IDs `gmessages-sms` / `gmessages-rcs` normalise to
   `gmessages`.
-- **`com.beeper.room_features`** gates text and replies today; wider gating is
-  booplet-bt5.
+- **`com.beeper.room_features`** is parsed in full (`crates/core/src/features.rs`)
+  and gates the UI: replies, edits, redactions, reactions, typing, each media
+  type and its MSC2530 caption, and the formatting map. gmessages advertises
+  `file."m.image".caption = -2` for RCS and `2` for SMS/MMS, which is why a
+  captioned image there is sent as a picture plus a separate text message.
 - **Encrypted avatars**: a chat or per-message profile can carry `avatar_file`
   (`EncryptedFileInfo`) instead of a plain `avatar_url`. Both forms are carried
   through the models and fetched with `MediaSource::Encrypted` (booplet-rf5).
@@ -172,6 +175,12 @@ low priority, mute, mark unread), leaving a room, and local settings. The
 read-only labels, dimmed info rows and refusal toasts are compiled out of this
 build.
 
+Every write also checks the room's live `com.beeper.room_features` and refuses
+an action the network does not advertise, independently of the UI's greyed
+state. A caption on a media type whose `caption` level is not supported (for
+example gmessages RCS) is sent as a following `m.text` instead of an MSC2530
+caption; the bridge then has nothing to reject.
+
 Known refinements are tracked separately: booplet-9yd owns the mark-read
 *policy* (window focus, scroll position, a private-receipts preference) and the
 Matrix push-rule half of mute; booplet-8af owns favourite ordering (the pin
@@ -207,11 +216,9 @@ Open, tracked:
 - Desktop notifications: booplet-184.
 - Search: in-chat over full history (booplet-qcv) is implemented and mock-tested; it still
   needs the user's read-only live check. Global message search is booplet-2th.
-- Image with caption fails to send on Google Messages: booplet-doi.
 - New chat from the + button: booplet-k6o.
 - Tooltips for icon-only buttons: booplet-rog.
 - No in-app video playback: booplet-28h.
-- `room_features` gates only text and replies: booplet-bt5.
 - Legacy passphrase stores still open on the slow KDF (~4.6 s): booplet-kz1.
 - Chat Info in live shows at most 5 member names and media only from loaded
   pages: booplet-rb8.
