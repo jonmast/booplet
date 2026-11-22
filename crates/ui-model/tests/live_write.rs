@@ -1,4 +1,4 @@
-//! P12: the live-send transport against matrix-sdk's **in-process** mock
+//! P12: the live-write transport against matrix-sdk's **in-process** mock
 //! homeserver (wiremock). Nothing here opens a session, reads the stored
 //! account or reaches the network: `MatrixMockServer` listens on loopback only.
 //!
@@ -13,14 +13,14 @@
 //!   toggling it off redacts exactly the account's own reaction event;
 //! * no receipt or typing request is ever posted by the send path.
 
-#![cfg(feature = "live-send")]
+#![cfg(feature = "live-write")]
 // matrix-sdk's builder/stream types are deeply nested; the same limit
 // `ui-model`'s lib uses.
 #![recursion_limit = "512"]
 
 use std::time::Duration;
 
-use booplet_ui_model::live_send::{Upload, react, retry, send_attachment, send_reply, send_text};
+use booplet_ui_model::live_write::{Upload, react, retry, send_attachment, send_reply, send_text};
 use futures_util::StreamExt;
 use matrix_sdk::ruma::{event_id, mxc_uri, room_id, user_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
@@ -35,7 +35,7 @@ async fn setup() -> (MatrixMockServer, matrix_sdk::Room) {
     // The send queue refuses to send until it knows the room's encryption
     // state; a 404 makes it park the event.
     server.mock_room_state_encryption().plain().mount().await;
-    let room_id = room_id!("!live-send:example.org");
+    let room_id = room_id!("!live-write:example.org");
     let factory = EventFactory::new()
         .room(room_id)
         .sender(user_id!("@alice:example.org"));
@@ -277,7 +277,7 @@ async fn a_reply_carries_the_spec_in_reply_to_relation() {
     // `send_reply` asks the room for the replied-to event; serve it from the
     // mock homeserver even though the timeline was subscribed late.
     let original = EventFactory::new()
-        .room(room_id!("!live-send:example.org"))
+        .room(room_id!("!live-write:example.org"))
         .sender(user_id!("@alice:example.org"))
         .text_msg("the original")
         .event_id(event_id!("$original"))

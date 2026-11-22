@@ -6,7 +6,7 @@
 //! client must offer an action only when the level is `> 0`; an absent entry
 //! means `0` for everything except file types (`-2`).
 //!
-//! This module only exposes what the live-send pass gates: plain text and
+//! This module only exposes what the live-write pass gates: plain text and
 //! replies. It is pure and works on the raw event content, so the inbox cache
 //! and the app can reuse it without a network round-trip.
 

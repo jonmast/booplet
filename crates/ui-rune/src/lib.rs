@@ -55,7 +55,7 @@ pub mod search_hits;
 #[cfg(not(feature = "live"))]
 pub mod search_scenes;
 pub mod search_state;
-pub mod send_live;
+pub mod write_live;
 pub mod settings;
 #[cfg(not(feature = "live"))]
 pub mod settings_scenes;

@@ -23,7 +23,7 @@ live = ["booplet-ui-model/live"]
 # The read-write client (sends, replies, attachments, reactions; see PLAN.md
 # "Builds and account writes"). Never on by default, so `live` stays read-only,
 # and no agent may run it against the live account.
-live-send = ["live", "booplet-core/live-send", "booplet-ui-model/live-send"]
+live-write = ["live", "booplet-core/live-write", "booplet-ui-model/live-write"]
 # HEIC/HEIF stills (the iPhone's default photo format), decoded through the
 # system libheif — the same C library the retired GTK app used. Off by default: it is
 # the only dependency in this crate that links a C library, so mock builds,

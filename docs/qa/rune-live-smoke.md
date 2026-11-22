@@ -3,7 +3,7 @@
 > **Historical QA record (2026-11-15 run).** Package names are updated to `booplet-*`; env knobs are now `BOOPLET_*` (`BEEPER_LIVE` is unchanged); the `bl` CLI is now `booplet`; the GTK app it mentions was removed on 2026-11-21. Current behaviour: [docs/architecture.md](../architecture.md).
 
 First **live read-only** run of the Rune port (`booplet-rune`, `--features live`; the
-`live-send` feature stayed off). Account: the real Beeper session, strictly read-only — no
+`live-write` feature stayed off). Account: the real Beeper session, strictly read-only — no
 messages, reactions, typing, receipts/read markers, edits, redactions or account-data writes.
 
 This is a smoke and measurement pass. It is **not** a parity claim: the port still has no live

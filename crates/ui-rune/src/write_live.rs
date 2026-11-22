@@ -2,7 +2,7 @@
 //!
 //! The account is read-only by policy. A live send needs **both** halves of the
 //! gate: `AppState::can_compose` only answers true when the (off by default)
-//! `live-send` cargo feature is compiled in *and* the backend reports an
+//! `live-write` cargo feature is compiled in *and* the backend reports an
 //! outgoing path, and this module is the single call site that reaches the
 //! backend. Without the feature the functions below compile to `false` and the
 //! Matrix send code is not part of the build at all.
@@ -12,10 +12,10 @@
 //! function here for an edit, a raw redaction, a receipt, a typing notification
 //! or account data, and `scripts/check-readonly.sh` fails the build if a
 //! forbidden API appears anywhere else. The upload path itself is
-//! `ui-model::live_send`'s typed `send_attachment`, and the reaction path is
+//! `ui-model::live_write`'s typed `send_attachment`, and the reaction path is
 //! that module's `react`; this file only hands them plain data and the gate.
 //!
-//! On a live-send build the local echo is matrix-sdk-ui's, not ours: the SDK
+//! On a live-write build the local echo is matrix-sdk-ui's, not ours: the SDK
 //! appends the pending bubble and moves it `Sending → Sent → Failed`, and the
 //! live adapter already streams those rows to the UI. `AppState` therefore does
 //! not create a second copy; it only updates the inbox preview and lets the
@@ -25,11 +25,11 @@ use booplet_ui_model::backend::Backend;
 
 use crate::compose_mode::Staged;
 
-/// The `live-send` feature is compiled in. False by default.
-pub const ENABLED: bool = cfg!(feature = "live-send");
+/// The `live-write` feature is compiled in. False by default.
+pub const ENABLED: bool = cfg!(feature = "live-write");
 
 /// Whether an outgoing message's local echo comes from the backend's own
-/// timeline (a live-send Matrix timeline) rather than from this app.
+/// timeline (a live-write Matrix timeline) rather than from this app.
 pub fn echo_from_timeline(backend: &dyn Backend) -> bool {
     ENABLED && backend.echoes_via_timeline()
 }
@@ -37,14 +37,14 @@ pub fn echo_from_timeline(backend: &dyn Backend) -> bool {
 /// Hand a typed body (optionally as a reply to `reply_to`) to the backend.
 ///
 /// Returns false when there is no outgoing path: a default build, or a
-/// live-send build with no timeline open for that room. The caller keeps the
+/// live-write build with no timeline open for that room. The caller keeps the
 /// draft and says so, rather than pretending the message went out.
 pub fn submit(backend: &dyn Backend, chat_id: &str, body: &str, reply_to: Option<&str>) -> bool {
-    #[cfg(feature = "live-send")]
+    #[cfg(feature = "live-write")]
     {
         backend.send_with_reply(chat_id, body, reply_to)
     }
-    #[cfg(not(feature = "live-send"))]
+    #[cfg(not(feature = "live-write"))]
     {
         let _ = (backend, chat_id, body, reply_to);
         false
@@ -61,11 +61,11 @@ pub fn retry(
     body: &str,
     reply_to: Option<&str>,
 ) -> bool {
-    #[cfg(feature = "live-send")]
+    #[cfg(feature = "live-write")]
     {
         backend.retry_send(chat_id, txn_id, body, reply_to)
     }
-    #[cfg(not(feature = "live-send"))]
+    #[cfg(not(feature = "live-write"))]
     {
         let _ = (backend, chat_id, txn_id, body, reply_to);
         false
@@ -86,7 +86,7 @@ pub fn submit_attachment(
     reply_to: Option<&str>,
     txn: &str,
 ) -> bool {
-    #[cfg(feature = "live-send")]
+    #[cfg(feature = "live-write")]
     {
         let request = booplet_ui_model::backend::AttachmentRequest {
             chat_id: chat_id.to_owned(),
@@ -100,7 +100,7 @@ pub fn submit_attachment(
         };
         backend.send_attachment(request)
     }
-    #[cfg(not(feature = "live-send"))]
+    #[cfg(not(feature = "live-write"))]
     {
         let _ = (backend, chat_id, staged, caption, reply_to, txn);
         false
@@ -110,30 +110,30 @@ pub fn submit_attachment(
 /// Retry a failed upload in place. The queue holds the bytes and caption, so
 /// this names the echo's transaction id and nothing else.
 pub fn retry_attachment(backend: &dyn Backend, chat_id: &str, txn_id: &str) -> bool {
-    #[cfg(feature = "live-send")]
+    #[cfg(feature = "live-write")]
     {
         backend.retry_attachment(chat_id, txn_id)
     }
-    #[cfg(not(feature = "live-send"))]
+    #[cfg(not(feature = "live-write"))]
     {
         let _ = (backend, chat_id, txn_id);
         false
     }
 }
 
-/// Toggle the account's own reaction `emoji` on `msg_id` on a live-send build.
+/// Toggle the account's own reaction `emoji` on `msg_id` on a live-write build.
 ///
-/// The backend does the lookup and the write inside `ui-model::live_send`: an
+/// The backend does the lookup and the write inside `ui-model::live_write`: an
 /// `m.reaction` annotation when the account has not reacted, or a redaction of
 /// exactly its own reaction event. A default build compiles this hand-off out,
 /// so a live account stays reaction-read-only there; the mock applies its
 /// reaction locally in `AppState` and never reaches this function.
 pub fn submit_reaction(backend: &dyn Backend, chat_id: &str, msg_id: &str, emoji: &str) -> bool {
-    #[cfg(feature = "live-send")]
+    #[cfg(feature = "live-write")]
     {
         backend.react(chat_id, msg_id, emoji)
     }
-    #[cfg(not(feature = "live-send"))]
+    #[cfg(not(feature = "live-write"))]
     {
         let _ = (backend, chat_id, msg_id, emoji);
         false
@@ -234,8 +234,8 @@ mod tests {
     }
 
     #[test]
-    fn the_feature_gate_is_off_unless_live_send_is_compiled() {
-        assert_eq!(ENABLED, cfg!(feature = "live-send"));
+    fn the_feature_gate_is_off_unless_live_write_is_compiled() {
+        assert_eq!(ENABLED, cfg!(feature = "live-write"));
         let backend = GateBackend::default();
         if !ENABLED {
             assert!(!submit(&backend, "room-a", "hello", None));
@@ -285,7 +285,7 @@ mod tests {
     }
 
     /// Reactions are the same gate as text: a live account reacts only when the
-    /// `live-send` feature compiled an outgoing path.
+    /// `live-write` feature compiled an outgoing path.
     #[test]
     fn a_reaction_toggle_takes_the_same_gate_as_text() {
         use booplet_ui_model::model::Reaction;
@@ -312,7 +312,7 @@ mod tests {
         assert_eq!(
             seen.len(),
             usize::from(ENABLED),
-            "a reaction hand-off exists only on a live-send build"
+            "a reaction hand-off exists only on a live-write build"
         );
         if ENABLED {
             assert_eq!(
@@ -326,7 +326,7 @@ mod tests {
         } else {
             assert!(
                 !state.timeline[0].reactions[0].mine,
-                "a live build without live-send leaves the reaction alone"
+                "a live build without live-write leaves the reaction alone"
             );
             assert!(
                 state
@@ -339,7 +339,7 @@ mod tests {
     }
 
     /// A refused live reaction must not leave the optimistic pill on screen.
-    #[cfg(feature = "live-send")]
+    #[cfg(feature = "live-write")]
     #[test]
     fn a_failed_reaction_rolls_back_and_explains_itself() {
         use booplet_ui_model::model::Reaction;
@@ -423,7 +423,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "live-send")]
+    #[cfg(feature = "live-write")]
     #[test]
     fn a_reply_hands_its_target_to_the_backend_and_a_plain_send_does_not() {
         let (mut state, sent) = state_over(GateBackend::default());
@@ -448,13 +448,13 @@ mod tests {
         );
         assert!(
             state.timeline.is_empty(),
-            "a live-send build waits for the SDK's own echo"
+            "a live-write build waits for the SDK's own echo"
         );
     }
 
     /// booplet-5gs on the live path: the SDK owns the echo, but the UI's draft
     /// map still has to be told the text left the composer.
-    #[cfg(feature = "live-send")]
+    #[cfg(feature = "live-write")]
     #[test]
     fn a_sent_live_message_does_not_reappear_as_a_draft() {
         let (mut state, _sent) = state_over(GateBackend::default());
@@ -485,7 +485,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_live_send_puts_the_draft_back() {
+    fn a_refused_live_write_puts_the_draft_back() {
         let (mut state, _sent) = state_over(GateBackend::default());
         let chat_id = state.selected.clone();
         state.composer.replace_text("");

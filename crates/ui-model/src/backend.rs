@@ -178,21 +178,21 @@ pub enum BackendEvent {
     Auth(AuthEvent),
     /// A composed message was refused before it reached the timeline (P12): no
     /// local echo exists, so the UI puts the text back in the composer instead
-    /// of losing it. Only a live-send build can emit this.
+    /// of losing it. Only a live-write build can emit this.
     SendRejected {
         chat_id: String,
         body: String,
     },
     /// An attachment was refused before its local echo existed (P12/B): the UI
     /// restores the staged row named by `txn` rather than losing the file.
-    /// Only a live-send build can emit this.
+    /// Only a live-write build can emit this.
     AttachmentRejected {
         chat_id: String,
         txn: String,
     },
     /// A reaction toggle could not reach the queue. The UI rolls its optimistic
     /// pill back and says so; the row's own aggregation stays whatever the
-    /// server last sent. Only a live-send build can emit this.
+    /// server last sent. Only a live-write build can emit this.
     ReactionRejected {
         chat_id: String,
         msg_id: String,
@@ -209,7 +209,7 @@ pub trait Backend {
     }
 
     /// Whether the composer may send at all. The live adapter returns false
-    /// unless the `live-send` feature is compiled in; the mock is true.
+    /// unless the `live-write` feature is compiled in; the mock is true.
     fn can_send(&self) -> bool {
         false
     }
@@ -244,16 +244,16 @@ pub trait Backend {
 
     /// Hand a composed message to the backend. The UI owns the local echo; the
     /// mock only records that the send was accepted, and a live backend returns
-    /// false unless the off-by-default `live-send` feature compiled an outgoing
+    /// false unless the off-by-default `live-write` feature compiled an outgoing
     /// path (P12). The whole call site is gated by `AppState::can_compose`,
-    /// which is false for live builds without `live-send`.
+    /// which is false for live builds without `live-write`.
     fn send(&self, _chat_id: &str, _body: &str) -> bool {
         false
     }
 
     /// Whether an outgoing message's local echo arrives from the backend's own
     /// timeline instead of being created by the UI. matrix-sdk-ui appends the
-    /// echo (and moves it `Sending → Sent → Failed`) on a live-send build; the
+    /// echo (and moves it `Sending → Sent → Failed`) on a live-write build; the
     /// mock is synchronous, so the UI makes its own echo.
     fn echoes_via_timeline(&self) -> bool {
         false
@@ -262,15 +262,15 @@ pub trait Backend {
     /// Send text, optionally as a reply, on the backend's outgoing path.
     ///
     /// The default keeps the mock's local-echo acceptance (`send`); only a
-    /// `live-send` live backend implements a Matrix send, and the UI reaches
-    /// this method through `ui-rune::send_live` (the one gated call site).
+    /// `live-write` live backend implements a Matrix send, and the UI reaches
+    /// this method through `ui-rune::write_live` (the one gated call site).
     fn send_with_reply(&self, chat_id: &str, body: &str, _reply_to: Option<&str>) -> bool {
         self.send(chat_id, body)
     }
 
     /// Retry the failed local echo identified by `txn_id` in place (same
     /// transaction id, so the homeserver de-duplicates it). `body`/`reply_to`
-    /// are the row's own content, used only by a live-send fallback that has to
+    /// are the row's own content, used only by a live-write fallback that has to
     /// re-queue instead of unwedging. Live-send only; the mock retries by
     /// restarting its own tick walk.
     fn retry_send(
@@ -292,7 +292,7 @@ pub trait Backend {
         DEFAULT_MAX_UPLOAD
     }
 
-    /// Queue one attachment with its caption. Only a `live-send` live backend
+    /// Queue one attachment with its caption. Only a `live-write` live backend
     /// implements this; every other build refuses before reading the file.
     /// `AttachmentRejected` is emitted when the queue refuses before an echo.
     fn send_attachment(&self, _request: AttachmentRequest) -> bool {
@@ -307,8 +307,8 @@ pub trait Backend {
     }
 
     /// Toggle this account's own reaction `emoji` on `msg_id` (mock: local, and
-    /// the UI has already applied the change; live-send: the `ui-model`
-    /// live-send module sends the annotation or redacts the own reaction).
+    /// the UI has already applied the change; live-write: the `ui-model`
+    /// live-write module sends the annotation or redacts the own reaction).
     /// Every other backend refuses, so the UI keeps reactions read-only.
     fn react(&self, _chat_id: &str, _msg_id: &str, _emoji: &str) -> bool {
         false

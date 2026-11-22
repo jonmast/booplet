@@ -4,7 +4,7 @@
 
 Live **read-only** run of `booplet-rune --features live` against the real Beeper account:
 no sends, reactions, receipts, typing, presence, edits, redactions or account-data writes. The
-`live-send` feature stayed off. Probe 8 (from the former `docs/port/parity-audit.md`, "rune-live-media").
+`live-write` feature stayed off. Probe 8 (from the former `docs/port/parity-audit.md`, "rune-live-media").
 
 Screenshots were kept **local only** in `/tmp/blqa/live/` and are not committed: they contain real
 message content and contacts. This file carries counts, hashes, formats and timings only.

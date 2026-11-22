@@ -1,17 +1,17 @@
-#![cfg(feature = "live-send")]
+#![cfg(feature = "live-write")]
 
-//! Reactions on a `live-send` build (booplet-lq9).
+//! Reactions on a `live-write` build (booplet-lq9).
 //!
-//! The live backend has an outgoing reaction path only when `live-send` is
+//! The live backend has an outgoing reaction path only when `live-write` is
 //! compiled in. These tests prove the UI half of that gate: the hover action,
 //! the context menu's quick reactions, "React…" and the picker are all back,
 //! existing pills toggle, and a refused hand-off rolls the optimistic pill back
 //! with a fixed toast. The transport itself is covered against matrix-sdk's
-//! in-process mock homeserver in `ui-model/tests/live_send.rs`; nothing here
+//! in-process mock homeserver in `ui-model/tests/live_write.rs`; nothing here
 //! opens a session or reaches the network.
 //!
-//! The live-without-`live-send` counterpart lives in
-//! `tests/live_integration.rs::a_live_account_without_live_send_offers_no_reaction_controls`.
+//! The live-without-`live-write` counterpart lives in
+//! `tests/live_integration.rs::a_live_account_without_live_write_offers_no_reaction_controls`.
 
 use std::rc::Rc;
 
@@ -27,7 +27,7 @@ struct SendSource {
 
 impl Backend for SendSource {
     fn label(&self) -> &str {
-        "live-send"
+        "live-write"
     }
     fn is_live(&self) -> bool {
         true
@@ -61,9 +61,9 @@ fn keys(rt: &Runtime<AppState>) -> Vec<String> {
 }
 
 #[test]
-fn a_live_send_build_offers_every_reaction_control() {
+fn a_live_write_build_offers_every_reaction_control() {
     let mut state = state();
-    assert!(state.can_react(), "live-send may write the own reaction");
+    assert!(state.can_react(), "live-write may write the own reaction");
     state.menus.message = Some("$r1".into());
     let mut rt = Runtime::new(state, root_view, (1000.0, 800.0), Env::new(true, 1.0));
     rt.frame(0.0);
@@ -96,7 +96,7 @@ fn a_live_send_build_offers_every_reaction_control() {
     let shown = keys(&rt);
     assert!(
         shown.iter().any(|k| k == "reaction-picker"),
-        "the emoji picker opens on live-send: {shown:?}"
+        "the emoji picker opens on live-write: {shown:?}"
     );
     assert!(
         shown

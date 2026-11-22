@@ -54,7 +54,7 @@ Work items live in Beads (`bd ready`); this file holds the product requirements 
 - **`live`: the real account, read-only.** It never writes to the account: no messages, reactions,
   typing, receipts/read markers, edits, redactions, room or account-data/tag changes. The only writes
   are login/logout, device verification, and crypto key handling (to-device / key backup).
-- **`live-send`: the full read-write client** (decision 2026-11-22; renaming the feature to make this
+- **`live-write`: the full read-write client** (decision 2026-11-22; renaming the feature to make this
   obvious is part of booplet-sr9). Every write the UI offers is enabled here — messages, replies,
   attachments, reactions, edits/deletes of your own messages, typing, read receipts and read markers,
   inbox writes (archive, pin, mute, mark unread), leaving rooms, settings — whenever the user performs
@@ -65,7 +65,7 @@ Work items live in Beads (`bd ready`); this file holds the product requirements 
   narrower send-only exception).
 
 ## Constraints for all agents
-- **Agents never write to the live account.** Never run a `live-send` build against the real account,
+- **Agents never write to the live account.** Never run a `live-write` build against the real account,
   never send anything live, and never trigger a write on the user's behalf — not even in a test room.
   Write paths are tested with unit tests and mock servers only; the user verifies them live.
 - Live read-only runs are fine, one live process at a time (`docs/AGENT-RULES.md`).

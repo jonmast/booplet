@@ -169,7 +169,7 @@ round-2 level; the round-3 "requests at open" observation is intentionally gone.
 
 `cargo test -p booplet-ui-model -p booplet-rune` (all green),
 `cargo clippy -p booplet-ui-model -p booplet-rune --all-targets`
-(exit 0), `cargo check -p booplet-rune --features live,live-send`,
+(exit 0), `cargo check -p booplet-rune --features live,live-write`,
 `scripts/check-readonly.sh`, `cargo fmt --check -p booplet-rune
 -p booplet-ui-model`, and the GTK app's `cargo check` (since removed). Committed on
 `fix/rss`; coordinator merges.

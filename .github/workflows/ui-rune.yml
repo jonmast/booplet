@@ -2,7 +2,7 @@
 #
 # What runs, and why it is split:
 #   gates       the cheap always-run checks: the vendored-Rune pin/integrity gate and the
-#               read-only/live-send gate. No build, no display.
+#               read-only/live-write gate. No build, no display.
 #   build       `cargo build --locked --offline -p booplet-rune` in the repo's nix devshell,
 #               plus proof that building Rune never touched the network: `cargo fetch` may fill
 #               the crates.io cache, and the build must leave `~/.cargo/git/checkouts/rune-*`
@@ -82,7 +82,7 @@ jobs:
       - name: ripgrep (scripts/check-readonly.sh greps with rg)
         run: command -v rg >/dev/null || { sudo apt-get update && sudo apt-get install -y ripgrep; }
       # No devshell needed: both gates are text/checksum checks.
-      - name: Rune pin, vendored-source integrity and live-send gate
+      - name: Rune pin, vendored-source integrity and live-write gate
         run: |
           scripts/qa/check-rune-pin.sh
           scripts/check-readonly.sh

@@ -334,7 +334,7 @@ pub struct AppState {
     pub mode: Option<crate::compose_mode::Mode>,
     /// An attachment picked, dropped or pasted, waiting for the next Submit with the
     /// composer's caption. Staging is local and works on a read-only account; only Send is
-    /// refused (and a `live-send` build uploads it through the one gated module).
+    /// refused (and a `live-write` build uploads it through the one gated module).
     pub staged: Option<Staged>,
     /// The picker seam. [`attachment::FakePicker`] in tests, fixtures and headless scenes;
     /// [`attachment::SystemPicker`] only in the real binary's constructor.
@@ -928,11 +928,11 @@ impl AppState {
     }
 
     /// The composer may send. The live account is read-only unless the
-    /// `live-send` feature is compiled in *and* the backend has an outgoing
+    /// `live-write` feature is compiled in *and* the backend has an outgoing
     /// path; the mock is always writable.
     pub fn can_compose(&self) -> bool {
         if self.backend.is_live() {
-            cfg!(feature = "live-send") && self.backend.can_send()
+            cfg!(feature = "live-write") && self.backend.can_send()
         } else {
             self.backend.can_send()
         }
@@ -940,14 +940,14 @@ impl AppState {
 
     /// The account may add or remove a reaction.
     ///
-    /// A live `live-send` build toggles the user's own reaction through the
+    /// A live `live-write` build toggles the user's own reaction through the
     /// same gated module as text (the `m.reaction` annotation, or a redaction
     /// of that account's own reaction event). Every other live build keeps
     /// reactions read-only, so the UI does not offer the action there; the mock
     /// applies reactions locally and stays writable.
     pub fn can_react(&self) -> bool {
         if self.backend.is_live() {
-            cfg!(feature = "live-send") && self.backend.can_send()
+            cfg!(feature = "live-write") && self.backend.can_send()
         } else {
             true
         }
@@ -1929,7 +1929,7 @@ impl AppState {
 
     /// The composer's send path: text, optionally with a reply quote.
     ///
-    /// On a live-send build the Matrix timeline owns the local echo (P12), so
+    /// On a live-write build the Matrix timeline owns the local echo (P12), so
     /// the UI only hands the text over and updates the inbox row; the row's
     /// bubble arrives through the timeline's own diffs as `Sending → Sent →
     /// Failed`. The mock has no timeline thread, so it appends the echo here and
@@ -1961,7 +1961,7 @@ impl AppState {
         // visit's "new messages" divider is cleared for good.
         self.clear_divider();
         if self.backend.is_live() {
-            self.send_live(chat_id, body, reply, chat_type, tx);
+            self.write_live(chat_id, body, reply, chat_type, tx);
             return;
         }
         let now = crate::util::now_secs();
@@ -2004,7 +2004,7 @@ impl AppState {
             chat.draft = false;
             chat.tick = Tick::Sending;
         }
-        // `send_live` is the only live caller; this branch is the mock, which
+        // `write_live` is the only live caller; this branch is the mock, which
         // accepts synchronously and keeps its own echo.
         let _ = self.backend.send(&chat_id, &body);
         self.composer.clear();
@@ -2030,8 +2030,8 @@ impl AppState {
 
     /// The live half of [`Self::send_with_reply`]: the SDK makes the echo, so
     /// there is nothing to append. The call site is compiled out unless the
-    /// off-by-default `live-send` feature is on (see [`crate::send_live`]).
-    fn send_live(
+    /// off-by-default `live-write` feature is on (see [`crate::write_live`]).
+    fn write_live(
         &mut self,
         chat_id: String,
         body: String,
@@ -2040,7 +2040,7 @@ impl AppState {
         tx: &mut Tx,
     ) {
         let reply_to = reply.as_ref().and_then(|r| r.event_id.as_deref());
-        if !crate::send_live::submit(&*self.backend, &chat_id, &body, reply_to) {
+        if !crate::write_live::submit(&*self.backend, &chat_id, &body, reply_to) {
             self.toast("This build cannot send".into());
             return;
         }
@@ -2279,11 +2279,11 @@ impl AppState {
             return;
         }
         let removing = self.reaction_is_mine(msg_id, emoji);
-        // Optimistic: a live-send build shows the toggle immediately; the SDK's
+        // Optimistic: a live-write build shows the toggle immediately; the SDK's
         // aggregation replaces this row when the annotation/redaction lands.
         self.apply_reaction_local(msg_id, emoji);
         if self.backend.is_live() {
-            if !crate::send_live::submit_reaction(&*self.backend, chat_id, msg_id, emoji) {
+            if !crate::write_live::submit_reaction(&*self.backend, chat_id, msg_id, emoji) {
                 self.apply_reaction_local(msg_id, emoji);
                 self.toast(reaction_failure(removing));
             }
@@ -2415,7 +2415,7 @@ impl AppState {
 
     /// Retry a failed send: the row walks ◷ → ✓ → ✓✓ → blue ✓✓ again.
     ///
-    /// On a live-send build the failed bubble is the SDK's local echo, keyed by
+    /// On a live-write build the failed bubble is the SDK's local echo, keyed by
     /// its transaction id; the backend re-queues that exact event (same txn id)
     /// and the timeline reports the new state. The mock restarts its own walk.
     fn retry(&mut self, msg_id: &str) {
@@ -2438,9 +2438,9 @@ impl AppState {
             let accepted = if is_media {
                 // The queue holds the attachment's bytes and caption; retrying
                 // unwedges that echo, same transaction id, no second upload.
-                crate::send_live::retry_attachment(&*self.backend, &chat_id, msg_id)
+                crate::write_live::retry_attachment(&*self.backend, &chat_id, msg_id)
             } else {
-                crate::send_live::retry(
+                crate::write_live::retry(
                     &*self.backend,
                     &chat_id,
                     msg_id,
@@ -3428,7 +3428,7 @@ impl AppState {
     /// Queue the staged attachment plus the caption.
     ///
     /// Mock: a local media row with the same delivery tick a text send gets.
-    /// Live-send: one `live_send::send_attachment` through the backend, whose
+    /// Live-send: one `live_write::send_attachment` through the backend, whose
     /// timeline makes the local echo; a default build has no call site and
     /// refuses with the read-only toast.
     fn queue_attachment(&mut self, staged: Staged, reply: Option<ReplyRef>, tx: &mut Tx) {
@@ -3448,11 +3448,11 @@ impl AppState {
         self.attach_seq += 1;
         let txn = format!("{chat_id}-attach-{}-{}", now, self.attach_seq);
 
-        if crate::send_live::echo_from_timeline(&*self.backend) {
+        if crate::write_live::echo_from_timeline(&*self.backend) {
             // The live adapter owns the echo; the ring walks from the submit
             // until the echo reports Sent (or Failed, where retry is offered).
             let reply_to = reply.as_ref().and_then(|r| r.event_id.clone());
-            if !crate::send_live::submit_attachment(
+            if !crate::write_live::submit_attachment(
                 &*self.backend,
                 &chat_id,
                 &staged,
@@ -3672,7 +3672,7 @@ pub fn save_last_chat_in(path: &std::path::Path, chat_id: &str) {
 /// `AppState::can_compose` before there is an `AppState`: the same gate.
 fn live_can_compose(backend: &Rc<dyn Backend>) -> bool {
     if backend.is_live() {
-        cfg!(feature = "live-send") && backend.can_send()
+        cfg!(feature = "live-write") && backend.can_send()
     } else {
         backend.can_send()
     }
@@ -3956,7 +3956,7 @@ mod tests {
         assert!(
             !state.can_react(),
             "a live backend with no outgoing path may not send a reaction, \
-             even in a live-send build"
+             even in a live-write build"
         );
         // A test must never resolve (or create) `ui-state.json` in the real
         // data dir. This constructor took the binary path once, and a goldens

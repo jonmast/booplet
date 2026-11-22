@@ -32,7 +32,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `live_map.rs` | the one Matrix/Beeper event → `Msg` mapper |
 | `live_diff.rs` | `TimelineWindow`: matrix-sdk-ui `VectorDiff`s → visible-row `TimelineChange`s |
 | `live_media.rs` | fetching thumbnails, originals and avatars through matrix-sdk's media cache |
-| `live_send.rs` | the only outgoing module (feature `live-send`) |
+| `live_write.rs` | the only outgoing module (feature `live-write`) |
 
 ### `crates/ui-rune/src`
 
@@ -66,7 +66,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `compose_mode.rs` | reply/edit mode, the staged attachment and the length budget |
 | `emoji.rs` | picker results and `:shortcode:` completion over `booplet_core::emoji` |
 | `attachment/` | the file-picker seam (`FilePicker`, `FakePicker`, the zenity/kdialog `SystemPicker`) |
-| `send_live.rs` | the composer's gated hand-off to the live send path |
+| `write_live.rs` | the composer's gated hand-off to the live send path |
 | `media_viewer.rs` | lightbox state: gallery, zoom/pan, textures, save, video |
 | `media_cache.rs` | the viewer's texture LRU (entries *and* bytes) |
 | `media_live.rs` | live-media planning: display sizes, cache keys, request de-duplication |
@@ -96,7 +96,7 @@ These are in-process tests on Rune's real `Runtime`. There is one file per area:
 `timeline_open`, `timeline_meta`, `timeline_menu`, `unread_divider`, `composer`,
 `composer_emoji`, `composer_attach`, `media`, `info`, `search`, `notify`, `settings`,
 `theme_inputs`, `wizard`, `macos`, `live_integration`, `live_mapping` and
-`reactions_live_send`. Fixtures are in `tests/fixtures/`.
+`reactions_live_write`. Fixtures are in `tests/fixtures/`.
 
 ## 2. State model
 
@@ -121,16 +121,16 @@ These are in-process tests on Rune's real `Runtime`. There is one file per area:
   - default: mock data. All tests, goldens and headless tooling use it.
   - `live`: the real account, **read-only**. Its only writes are login/logout, device
     verification and crypto key handling.
-  - `live-send` (`= ["live", "booplet-core/live-send", "booplet-ui-model/live-send"]`): this is
+  - `live-write` (`= ["live", "booplet-core/live-write", "booplet-ui-model/live-write"]`): this is
     becoming the full read-write client (booplet-sr9, which may rename it). Today it can send
     text, replies and one attachment, and toggle your own reaction. Every other write is still
     refused with a toast until sr9 lands.
   - Every write sits in feature-gated code, so the default and `live` builds cannot write.
-    `scripts/check-readonly.sh` enforces this. **Agents never run `live-send` against the
+    `scripts/check-readonly.sh` enforces this. **Agents never run `live-write` against the
     account.**
   - The UI half of the gate: `AppState::can_compose` is
-    `cfg!(feature = "live-send") && backend.can_send()` on a live backend, and
-    `send_live::submit`/`retry` compile to `false` without the feature.
+    `cfg!(feature = "live-write") && backend.can_send()` on a live backend, and
+    `write_live::submit`/`retry` compile to `false` without the feature.
 
 ## 3. Responsive shell
 
@@ -222,7 +222,7 @@ blurhash). It is tested over recorded JSON in `ui-model/tests/live_mapping.rs`.
 - `live_media` fetches a thumbnail with a fallback to the full file. `Fetch::ThumbnailOnly`
   (used by the lightbox filmstrip) never falls back to originals.
 
-**Writes (`live-send`):** `live_send.rs` is the only file that may name the SDK's send APIs. Its
+**Writes (`live-write`):** `live_write.rs` is the only file that may name the SDK's send APIs. Its
 typed surface is `send_text`, `send_reply`, `send_attachment` (`Upload`: one file or pasted PNG,
 caption, optional reply, the UI's transaction id), `react` (own-reaction toggle via
 `Timeline::toggle_reaction`), and `retry`. `Outbox` maps transaction ids to `SendHandle`s and is
@@ -231,7 +231,7 @@ bounded at 64. matrix-sdk-ui's timeline owns the local echo, so there is no seco
 and `AttachmentRejected` return the draft or the staged row when the queue refuses before an echo
 exists. `send_attachment` checks `load_or_fetch_max_upload_size()` before any bytes leave.
 `Tick::Sending` maps `NotSentYet` and Beeper `PENDING`, and `merge_tick` never moves a tick
-backwards. Tests use `MatrixMockServer` on loopback only (`ui-model/tests/live_send.rs`). The
+backwards. Tests use `MatrixMockServer` on loopback only (`ui-model/tests/live_write.rs`). The
 user's live recipe is `docs/qa/rune-live-attach.md`.
 
 **Persistence:** `ui-state.json` holds `last_chat` (`BOOPLET_UI_STATE` overrides the path).
@@ -383,8 +383,8 @@ scenarios are read-only and run one process at a time.
    changes and `history()` for back-pagination. No new easing curves.
 5. **Selectable text** needs `selection_group(true)` on the conversation container. A new bubble
    variant keeps the body's `MessageBodyKey`. Do not put a hover handler on a whole row (§10).
-6. **Writes live only in gated code.** No matrix-sdk outgoing API outside `live_send.rs` (and its
-   gated callers in `live.rs`/`send_live.rs`). Never add an ungated write to make a test pass.
+6. **Writes live only in gated code.** No matrix-sdk outgoing API outside `live_write.rs` (and its
+   gated callers in `live.rs`/`write_live.rs`). Never add an ungated write to make a test pass.
 7. **No `unwrap`/`expect`/`panic!` outside tests, and no `RefCell`.** Use `Option` and return
    early.
 8. **Desktop side effects go behind a seam** with a fake (picker, audio sink, external player,

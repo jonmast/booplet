@@ -1,5 +1,5 @@
 //! Outgoing text, replies, attachments and the own-reaction toggle on the live
-//! account (feature `live-send`, off by default).
+//! account (feature `live-write`, off by default).
 //!
 //! This is the Rune port's equivalent of the retired GTK app's send module, and
 //! the only module in `ui-model`/`ui-rune` that may call a Matrix outgoing API.

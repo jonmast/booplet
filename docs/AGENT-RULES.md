@@ -7,7 +7,7 @@ constraints live in [PLAN.md](../PLAN.md); build/check commands in [AGENTS.md](.
 ## Live account
 
 - Agents never write to the live account: no sends, reactions, receipts, typing, inbox or
-  account-data writes, and never a `live-send` (read-write) build against it. Write paths are
+  account-data writes, and never a `live-write` (read-write) build against it. Write paths are
   tested against mocks; the user verifies them live. Read-only `live` runs are fine.
 - Single-writer store: one live process at a time, ever. Hold `/tmp/blqa/live.lock` via
   `flock -n` for the whole run (`mkdir -p /tmp/blqa && flock -n /tmp/blqa/live.lock <cmd>`).

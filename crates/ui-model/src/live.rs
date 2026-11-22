@@ -3,9 +3,9 @@
 //! It opens the stored session, paints the inbox from
 //! `booplet_core::roomlist` (warm cache, store reconcile, then classic
 //! `/sync` diffs) and opens one room's matrix-sdk-ui timeline at a time for
-//! reading. It never sends unless the off-by-default `live-send` feature is
+//! reading. It never sends unless the off-by-default `live-write` feature is
 //! compiled in: with it, the only outgoing path is
-//! [`crate::live_send`] (text, replies, one attachment and the user's own
+//! [`crate::live_write`] (text, replies, one attachment and the user's own
 //! reaction toggle), reached through [`Backend::send_with_reply`],
 //! [`Backend::send_attachment`] and [`Backend::react`]; without it,
 //! `can_send` is false and this file contains no outgoing call at all.
@@ -250,8 +250,8 @@ pub(crate) struct OpenTimeline {
     cancel: oneshot::Sender<()>,
     /// The send handles behind this room's local echoes, for in-place retry
     /// (P12). They belong to the timeline: switching rooms drops them.
-    #[cfg(feature = "live-send")]
-    outgoing: crate::live_send::LiveOutbox,
+    #[cfg(feature = "live-write")]
+    outgoing: crate::live_write::LiveOutbox,
 }
 
 impl LiveBackend {
@@ -324,9 +324,9 @@ impl LiveBackend {
     }
 }
 
-/// Outgoing text and replies (P12). Compiled only with `live-send`: without it
+/// Outgoing text and replies (P12). Compiled only with `live-write`: without it
 /// there is no method here and `can_send` stays false.
-#[cfg(feature = "live-send")]
+#[cfg(feature = "live-write")]
 impl LiveBackend {
     /// The one open timeline, labelled with its room id.
     fn open_room(&self) -> Option<(String, Arc<Timeline>)> {
@@ -355,11 +355,11 @@ impl LiveBackend {
         let events = self.shared.events.clone();
         self.rt.spawn(async move {
             let request = match reply.as_deref() {
-                Some(event_id) => crate::live_send::Request::Reply {
+                Some(event_id) => crate::live_write::Request::Reply {
                     body: &body,
                     event_id,
                 },
-                None => crate::live_send::Request::Text(&body),
+                None => crate::live_write::Request::Text(&body),
             };
             if let Err(e) = request.send(&timeline).await {
                 // The body never reaches the trace; the error is the queue's
@@ -397,15 +397,15 @@ impl LiveBackend {
         let reply = reply_to.map(str::to_owned);
         let events = self.shared.events.clone();
         self.rt.spawn(async move {
-            if let Err(e) = crate::live_send::retry(&timeline, &handle).await {
+            if let Err(e) = crate::live_write::retry(&timeline, &handle).await {
                 trace(format_args!("send: retry could not unwedge: {e}"));
                 let _ = handle.abort().await;
                 let request = match reply.as_deref() {
-                    Some(event_id) => crate::live_send::Request::Reply {
+                    Some(event_id) => crate::live_write::Request::Reply {
                         body: &body,
                         event_id,
                     },
-                    None => crate::live_send::Request::Text(&body),
+                    None => crate::live_write::Request::Text(&body),
                 };
                 if let Err(e) = request.send(&timeline).await {
                     trace(format_args!("send: retry resend failed: {e}"));
@@ -419,7 +419,7 @@ impl LiveBackend {
     /// Queue one attachment on the open room's timeline (P12/B).
     ///
     /// The bytes are read and the server's upload budget is checked inside
-    /// `live_send::send_attachment`; nothing leaves the process for a file the
+    /// `live_write::send_attachment`; nothing leaves the process for a file the
     /// server would refuse. The send queue appends the local echo, so the echo
     /// (`Sending → Sent → Failed`) and its retry handle are the SDK's, exactly
     /// as for text.
@@ -434,7 +434,7 @@ impl LiveBackend {
         let txn = request.txn.clone();
         let events = self.shared.events.clone();
         self.rt.spawn(async move {
-            let upload = crate::live_send::Upload {
+            let upload = crate::live_write::Upload {
                 name: &request.name,
                 mime: &request.mime,
                 path: request.path.as_deref(),
@@ -443,7 +443,7 @@ impl LiveBackend {
                 in_reply_to: request.reply_to.as_deref(),
                 txn: &request.txn,
             };
-            if let Err(e) = crate::live_send::send_attachment(&timeline, &upload).await {
+            if let Err(e) = crate::live_write::send_attachment(&timeline, &upload).await {
                 // Fixed sentence to the UI; the detail goes to the trace, never
                 // into the timeline.
                 trace(format_args!("send: attachment refused: {e}"));
@@ -469,7 +469,7 @@ impl LiveBackend {
         };
         let events = self.shared.events.clone();
         self.rt.spawn(async move {
-            if let Err(e) = crate::live_send::retry(&timeline, &handle).await {
+            if let Err(e) = crate::live_write::retry(&timeline, &handle).await {
                 trace(format_args!("send: attachment retry failed: {e}"));
                 let _ = handle.abort().await;
                 events.send(BackendEvent::Notice(
@@ -482,7 +482,7 @@ impl LiveBackend {
 
     /// Add or remove the user's own reaction on the open timeline.
     ///
-    /// The lookup and the write both happen inside `live_send::react`, which
+    /// The lookup and the write both happen inside `live_write::react`, which
     /// uses the timeline's aggregation toggle: it sends an `m.reaction`
     /// annotation when this account has not reacted with `emoji`, and otherwise
     /// redacts exactly its own reaction event. `msg_id` is the row id the UI
@@ -501,7 +501,7 @@ impl LiveBackend {
         let emoji = emoji.to_owned();
         let events = self.shared.events.clone();
         self.rt.spawn(async move {
-            if let Err(e) = crate::live_send::react(&timeline, &msg_id, &emoji).await {
+            if let Err(e) = crate::live_write::react(&timeline, &msg_id, &emoji).await {
                 // Fixed sentence to the UI; the detail stays in the trace.
                 trace(format_args!("react: could not toggle: {e}"));
                 events.send(BackendEvent::ReactionRejected {
@@ -828,28 +828,28 @@ impl Backend for LiveBackend {
 
     fn can_send(&self) -> bool {
         // This adapter has an outgoing path only when the (off by default)
-        // `live-send` feature is compiled in. `ui-rune`'s `AppState::can_compose`
+        // `live-write` feature is compiled in. `ui-rune`'s `AppState::can_compose`
         // checks the same feature independently, so both halves must agree.
-        #[cfg(feature = "live-send")]
+        #[cfg(feature = "live-write")]
         {
             true
         }
-        #[cfg(not(feature = "live-send"))]
+        #[cfg(not(feature = "live-write"))]
         {
             false
         }
     }
 
     fn echoes_via_timeline(&self) -> bool {
-        cfg!(feature = "live-send")
+        cfg!(feature = "live-write")
     }
 
     fn send_with_reply(&self, chat_id: &str, body: &str, reply_to: Option<&str>) -> bool {
-        #[cfg(feature = "live-send")]
+        #[cfg(feature = "live-write")]
         {
             self.spawn_send(chat_id, body, reply_to)
         }
-        #[cfg(not(feature = "live-send"))]
+        #[cfg(not(feature = "live-write"))]
         {
             let _ = (chat_id, body, reply_to);
             false
@@ -857,11 +857,11 @@ impl Backend for LiveBackend {
     }
 
     fn retry_send(&self, chat_id: &str, txn_id: &str, body: &str, reply_to: Option<&str>) -> bool {
-        #[cfg(feature = "live-send")]
+        #[cfg(feature = "live-write")]
         {
             self.spawn_retry(chat_id, txn_id, body, reply_to)
         }
-        #[cfg(not(feature = "live-send"))]
+        #[cfg(not(feature = "live-write"))]
         {
             let _ = (chat_id, txn_id, body, reply_to);
             false
@@ -869,11 +869,11 @@ impl Backend for LiveBackend {
     }
 
     fn send_attachment(&self, request: crate::backend::AttachmentRequest) -> bool {
-        #[cfg(feature = "live-send")]
+        #[cfg(feature = "live-write")]
         {
             self.spawn_attachment(request)
         }
-        #[cfg(not(feature = "live-send"))]
+        #[cfg(not(feature = "live-write"))]
         {
             let _ = request;
             false
@@ -881,11 +881,11 @@ impl Backend for LiveBackend {
     }
 
     fn retry_attachment(&self, chat_id: &str, txn_id: &str) -> bool {
-        #[cfg(feature = "live-send")]
+        #[cfg(feature = "live-write")]
         {
             self.spawn_retry_attachment(chat_id, txn_id)
         }
-        #[cfg(not(feature = "live-send"))]
+        #[cfg(not(feature = "live-write"))]
         {
             let _ = (chat_id, txn_id);
             false
@@ -893,11 +893,11 @@ impl Backend for LiveBackend {
     }
 
     fn react(&self, chat_id: &str, msg_id: &str, emoji: &str) -> bool {
-        #[cfg(feature = "live-send")]
+        #[cfg(feature = "live-write")]
         {
             self.spawn_reaction(chat_id, msg_id, emoji)
         }
-        #[cfg(not(feature = "live-send"))]
+        #[cfg(not(feature = "live-write"))]
         {
             let _ = (chat_id, msg_id, emoji);
             false
@@ -1261,7 +1261,7 @@ async fn run_timeline(
             room_id: room_id.clone(),
             timeline: timeline.clone(),
             cancel: cancel_tx,
-            #[cfg(feature = "live-send")]
+            #[cfg(feature = "live-write")]
             outgoing: Default::default(),
         });
     }
@@ -1477,7 +1477,7 @@ async fn run_timeline(
 /// Remember the `SendHandle` behind each local echo in `items`, keyed by the
 /// transaction id the UI's row uses. The handle is the SDK's own (exposed by the
 /// echo), so a retry re-queues exactly the event the user sees.
-#[cfg(feature = "live-send")]
+#[cfg(feature = "live-write")]
 fn note_echoes<'a>(
     open_slot: &Arc<Mutex<Option<OpenTimeline>>>,
     room_id: &str,
@@ -1512,7 +1512,7 @@ fn note_echoes<'a>(
     }
 }
 
-#[cfg(not(feature = "live-send"))]
+#[cfg(not(feature = "live-write"))]
 fn note_echoes<'a>(
     _open_slot: &Arc<Mutex<Option<OpenTimeline>>>,
     _room_id: &str,
@@ -1521,7 +1521,7 @@ fn note_echoes<'a>(
 }
 
 /// The same for a stream batch, before it is applied.
-#[cfg(feature = "live-send")]
+#[cfg(feature = "live-write")]
 fn note_echo_diff(
     open_slot: &Arc<Mutex<Option<OpenTimeline>>>,
     room_id: &str,
@@ -1543,7 +1543,7 @@ fn note_echo_diff(
     }
 }
 
-#[cfg(not(feature = "live-send"))]
+#[cfg(not(feature = "live-write"))]
 fn note_echo_diff(
     _open_slot: &Arc<Mutex<Option<OpenTimeline>>>,
     _room_id: &str,

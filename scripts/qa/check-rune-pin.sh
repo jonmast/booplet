@@ -15,7 +15,7 @@
 #     anywhere but its path (the patch would then not be the patched fork), or
 #   - any vendored file differs from `vendor/rune/SHA256SUMS` (i.e. someone edited the fork
 #     instead of patching upstream and bumping), or
-#   - the default build could send (`live-send`).
+#   - the default build could send (`live-write`).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -132,17 +132,17 @@ for c in "${PATCHED[@]}" tiny-skia-path; do
 done
 
 # The default build must be unable to send.
-if grep -qE '^default\s*=\s*\[.*live-send' crates/ui-rune/Cargo.toml; then
-  echo "ERROR: live-send must not be a default feature of ui-rune." >&2
+if grep -qE '^default\s*=\s*\[.*live-write' crates/ui-rune/Cargo.toml; then
+  echo "ERROR: live-write must not be a default feature of ui-rune." >&2
   exit 1
 fi
-if ! grep -q 'live-send = \[' crates/ui-rune/Cargo.toml; then
-  echo "ERROR: crates/ui-rune must keep the live-send feature gate." >&2
+if ! grep -q 'live-write = \[' crates/ui-rune/Cargo.toml; then
+  echo "ERROR: crates/ui-rune must keep the live-write feature gate." >&2
   exit 1
 fi
-if ! grep -rqF 'cfg!(feature = "live-send")' crates/ui-rune/src; then
-  echo "ERROR: AppState::can_compose must check the live-send feature." >&2
+if ! grep -rqF 'cfg!(feature = "live-write")' crates/ui-rune/src; then
+  echo "ERROR: AppState::can_compose must check the live-write feature." >&2
   exit 1
 fi
 
-echo "rune pin: OK ($REV; vendored $VENDOR, 6 patch entries, lock resolves the vendored paths, live-send off by default)"
+echo "rune pin: OK ($REV; vendored $VENDOR, 6 patch entries, lock resolves the vendored paths, live-write off by default)"

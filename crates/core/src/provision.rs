@@ -6,10 +6,10 @@
 //!
 //! [`Provisioning`] is the HTTP boundary. This crate ships a deterministic
 //! [`MockProvisioner`] (used by the app's mock backend and by the tests) and,
-//! behind the default-off `live-send` feature, a real HTTP client.
+//! behind the default-off `live-write` feature, a real HTTP client.
 //!
 //! Everything here is read-only by default: the real client only exists when
-//! the `live-send` feature is enabled, because starting a login mutates the
+//! the `live-write` feature is enabled, because starting a login mutates the
 //! live account (it creates a bridge login).
 
 use std::collections::BTreeMap;
@@ -345,7 +345,7 @@ pub enum ProvisioningError {
 ///
 /// Implementations are synchronous: the wizard calls them from the UI thread
 /// (the mock is instant; the real client can block for a round-trip and is
-/// only reachable with `live-send` enabled).
+/// only reachable with `live-write` enabled).
 pub trait Provisioning {
     /// `login/flows` for a bridge network key (`whatsapp`, `signal`, …).
     fn flows(&self, network: &str) -> Result<Vec<LoginFlow>, ProvisioningError>;
@@ -1134,12 +1134,12 @@ impl Provisioning for MockProvisioner {
     }
 }
 
-#[cfg(feature = "live-send")]
+#[cfg(feature = "live-write")]
 pub use http::HttpProvisioner;
 
-#[cfg(feature = "live-send")]
+#[cfg(feature = "live-write")]
 mod http {
-    //! Real bridgev2 provisioning client. Compiled only with `live-send`
+    //! Real bridgev2 provisioning client. Compiled only with `live-write`
     //! because starting a login writes to the live account.
 
     use super::*;

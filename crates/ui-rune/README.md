@@ -33,8 +33,8 @@ session is kept in the Keychain (macOS) / Secret Service (Linux); sign-in codes
 are never stored or logged. Recovery unlock can take a few minutes. A `booplet`
 CLI login is not needed for the app.
 
-`--features live` alone is read-only. `live-send` adds the account writes (it
+`--features live` alone is read-only. `live-write` adds the account writes (it
 is becoming the full read-write client, booplet-sr9); it is off by default,
 gated by `scripts/check-readonly.sh`, and must never be run by an agent. The
-release and the Nix package use `--features live,live-send,heic`. Linking chat
+release and the Nix package use `--features live,live-write,heic`. Linking chat
 networks (WhatsApp etc.) is not available in the live app yet.

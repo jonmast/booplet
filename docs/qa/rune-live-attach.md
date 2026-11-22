@@ -1,8 +1,8 @@
 # Trying an attachment send yourself (probe 10)
 
 Policy (PLAN.md "Builds and account writes"): the default build is mock, `live`
-is the real account read-only, and `live-send` is the read-write client (today:
-text, replies, one attachment, own-reaction toggle). Agents never run `live-send`
+is the real account read-only, and `live-write` is the read-write client (today:
+text, replies, one attachment, own-reaction toggle). Agents never run `live-write`
 against the account; only the user does. This is the recipe for the manual pass
 that proves the upload path (the old parity-audit probe 10 and the P12
 text/reply recipe; see `docs/architecture.md`).
@@ -11,11 +11,11 @@ text/reply recipe; see `docs/architecture.md`).
 
 ```sh
 cd /home/jon/beeper-lite
-nix develop -c cargo build -p booplet-rune --features live,live-send -j 3
+nix develop -c cargo build -p booplet-rune --features live,live-write -j 3
 ./target/debug/booplet-rune
 ```
 
-`live-send` is off by default and implies `live`; a default build has no upload
+`live-write` is off by default and implies `live`; a default build has no upload
 call site at all. Run this build only for the session below.
 
 ## What to try (one room you own, or a room where a mistake is harmless)
@@ -41,7 +41,7 @@ call site at all. Run this build only for the session below.
    failed row. The retry must reuse the same transaction id, so a race with a
    successful first attempt cannot duplicate the event. The bubble keeps its
    position and caption.
-6. **Read-only build.** In a `live` (not `live-send`) build, stage a file: the
+6. **Read-only build.** In a `live` (not `live-write`) build, stage a file: the
    row appears locally and Send refuses with "This build cannot send". Nothing
    is uploaded.
 

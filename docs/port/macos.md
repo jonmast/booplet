@@ -129,7 +129,7 @@ Other invocations:
 
 ```sh
 scripts/mac-app --features live      # read-only live backend
-scripts/mac-app --features live,live-send,heic
+scripts/mac-app --features live,live-write,heic
                                       # release shape (read-write); needs Homebrew libheif
 scripts/mac-app --sign "Developer ID Application: …" --entitlements entitlements.plist
 scripts/mac-app --no-build --open    # repackage/reopen an existing release binary
@@ -172,7 +172,7 @@ calls libheif, not ImageIO). `scripts/mac-app` handles both halves:
 
 ```sh
 brew install libheif
-scripts/mac-app --features live,live-send,heic
+scripts/mac-app --features live,live-write,heic
 ```
 
 When `heic` is in `--features`, the script adds `$(brew --prefix libheif)/lib`
@@ -274,7 +274,7 @@ Notes:
 
 ## Smoke checklist (run on the Mac)
 
-Build the release shape first (`brew install libheif && scripts/mac-app --features live,live-send,heic`), and
+Build the release shape first (`brew install libheif && scripts/mac-app --features live,live-write,heic`), and
 the plain mock build (`scripts/mac-app`) for the visual checks. Tick each item;
 failures are the first real data this port gets on AppKit.
 
@@ -297,7 +297,7 @@ failures are the first real data this port gets on AppKit.
    Paste, Select All, Minimize, Close). Clicking each custom item does what its
    chord does. There is no duplicate ⌘K in two menus.
 5. **First launch is the sign-in sheet.** The release is a live build
-   (`scripts/mac-app --features live,live-send`); it has no mock data and no env
+   (`scripts/mac-app --features live,live-write`); it has no mock data and no env
    var to switch back. With no stored session — or a broken one — the app opens
    the sign-in sheet: enter the account email, then the 6-digit code Beeper
    emails you, then the recovery code to unlock encrypted messages (or **Skip
@@ -308,7 +308,7 @@ failures are the first real data this port gets on AppKit.
 6. **Signed in.** One Keychain prompt ("… wants to access key … in your
    keychain") or an item created on first save; choose **Always Allow**; the
    inbox fills from the live account. Quit and relaunch: no second prompt and no
-   sheet. This is the read-write build (`live-send`), so everything you do — sending,
+   sheet. This is the read-write build (`live-write`), so everything you do — sending,
    reacting, archiving, reading — happens on the real account. Agents never run
    it. Linking chat networks
    (WhatsApp etc.) is not available in the live app yet.

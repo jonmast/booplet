@@ -186,7 +186,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         .transition(motion::pop_in(0.9));
 
     // Beeper's six quick reactions first, then the named items. A live account
-    // without `live-send` is reaction-read-only, so the menu does not offer
+    // without `live-write` is reaction-read-only, so the menu does not offer
     // reactions there instead of failing after the click.
     if s.can_react() {
         let mut quick = row().w_full().gap(2.0).items_center();

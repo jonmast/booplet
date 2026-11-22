@@ -23,9 +23,9 @@ mod live_auth;
 #[cfg(feature = "live")]
 pub mod live_media;
 // The only outgoing path in the port: text and replies, compiled only with the
-// off-by-default `live-send` feature.
-#[cfg(feature = "live-send")]
-pub mod live_send;
+// off-by-default `live-write` feature.
+#[cfg(feature = "live-write")]
+pub mod live_write;
 
 pub use backend::{AuthEvent, AuthRequest, Backend, BackendEvent, ChatDiff, MediaRequest, WakeFn};
 pub use model::*;

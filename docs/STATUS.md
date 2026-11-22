@@ -21,11 +21,11 @@ The GTK app (`crates/app`) was removed on 2026-11-21.
 |---|---|---|
 | default | none | Mock data. Tests, goldens and headless tooling (`--snap`, `--script`, …) use it. |
 | live | `live` | Real account, read-only. No mock data compiled in; headless tooling refuses to run. |
-| write | `live,live-send` | Becoming the full read-write client (booplet-sr9). Agents never run it against the account. |
+| write | `live,live-write` | Becoming the full read-write client (booplet-sr9). Agents never run it against the account. |
 | HEIC | `+heic` | Decodes HEIC stills via libheif. |
 
 Release builds (`.github/workflows/release.yml`) and the Nix package
-(`nix/package.nix`, installed as `booplet`) use `live,live-send,heic`. Product
+(`nix/package.nix`, installed as `booplet`) use `live,live-write,heic`. Product
 rules: [PLAN.md](../PLAN.md); build/check commands: [AGENTS.md](../AGENTS.md).
 
 ## Sync and protocol findings
@@ -161,7 +161,7 @@ Hold `/tmp/blqa/live.lock` (`flock -n`) for any live run; the installed
 
 Per PLAN.md "Builds and account writes": the default and `live` builds never
 write to the account (only login/logout, verification and crypto key handling).
-Every write sits in `live-send`-gated code; `scripts/check-readonly.sh` enforces
+Every write sits in `live-write`-gated code; `scripts/check-readonly.sh` enforces
 it.
 
 The write build today implements: text messages, replies, one attachment per

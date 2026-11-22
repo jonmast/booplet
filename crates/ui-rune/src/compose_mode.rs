@@ -11,9 +11,9 @@
 //!
 //! Live is read-only: `AppState::submit` refuses an edit or an attachment when `can_compose()`
 //! is false, exactly as `send` refuses a message. An edit is a local write to the mock timeline
-//! (`edited` is already part of `Msg`), never a matrix-sdk call. On a `live-send` build the
-//! upload path is `ui-model`'s `live_send::send_attachment`, reached through
-//! `ui-rune::send_live`; a default build has no upload call site at all.
+//! (`edited` is already part of `Msg`), never a matrix-sdk call. On a `live-write` build the
+//! upload path is `ui-model`'s `live_write::send_attachment`, reached through
+//! `ui-rune::write_live`; a default build has no upload call site at all.
 
 use std::path::PathBuf;
 use std::sync::Arc;

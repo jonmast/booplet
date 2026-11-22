@@ -43,7 +43,7 @@
 , runtimeShell
 , util-linux
 , libnotify
-, features ? [ "live" "live-send" "heic" ]
+, features ? [ "live" "live-write" "heic" ]
 }:
 
 let

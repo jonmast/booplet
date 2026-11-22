@@ -8,7 +8,7 @@
 - **Status:** accepted (2026-11-15)
 - **Deciders:** coordinator, from two independent bake-off reviews
 - **Scope:** every surface currently in `crates/app` (GTK4 + libadwaita); `crates/core` and the
-  `live-send` policy are unaffected.
+  `live-write` policy are unaffected.
 
 ## Context
 
@@ -184,7 +184,7 @@ Negative / accepted:
   below.
 - P10 (macOS) owns Cmd mapping, `rune-mac` menus and `.app` bundling; unbuilt until the user's Mac.
 - Add the Rune pin, the headless snapshot matrix and the motion lint to `scripts/check-readonly.sh`'s
-  CI companions so a default build cannot send (the `live-send` feature gate is unchanged and
+  CI companions so a default build cannot send (the `live-write` feature gate is unchanged and
   `scripts/check-readonly.sh` now also scans `crates/ui-rune`).
 
 ## Bumping Rune

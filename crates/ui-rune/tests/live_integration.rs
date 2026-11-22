@@ -642,12 +642,12 @@ fn launch_opens_the_chat_the_last_session_ended_on() {
 }
 
 // ---------------------------------------------------------------------------
-// Reactions are a write: a live account without `live-send` does not offer them
-// (booplet-0ud); the live-send build restores them (booplet-lq9)
+// Reactions are a write: a live account without `live-write` does not offer them
+// (booplet-0ud); the live-write build restores them (booplet-lq9)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_live_account_without_live_send_offers_no_reaction_controls() {
+fn a_live_account_without_live_write_offers_no_reaction_controls() {
     use booplet_ui_model::model::Reaction;
 
     let requests = Arc::new(Mutex::new(Vec::new()));
@@ -655,7 +655,7 @@ fn a_live_account_without_live_send_offers_no_reaction_controls() {
     let mut state = state_with(requests, cancels, None);
     assert!(
         !state.can_react(),
-        "a live account without live-send is reaction-read-only"
+        "a live account without live-write is reaction-read-only"
     );
 
     let mut msg = text("$r1");

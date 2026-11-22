@@ -18,11 +18,11 @@ side-window layout — at a fraction of Beeper Desktop's memory.
 |---|---|---|
 | (none) | mock chats | none — tests, goldens and headless tooling |
 | `live` | your account | none: read-only (only login/logout, device verification and key handling) |
-| `live,live-send` | your account | everything the UI offers, when you do it: messages, reactions, receipts, inbox actions… |
+| `live,live-write` | your account | everything the UI offers, when you do it: messages, reactions, receipts, inbox actions… |
 
 Every account write lives in feature-gated code, and
 `scripts/check-readonly.sh` greps the source so the default and `live` builds
-cannot write. `live-send` is becoming the full read-write client (renaming the
+cannot write. `live-write` is becoming the full read-write client (renaming the
 feature is tracked in booplet-sr9).
 
 ## Layout
@@ -68,7 +68,7 @@ Element/Fractal room-key export (`booplet help <command>`). The app has its own 
 ## Release builds
 
 `v*` tags (and manual `workflow_dispatch` runs) build the Rune app in
-`.github/workflows/release.yml`, compiled with `live,live-send,heic` and
+`.github/workflows/release.yml`, compiled with `live,live-write,heic` and
 published as a draft release:
 
 - `booplet-<version>-linux-x86_64.tar.gz` — a dynamically linked binary. HEIC
@@ -79,7 +79,7 @@ published as a draft release:
   non-system dylib closure inside `Contents/Frameworks`, so it does not need
   Homebrew on the target Mac.
 
-The build never starts the app or talks to an account. `live-send` is compiled
+The build never starts the app or talks to an account. `live-write` is compiled
 in to match the feature set the owner runs; see "Builds and account writes" above.
 
 ## License

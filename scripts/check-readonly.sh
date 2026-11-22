@@ -3,7 +3,7 @@
 # mutated by booplet. Login/logout and crypto device verification are the
 # only allowed writes; user-typed text messages/replies/attachments and the
 # user's own reaction toggle exist only in an explicitly requested
-# `live-send` build.
+# `live-write` build.
 #
 # This covers the whole workspace: the live backend must not send messages,
 # reactions, typing, receipts/read markers, edits, redactions or
@@ -56,21 +56,21 @@ fi
 # The UI's one outgoing module (P12), and its UI-side gate. Only these files may
 # name an outgoing Matrix API; the UI file only calls the backend trait, never
 # matrix-sdk.
-RUNE_SEND_MODULE='crates/ui-model/src/live_send.rs'
-RUNE_SEND_UI='crates/ui-rune/src/send_live.rs'
-RUNE_SEND_TEST='crates/ui-model/tests/live_send.rs'
+RUNE_SEND_MODULE='crates/ui-model/src/live_write.rs'
+RUNE_SEND_UI='crates/ui-rune/src/write_live.rs'
+RUNE_SEND_TEST='crates/ui-model/tests/live_write.rs'
 
 # Forbidden client APIs (messages, reactions, typing, receipts, edits,
 # redactions, account-data / state writes, room mutations). The one exception is
-# `crates/ui-model/src/live_send.rs`, which is only compiled under `live-send`.
+# `crates/ui-model/src/live_write.rs`, which is only compiled under `live-write`.
 pattern='room\.send|send_read_receipt|send_single_receipt|send_multiple_receipts|typing_notice|mark_as_read|set_account_data|send_state_event|\.redact\(|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|send_gallery'
 
 # The upload path is allowed in exactly one file
-# (`crates/ui-model/src/live_send.rs`), never in the UI half and never in the
+# (`crates/ui-model/src/live_write.rs`), never in the UI half and never in the
 # read-only live adapter (`live.rs` only calls that module's typed function).
 if rg -n --glob '*.rs' --glob "!${RUNE_SEND_MODULE}" "$pattern" crates/; then
   echo
-  echo "ERROR: forbidden mutating API found outside the live-send module; booplet is read-only by default." >&2
+  echo "ERROR: forbidden mutating API found outside the live-write module; booplet is read-only by default." >&2
   exit 1
 fi
 # The Matrix upload call itself (`Timeline::send_attachment`,
@@ -83,7 +83,7 @@ if rg -n --glob '*.rs' --glob "!${RUNE_SEND_MODULE}" --glob "!${RUNE_SEND_TEST}"
   exit 1
 fi
 if rg -n 'send_gallery' "$RUNE_SEND_UI" "$RUNE_SEND_MODULE"; then
-  echo "ERROR: galleries are not part of the live-send exception (one attachment per send)." >&2
+  echo "ERROR: galleries are not part of the live-write exception (one attachment per send)." >&2
   exit 1
 fi
 
@@ -156,7 +156,7 @@ fi
 
 # ---------------------------------------------------------------------------
 # The UI (crates/ui-rune + crates/ui-model) keeps the same gate: the default
-# build cannot send, the live adapter has no outgoing call, and the `live-send`
+# build cannot send, the live adapter has no outgoing call, and the `live-write`
 # feature is opt-in.
 # ---------------------------------------------------------------------------
 for f in crates/ui-rune/Cargo.toml crates/ui-model/Cargo.toml crates/ui-rune/src/app.rs; do
@@ -165,25 +165,25 @@ for f in crates/ui-rune/Cargo.toml crates/ui-model/Cargo.toml crates/ui-rune/src
     exit 1
   fi
 done
-if ! rg -q 'cfg!\(feature = "live-send"\)' crates/ui-rune/src; then
-  echo "ERROR: crates/ui-rune must gate composing a live message on cfg!(feature = \"live-send\")." >&2
+if ! rg -q 'cfg!\(feature = "live-write"\)' crates/ui-rune/src; then
+  echo "ERROR: crates/ui-rune must gate composing a live message on cfg!(feature = \"live-write\")." >&2
   exit 1
 fi
 if rg -q '^default\s*=\s*\[.*live' crates/ui-rune/Cargo.toml; then
-  echo "ERROR: the Rune port's live/live-send features must not be enabled by default." >&2
+  echo "ERROR: the Rune port's live/live-write features must not be enabled by default." >&2
   exit 1
 fi
 # The live adapter is read-only: no outgoing timeline or room API may appear in
 # it, and no room/media/state write anywhere in the shared model crate.
 if rg -n 'timeline\s*\.\s*send|send_reply|timeline\s*\.\s*toggle_reaction|send_read_receipt|typing_notice' \
   crates/ui-model/src crates/ui-rune/src --glob '!**/tests/**' \
-  --glob '!**/live_send.rs' 2>/dev/null; then
+  --glob '!**/live_write.rs' 2>/dev/null; then
   echo "ERROR: the Rune port must not call outgoing Matrix APIs." >&2
   exit 1
 fi
 
 # The send module must exist, must be the only source of the outgoing timeline
-# call, and must be gated by `live-send`.
+# call, and must be gated by `live-write`.
 for f in "$RUNE_SEND_MODULE" "$RUNE_SEND_UI"; do
   if [[ ! -f "$f" ]]; then
     echo "ERROR: the Rune port is missing $f" >&2
@@ -194,16 +194,16 @@ if ! rg -q 'timeline\.send|send_reply' "$RUNE_SEND_MODULE"; then
   echo "ERROR: $RUNE_SEND_MODULE does not contain the text/reply send path." >&2
   exit 1
 fi
-if ! rg -q -U '#\[cfg\(feature = "live-send"\)\]\n(pub )?mod live_send;' crates/ui-model/src/lib.rs; then
-  echo "ERROR: $RUNE_SEND_MODULE must be gated by #[cfg(feature = \"live-send\")]." >&2
+if ! rg -q -U '#\[cfg\(feature = "live-write"\)\]\n(pub )?mod live_write;' crates/ui-model/src/lib.rs; then
+  echo "ERROR: $RUNE_SEND_MODULE must be gated by #[cfg(feature = \"live-write\")]." >&2
   exit 1
 fi
 if rg -q '^default\s*=\s*\[.*live' crates/ui-model/Cargo.toml; then
-  echo "ERROR: the Rune port's live/live-send features must not be enabled by default." >&2
+  echo "ERROR: the Rune port's live/live-write features must not be enabled by default." >&2
   exit 1
 fi
-if ! rg -q '^live-send\s*=\s*\[.*live' crates/ui-model/Cargo.toml; then
-  echo "ERROR: crates/ui-model must keep the live-send feature (implying live)." >&2
+if ! rg -q '^live-write\s*=\s*\[.*live' crates/ui-model/Cargo.toml; then
+  echo "ERROR: crates/ui-model must keep the live-write feature (implying live)." >&2
   exit 1
 fi
 # Even inside the Rune send modules, receipts, typing, edits, raw redactions,
@@ -232,7 +232,7 @@ if rg -n 'toggle_reaction' "$RUNE_SEND_UI"; then
   echo "ERROR: $RUNE_SEND_UI must reach the reaction toggle through the backend, not matrix-sdk directly." >&2
   exit 1
 fi
-# The attachment half is present, typed, and gated on the same live-send module:
+# The attachment half is present, typed, and gated on the same live-write module:
 # its size gate asks the homeserver before any byte is uploaded.
 if ! rg -q 'pub async fn send_attachment' "$RUNE_SEND_MODULE"; then
   echo "ERROR: $RUNE_SEND_MODULE is missing the typed attachment upload." >&2
@@ -244,9 +244,9 @@ if ! rg -q 'load_or_fetch_max_upload_size' "$RUNE_SEND_MODULE"; then
 fi
 # The UI half consults the feature itself, so the default build compiles the
 # call out instead of relying on a backend flag.
-if ! rg -q 'cfg!\(feature = "live-send"\)' "$RUNE_SEND_UI"; then
-  echo "ERROR: $RUNE_SEND_UI must gate its call site on cfg!(feature = \"live-send\")." >&2
+if ! rg -q 'cfg!\(feature = "live-write"\)' "$RUNE_SEND_UI"; then
+  echo "ERROR: $RUNE_SEND_UI must gate its call site on cfg!(feature = \"live-write\")." >&2
   exit 1
 fi
 
-echo "read-only guard: OK (text/reply/one-attachment/own-reaction sending is confined to the live-send module and off by default; no raw redactions, receipts/typing/account-data writes; receipt tracking is observation-only; device verification is to-device/crypto only)"
+echo "read-only guard: OK (text/reply/one-attachment/own-reaction sending is confined to the live-write module and off by default; no raw redactions, receipts/typing/account-data writes; receipt tracking is observation-only; device verification is to-device/crypto only)"

@@ -8,7 +8,7 @@
 #
 # Jobs:
 #   prepare   validates the tag and derives the version used in asset names.
-#   linux     builds `--release --features live,live-send,heic` on Ubuntu 24.04
+#   linux     builds `--release --features live,live-write,heic` on Ubuntu 24.04
 #             and packages a tar.gz. Dependencies come from apt, not the nix
 #             devshell: a nix-built binary would link against the runner's
 #             glibc/nix store and would not run on ordinary distributions. HEIC
@@ -23,7 +23,7 @@
 #   release   publishes both artifacts to a DRAFT GitHub release; nothing is
 #             published until a human edits and publishes the draft.
 #
-# `live-send` is compiled in so the released app matches the feature set the
+# `live-write` is compiled in so the released app matches the feature set the
 # user runs, but no job here starts the app or talks to a live account.
 name: release
 
@@ -104,9 +104,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-linux
-      - name: Build booplet-rune (release, live + live-send + heic)
+      - name: Build booplet-rune (release, live + live-write + heic)
         run: |
-          cargo build --release --locked -p booplet-rune --features live,live-send,heic
+          cargo build --release --locked -p booplet-rune --features live,live-write,heic
       - name: Check the runtime link set (heic)
         run: |
           set -euo pipefail
@@ -162,7 +162,7 @@ jobs:
           # mac-app auto-detects heic, adds `brew --prefix libheif/lib` to
           # LIBRARY_PATH for the link, and copies libheif + its closure into
           # Contents/Frameworks with rewritten install names.
-          scripts/mac-app --features live,live-send,heic
+          scripts/mac-app --features live,live-write,heic
       - name: Verify the .app is self-contained
         run: |
           set -euo pipefail

@@ -4,7 +4,7 @@
 > `9286568` predates the history rewrite and is not in this repo.
 
 2026-11-16 · branch `ui/rune` @ `9286568` + this change · debug build
-(`cargo build -p booplet-rune --features live`; `live-send` stayed **off**).
+(`cargo build -p booplet-rune --features live`; `live-write` stayed **off**).
 
 Live **read-only** run against the real Beeper account: no sends, reactions,
 receipts/read markers, typing, presence, edits, redactions or account-data
