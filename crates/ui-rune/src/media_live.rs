@@ -741,7 +741,7 @@ impl MediaState {
     /// with the timeline (so one in-flight cap and one byte budget cover both),
     /// but keeps its own wanted set: scrolling the chat must not cancel the
     /// sidebar's fetches and vice versa. The avatar key comes from the URI the
-    /// backend reports (`Backend::avatar_mxc`), which is the same key the fetch
+    /// backend reports (`Backend::avatar`), which is the same key the fetch
     /// answers with, so the row can paint it the moment it lands.
     pub fn plan_inbox_avatars(
         &mut self,

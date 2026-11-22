@@ -275,8 +275,36 @@ mod tests {
     }
 
     #[test]
-    fn image_signatures_are_recognised() {
-        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), "jpeg");
+    fn an_encrypted_avatar_builds_an_encrypted_media_source() {
+        // The verbatim `avatar_file` shape Beeper sends (`EncryptedFileInfo`:
+        // an `EncryptedFile` plus its own `url`) must deserialise into the SDK's
+        // `EncryptedFile`, or an avatar would fetch as ciphertext.
+        let avatar = crate::model::Avatar::encrypted(
+            "mxc://beeper.com/avatar",
+            serde_json::json!({
+                "url": "mxc://beeper.com/avatar",
+                "key": {
+                    "kty": "oct",
+                    "key_ops": ["encrypt", "decrypt"],
+                    "alg": "A256CTR",
+                    "k": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+                    "ext": true
+                },
+                "iv": "AAAAAAAAAAAAAAAAAAAAAA==",
+                "hashes": { "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" },
+                "v": "v2"
+            }),
+        );
+        let spec = avatar.spec();
+        let media = source(&spec.mxc, spec.encrypted.as_ref()).expect("media source");
+        assert!(
+            matches!(media, MediaSource::Encrypted(_)),
+            "an avatar_file is fetched with its key, not as a plain mxc"
+        );
+    }
+
+    #[test]
+    fn image_signatures_are_recognised() {        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), "jpeg");
         assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\n"), "png");
         assert_eq!(sniff_image(b"GIF89a"), "gif");
         assert_eq!(

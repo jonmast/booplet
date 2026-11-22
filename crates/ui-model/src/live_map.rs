@@ -834,7 +834,7 @@ mod tests {
                     "url": "mxc://beeper.com/encrypted-bot",
                     "key": {
                         "kty": "oct",
-                        "key_ops": ["decrypt"],
+                        "key_ops": ["encrypt", "decrypt"],
                         "alg": "A256CTR",
                         "k": "b64key",
                         "ext": true

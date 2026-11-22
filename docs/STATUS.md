@@ -60,6 +60,9 @@ Measured on the live account on 2026-11-14 (read-only).
   `gmessages`.
 - **`com.beeper.room_features`** gates text and replies today; wider gating is
   booplet-bt5.
+- **Encrypted avatars**: a chat or per-message profile can carry `avatar_file`
+  (`EncryptedFileInfo`) instead of a plain `avatar_url`. Both forms are carried
+  through the models and fetched with `MediaSource::Encrypted` (booplet-rf5).
 - Classic sync runs with `set_presence=offline`; well-known discovery is off
   (the homeserver URL is explicit; discovery cost ~4.4 s on warm start).
 - Beeper lacks `/relations` and `/timestamp_to_event`; the client degrades
@@ -201,7 +204,6 @@ Open, tracked:
 - Tooltips for icon-only buttons: booplet-rog.
 - No in-app video playback: booplet-28h.
 - `room_features` gates only text and replies: booplet-bt5.
-- Encrypted avatars (`avatar_file`) not decoded; initials shown: booplet-rf5.
 - Legacy passphrase stores still open on the slow KDF (~4.6 s): booplet-kz1.
 - Chat Info in live shows at most 5 member names and media only from loaded
   pages: booplet-rb8.

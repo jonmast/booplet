@@ -2007,7 +2007,7 @@ mod avatar_tests {
             "url": "mxc://beeper.com/encrypted-avatar",
             "key": {
                 "kty": "oct",
-                "key_ops": ["decrypt"],
+                "key_ops": ["encrypt", "decrypt"],
                 "alg": "A256CTR",
                 "k": "b64keymaterial",
                 "ext": true
