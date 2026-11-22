@@ -536,6 +536,18 @@ impl AccountState {
         )
     }
 
+    /// Whether this state belongs to an account the user actually set up.
+    ///
+    /// Beeper reports a bridge the user has not linked (and every bridge before
+    /// its first state arrives) too: `Unconfigured` and `Unknown` name an
+    /// account that exists only as an inventory entry. Every other state —
+    /// including the broken ones (`LoggedOut`, `Disconnected`, `BadCredentials`)
+    /// — names a login that was set up, so its network stays visible and its
+    /// state can prompt a fix.
+    pub fn is_set_up(self) -> bool {
+        !matches!(self, AccountState::Unconfigured | AccountState::Unknown)
+    }
+
     /// On its way: the row shows progress, not an action.
     pub fn is_pending(self) -> bool {
         matches!(
@@ -681,6 +693,33 @@ impl InboxFilter {
     }
 }
 
+/// The network chips the inbox should offer, in [`Network::ALL`] order.
+///
+/// A network appears when it has a chat (inbox or archive — `Chat::archived`
+/// is a flag on the same list), when it has an account the user set up (see
+/// [`AccountState::is_set_up`]), or when it is the filter currently selected,
+/// so the chip under the pointer never vanishes when the last chat on it is
+/// archived or deleted. A network with only an `Unconfigured`/`Unknown`
+/// inventory entry and no chats cannot list anything: Beeper's cloud iMessage
+/// or SMS appears in `com.beeper.bridge_state` before the phone is linked, and
+/// a chip for it advertises a network the user has not connected.
+pub fn visible_networks(
+    chats: &[Chat],
+    accounts: &[Account],
+    selected: Option<Network>,
+) -> Vec<Network> {
+    Network::ALL
+        .into_iter()
+        .filter(|net| {
+            Some(*net) == selected
+                || chats.iter().any(|c| c.network == *net)
+                || accounts
+                    .iter()
+                    .any(|a| a.network == *net && a.state.is_set_up())
+        })
+        .collect()
+}
+
 /// Beeper's inbox order: pinned first, then newest real message.
 pub fn inbox_order(a: &Chat, b: &Chat) -> std::cmp::Ordering {
     b.pinned
@@ -753,6 +792,53 @@ mod tests {
         }
         // The two that used to collide: SMS and Signal.
         assert_ne!(Network::Sms.badge(), Network::Signal.badge());
+    }
+
+    fn account_with(network: Network, state: AccountState) -> Account {
+        Account {
+            state,
+            ..account(network, network.id())
+        }
+    }
+
+    #[test]
+    fn network_chips_need_a_chat_or_a_set_up_account() {
+        // Nothing set up: no chips at all.
+        assert!(visible_networks(&[], &[], None).is_empty());
+
+        // A chat alone earns a chip — archived counts too, because the Archive
+        // is a flag on the same list.
+        let mut archived = Chat::empty("a", "Old", Network::WhatsApp);
+        archived.archived = true;
+        assert_eq!(
+            visible_networks(&[archived], &[], None),
+            vec![Network::WhatsApp]
+        );
+
+        // A set-up account alone earns a chip, including a broken one (its red
+        // dot is how the user finds the fix), in `Network::ALL` order.
+        let accounts = [
+            account_with(Network::Discord, AccountState::Connected),
+            account_with(Network::Signal, AccountState::LoggedOut),
+        ];
+        assert_eq!(
+            visible_networks(&[], &accounts, None),
+            vec![Network::Signal, Network::Discord]
+        );
+
+        // An inventory entry the user never linked (Beeper's cloud iMessage and
+        // SMS before setup) does not.
+        let unused = [
+            account_with(Network::IMessage, AccountState::Unconfigured),
+            account_with(Network::Sms, AccountState::Unknown),
+        ];
+        assert!(visible_networks(&[], &unused, None).is_empty());
+
+        // ...but the selected network keeps its chip while its chats change.
+        assert_eq!(
+            visible_networks(&[], &unused, Some(Network::IMessage)),
+            vec![Network::IMessage]
+        );
     }
 
     #[test]

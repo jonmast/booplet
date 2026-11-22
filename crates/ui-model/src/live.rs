@@ -760,10 +760,15 @@ fn accounts_from_inventory(inv: &BridgeInventory) -> Vec<Account> {
             .filter(|a| a.bridge_id == bridge.bridge_id)
             .collect();
         if logins.is_empty() {
+            // Beeper lists every bridge it provisions (the cloud iMessage and
+            // SMS bridges included) whether or not the user ever linked an
+            // account. Whatever the bridge's own state, with no login it is an
+            // offer, not a set-up account: report it as unconfigured so it gets
+            // no inbox chip (booplet-vh0) and settings offers to set it up.
             out.push(Account {
                 network,
                 display_name: bridge.network_display.clone(),
-                state: AccountState::from_bridge(&bridge.state),
+                state: AccountState::Unconfigured,
                 bridge_id: bridge.bridge_id.clone(),
                 login_id: None,
                 username: None,
@@ -2255,6 +2260,50 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_running_bridge_with_no_login_is_not_a_set_up_account() {
+        // booplet-vh0: Beeper lists the cloud iMessage bridge as RUNNING for an
+        // account that never linked iMessage. It must not count as set up.
+        let bridge = |id: &str, state: &str| booplet_core::bridges::BridgeSummary {
+            bridge_id: id.into(),
+            network: id.into(),
+            network_display: id.into(),
+            state: state.into(),
+            login_count: 0,
+        };
+        let inv = BridgeInventory {
+            matrix: None,
+            bridges: vec![
+                bridge("imessagego", "RUNNING"),
+                bridge("signal", "BRIDGE_UNREACHABLE"),
+                bridge("whatsapp", "RUNNING"),
+            ],
+            accounts: vec![booplet_core::bridges::BridgeAccount {
+                bridge_id: "whatsapp".into(),
+                network: "whatsapp".into(),
+                network_display: "WhatsApp".into(),
+                login_id: "l1".into(),
+                state: "CONNECTED".into(),
+                display_name: None,
+                username: None,
+                avatar_url: None,
+                user_action: None,
+                message: None,
+            }],
+            source: Default::default(),
+        };
+        let accounts = accounts_from_inventory(&inv);
+        let state = |net| accounts.iter().find(|a| a.network == net).unwrap().state;
+        assert_eq!(state(Network::IMessage), AccountState::Unconfigured);
+        assert!(!state(Network::IMessage).is_set_up());
+        assert_eq!(state(Network::Signal), AccountState::Unconfigured);
+        assert_eq!(state(Network::WhatsApp), AccountState::Connected);
+        assert_eq!(
+            crate::model::visible_networks(&[], &accounts, None),
+            vec![Network::WhatsApp]
+        );
+    }
 
     #[test]
     fn a_same_event_tail_difference_is_not_stale() {

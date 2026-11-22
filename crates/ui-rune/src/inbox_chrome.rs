@@ -12,7 +12,9 @@
 //! breakdown of the space count rather than an additional badge (ux-spec §2),
 //! so the numbers can never add up to more than the inbox total.
 
-use booplet_ui_model::model::{Chat, InboxFilter, Network, inbox_order};
+use booplet_ui_model::model::{
+    AccountState, Chat, InboxFilter, Network, inbox_order, visible_networks,
+};
 use rune::{Color, El, GrowthSpec, Key, KeyEvent, TextStyle, Tx, col, el, row, text, tok};
 
 use crate::app::{AppMsg, AppState};
@@ -218,6 +220,10 @@ pub fn search_row(s: &AppState, sk: &Skin) -> El {
 /// The network chips keep their counts — a network count is a breakdown of the
 /// space total, per ux-spec §2 — and hide in the Archive, which has no
 /// per-network space (GTK's per-network filters were Inbox ones too).
+///
+/// Only networks with something behind them are offered ([`visible_networks`]):
+/// a chip that can only ever show an empty inbox is noise, and Beeper lists
+/// cloud bridges the user never linked (iMessage, SMS) in its inventory anyway.
 pub fn filter_chips(s: &AppState, sk: &Skin) -> El {
     let mut chips = row().w_full().px(12.0).gap(4.0).flex_wrap();
     for filter in [
@@ -239,7 +245,11 @@ pub fn filter_chips(s: &AppState, sk: &Skin) -> El {
         );
     }
     if s.filter != InboxFilter::Archived {
-        for net in Network::ALL {
+        let selected = match s.filter {
+            InboxFilter::Network(net) => Some(net),
+            _ => None,
+        };
+        for net in visible_networks(&s.chats, &s.accounts, selected) {
             chips = chips.child(network_chip(s, net, sk));
         }
     }
@@ -252,26 +262,18 @@ pub fn filter_chips(s: &AppState, sk: &Skin) -> El {
 fn network_chip(s: &AppState, net: Network, sk: &Skin) -> El {
     let active = s.filter == InboxFilter::Network(net);
     let unread = network_unread(&s.chats, net, false);
-    let (state, detail) = s
-        .accounts
-        .iter()
-        .find(|a| a.network == net)
-        .map(|a| {
-            (
-                a.state,
-                a.message
-                    .clone()
-                    .unwrap_or_else(|| a.state.label().to_string()),
-            )
-        })
-        .unwrap_or((
-            booplet_ui_model::model::AccountState::Connected,
-            "Connected".into(),
-        ));
+    // A chip can exist with no account at all: the network's chats came from a
+    // bridge the inventory does not list. Do not invent "Connected" for it —
+    // the a11y label says there is no linked account instead.
+    let account = s.accounts.iter().find(|a| a.network == net);
+    let detail = account.map(|a| {
+        a.message
+            .clone()
+            .unwrap_or_else(|| a.state.label().to_string())
+    });
     let broken = matches!(
-        state,
-        booplet_ui_model::model::AccountState::Disconnected
-            | booplet_ui_model::model::AccountState::LoggedOut
+        account.map(|a| a.state),
+        Some(AccountState::Disconnected | AccountState::LoggedOut)
     );
     let accent = tok::accent(net.accent_slot(), sk.dark);
 
@@ -297,16 +299,17 @@ fn network_chip(s: &AppState, net: Network, sk: &Skin) -> El {
         )
         .hover(sk.hover)
         .press_scale(0.95)
-        .label(format!(
-            "{}, {}{}",
-            net.label(),
+        .label({
+            let mut label = net.label().to_string();
             if unread > 0 {
-                format!("{unread} unread, ")
-            } else {
-                String::new()
-            },
-            detail
-        ))
+                label.push_str(&format!(", {unread} unread"));
+            }
+            match detail {
+                Some(detail) => label.push_str(&format!(", {detail}")),
+                None => label.push_str(", no linked account"),
+            }
+            label
+        })
         .motion(tok::motion::POP)
         .child(match crate::network_marks::tile(16.0, net) {
             Some(tile) => tile,

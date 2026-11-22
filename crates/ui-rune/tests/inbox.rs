@@ -17,7 +17,7 @@ use booplet_rune::shortcuts::{self, Action};
 use booplet_rune::view::inbox::rows;
 use booplet_rune::{AppMsg, AppState, view};
 use booplet_ui_model::backend::{Backend, BackendEvent, ChatDiff};
-use booplet_ui_model::model::{Chat, InboxFilter, Network, Tick, inbox_order};
+use booplet_ui_model::model::{AccountState, Chat, InboxFilter, Network, Tick, inbox_order};
 use rune::{Env, Key, KeyEvent, Mods, PointerButton, Runtime, Tx};
 use std::rc::Rc;
 
@@ -1251,6 +1251,54 @@ fn every_network_has_its_own_chip_and_badge() {
             "{net:?}'s chip names the network, saw {labels:?}"
         );
     }
+}
+
+#[test]
+fn network_chips_need_chats_or_a_set_up_account() {
+    let mut s = AppState::with_mock(40);
+    // Leave one network with chats; every other chip must justify itself.
+    s.chats.retain(|c| c.network == Network::WhatsApp);
+    s.accounts.retain(|a| a.network != Network::Discord);
+    for a in &mut s.accounts {
+        if a.network == Network::IMessage {
+            // Beeper lists its cloud iMessage bridge before the user links it.
+            a.state = AccountState::Unconfigured;
+        }
+    }
+    let rt = runtime(s);
+    let chip = |net: Network| rt.presented(InboxChipKey::new(net.id()).as_str()).is_some();
+
+    assert!(chip(Network::WhatsApp), "chats earn a chip");
+    assert!(
+        chip(Network::Signal),
+        "a set-up account with no chats earns a chip, so the filter is still reachable"
+    );
+    assert!(
+        !chip(Network::IMessage),
+        "an unconfigured bridge with no chats has no chip"
+    );
+    assert!(
+        !chip(Network::Discord),
+        "a network with no chats and no account has no chip"
+    );
+}
+
+#[test]
+fn the_selected_network_keeps_its_chip_when_its_chats_go() {
+    let mut s = AppState::with_mock(40);
+    let mut tx = Tx::default();
+    s.update(
+        AppMsg::Filter(InboxFilter::Network(Network::Discord)),
+        &mut tx,
+    );
+    s.chats.retain(|c| c.network != Network::Discord);
+    s.accounts.retain(|a| a.network != Network::Discord);
+    let rt = runtime(s);
+    assert!(
+        rt.presented(InboxChipKey::new(Network::Discord.id()).as_str())
+            .is_some(),
+        "the active chip never vanishes from under the pointer"
+    );
 }
 
 #[test]
