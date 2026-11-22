@@ -14,6 +14,8 @@ pub mod live_diff;
 pub mod live_map;
 pub mod mock;
 pub mod model;
+pub mod search_history;
+pub mod search_hits;
 pub mod seed;
 
 #[cfg(feature = "live")]

@@ -90,6 +90,18 @@ keyed!(
     "timeline"
 );
 keyed!(
+    /// The conversation's "viewing an old message" banner (a live context
+    /// window opened from a search hit).
+    ContextBannerKey,
+    "context-banner"
+);
+keyed!(
+    /// The context banner's "Back to latest" button.
+    BackToLatestKey,
+    "context-back"
+);
+
+keyed!(
     /// The growth stack inside the timeline viewport.
     TimelineRowsKey,
     "timeline-rows"
@@ -711,6 +723,16 @@ keyed!(
     /// element when a page of history is prepended.
     FindHitKey,
     "find-hit-"
+);
+keyed!(
+    /// The find bar's progress line for the full-history walk.
+    FindProgressKey,
+    "find-progress"
+);
+keyed!(
+    /// The find bar's Stop button for a running full-history walk.
+    FindStopKey,
+    "find-stop"
 );
 keyed!(
     /// The painted mark over the first range of the *current* hit. Rune's

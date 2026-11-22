@@ -16,10 +16,10 @@
 use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::keys::{
     FindAllKey, FindBarKey, FindCloseKey, FindCountKey, FindEmptyKey, FindHitKey, FindInputKey,
-    FindMarkKey, FindNextKey, MessageRowKey, SearchEmptyKey, SearchInputKey, SearchKey,
-    SearchRowKey, TimelineKey,
+    FindMarkKey, FindNextKey, FindProgressKey, FindStopKey, MessageRowKey, SearchEmptyKey,
+    SearchInputKey, SearchKey, SearchRowKey, TimelineKey,
 };
-use booplet_rune::search_state::{Row, SearchMsg};
+use booplet_rune::search_state::{HistoryState, Row, SearchMsg};
 use booplet_rune::{view, view::view as root_view};
 use booplet_ui_model::model::Msg;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
@@ -85,6 +85,22 @@ fn with_query(rt: &mut Runtime<AppState>, q: &str) {
         s.search.query.anchor = q.len();
     });
     apply(rt, AppMsg::Search(SearchMsg::Changed));
+}
+
+/// A needle that exists only in the fixture's archived history (one row in 37
+/// once a message is older than a month), never in the loaded page.
+const DEEP_NEEDLE: &str = "boiler serial";
+
+/// Drive the mock's one-page-per-frame history walk until it ends. Returns false
+/// if it is still running after the bound.
+fn settle_history(rt: &mut Runtime<AppState>, frames: usize) -> bool {
+    for _ in 0..frames {
+        if rt.state.search.history.state != HistoryState::Running {
+            return true;
+        }
+        rt.frame(1.0 / 60.0);
+    }
+    rt.state.search.history.state != HistoryState::Running
 }
 
 // ---------------------------------------------------------------------------
@@ -299,9 +315,11 @@ fn loading_older_pages_while_searching_keeps_the_reader_and_the_hit() {
         rt.state.timeline.len() > before_len,
         "history was prepended"
     );
+    // Full-history search has already found the older page's hits, so the count
+    // does not need to grow; what must not happen is losing the ones it had.
     assert!(
-        rt.state.search.hits.len() > before_count,
-        "the older page added hits: {before_count} → {}",
+        rt.state.search.hits.len() >= before_count,
+        "the older page did not drop hits: {before_count} → {}",
         rt.state.search.hits.len()
     );
     assert_eq!(
@@ -339,6 +357,242 @@ fn the_bar_follows_a_chat_switch_without_losing_its_query() {
         "the hits are the new chat's"
     );
     assert!(rt.state.search.find, "the bar stays open");
+}
+
+// ---------------------------------------------------------------------------
+// Full history, not only the loaded page
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_find_bar_finds_a_message_from_months_ago_beyond_the_loaded_page() {
+    let mut rt = runtime(AppState::fixture(), 1000.0, 800.0);
+    let loaded_first = rt
+        .state
+        .timeline
+        .first()
+        .map(|m| m.ts)
+        .expect("the fixture opens on a page");
+    search(&mut rt, SearchMsg::FindInChat);
+    settle(&mut rt, 6);
+    with_query(&mut rt, DEEP_NEEDLE);
+
+    // The walk starts on the page's own frame and pages backwards one chunk per
+    // frame; it ends at the fixture's room start.
+    assert_eq!(
+        rt.state.search.history.state,
+        HistoryState::Running,
+        "a non-empty query starts a history walk"
+    );
+    assert!(
+        settle_history(&mut rt, 400),
+        "the walk reached its end within the bound"
+    );
+    assert_eq!(rt.state.search.history.state, HistoryState::Done);
+    assert!(rt.state.search.history.scanned > 0, "it looked at history");
+    assert!(
+        rt.state.search.progress_label().contains("Searched"),
+        "the bar says how far it looked: {}",
+        rt.state.search.progress_label()
+    );
+
+    let deep = rt
+        .state
+        .search
+        .hits
+        .iter()
+        .find(|h| h.snippet.contains(DEEP_NEEDLE))
+        .cloned()
+        .expect("the archived marker is a hit");
+    assert!(
+        deep.ts < loaded_first,
+        "the hit is older than the loaded page ({} vs {loaded_first})",
+        deep.ts
+    );
+    assert!(
+        rt.state.timeline.iter().all(|m| m.id != deep.msg_id),
+        "and it is not in the loaded timeline yet"
+    );
+    // Every hit is still the same message once, newest first: the list is built
+    // from ids, and the loaded page and the walk overlap.
+    let ids: Vec<&String> = rt.state.search.hits.iter().map(|h| &h.msg_id).collect();
+    let unique: std::collections::HashSet<&String> = ids.iter().copied().collect();
+    assert_eq!(ids.len(), unique.len(), "no hit is listed twice");
+    assert!(
+        rt.state.search.hits.windows(2).all(|w| w[0].ts >= w[1].ts),
+        "newest first"
+    );
+}
+
+#[test]
+fn a_jump_to_an_unloaded_hit_loads_the_chat_back_to_it() {
+    let mut rt = runtime(AppState::fixture(), 1000.0, 800.0);
+    search(&mut rt, SearchMsg::FindInChat);
+    settle(&mut rt, 6);
+    with_query(&mut rt, DEEP_NEEDLE);
+    assert!(settle_history(&mut rt, 400));
+    let target = rt
+        .state
+        .search
+        .hits
+        .iter()
+        .find(|h| h.snippet.contains(DEEP_NEEDLE))
+        .map(|h| h.msg_id.clone())
+        .expect("a deep hit");
+    assert!(rt.state.timeline.iter().all(|m| m.id != target));
+
+    search(&mut rt, SearchMsg::Jump(target.clone()));
+    settle(&mut rt, 60);
+
+    assert!(
+        rt.state.timeline.iter().any(|m| m.id == target),
+        "the jump paged the history until the hit was loaded"
+    );
+    assert_eq!(
+        rt.state.flash.as_deref(),
+        Some(target.as_str()),
+        "and rang it"
+    );
+    assert_eq!(rt.state.search.current.as_deref(), Some(target.as_str()));
+    assert!(
+        rect(&rt, MessageRowKey::new(&target).as_str()).is_some(),
+        "the hit's row is mounted and on screen"
+    );
+    // Jumping is not scrolling: the scroll budget is untouched.
+    assert_eq!(rt.state.pages, 0, "the jump did not spend the scroll pages");
+}
+
+/// A deep hit stays current when older pages are prepended above it: hits are
+/// kept by id, and the walk already found everything, so a prepend adds rows
+/// without renumbering or duplicating the list.
+#[test]
+fn a_deep_hit_stays_current_when_older_pages_are_prepended() {
+    let mut rt = runtime(AppState::fixture(), 1000.0, 800.0);
+    search(&mut rt, SearchMsg::FindInChat);
+    settle(&mut rt, 6);
+    with_query(&mut rt, DEEP_NEEDLE);
+    assert!(settle_history(&mut rt, 400));
+    let target = rt
+        .state
+        .search
+        .hits
+        .iter()
+        .find(|h| h.snippet.contains(DEEP_NEEDLE))
+        .map(|h| h.msg_id.clone())
+        .expect("a deep hit");
+    search(&mut rt, SearchMsg::Jump(target.clone()));
+    settle(&mut rt, 60);
+
+    let before_len = rt.state.timeline.len();
+    let before_hits = rt.state.search.hits.len();
+    let before_position = rt.state.search.position();
+    apply(&mut rt, AppMsg::LoadOlder);
+    settle(&mut rt, 20);
+    apply(&mut rt, AppMsg::LoadOlder);
+    settle(&mut rt, 20);
+
+    assert!(
+        rt.state.timeline.len() > before_len,
+        "history was prepended"
+    );
+    assert_eq!(
+        rt.state.search.hits.len(),
+        before_hits,
+        "the walk had already found the older hits; a prepend only re-derives the page's"
+    );
+    let ids: std::collections::HashSet<&String> =
+        rt.state.search.hits.iter().map(|h| &h.msg_id).collect();
+    assert_eq!(ids.len(), before_hits, "no duplicates after the prepend");
+    assert_eq!(
+        rt.state.search.current.as_deref(),
+        Some(target.as_str()),
+        "the same message is still current"
+    );
+    assert_eq!(
+        rt.state.search.position(),
+        before_position,
+        "and its place in the list did not move"
+    );
+}
+
+#[test]
+fn stopping_the_history_walk_keeps_its_hits_and_pages_no_further() {
+    let mut rt = runtime(AppState::fixture(), 1000.0, 800.0);
+    search(&mut rt, SearchMsg::FindInChat);
+    settle(&mut rt, 6);
+    // A pool word: it appears in history often enough to have hits after a page
+    // and rarely enough not to hit the cap before Stop.
+    with_query(&mut rt, "train");
+    for _ in 0..4 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(
+        rt.state.search.history.state,
+        HistoryState::Running,
+        "still walking"
+    );
+    assert!(
+        rt.state.search.searching(),
+        "the bar offers Stop while it walks"
+    );
+    assert!(
+        rect(&rt, FindProgressKey::raw().as_str()).is_some(),
+        "and shows progress"
+    );
+    assert!(
+        rect(&rt, FindStopKey::raw().as_str()).is_some(),
+        "the Stop control is mounted"
+    );
+    let scanned = rt.state.search.history.scanned;
+    let hits = rt.state.search.hits.len();
+    assert!(scanned > 0);
+
+    search(&mut rt, SearchMsg::Stop);
+    assert_eq!(rt.state.search.history.state, HistoryState::Stopped);
+    assert!(!rt.state.search.searching());
+    assert_eq!(
+        rt.state.search.hits.len(),
+        hits,
+        "stopping keeps what it found"
+    );
+    assert!(
+        rt.state.search.progress_label().contains("stopped"),
+        "{}",
+        rt.state.search.progress_label()
+    );
+
+    // No page is walked after Stop, even as frames keep arriving.
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(rt.state.search.history.scanned, scanned);
+    assert_eq!(rt.state.search.hits.len(), hits);
+    assert_eq!(rt.state.search.history.state, HistoryState::Stopped);
+}
+
+#[test]
+fn changing_the_query_cancels_the_previous_walk() {
+    let mut rt = runtime(AppState::fixture(), 1000.0, 800.0);
+    search(&mut rt, SearchMsg::FindInChat);
+    settle(&mut rt, 6);
+    with_query(&mut rt, "train");
+    let first_id = rt.state.search.history.id;
+    rt.frame(1.0 / 60.0);
+    with_query(&mut rt, "photo");
+    assert_ne!(
+        rt.state.search.history.id, first_id,
+        "a new query is a new session id"
+    );
+    let ids: std::collections::HashSet<&String> =
+        rt.state.search.hits.iter().map(|h| &h.msg_id).collect();
+    assert_eq!(ids.len(), rt.state.search.hits.len());
+    assert!(
+        rt.state
+            .search
+            .hits
+            .iter()
+            .all(|h| h.snippet.to_lowercase().contains("photo")),
+        "no stale hits from the previous needle"
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -23,7 +23,7 @@
 //!    UI as incremental [`TimelineChange`]s, not as a full page per batch.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 
@@ -40,8 +40,9 @@ use matrix_sdk::ruma::{EventId, OwnedRoomId, RoomId, UInt};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{
     DateDividerMode, EventSendState, InReplyToDetails, MembershipChange, MsgLikeKind, Profile,
-    RoomMembershipChange, Timeline, TimelineBuilder, TimelineDetails, TimelineFocus, TimelineItem,
-    TimelineItemContent, TimelineReadReceiptTracking, VirtualTimelineItem, default_event_filter,
+    RoomMembershipChange, Timeline, TimelineBuilder, TimelineDetails, TimelineEventFocusThreadMode,
+    TimelineFocus, TimelineItem, TimelineItemContent, TimelineReadReceiptTracking,
+    VirtualTimelineItem, default_event_filter,
 };
 use serde_json::Value;
 use tokio::runtime::Builder;
@@ -114,6 +115,10 @@ pub(crate) struct SessionShared {
     /// Media fetches in flight, by texture-cache key. Aborted when the row that
     /// asked scrolls out of view or the chat is left.
     pub(crate) media: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    /// In-flight full-history searches, by the UI's request id. A new walk on the
+    /// same id (never happens; ids are monotonic) or a cancel flips the flag, and
+    /// the task stops at its next page boundary.
+    pub(crate) searches: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
     /// The running session task (or the last one, while it is finishing). A
     /// sign-in aborts it before it replaces the store the client holds open.
     pub(crate) session_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
@@ -146,6 +151,7 @@ impl SessionShared {
             generation: Arc::new(AtomicU64::new(0)),
             build_task: Arc::new(Mutex::new(None)),
             media: Arc::new(Mutex::new(HashMap::new())),
+            searches: Arc::new(Mutex::new(HashMap::new())),
             avatars: Arc::new(Mutex::new(HashMap::new())),
             session_task: Arc::new(Mutex::new(None)),
         };
@@ -204,6 +210,12 @@ impl SessionShared {
         {
             let _ = old.cancel.send(());
         }
+        // A history walk belongs to the session that started it.
+        if let Ok(mut walks) = self.searches.lock() {
+            for (_, flag) in walks.drain() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
         if let Ok(mut slot) = self.client.lock() {
             *slot = None;
         }
@@ -247,6 +259,9 @@ pub(crate) struct OpenTimeline {
     room_id: String,
     timeline: Arc<Timeline>,
     cancel: oneshot::Sender<()>,
+    /// `Some(target)` when this is a permalink-style context window around one
+    /// event (a search jump), not the live tail.
+    focus: Option<String>,
     /// The send handles behind this room's local echoes, for in-place retry
     /// (P12). They belong to the timeline: switching rooms drops them.
     #[cfg(feature = "live-write")]
@@ -290,6 +305,7 @@ impl LiveBackend {
             generation: Arc::new(AtomicU64::new(0)),
             build_task: Arc::new(Mutex::new(None)),
             media: Arc::new(Mutex::new(HashMap::new())),
+            searches: Arc::new(Mutex::new(HashMap::new())),
             avatars: Arc::new(Mutex::new(HashMap::new())),
             session_task: Arc::new(Mutex::new(None)),
         };
@@ -955,6 +971,87 @@ fn account_label(user_id: &str) -> String {
     }
 }
 
+impl LiveBackend {
+    /// Open `chat_id`, either its live tail or (with `focus`) a context window
+    /// around one event. A context window is the SDK's `/context` view: it can
+    /// page backwards from the event but never receives new sync rows.
+    fn build_room(&self, chat_id: &str, focus: Option<String>) {
+        let Some(client) = self.shared.client.lock().ok().and_then(|c| c.clone()) else {
+            return;
+        };
+        let events = self.shared.events.clone();
+        let open_slot = self.shared.open.clone();
+        let generation = self.shared.generation.clone();
+        let build_task = self.shared.build_task.clone();
+        let media = self.shared.media.clone();
+        let me = self.shared.me.lock().map(|m| m.clone()).unwrap_or_default();
+        let room_id = chat_id.to_string();
+        let network = self
+            .shared
+            .chats
+            .lock()
+            .ok()
+            .and_then(|cs| cs.iter().find(|c| c.id == chat_id).map(|c| c.network))
+            .unwrap_or(Network::Other);
+
+        // The room is already open at the right focus (and its loop is running):
+        // keep it rather than tearing it down and building it again. Dropping
+        // the open slot's cancel sender here would have ended its stream. A
+        // context window is replaced when the live tail is asked for, and vice
+        // versa, even for the same room.
+        let open_now = self
+            .shared
+            .open
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|o| (o.room_id.clone(), o.focus.clone())));
+        if open_now.as_ref().is_some_and(|(room, open_focus)| {
+            keeps_open_timeline(room, open_focus.as_deref(), &room_id, focus.as_deref())
+        }) {
+            return;
+        }
+        // Cancel the previous room's subscription before opening the next, and
+        // abort a build that is still running: it would compete with this one
+        // for the shared client and event cache, and the room the user just
+        // picked would wait behind it.
+        if let Ok(mut slot) = open_slot.lock() {
+            if let Some(old) = slot.take() {
+                let _ = old.cancel.send(());
+            }
+        }
+        cancel_media(&media);
+        if let Ok(mut task) = build_task.lock() {
+            if let Some(previous) = task.take() {
+                previous.abort();
+            }
+        }
+        // A build already in flight for an older room must not publish when it
+        // finishes; it takes the room label and never touches the slot again.
+        let build = generation.fetch_add(1, Ordering::SeqCst) + 1;
+
+        let handle = self.rt.spawn(async move {
+            let ctx = MapContext::new(me.clone(), network);
+            if let Err(e) = run_timeline(
+                client,
+                room_id,
+                ctx,
+                events.clone(),
+                open_slot,
+                generation,
+                build,
+                focus,
+            )
+            .await
+            {
+                events.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
+            }
+        });
+        if let Ok(mut task) = build_task.lock() {
+            *task = Some(handle);
+        }
+    }
+}
+
 impl Backend for LiveBackend {
     fn label(&self) -> &str {
         "live"
@@ -1192,73 +1289,106 @@ impl Backend for LiveBackend {
     }
 
     fn request_chat(&self, chat_id: &str) {
+        self.build_room(chat_id, None);
+    }
+
+    fn request_context(&self, chat_id: &str, msg_id: &str) {
+        self.build_room(chat_id, Some(msg_id.to_string()));
+    }
+
+    fn can_search_history(&self) -> bool {
+        true
+    }
+
+    /// Walk the room's decrypted history backwards with `/messages` (the same
+    /// read-only request `eventcache` seeds and repairs with), sending one
+    /// [`BackendEvent::HistoryBatch`] per page. Stops at the hit cap, the room's
+    /// start, or [`Backend::cancel_search`].
+    fn search_history(&self, request: crate::search_history::Request) {
         let Some(client) = self.shared.client.lock().ok().and_then(|c| c.clone()) else {
             return;
         };
+        let Ok(id) = RoomId::parse(&request.chat_id) else {
+            return;
+        };
+        let Some(room) = client.get_room(&id) else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut walks) = self.shared.searches.lock() {
+            if let Some(old) = walks.insert(request.id, cancel.clone()) {
+                old.store(true, Ordering::SeqCst);
+            }
+        }
         let events = self.shared.events.clone();
-        let open_slot = self.shared.open.clone();
-        let generation = self.shared.generation.clone();
-        let build_task = self.shared.build_task.clone();
-        let media = self.shared.media.clone();
+        let walks = self.shared.searches.clone();
         let me = self.shared.me.lock().map(|m| m.clone()).unwrap_or_default();
-        let room_id = chat_id.to_string();
         let network = self
             .shared
             .chats
             .lock()
             .ok()
-            .and_then(|cs| cs.iter().find(|c| c.id == chat_id).map(|c| c.network))
+            .and_then(|cs| {
+                cs.iter()
+                    .find(|c| c.id == request.chat_id)
+                    .map(|c| c.network)
+            })
             .unwrap_or(Network::Other);
-
-        // The room is already open (and its live loop is running): keep it
-        // rather than tearing it down and building it again. Dropping the
-        // open slot's cancel sender here would have ended its stream.
-        let open_now = self
-            .shared
-            .open
-            .lock()
-            .ok()
-            .and_then(|slot| slot.as_ref().map(|o| o.room_id.clone()));
-        if keeps_open_timeline(open_now.as_deref(), &room_id) {
-            return;
-        }
-        // Cancel the previous room's subscription before opening the next, and
-        // abort a build that is still running: it would compete with this one
-        // for the shared client and event cache, and the room the user just
-        // picked would wait behind it.
-        if let Ok(mut slot) = open_slot.lock() {
-            if let Some(old) = slot.take() {
-                let _ = old.cancel.send(());
+        let search_id = request.id;
+        self.rt.spawn(async move {
+            let mut walk = crate::search_history::Walk::new(request);
+            let names = member_names(&room).await;
+            let mut ctx = MapContext::new(me, network);
+            ctx.names = names;
+            let mut from: Option<String> = None;
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut options = MessagesOptions::backward();
+                options.limit = UInt::from(crate::search_history::PAGE as u32);
+                options.from = from.clone();
+                let page = match room.messages(options).await {
+                    Ok(page) => page,
+                    Err(e) => {
+                        // A failed page ends the walk but keeps what was found.
+                        events.send(BackendEvent::Notice(format!("history search stopped: {e}")));
+                        walk.reached_start();
+                        let delta = Vec::new();
+                        events.send(BackendEvent::HistoryBatch(walk.batch(delta)));
+                        break;
+                    }
+                };
+                let rows: Vec<Msg> = page
+                    .chunk
+                    .iter()
+                    .filter_map(|event| search_event_row(event, &ctx))
+                    .collect();
+                let delta = walk.feed(&rows);
+                let at_start = page.end.is_none();
+                if at_start {
+                    walk.reached_start();
+                }
+                let done = walk.done;
+                if !events.send(BackendEvent::HistoryBatch(walk.batch(delta))) || done {
+                    break;
+                }
+                match page.end {
+                    Some(next) => from = Some(next),
+                    None => break,
+                }
             }
-        }
-        cancel_media(&media);
-        if let Ok(mut task) = build_task.lock() {
-            if let Some(previous) = task.take() {
-                previous.abort();
-            }
-        }
-        // A build already in flight for an older room must not publish when it
-        // finishes; it takes the room label and never touches the slot again.
-        let build = generation.fetch_add(1, Ordering::SeqCst) + 1;
-
-        let handle = self.rt.spawn(async move {
-            let ctx = MapContext::new(me.clone(), network);
-            if let Err(e) = run_timeline(
-                client,
-                room_id,
-                ctx,
-                events.clone(),
-                open_slot,
-                generation,
-                build,
-            )
-            .await
-            {
-                events.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
+            if let Ok(mut walks) = walks.lock() {
+                walks.remove(&search_id);
             }
         });
-        if let Ok(mut task) = build_task.lock() {
-            *task = Some(handle);
+    }
+
+    fn cancel_search(&self, id: u64) {
+        if let Ok(mut walks) = self.shared.searches.lock() {
+            if let Some(flag) = walks.remove(&id) {
+                flag.store(true, Ordering::SeqCst);
+            }
         }
     }
 
@@ -1403,10 +1533,16 @@ impl Backend for LiveBackend {
     }
 }
 
-/// The room already open (and its live loop running) is the one just asked
-/// for: keep it. Dropping the open slot's cancel sender would end its stream.
-fn keeps_open_timeline(open: Option<&str>, room: &str) -> bool {
-    open == Some(room)
+/// The room already open (and its loop running) at the same focus is the one
+/// just asked for: keep it. A context window and the live tail are different
+/// views of one room, so asking for the other replaces it.
+fn keeps_open_timeline(
+    open_room: &str,
+    open_focus: Option<&str>,
+    room: &str,
+    focus: Option<&str>,
+) -> bool {
+    open_room == room && open_focus == focus
 }
 
 /// Abort every media fetch (the chat is being left, or the app is closing).
@@ -1453,6 +1589,7 @@ async fn run_timeline(
     open_slot: Arc<Mutex<Option<OpenTimeline>>>,
     generation: Arc<AtomicU64>,
     build: u64,
+    focus: Option<String>,
 ) -> Result<()> {
     let id = RoomId::parse(&room_id).context("parsing the room id")?;
     let Some(room) = client.get_room(&id) else {
@@ -1467,40 +1604,30 @@ async fn run_timeline(
     // out rather than drawn as `@user:server`. The guard keeps the handler
     // alive for as long as this room's loop runs.
     let (_typing_guard, mut typing_rx) = room.subscribe_to_typing_notifications();
-    let member_names: std::collections::HashMap<String, String> = room
-        .members_no_sync(RoomMemberships::JOIN)
-        .await
-        .map(|members| {
-            members
-                .into_iter()
-                .map(|member| {
-                    let name = member
-                        .display_name()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| member.user_id().localpart().to_owned());
-                    (member.user_id().to_string(), name)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let member_names = member_names(&room).await;
     // Reaction senders are user ids; the same member store names them for the
     // "who reacted" list. Unknown ids fall back to their localpart in the mapper.
     ctx.names = member_names.clone();
 
     // What the event cache can hand a live timeline *before* this open. Only a
-    // non-empty cache can have a stale tail.
-    let cached_tail = cache_tail(&client, &id).await;
+    // non-empty cache can have a stale tail, and a context window is not the
+    // tail: it fetches its own `/context` rows.
+    let cached_tail = if focus.is_none() {
+        cache_tail(&client, &id).await
+    } else {
+        None
+    };
     if !current() {
         trace(format_args!("{label}: superseded before it opened"));
         return Ok(());
     }
-    if cached_tail.is_none() {
+    if cached_tail.is_none() && focus.is_none() {
         // No cached timeline and therefore no pagination token: matrix-sdk would
         // wait 3 s for a `prev_batch`. Seed the newest page from history.
         seed_history(&client, &room, &label).await;
     }
 
-    let timeline = open_timeline(&room).await?;
+    let timeline = open_timeline(&room, focus.as_deref()).await?;
     // The user moved on while this room was building: a live matrix-sdk-ui
     // timeline keeps working from the event cache, so the room's own build must
     // not take the slot (that would cancel the timeline the user is reading).
@@ -1519,6 +1646,7 @@ async fn run_timeline(
             room_id: room_id.clone(),
             timeline: timeline.clone(),
             cancel: cancel_tx,
+            focus: focus.clone(),
             #[cfg(feature = "live-write")]
             outgoing: Default::default(),
         });
@@ -1536,9 +1664,11 @@ async fn run_timeline(
     let inputs: Vec<_> = items.iter().map(|item| decode_item(item, &ctx)).collect();
     let (mut window, _) = TimelineWindow::from_inputs(ctx.clone(), inputs);
     // A seeded room already has its newest page; only a still-empty timeline
-    // pays for history before the first paint.
+    // pays for history before the first paint. A context window already holds
+    // the rows around its target, and paging further back is the reader's
+    // choice (LoadOlder), never a silent fill.
     let mut at_start = false;
-    if window.visible_len() == 0 {
+    if window.visible_len() == 0 && focus.is_none() {
         at_start = fill_initial(
             &timeline,
             &mut stream,
@@ -1556,17 +1686,29 @@ async fn run_timeline(
     // Counts only: what the room holds decides whether probe 8 can use it, and a
     // count is not private content.
     trace_media_summary(&label, &window.rows());
-    if !events.send(BackendEvent::TimelineReadPosition {
-        chat_id: room_id.clone(),
-        read_through: window.read_through(),
-    }) {
-        return Ok(());
-    }
-    if !events.send(BackendEvent::TimelineReset {
-        chat_id: room_id.clone(),
-        rows: window.rows(),
-    }) {
-        return Ok(());
+    if let Some(target) = focus.clone() {
+        // A context window: the UI shows a "back to latest" banner, and the
+        // target is rung by its id.
+        if !events.send(BackendEvent::TimelineContext {
+            chat_id: room_id.clone(),
+            target,
+            rows: window.rows(),
+        }) {
+            return Ok(());
+        }
+    } else {
+        if !events.send(BackendEvent::TimelineReadPosition {
+            chat_id: room_id.clone(),
+            read_through: window.read_through(),
+        }) {
+            return Ok(());
+        }
+        if !events.send(BackendEvent::TimelineReset {
+            chat_id: room_id.clone(),
+            rows: window.rows(),
+        }) {
+            return Ok(());
+        }
     }
     // A live reply carries only its target's event id until somebody asks the
     // timeline for the details; without this request every quote drew "…".
@@ -1669,7 +1811,8 @@ async fn run_timeline(
             _ = fill_tick.tick() => {
                 // Safety net for a timeline that was still empty when built:
                 // keep asking for history until the pane can fill a viewport.
-                if !at_start && window.visible_len() < INITIAL_VISIBLE_TARGET {
+                // A context window is not filled: it is visibly a window.
+                if focus.is_none() && !at_start && window.visible_len() < INITIAL_VISIBLE_TARGET {
                     match timeline.paginate_backwards(30).await {
                         Ok(hit_start) => {
                             trace(format_args!(
@@ -1811,11 +1954,24 @@ fn note_echo_diff(
 
 /// Build the room's live timeline. Receipt tracking is observation-only: this
 /// module never calls a receipt-sending method.
-async fn open_timeline(room: &matrix_sdk::Room) -> Result<Arc<Timeline>> {
-    let timeline = TimelineBuilder::new(room)
-        .with_focus(TimelineFocus::Live {
+async fn open_timeline(room: &matrix_sdk::Room, focus: Option<&str>) -> Result<Arc<Timeline>> {
+    let focus = match focus {
+        // A permalink view: the SDK fetches `/context` for the event and hands
+        // back a window around it. Twenty events each way fills a viewport and
+        // a little more, without pretending to be the room's tail.
+        Some(target) => TimelineFocus::Event {
+            target: EventId::parse(target).context("parsing the focused event id")?,
+            num_context_events: 20,
+            thread_mode: TimelineEventFocusThreadMode::Automatic {
+                hide_threaded_events: false,
+            },
+        },
+        None => TimelineFocus::Live {
             hide_threaded_events: false,
-        })
+        },
+    };
+    let timeline = TimelineBuilder::new(room)
+        .with_focus(focus)
         .track_read_marker_and_receipts(TimelineReadReceiptTracking::AllEvents)
         .with_date_divider_mode(DateDividerMode::Daily)
         .event_filter(|event, rules| {
@@ -1830,6 +1986,66 @@ async fn open_timeline(room: &matrix_sdk::Room) -> Result<Arc<Timeline>> {
         .await
         .context("building the room timeline")?;
     Ok(Arc::new(timeline))
+}
+
+/// The room's joined members by user id, for display names the event itself
+/// does not carry (reaction senders, a `/messages` row's sender).
+async fn member_names(room: &matrix_sdk::Room) -> HashMap<String, String> {
+    room.members_no_sync(RoomMemberships::JOIN)
+        .await
+        .map(|members| {
+            members
+                .into_iter()
+                .map(|member| {
+                    let name = member
+                        .display_name()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| member.user_id().localpart().to_owned());
+                    (member.user_id().to_string(), name)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Map one `/messages` event to a row for the history walk.
+///
+/// `/messages` already decrypts when it can, so an encrypted room is searched
+/// exactly like a plain one. Only original room messages are candidates: a
+/// membership change, a reaction or a redaction has nothing to find, and an
+/// undecryptable event is skipped rather than sent to the UI as an empty row.
+fn search_event_row(
+    event: &matrix_sdk::deserialized_responses::TimelineEvent,
+    ctx: &MapContext,
+) -> Option<Msg> {
+    use matrix_sdk::ruma::events::{
+        AnySyncMessageLikeEvent, AnySyncTimelineEvent, SyncMessageLikeEvent,
+    };
+    let AnySyncTimelineEvent::MessageLike(AnySyncMessageLikeEvent::RoomMessage(
+        SyncMessageLikeEvent::Original(message),
+    )) = event.kind.raw().deserialize().ok()?
+    else {
+        return None;
+    };
+    let content = serde_json::to_value(&message.content).ok()?;
+    let sender_id = message.sender.to_string();
+    let input = EventInput {
+        event_id: message.event_id.to_string(),
+        sender_name: ctx.names.get(&sender_id).cloned(),
+        sender_id: sender_id.clone(),
+        avatar: None,
+        own: sender_id == ctx.me,
+        timestamp_ms: u64::from(message.origin_server_ts.0) as i64,
+        kind: Kind::Message {
+            content,
+            edited: false,
+        },
+        send_state: SendState::None,
+        read_by_others: false,
+        reactions: Vec::new(),
+        reply: None,
+    };
+    live_map::map_event(&input, ctx, &HashMap::new()).row
 }
 
 /// Page backwards until roughly a screenful of visible rows exists (state

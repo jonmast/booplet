@@ -17,6 +17,18 @@
 //! own `scroll_anchor()` keeps the row the reader was on where it is, so the
 //! page load does not jump either; `tests/search.rs` asserts both at once.
 //!
+//! ## The whole chat, not only the loaded page
+//!
+//! Rooms are encrypted, so a server-side search cannot see them. The bar
+//! therefore walks the room's decrypted history (see
+//! [`booplet_ui_model::search_history`]): a live backend pages `/messages` on its
+//! own cancellable task, the mock is pumped one page per frame from
+//! [`AppState::search_tick`]. Both produce the same batches, and the UI merges
+//! them into the one hit list **by message id** — so a page load, a late batch
+//! or a chat switch can add hits but never renumber the current one. The walk
+//! stops at a hit cap or at the start of the room; the bar shows how far it has
+//! looked, and Stop cancels it.
+//!
 //! ## The chord belongs to P7
 //!
 //! `shortcuts::ROWS` owns Ctrl+F (it maps to the quick switcher today). These
@@ -25,17 +37,66 @@
 //! bar closes on Escape from its own field (the field always keeps focus, as the
 //! composer's picker does), so the bar works today without touching the table.
 
+use booplet_ui_model::search_history::{self, Batch, Request, Walk};
 use rune::{TextEdit, Tx};
 
-use crate::app::{AppMsg, AppState, MAX_PAGES};
+use crate::app::{AppMsg, AppState};
 use crate::keys::{ComposerKey, FindHitKey, FindInputKey, MessageRowKey, SearchInputKey};
-use crate::search_hits::{self, ChatHit, Hit, Indexed};
+use crate::search_hits::{self, ChatHit, Hit, Indexed, merge_hits};
 
 /// How many chats the global index covers (mock only).
 pub const GLOBAL_CHATS: usize = 40;
 /// How many chats and messages one global result list shows.
 pub const GLOBAL_CHAT_ROWS: usize = 4;
 pub const GLOBAL_MESSAGE_ROWS: usize = 10;
+/// How many rows the history walk keeps. The bar says the list is capped; a
+/// common word in a huge room must not materialise everything.
+pub const MAX_HISTORY_HITS: usize = search_history::DEFAULT_MAX_HITS;
+/// A backstop on the mock pump: the fixture's room start is the real bound, but
+/// a future backend that keeps answering would still stop.
+const MAX_HISTORY_PAGES: usize = 4096;
+
+/// Where a history walk is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum HistoryState {
+    /// No walk has been started (an empty query, or the bar is closed).
+    #[default]
+    Idle,
+    /// Pages are still arriving.
+    Running,
+    /// The whole room was examined, or the hit cap was reached.
+    Done,
+    /// The reader stopped it; the hits found so far stay.
+    Stopped,
+    /// This backend cannot search beyond the loaded page.
+    Unavailable,
+}
+
+/// One full-history search in the find bar.
+///
+/// The hit list itself lives in [`Search::hits`] (one list for both sources);
+/// this is the walk's progress and whatever the driver needs to resume it. The
+/// live adapter owns its own walk on the backend task; the mock's is here,
+/// because its pages are synchronous.
+#[derive(Clone, Debug, Default)]
+pub struct History {
+    pub state: HistoryState,
+    /// The session id sent to the backend, so a late batch is recognisable.
+    pub id: u64,
+    pub chat_id: String,
+    pub needle: String,
+    /// Messages examined so far (one progress line says so).
+    pub scanned: usize,
+    pub pages: usize,
+    /// The walk reached the room's first message.
+    pub at_start: bool,
+    /// It stopped at [`MAX_HISTORY_HITS`] rather than the start.
+    pub capped: bool,
+    /// The mock pump's page cursor (the oldest timestamp examined).
+    pub cursor: Option<i64>,
+    /// The mock's walk; `None` when the live backend runs it.
+    pub walk: Option<Walk>,
+}
 
 /// What the global layer searches.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -83,6 +144,8 @@ pub enum SearchMsg {
     /// Next / previous hit in the chat (Enter / Shift+Enter, or the arrows).
     Next,
     Prev,
+    /// Stop the full-history walk. The hits found so far stay; the bar says so.
+    Stop,
     /// Jump to one hit by message id (a click on a result row).
     Jump(String),
     /// Move the global selection by ±1.
@@ -139,6 +202,10 @@ pub struct Search {
     /// change re-derives the list on the next frame instead of at every one of
     /// the timeline's mutation sites.
     pub stamp: (String, usize, String),
+    /// The full-history walk behind the loaded page.
+    pub history: History,
+    /// Monotonic id for the next walk, so a superseded batch cannot land.
+    pub next_search: u64,
 }
 
 impl Search {
@@ -156,6 +223,8 @@ impl Search {
             active: 0,
             index: Vec::new(),
             stamp: (String::new(), 0, String::new()),
+            history: History::default(),
+            next_search: 1,
         }
     }
 
@@ -174,11 +243,51 @@ impl Search {
     pub fn count_label(&self) -> String {
         let n = self.hits.len();
         if n == 0 {
-            return "No results".to_string();
+            return match self.history.state {
+                HistoryState::Running => "Searching…".to_string(),
+                _ => "No results".to_string(),
+            };
         }
         match self.position() {
             Some(i) => format!("{} of {}", i + 1, n),
             None => format!("{n} results"),
+        }
+    }
+
+    /// Whether the bar should show a Stop control: a walk is still running.
+    pub fn searching(&self) -> bool {
+        self.find && self.history.state == HistoryState::Running
+    }
+
+    /// What the bar says under the field about the walk behind the hit list.
+    ///
+    /// Empty while there is nothing to say (the loaded page is all there is), so
+    /// the card keeps its old height in the common short chat.
+    pub fn progress_label(&self) -> String {
+        let h = &self.history;
+        match h.state {
+            HistoryState::Idle | HistoryState::Unavailable => String::new(),
+            HistoryState::Running => {
+                let mut out = format!("Searching older messages · {} scanned", h.scanned);
+                if h.scanned == 0 {
+                    out = "Searching older messages…".to_string();
+                }
+                if h.at_start {
+                    out.push_str(" · start of chat");
+                }
+                out
+            }
+            HistoryState::Done if h.capped => format!(
+                "Showing the first {MAX_HISTORY_HITS} hits · {} messages searched",
+                h.scanned
+            ),
+            HistoryState::Done if h.at_start => {
+                format!("Searched the whole chat · {} messages", h.scanned)
+            }
+            HistoryState::Done => format!("Searched {} older messages", h.scanned),
+            HistoryState::Stopped => {
+                format!("Search stopped after {} messages", h.scanned)
+            }
         }
     }
 
@@ -220,6 +329,7 @@ impl AppState {
                 self.focus_search(tx);
             }
             SearchMsg::Close => {
+                self.cancel_history();
                 self.search.find = false;
                 self.search.open = false;
                 self.search.current = None;
@@ -245,7 +355,9 @@ impl AppState {
             }
             SearchMsg::Next => self.step_find(1, tx),
             SearchMsg::Prev => self.step_find(-1, tx),
+            SearchMsg::Stop => self.stop_history(),
             SearchMsg::Jump(id) => self.jump_find(&id, tx),
+
             SearchMsg::Move(step) => {
                 let n = self.search.rows.len();
                 if n == 0 {
@@ -267,19 +379,23 @@ impl AppState {
         }
     }
 
-    /// Re-derive the find bar's hits when the timeline changed underneath it.
-    /// Called once per frame from `poll`; the check is two cheap comparisons, so
-    /// the bar follows a prepend without every timeline mutation having to know
-    /// search exists.
+    /// Re-derive the find bar's hits when the timeline changed underneath it, and
+    /// advance a synchronous history walk by one page. Called once per frame from
+    /// `poll`; the timeline check is two cheap comparisons, so the bar follows a
+    /// prepend without every timeline mutation having to know search exists.
     pub fn search_tick(&mut self) -> bool {
         if !self.search.find {
             return false;
         }
-        if self.search.stamp == self.timeline_stamp() {
-            return false;
+        let mut changed = false;
+        if self.search.stamp != self.timeline_stamp() {
+            self.run_find();
+            changed = true;
         }
-        self.run_find();
-        true
+        if self.pump_history() {
+            changed = true;
+        }
+        changed
     }
 
     fn timeline_stamp(&self) -> (String, usize, String) {
@@ -313,18 +429,39 @@ impl AppState {
         tx.focus(key, false);
     }
 
-    /// Recompute the in-chat hits. Keeps the current hit when it is still a hit,
-    /// so a prepend updates the count without moving the reader.
+    /// Recompute the in-chat hits: the loaded timeline's matches, merged with
+    /// whatever the history walk has already found.
+    ///
+    /// The loaded page is authoritative for messages it holds (an edit updates a
+    /// snippet); walk-only hits stay. When the query or the chat changed, the old
+    /// walk is cancelled and its hits dropped, and a new walk starts. When only
+    /// the timeline changed (a prepend), the walk continues untouched, which is
+    /// what keeps the current hit's id and place stable.
     fn run_find(&mut self) {
-        let needle = self.search.query.text.clone();
-        let hits = match self.selected_chat() {
-            Some(chat) if !needle.trim().is_empty() => {
-                search_hits::in_chat(chat, &self.timeline, &needle)
-            }
-            _ => Vec::new(),
-        };
-        self.search.stamp = self.timeline_stamp();
+        let needle = self.search.query.text.trim().to_string();
+        let chat = self.selected_chat().cloned();
+        let keep_history = !needle.is_empty()
+            && self.search.history.needle == needle
+            && self.search.history.chat_id == self.selected
+            && self.search.history.state != HistoryState::Idle;
+        if !keep_history {
+            self.cancel_history();
+            self.search.hits.clear();
+        }
+        let mut hits = std::mem::take(&mut self.search.hits);
+        if let Some(chat) = chat.as_ref()
+            && !needle.is_empty()
+        {
+            merge_hits(
+                &mut hits,
+                search_hits::in_chat(chat, &self.timeline, &needle),
+            );
+        }
         self.search.hits = hits;
+        self.search.stamp = self.timeline_stamp();
+        if !keep_history && !needle.is_empty() {
+            self.start_history(&needle);
+        }
         let keep = self
             .search
             .current
@@ -333,6 +470,186 @@ impl AppState {
         if !keep {
             self.search.current = self.search.hits.first().map(|h| h.msg_id.clone());
         }
+    }
+
+    /// Start a full-history walk for `needle` in the open chat, if the backend
+    /// can. A live backend runs it on its own task and streams batches; the mock
+    /// is pumped by [`AppState::search_tick`].
+    fn start_history(&mut self, needle: &str) {
+        if !self.backend.can_search_history() || self.selected.is_empty() {
+            self.search.history.state = if needle.is_empty() {
+                HistoryState::Idle
+            } else {
+                HistoryState::Unavailable
+            };
+            self.search.history.needle = needle.to_string();
+            self.search.history.chat_id = self.selected.clone();
+            return;
+        }
+        let id = self.search.next_search;
+        self.search.next_search = self.search.next_search.wrapping_add(1).max(1);
+        let request = Request {
+            id,
+            chat_id: self.selected.clone(),
+            needle: needle.to_string(),
+            max_hits: MAX_HISTORY_HITS,
+        };
+        let mock = !self.backend.is_live();
+        self.search.history = History {
+            state: HistoryState::Running,
+            id,
+            chat_id: self.selected.clone(),
+            needle: needle.to_string(),
+            scanned: 0,
+            pages: 0,
+            at_start: false,
+            capped: false,
+            cursor: self.timeline.first().map(|m| m.ts),
+            walk: mock.then(|| Walk::new(request.clone())),
+        };
+        if !mock {
+            self.backend.search_history(request);
+        }
+    }
+
+    /// Abandon the walk (a new query, a chat switch, the bar closing). Hits stay
+    /// in [`Search::hits`] until the caller clears them; the backend work stops.
+    fn cancel_history(&mut self) {
+        if self.search.history.state == HistoryState::Running {
+            self.backend.cancel_search(self.search.history.id);
+        }
+        self.search.history = History::default();
+    }
+
+    /// Stop is the reader's choice: keep what was found, say where it stopped.
+    fn stop_history(&mut self) {
+        if self.search.history.state != HistoryState::Running {
+            return;
+        }
+        self.backend.cancel_search(self.search.history.id);
+        self.search.history.state = HistoryState::Stopped;
+        self.search.history.walk = None;
+    }
+
+    /// Finish a walk: mark its end and release the walk state.
+    fn finish_history(&mut self, at_start: bool, capped: bool) {
+        let h = &mut self.search.history;
+        h.state = HistoryState::Done;
+        h.at_start = at_start;
+        h.capped = capped;
+        h.walk = None;
+    }
+
+    /// Advance a synchronous (mock) walk by one page. Live walks arrive as
+    /// events instead. Returns whether anything changed.
+    fn pump_history(&mut self) -> bool {
+        if self.backend.is_live() || self.search.history.state != HistoryState::Running {
+            return false;
+        }
+        let chat_id = self.search.history.chat_id.clone();
+        let Some(chat) = self.chat(&chat_id).cloned() else {
+            self.finish_history(true, false);
+            return true;
+        };
+        let cursor = self
+            .search
+            .history
+            .cursor
+            .or_else(|| self.timeline.first().map(|m| m.ts))
+            .unwrap_or_else(crate::util::now_secs);
+        let rows = self.backend.older(&chat_id, cursor, search_history::PAGE);
+        if rows.is_empty() {
+            self.finish_history(true, false);
+            return true;
+        }
+        let oldest = rows.iter().map(|m| m.ts).min().unwrap_or(cursor);
+        let floor = self.backend.history_start(&chat_id);
+        // Feed the shared walk, then merge only the new matches into the bar.
+        let delta = self
+            .search
+            .history
+            .walk
+            .as_mut()
+            .map(|walk| walk.feed(&rows))
+            .unwrap_or_default();
+        let scanned = self
+            .search
+            .history
+            .walk
+            .as_ref()
+            .map(|walk| walk.scanned)
+            .unwrap_or(rows.len());
+        let hit_cap = self
+            .search
+            .history
+            .walk
+            .as_ref()
+            .is_some_and(|walk| walk.done);
+        self.search.history.pages += 1;
+        self.search.history.scanned = scanned;
+        self.search.history.cursor = Some(oldest);
+        let needle = self.search.history.needle.clone();
+        merge_hits(
+            &mut self.search.hits,
+            delta
+                .iter()
+                .filter_map(|m| Hit::make(&chat.id, &chat.name, m, &needle)),
+        );
+        // The loaded page grew? Keep the count readout honest without a jump.
+        if self.search.hits.len() >= MAX_HISTORY_HITS || hit_cap {
+            self.finish_history(false, self.search.hits.len() >= MAX_HISTORY_HITS);
+            return true;
+        }
+        if floor.is_some_and(|floor| oldest <= floor) {
+            self.finish_history(true, false);
+            return true;
+        }
+        if self.search.history.pages >= MAX_HISTORY_PAGES {
+            self.finish_history(false, false);
+        }
+        true
+    }
+
+    /// Apply one batch from a live walk. A batch for a superseded search, another
+    /// chat or after Stop is dropped: the drill is by id, never by "the latest".
+    /// Returns whether the bar changed (the caller settles the frame).
+    pub fn apply_history_batch(&mut self, batch: Batch) -> bool {
+        if !self.search.find
+            || batch.search_id != self.search.history.id
+            || batch.chat_id != self.selected
+            || batch.chat_id != self.search.history.chat_id
+        {
+            return false;
+        }
+        if self.search.history.state != HistoryState::Running {
+            return false;
+        }
+        let Some(chat) = self.chat(&batch.chat_id).cloned() else {
+            return false;
+        };
+        let needle = self.search.history.needle.clone();
+        merge_hits(
+            &mut self.search.hits,
+            batch
+                .hits
+                .iter()
+                .filter_map(|m| Hit::make(&chat.id, &chat.name, m, &needle)),
+        );
+        self.search.history.scanned = batch.scanned;
+        if batch.done || batch.at_start {
+            self.finish_history(batch.at_start, self.search.hits.len() >= MAX_HISTORY_HITS);
+            // A batch can complete the first page's list; keep "current" valid.
+            if self
+                .search
+                .current
+                .as_deref()
+                .is_some_and(|id| self.search.hits.iter().all(|h| h.msg_id != id))
+            {
+                self.search.current = self.search.hits.first().map(|h| h.msg_id.clone());
+            }
+            self.search.stamp = self.timeline_stamp();
+        }
+        true
     }
 
     /// Step to the next/previous hit, wrapping at the ends (Safari's behaviour)
@@ -368,15 +685,60 @@ impl AppState {
 
     /// Scroll a message into the middle of the viewport and ring it, so the eye
     /// finds what the scroll moved.
+    ///
+    /// A hit can be older than anything loaded. The mock pages back to it
+    /// synchronously (the same page chain the history walk used, so the ids
+    /// match); a live backend asks for a context window around it, because
+    /// paging every message between here and there would be slow and would load
+    /// history the reader never asked to see.
     fn jump_to_message(&mut self, msg_id: &str, tx: &mut Tx) {
-        if self.timeline.iter().all(|m| m.id != msg_id) {
-            // The list and the timeline disagree (a reset between the frame and
-            // the press): say so rather than scrolling somewhere else.
-            self.toast("That message left the timeline".into());
+        if self.timeline.iter().any(|m| m.id == msg_id) {
+            tx.scroll_center(MessageRowKey::new(msg_id).as_str());
+            self.flash_message(msg_id);
             return;
         }
-        tx.scroll_center(MessageRowKey::new(msg_id).as_str());
-        self.flash_message(msg_id);
+        if self.backend.is_live() {
+            self.pending_context = Some(msg_id.to_string());
+            self.backend.request_context(&self.selected, msg_id);
+            return;
+        }
+        if self.load_until(msg_id) {
+            tx.scroll_center(MessageRowKey::new(msg_id).as_str());
+            self.flash_message(msg_id);
+        } else {
+            self.toast("That message is not in the loaded history".into());
+        }
+    }
+
+    /// Page the mock's history back until `msg_id` is loaded or the room starts.
+    /// Bypasses [`MAX_PAGES`]: that cap is the scroll's (one page per gesture),
+    /// while a jump must reach a message the user explicitly picked. It also
+    /// leaves the scroll's page count alone, so later scrolls still page.
+    fn load_until(&mut self, msg_id: &str) -> bool {
+        let chat_id = self.selected.clone();
+        let floor = self.backend.history_start(&chat_id);
+        let mut cursor = self
+            .timeline
+            .first()
+            .map(|m| m.ts)
+            .unwrap_or_else(crate::util::now_secs);
+        let mut guard = 0;
+        while self.timeline.iter().all(|m| m.id != msg_id) && guard < MAX_HISTORY_PAGES {
+            guard += 1;
+            let mut rows = self.backend.older(&chat_id, cursor, search_history::PAGE);
+            if rows.is_empty() {
+                break;
+            }
+            // `older` answers newest-first; the timeline is oldest-first.
+            rows.reverse();
+            let oldest = rows.first().map(|m| m.ts).unwrap_or(cursor);
+            self.timeline.splice(0..0, rows);
+            cursor = oldest;
+            if floor.is_some_and(|floor| oldest <= floor) {
+                break;
+            }
+        }
+        self.timeline.iter().any(|m| m.id == msg_id)
     }
 
     /// Build the mock message index the global layer scans. Never built on a
@@ -457,28 +819,14 @@ impl AppState {
         }
     }
 
-    /// Switch to `chat_id`, load history until `msg_id` is in the timeline, then
-    /// glide to it. Mock only for the loading part: the live adapter answers a
-    /// page asynchronously, so there the jump stops at what is already loaded.
+    /// Switch to `chat_id`, then jump to `msg_id`. A message may be older than
+    /// the open chat's first page; the jump either pages back to it (mock) or
+    /// opens a context window around it (live).
     fn goto_message(&mut self, chat_id: &str, msg_id: &str, tx: &mut Tx) {
         if self.selected != chat_id {
             self.update(AppMsg::Select(chat_id.to_string()), tx);
         }
-        let mut guard = 0;
-        while self.timeline.iter().all(|m| m.id != msg_id)
-            && !self.backend.is_live()
-            && self.pages < MAX_PAGES
-            && guard < MAX_PAGES
-        {
-            guard += 1;
-            self.update(AppMsg::LoadOlder, tx);
-        }
-        if self.timeline.iter().any(|m| m.id == msg_id) {
-            tx.scroll_center(MessageRowKey::new(msg_id).as_str());
-            self.flash_message(msg_id);
-        } else {
-            self.toast("That message is not in the loaded history".into());
-        }
+        self.jump_to_message(msg_id, tx);
     }
 
     /// The find bar's result rows, oldest first, as (key, hit) pairs the view

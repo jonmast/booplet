@@ -27,8 +27,8 @@ use crate::app::{AppMsg, AppState};
 use crate::info_panel;
 use crate::keys::{
     FindAllKey, FindBarKey, FindCloseKey, FindCountKey, FindEmptyKey, FindHitKey, FindInputKey,
-    FindMarkKey, FindNextKey, FindPrevKey, SearchCloseKey, SearchEmptyKey, SearchInputKey,
-    SearchKey, SearchRowKey, SearchScopeKey,
+    FindMarkKey, FindNextKey, FindPrevKey, FindProgressKey, FindStopKey, SearchCloseKey,
+    SearchEmptyKey, SearchInputKey, SearchKey, SearchRowKey, SearchScopeKey,
 };
 use crate::motion;
 use crate::search_hits::Hit;
@@ -120,6 +120,9 @@ pub fn find_bar(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
             SearchMsg::Close,
         ));
 
+    // The walk's progress, and a way to stop it. The line only exists while
+    // there is something to say, so a short chat's bar keeps its old height.
+    let progress = s.search.progress_label();
     let mut card = col()
         .key(FindBarKey::raw())
         .absolute(x, y)
@@ -130,6 +133,34 @@ pub fn find_bar(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .shadow(14.0, 40.0, Color::BLACK.alpha(0.5))
         .transition(motion::find_bar())
         .child(field_row);
+
+    if !progress.is_empty() {
+        let mut line = row()
+            .key(FindProgressKey::raw())
+            .w_full()
+            .h(22.0)
+            .px(12.0)
+            .gap(8.0)
+            .items_center()
+            .child(
+                text(progress)
+                    .font(TextStyle::new(10.0, 500.0))
+                    .color(sk.faint)
+                    .grow(1.0)
+                    .min_w(0.0)
+                    .truncate(),
+            );
+        if s.search.searching() {
+            line = line.child(chip_button(
+                FindStopKey::raw().as_str(),
+                "Stop",
+                "Stop searching older messages",
+                sk,
+                SearchMsg::Stop,
+            ));
+        }
+        card = card.child(line);
+    }
 
     if !s.search.hits.is_empty() {
         card = card.child(el().h(1.0).w_full().fill(sk.border));
@@ -152,13 +183,19 @@ pub fn find_bar(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         }
         card = card.child(list);
     } else if !s.search.query.text.trim().is_empty() {
+        // A walk in progress has no matches *yet*: say so rather than claiming
+        // the chat has none while older pages are still arriving.
         card = card.child(
-            text("No matches in this conversation")
-                .key(FindEmptyKey::raw())
-                .font(TextStyle::new(11.0, 400.0))
-                .color(sk.faint)
-                .px(12.0)
-                .py(8.0),
+            text(if s.search.searching() {
+                "No matches yet — searching older messages…"
+            } else {
+                "No matches in this conversation"
+            })
+            .key(FindEmptyKey::raw())
+            .font(TextStyle::new(11.0, 400.0))
+            .color(sk.faint)
+            .px(12.0)
+            .py(8.0),
         );
     }
     card

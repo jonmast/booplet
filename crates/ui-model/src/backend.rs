@@ -156,6 +156,21 @@ pub enum BackendEvent {
         chat_id: String,
         rows: Vec<Msg>,
     },
+    /// A permalink-style view around one event: the rows fetched with the SDK's
+    /// `/context` so a search hit older than the loaded pages can be read. The
+    /// UI draws it with a "back to latest" banner; [`Backend::request_chat`]
+    /// returns to the live window.
+    TimelineContext {
+        chat_id: String,
+        /// The message the window is centred on (and what the UI rings).
+        target: String,
+        rows: Vec<Msg>,
+    },
+    /// One step of a full-history search started with [`Backend::search_history`].
+    /// A live walk pages decrypted history on its own task and streams these;
+    /// the mock's synchronous pages are pumped by the UI into the same shape, so
+    /// the find bar merges results one way.
+    HistoryBatch(crate::search_history::Batch),
     /// A media blob arrived: `key` is the [`MediaRequest::key`] that asked for
     /// it, and the bytes are still encoded (JPEG/PNG/WebP/HEIC); the UI decodes
     /// them on Rune's image worker. Only ever sent for a request the UI made, so
@@ -241,6 +256,39 @@ pub trait Backend {
     /// Ask for a page of older history; the live adapter answers with
     /// [`BackendEvent::TimelinePrepend`].
     fn request_older(&self, _chat_id: &str, _limit: usize) {}
+
+    /// Whether this backend can search a chat's whole history, not only the
+    /// pages the timeline has loaded. A backend that says no keeps the find bar
+    /// on the loaded page (the old behaviour); one that says yes also answers
+    /// [`Backend::search_history`].
+    fn can_search_history(&self) -> bool {
+        false
+    }
+
+    /// Start walking a chat's history backwards for `request.needle`, sending
+    /// [`BackendEvent::HistoryBatch`] as pages arrive. The live adapter runs the
+    /// walk on its own task (the SDK's `/messages` decrypts an encrypted room);
+    /// a synchronous backend may do nothing here because
+    /// [`Backend::can_search_history`] tells the UI to pump pages itself.
+    fn search_history(&self, _request: crate::search_history::Request) {}
+
+    /// Stop a walk started with [`Backend::search_history`]. The UI discards
+    /// late batches by id; this releases the network work.
+    fn cancel_search(&self, _id: u64) {}
+
+    /// The oldest timestamp a chat's history holds, when the backend knows it
+    /// (the mock has a finite fixture history). `None` means "page until the
+    /// backend says the room has no older page".
+    fn history_start(&self, _chat_id: &str) -> Option<i64> {
+        None
+    }
+
+    /// Open a focused, read-only window around one event (the SDK's
+    /// `/context`), so a search hit that is not in the loaded pages can be read
+    /// and jumped to without paging everything between. The rows arrive as
+    /// [`BackendEvent::TimelineContext`]; a later [`Backend::request_chat`]
+    /// restores the live window.
+    fn request_context(&self, _chat_id: &str, _msg_id: &str) {}
 
     /// Hand a composed message to the backend. The UI owns the local echo; the
     /// mock only records that the send was accepted, and a live backend returns

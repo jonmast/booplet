@@ -54,6 +54,18 @@ impl Rng {
 
 pub const DAY: i64 = 86_400;
 
+/// How far back the mock's fixture history goes. `older` fabricates pages from
+/// its cursor, so without a floor a search for a term that never matches would
+/// page forever; this is the mock's "start of the room" (the live adapter learns
+/// the same thing from `/messages` returning no `end` token).
+pub const HISTORY_DAYS: i64 = 120;
+
+/// One message this old (or older) is where the fixture puts the archive marker:
+/// a phrase that appears in no pool, so "finding a hit beyond the loaded pages"
+/// has a deterministic needle to look for.
+pub const DEEP_AFTER_DAYS: i64 = 30;
+pub const DEEP_BODY: &str = "the old landlord left the boiler serial in the top drawer";
+
 /// The mock's reactor cast. Deterministic, so a "who reacted" still and a test
 /// name the same people; a count above the cast repeats the neutral "Someone".
 const REACTORS: [&str; 4] = ["Maya", "Tom", "Priya", "Sam"];
@@ -763,13 +775,61 @@ fn curated_tail(chat: &Chat, out: &mut Vec<Msg>, now: i64) {
     push(pano);
 }
 
-/// One page of history older than `before`, for back-pagination. Same pools,
-/// seeded so a page loads the same rows every time.
+/// One page of history older than `before`, for back-pagination, newest first.
+///
+/// The fixture's older history is a finite, **deterministic** list per chat
+/// ([`history`]), not a function of the cursor: a search walk and a jump may page
+/// it with different page sizes (or after the reader scrolled up), and the same
+/// message has to keep the same id and timestamp in every path. `before` only
+/// selects where to resume.
 pub fn older(chat: &Chat, before: i64, n: usize) -> Vec<Msg> {
-    let mut rng = Rng::new(hash64(&chat.id) ^ hash64(&format!("older-{before}")));
-    let mut ts = before - rng.range(120, 900);
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
+    history(chat)
+        .iter()
+        .rev()
+        .filter(|m| m.ts < before)
+        .take(n)
+        .cloned()
+        .collect()
+}
+
+/// The chat's whole fixture history, oldest first, cached for the process.
+///
+/// It spans [`HISTORY_DAYS`] and carries [`DEEP_BODY`] at a fixed cadence once a
+/// row is older than [`DEEP_AFTER_DAYS`]: that is the deterministic "message from
+/// months ago" a history search is tested against.
+pub fn history(chat: &Chat) -> std::sync::Arc<Vec<Msg>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<String, Arc<Vec<Msg>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(map) = cache.lock()
+        && let Some(rows) = map.get(&chat.id)
+    {
+        return rows.clone();
+    }
+    let rows = Arc::new(build_history(chat));
+    if let Ok(mut map) = cache.lock() {
+        map.insert(chat.id.clone(), rows.clone());
+    }
+    rows
+}
+
+/// The mock's room start: [`HISTORY_DAYS`] before now, whatever chat.
+pub fn history_start() -> i64 {
+    now_secs() - HISTORY_DAYS * DAY
+}
+
+fn build_history(chat: &Chat) -> Vec<Msg> {
+    /// A ceiling so a small `HISTORY_DAYS` change cannot make one chat huge.
+    const MAX_ROWS: usize = 12_000;
+    let now = now_secs();
+    let floor = now - HISTORY_DAYS * DAY;
+    let deep_at = now - DEEP_AFTER_DAYS * DAY;
+    let mut rng = Rng::new(hash64(&chat.id) ^ hash64("history"));
+    let mut ts = now - 4 * DAY;
+    let mut out: Vec<Msg> = Vec::new();
+    let mut n = 0usize;
+    while ts > floor && out.len() < MAX_ROWS {
         let mine = rng.chance(if chat.is_dm { 0.42 } else { 0.34 });
         let sender = if mine {
             "You".to_string()
@@ -781,22 +841,28 @@ pub fn older(chat: &Chat, before: i64, n: usize) -> Vec<Msg> {
                 .cloned()
                 .unwrap_or_else(|| chat.name.clone())
         };
-        let body = if mine {
+        // Every 37th archived row is the marker: fixed cadence, so the search and
+        // the jump find the same message with any page size.
+        let body = if ts < deep_at && n % 37 == 0 {
+            DEEP_BODY.to_string()
+        } else if mine {
             rng.pick(OWN).to_string()
         } else if rng.chance(0.45) {
             rng.pick(INCOMING).to_string()
         } else {
             pick_body(&mut rng, chat.network).to_string()
         };
-        let mut m = Msg::new(format!("{}-old{ts}-{i}", chat.id), sender, body, mine, ts);
+        let mut m = Msg::new(format!("{}-h{n}", chat.id), sender, body, mine, ts);
         if rng.chance(0.06) {
             m.media = Media::Image;
             m.photo = Some(rng.below(3) as usize);
         }
         m.tick = if mine { Tick::Read } else { Tick::None };
         out.push(m);
+        n += 1;
         ts -= rng.range(120, 2800);
     }
+    out.reverse();
     out
 }
 
@@ -895,6 +961,14 @@ impl Backend for MockBackend {
             .unwrap_or_default()
     }
 
+    fn can_search_history(&self) -> bool {
+        true
+    }
+
+    fn history_start(&self, chat_id: &str) -> Option<i64> {
+        self.chat(chat_id).map(|_| history_start())
+    }
+
     fn send(&self, _chat_id: &str, _body: &str) -> bool {
         true
     }
@@ -972,10 +1046,35 @@ mod tests {
     #[test]
     fn older_pages_are_ordered_and_strictly_before_the_cursor() {
         let cs = chats(20);
-        let page = older(&cs[1], 1_700_000_000, 25);
+        let cursor = now_secs() - 2 * DAY;
+        let page = older(&cs[1], cursor, 25);
         assert_eq!(page.len(), 25);
         assert!(page.windows(2).all(|w| w[0].ts >= w[1].ts));
-        assert!(page.iter().all(|m| m.ts < 1_700_000_000));
+        assert!(page.iter().all(|m| m.ts < cursor));
+    }
+
+    #[test]
+    fn history_is_finite_and_the_same_whatever_the_page_size() {
+        let cs = chats(20);
+        let chat = &cs[1];
+        let start = history_start();
+        let all = history(chat);
+        assert!(!all.is_empty());
+        assert!(all.windows(2).all(|w| w[0].ts <= w[1].ts));
+        assert!(all.iter().all(|m| m.ts >= start));
+        assert!(
+            all.iter().any(|m| m.body == DEEP_BODY),
+            "the archive marker is in the fixture history"
+        );
+
+        // A page read at two different sizes holds the same messages.
+        let cursor = all.iter().map(|m| m.ts).nth(all.len() / 2).unwrap_or(0);
+        let small = older(chat, cursor, 10);
+        let big = older(chat, cursor, 30);
+        assert_eq!(small.len(), 10);
+        for (a, b) in small.iter().zip(big.iter()) {
+            assert_eq!(a, b, "the cursor and the page size only select");
+        }
     }
 
     #[test]

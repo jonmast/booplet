@@ -182,6 +182,50 @@ fn typing_row(s: &AppState, sk: &Skin) -> El {
         )
 }
 
+/// The banner over a live context window: the conversation is showing a search
+/// hit's surroundings, not the newest messages.
+fn context_banner(sk: &Skin) -> El {
+    row()
+        .key(crate::keys::ContextBannerKey::raw().as_str())
+        .w_full()
+        .h(32.0)
+        .px(12.0)
+        .gap(8.0)
+        .items_center()
+        .fill(sk.hover)
+        .child(
+            text("Viewing an older message")
+                .font(TextStyle::new(11.0, 500.0))
+                .color(sk.dim)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate(),
+        )
+        .child(
+            row()
+                .key(crate::keys::BackToLatestKey::raw().as_str())
+                .h(22.0)
+                .px(8.0)
+                .radius(8.0)
+                .center()
+                .fill(sk.card)
+                .border(1.0, sk.border)
+                .hover(sk.border)
+                .press_scale(0.94)
+                .role("button")
+                .label("Back to the latest messages")
+                .child(
+                    text("Back to latest")
+                        .font(TextStyle::new(10.5, 600.0))
+                        .color(sk.text)
+                        .a11y_hidden(),
+                )
+                .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                    s.update(crate::app::AppMsg::BackToLatest, tx)
+                }),
+        )
+}
+
 pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
     let viewport_key = TimelineKey::new(&s.selected);
 
@@ -247,8 +291,13 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
         .fill(sk.bg)
         .motion(rune::tok::motion::REFLOW)
         .child(header(s, sk, wide))
-        .child(el().h(1.0).w_full().fill(sk.border))
-        .child(rows);
+        .child(el().h(1.0).w_full().fill(sk.border));
+    // A context window is not the live tail: say so, and offer the way back
+    // before the rows, where a header banner belongs.
+    if s.context_hit.is_some() {
+        body = body.child(context_banner(sk));
+    }
+    body = body.child(rows);
 
     if !s.typing.is_empty() {
         body = body.child(typing_row(s, sk));

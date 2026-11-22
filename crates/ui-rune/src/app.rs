@@ -109,6 +109,9 @@ pub enum AppMsg {
     Send,
     DraftChanged,
     LoadOlder,
+    /// Leave a live context window (a search jump into old history) and reopen
+    /// the chat at its newest messages.
+    BackToLatest,
     OpenLightbox(String),
     CloseLightbox,
     /// The media viewer's gestures (P6): open/close, gallery steps, zoom/pan,
@@ -467,6 +470,13 @@ pub struct AppState {
     pub info_open: bool,
     /// The find bar and the global search layer (P11).
     pub search: crate::search_state::Search,
+    /// The message a live context window is centred on: a search hit was older
+    /// than the loaded pages, so the timeline is the SDK's `/context` window
+    /// around it rather than the live tail. `None` in the live window.
+    pub context_hit: Option<String>,
+    /// A context request in flight (the target id): the arriving window is rung
+    /// and centred, exactly as a loaded-page jump is.
+    pub pending_context: Option<String>,
     /// When an arriving message earns a toast, and whether a desktop note would
     /// go out at all (P11; P5's notifications page drives the same flags).
     pub notify_policy: crate::notify::Policy,
@@ -835,6 +845,8 @@ impl AppState {
             recent_at: 0,
             info_open: false,
             search: crate::search_state::Search::new(),
+            context_hit: None,
+            pending_context: None,
             notify_policy: crate::notify::Policy::default(),
             desktop: Box::new(crate::notify::Noop),
             last_decision: None,
@@ -957,9 +969,11 @@ impl AppState {
         }
     }
 
-    /// The composer may send. Same gate as [`AppState::can_write`].
+    /// The composer may send. Same gate as [`AppState::can_write`], plus the
+    /// context-window rule: a search hit from months ago is read-only, because a
+    /// send there would land in a view that is not the live tail.
     pub fn can_compose(&self) -> bool {
-        self.can_write()
+        self.context_hit.is_none() && self.pending_context.is_none() && self.can_write()
     }
 
     /// The account may add or remove a reaction.
@@ -1152,6 +1166,7 @@ impl AppState {
                 self.note_typing(draft);
             }
             AppMsg::LoadOlder => self.load_older(),
+            AppMsg::BackToLatest => self.back_to_latest(tx),
             AppMsg::OpenLightbox(id) => {
                 self.update(AppMsg::Media(crate::media_viewer::MediaMsg::Open(id)), tx)
             }
@@ -1534,6 +1549,9 @@ impl AppState {
             let leaving = self.selected.clone();
             self.commit_read_floor(&leaving);
             self.note_typing(false);
+            // A context window belongs to the chat it was opened in.
+            self.context_hit = None;
+            self.pending_context = None;
             self.selected = id.to_string();
             self.pages = 0;
             self.loading_older = false;
@@ -2399,13 +2417,40 @@ impl AppState {
             return;
         }
         let before = self.timeline.first().map(|m| m.ts).unwrap_or(self.now);
-        let rows = self.backend.older(&self.selected, before, PAGE);
+        // `older` answers newest-first (the server's `dir=b` order); the timeline
+        // is oldest-first, so the page is reversed before it is prepended.
+        let mut rows = self.backend.older(&self.selected, before, PAGE);
         if rows.is_empty() {
             self.loading_older = false;
             return;
         }
+        rows.reverse();
         self.timeline.splice(0..0, rows);
         self.pages += 1;
+    }
+
+    /// Return from a live context window (a search hit from months ago) to the
+    /// chat's newest messages. The mock never opens one — its jump pages the
+    /// timeline — so this is the live path; a mock call is a no-op reset.
+    fn back_to_latest(&mut self, tx: &mut Tx) {
+        if self.context_hit.take().is_none() && self.pending_context.take().is_none() {
+            return;
+        }
+        let chat_id = self.selected.clone();
+        self.pending_context = None;
+        if chat_id.is_empty() {
+            return;
+        }
+        if self.backend.is_live() {
+            // The focused timeline ends and the live one is rebuilt from the
+            // event cache; the old rows stay on screen until the reset arrives.
+            self.backend.request_chat(&chat_id);
+        } else {
+            self.timeline = self.open_timeline(&chat_id);
+            self.pages = 0;
+            self.begin_visit();
+        }
+        tx.settle();
     }
 
     fn react(&mut self, chat_id: &str, msg_id: &str, emoji: &str) {
@@ -2845,6 +2890,32 @@ impl AppState {
                     self.place_divider();
                 }
                 self.loading_older = false;
+            }
+            BackendEvent::TimelineContext {
+                chat_id,
+                target,
+                rows,
+            } => {
+                if chat_id != self.selected {
+                    return;
+                }
+                // A context window is not a visit: the unread divider belongs to
+                // the live tail, not to rows from months ago.
+                self.divider = None;
+                self.divider_chat = Some(chat_id.clone());
+                self.context_hit = Some(target.clone());
+                self.pending_context = None;
+                self.timeline = rows;
+                self.loading_older = false;
+                self.fresh_after = crate::util::now_secs();
+                tx.settle();
+                tx.scroll_center(crate::keys::MessageRowKey::new(&target).as_str());
+                self.flash_message(&target);
+            }
+            BackendEvent::HistoryBatch(batch) => {
+                if self.apply_history_batch(batch) {
+                    tx.settle();
+                }
             }
             BackendEvent::Media { key, bytes } => {
                 self.update(AppMsg::MediaLoaded { key, bytes }, tx);
