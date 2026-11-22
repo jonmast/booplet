@@ -185,9 +185,9 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         .origin(if msg.mine { 0.86 } else { 0.14 }, 0.0)
         .transition(motion::pop_in(0.9));
 
-    // Beeper's six quick reactions first, then the named items. A live
-    // account is reaction-read-only (only text and replies may be sent), so the
-    // menu does not offer reactions there instead of failing after the click.
+    // Beeper's six quick reactions first, then the named items. A live account
+    // without `live-send` is reaction-read-only, so the menu does not offer
+    // reactions there instead of failing after the click.
     if s.can_react() {
         let mut quick = row().w_full().gap(2.0).items_center();
         for emoji in timeline_menu::QUICK {

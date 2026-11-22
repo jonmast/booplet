@@ -593,10 +593,10 @@ fn action(
         )
 }
 
-/// The actions a hovered message shows: react (mock only — a live account
-/// cannot write one), reply, and — on your own — edit and delete. It mounts in
-/// flow under the bubble (so it never covers the body) and pops in, which is the
-/// affordance both reactions and replies need.
+/// The actions a hovered message shows: react (a mock always, and a live
+/// account only on a `live-send` build), reply, and — on your own — edit and
+/// delete. It mounts in flow under the bubble (so it never covers the body) and
+/// pops in, which is the affordance both reactions and replies need.
 fn action_bar(msg: &Msg, sk: &Skin, can_react: bool) -> El {
     let reply = (
         msg.sender.clone(),
@@ -618,8 +618,8 @@ fn action_bar(msg: &Msg, sk: &Skin, can_react: bool) -> El {
         )
         .transition(crate::motion::pop_in(0.8))
         .motion(rune::tok::motion::POP);
-    // Reaction is not in the live account's allowed writes, so its hover bar
-    // offers reply/edit/delete only.
+    // A live account without `live-send` has no reaction write, so its hover
+    // bar offers reply/edit/delete only.
     if can_react {
         let react_id = msg.id.clone();
         bar = bar.child(action(

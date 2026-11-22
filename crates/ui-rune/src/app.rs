@@ -940,12 +940,17 @@ impl AppState {
 
     /// The account may add or remove a reaction.
     ///
-    /// The user's one live exception is text, replies and a single attachment;
-    /// `scripts/check-readonly.sh` forbids a reaction write in every live
-    /// module. So a live account is reaction-read-only even on a `live-send`
-    /// build, and the UI must not offer the action rather than let it fail.
+    /// A live `live-send` build toggles the user's own reaction through the
+    /// same gated module as text (the `m.reaction` annotation, or a redaction
+    /// of that account's own reaction event). Every other live build keeps
+    /// reactions read-only, so the UI does not offer the action there; the mock
+    /// applies reactions locally and stays writable.
     pub fn can_react(&self) -> bool {
-        !self.backend.is_live()
+        if self.backend.is_live() {
+            cfg!(feature = "live-send") && self.backend.can_send()
+        } else {
+            true
+        }
     }
 
     // -- update -------------------------------------------------------------
@@ -2267,16 +2272,39 @@ impl AppState {
 
     fn react(&mut self, chat_id: &str, msg_id: &str, emoji: &str) {
         if !self.can_react() {
-            // Separate from the generic read-only toast: a live-send build does
-            // send text, but reactions are outside the allowed write set.
-            self.toast(
-                "Reactions aren't available here — this build sends text and replies only".into(),
-            );
+            self.toast("Read-only account — reactions are disabled".into());
             return;
         }
         if chat_id != self.selected {
             return;
         }
+        let removing = self.reaction_is_mine(msg_id, emoji);
+        // Optimistic: a live-send build shows the toggle immediately; the SDK's
+        // aggregation replaces this row when the annotation/redaction lands.
+        self.apply_reaction_local(msg_id, emoji);
+        if self.backend.is_live() {
+            if !crate::send_live::submit_reaction(&*self.backend, chat_id, msg_id, emoji) {
+                self.apply_reaction_local(msg_id, emoji);
+                self.toast(reaction_failure(removing));
+            }
+            return;
+        }
+        // The mock's local toggle is the whole write; it only records that the
+        // action happened.
+        let _ = self.backend.react(chat_id, msg_id, emoji);
+    }
+
+    /// Whether this account already has `emoji` on `msg_id` in the local page.
+    fn reaction_is_mine(&self, msg_id: &str, emoji: &str) -> bool {
+        self.timeline
+            .iter()
+            .find(|m| m.id == msg_id)
+            .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
+            .is_some_and(|r| r.mine)
+    }
+
+    /// Apply one reaction toggle to the local page (mock write, live echo).
+    fn apply_reaction_local(&mut self, msg_id: &str, emoji: &str) {
         if let Some(msg) = self.timeline.iter_mut().find(|m| m.id == msg_id) {
             if let Some(slot) = msg.reactions.iter_mut().find(|r| r.emoji == emoji) {
                 if slot.mine {
@@ -2711,6 +2739,23 @@ impl AppState {
                 }
                 self.upload = None;
                 self.toast("Could not upload — the attachment is still staged".into());
+            }
+            BackendEvent::ReactionRejected {
+                chat_id,
+                msg_id,
+                emoji,
+            } => {
+                // The optimistic pill is already on screen: undo exactly that
+                // toggle and say it did not go out. A chat switch before the
+                // failure has no visible row to correct.
+                if chat_id != self.selected {
+                    return;
+                }
+                // The local row still holds the optimistic state: `mine` means
+                // the attempt was to add, so the rollback undoes an add.
+                let removing = !self.reaction_is_mine(&msg_id, &emoji);
+                self.apply_reaction_local(&msg_id, &emoji);
+                self.toast(reaction_failure(removing));
             }
             BackendEvent::NeedsLogin(detail) => {
                 if self.backend.is_live() {
@@ -3633,6 +3678,16 @@ fn live_can_compose(backend: &Rc<dyn Backend>) -> bool {
     }
 }
 
+/// The fixed sentence for a reaction toggle that never reached the queue. The
+/// row has already been rolled back; no server text is shown.
+fn reaction_failure(removing: bool) -> String {
+    if removing {
+        "Could not remove your reaction — try again".into()
+    } else {
+        "Could not add your reaction — try again".into()
+    }
+}
+
 /// Whether the real window should defer session/photo setup to `on_ready`.
 ///
 /// Headless QA runs warm synchronously: a golden must paint the same photos on
@@ -3900,9 +3955,9 @@ mod tests {
         );
         assert!(
             !state.can_react(),
-            "no live build may send a reaction (text/replies only)"
+            "a live backend with no outgoing path may not send a reaction, \
+             even in a live-send build"
         );
-        assert!(!cfg!(feature = "live-send"));
         // A test must never resolve (or create) `ui-state.json` in the real
         // data dir. This constructor took the binary path once, and a goldens
         // run moved the developer's `~/.local/share/beeper-lite` to

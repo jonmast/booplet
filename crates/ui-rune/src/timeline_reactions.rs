@@ -63,9 +63,10 @@ pub fn row_for(s: &AppState, msg: &Msg, sk: &Skin, _mine: bool) -> El {
             } else {
                 format!("{} reaction — press to add yours", reaction.emoji)
             });
-        // A live account cannot react (text and replies are the only allowed
-        // writes), so the pill is a read-only tally: no toggle callback at all.
-        // Hovering and the secondary press still open "who reacted".
+        // A live account without `live-send` cannot react, so the pill is a
+        // read-only tally: no toggle callback at all. Hovering and the
+        // secondary press still open "who reacted". With `live-send` the pill
+        // toggles the account's own reaction through the gated hand-off.
         if s.can_react() {
             pill_el = pill_el.on_press_tx({
                 let msg_id = msg_id.clone();

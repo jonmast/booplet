@@ -642,25 +642,28 @@ fn launch_opens_the_chat_the_last_session_ended_on() {
 }
 
 // ---------------------------------------------------------------------------
-// Reactions are a write: a live account does not offer them (booplet-0ud)
+// Reactions are a write: a live account without `live-send` does not offer them
+// (booplet-0ud); the live-send build restores them (booplet-lq9)
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_live_account_offers_no_reaction_controls() {
+fn a_live_account_without_live_send_offers_no_reaction_controls() {
     use booplet_ui_model::model::Reaction;
 
     let requests = Arc::new(Mutex::new(Vec::new()));
     let cancels = Arc::new(Mutex::new(Vec::new()));
     let mut state = state_with(requests, cancels, None);
-    assert!(!state.can_react(), "a live account is reaction-read-only");
+    assert!(
+        !state.can_react(),
+        "a live account without live-send is reaction-read-only"
+    );
 
     let mut msg = text("$r1");
     msg.reactions = vec![Reaction::new("👍", 2, false)];
     state.timeline = vec![msg];
     state.menus.message = Some("$r1".into());
 
-    // The fallback explains the actual rule: this build *does* send text, so
-    // "read-only account" was misleading.
+    // The fallback names the read-only account, because this build sends nothing.
     let mut tx = Tx::default();
     state.update(
         AppMsg::React {
@@ -674,16 +677,9 @@ fn a_live_account_offers_no_reaction_controls() {
         state
             .toasts
             .iter()
-            .any(|t| t.text.contains("text and replies only")),
-        "the refusal names the allowed writes: {:?}",
+            .any(|t| t.text.contains("reactions are disabled")),
+        "the refusal names the read-only account: {:?}",
         state.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
-    );
-    assert!(
-        !state
-            .toasts
-            .iter()
-            .any(|t| t.text.contains("Read-only account")),
-        "the whole account is not read-only: it sends text"
     );
 
     let mut rt = Runtime::new(

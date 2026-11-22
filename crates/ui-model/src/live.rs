@@ -5,9 +5,10 @@
 //! `/sync` diffs) and opens one room's matrix-sdk-ui timeline at a time for
 //! reading. It never sends unless the off-by-default `live-send` feature is
 //! compiled in: with it, the only outgoing path is
-//! [`crate::live_send`] (text and replies), reached through
-//! [`Backend::send_with_reply`]; without it, `can_send` is false and this file
-//! contains no outgoing call at all.
+//! [`crate::live_send`] (text, replies, one attachment and the user's own
+//! reaction toggle), reached through [`Backend::send_with_reply`],
+//! [`Backend::send_attachment`] and [`Backend::react`]; without it,
+//! `can_send` is false and this file contains no outgoing call at all.
 //!
 //! The rich mapping (per-message profiles, Beeper delivery reports, edits,
 //! redactions, stickers, link previews, media specs, reactions) lives in
@@ -480,6 +481,40 @@ impl LiveBackend {
         });
         true
     }
+
+    /// Add or remove the user's own reaction on the open timeline.
+    ///
+    /// The lookup and the write both happen inside `live_send::react`, which
+    /// uses the timeline's aggregation toggle: it sends an `m.reaction`
+    /// annotation when this account has not reacted with `emoji`, and otherwise
+    /// redacts exactly its own reaction event. `msg_id` is the row id the UI
+    /// shows (event id, or a local echo's transaction id).
+    /// Returns false when the room named by `chat_id` is not the open timeline;
+    /// an asynchronous failure arrives as [`BackendEvent::ReactionRejected`].
+    fn spawn_reaction(&self, chat_id: &str, msg_id: &str, emoji: &str) -> bool {
+        let Some((room_id, timeline)) = self.open_room() else {
+            return false;
+        };
+        if room_id != chat_id {
+            return false;
+        }
+        let chat_id = chat_id.to_owned();
+        let msg_id = msg_id.to_owned();
+        let emoji = emoji.to_owned();
+        let events = self.shared.events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = crate::live_send::react(&timeline, &msg_id, &emoji).await {
+                // Fixed sentence to the UI; the detail stays in the trace.
+                trace(format_args!("react: could not toggle: {e}"));
+                events.send(BackendEvent::ReactionRejected {
+                    chat_id,
+                    msg_id,
+                    emoji,
+                });
+            }
+        });
+        true
+    }
 }
 
 /// Load the stored session and run it. A missing record is a plain
@@ -840,6 +875,18 @@ impl Backend for LiveBackend {
         #[cfg(not(feature = "live-send"))]
         {
             let _ = (chat_id, txn_id);
+            false
+        }
+    }
+
+    fn react(&self, chat_id: &str, msg_id: &str, emoji: &str) -> bool {
+        #[cfg(feature = "live-send")]
+        {
+            self.spawn_reaction(chat_id, msg_id, emoji)
+        }
+        #[cfg(not(feature = "live-send"))]
+        {
+            let _ = (chat_id, msg_id, emoji);
             false
         }
     }

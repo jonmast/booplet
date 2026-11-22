@@ -190,6 +190,14 @@ pub enum BackendEvent {
         chat_id: String,
         txn: String,
     },
+    /// A reaction toggle could not reach the queue. The UI rolls its optimistic
+    /// pill back and says so; the row's own aggregation stays whatever the
+    /// server last sent. Only a live-send build can emit this.
+    ReactionRejected {
+        chat_id: String,
+        msg_id: String,
+        emoji: String,
+    },
 }
 
 pub trait Backend {
@@ -298,8 +306,10 @@ pub trait Backend {
         false
     }
 
-    /// Local-only reaction toggle (mock). Live returns false: the account is
-    /// read-only by policy.
+    /// Toggle this account's own reaction `emoji` on `msg_id` (mock: local, and
+    /// the UI has already applied the change; live-send: the `ui-model`
+    /// live-send module sends the annotation or redacts the own reaction).
+    /// Every other backend refuses, so the UI keeps reactions read-only.
     fn react(&self, _chat_id: &str, _msg_id: &str, _emoji: &str) -> bool {
         false
     }

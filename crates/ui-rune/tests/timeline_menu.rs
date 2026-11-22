@@ -618,7 +618,7 @@ fn a_live_account_refuses_reaction_edit_and_delete_with_a_toast() {
     );
     assert!(rt.state.mode.is_none(), "no edit mode opened");
     for text in [
-        "text and replies only",
+        "reactions are disabled",
         "Editing is not available",
         "deleting is disabled",
     ] {

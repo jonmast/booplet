@@ -1,17 +1,24 @@
-//! Outgoing text messages and replies on the live account (feature
-//! `live-send`, off by default).
+//! Outgoing text, replies, attachments and the own-reaction toggle on the live
+//! account (feature `live-send`, off by default).
 //!
 //! This is the Rune port's equivalent of the retired GTK app's send module, and
 //! the only module in `ui-model`/`ui-rune` that may call a Matrix outgoing API.
 //! `scripts/check-readonly.sh` enforces both halves: the forbidden APIs cannot
 //! appear anywhere else, and this file may not contain a receipt, read marker,
-//! typing notification, edit, redaction, reaction, room or account-data write.
+//! typing notification, edit, raw redaction, room or account-data write.
 //!
 //! The typed surface is deliberately small — [`send_text`], [`send_reply`],
-//! [`send_attachment`], [`retry`] and the [`Outbox`] that remembers the
-//! `SendHandle` behind a local echo. There is no code path for anything else,
-//! so "the live account can only send the text and the one file the user chose"
-//! is a property of the module, not a runtime check.
+//! [`send_attachment`], [`react`], [`retry`] and the [`Outbox`] that remembers
+//! the `SendHandle` behind a local echo. There is no code path for anything
+//! else, so "the live account can only send the text/reply/file the user chose,
+//! plus the one reaction they pressed" is a property of the module, not a
+//! runtime check.
+//!
+//! The reaction half is Matrix's own aggregation toggle: it finds the account's
+//! reaction by (target event, key, own user id) and either sends one
+//! `m.reaction` annotation or redacts **that reaction event**. Nothing here can
+//! name any other event, so the live account still cannot redact a message or
+//! another person's reaction.
 //!
 //! The attachment path fetches the homeserver's `m.upload.size` before the
 //! bytes leave the process: an over-budget file is refused locally, with no
@@ -38,7 +45,7 @@ use matrix_sdk::ruma::events::room::message::{
     TextMessageEventContent,
 };
 use matrix_sdk::send_queue::SendHandle;
-use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource, Timeline};
+use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource, Timeline, TimelineEventItemId};
 
 /// Matrix's body budget for one `m.room.message` (characters, not bytes). The
 /// composer already refuses past this; the transport refuses too, so a bug in
@@ -193,9 +200,10 @@ pub async fn send_attachment(timeline: &Timeline, upload: &Upload<'_>) -> Result
         .map_err(|e| SendError::new(format!("attachment: {e}")))
 }
 
-/// The complete set of things the live account may send: text, or text as a
-/// reply. There is deliberately no edit, redaction, reaction, receipt, typing
-/// or account-data variant, so those remain unrepresentable in this module.
+/// The text/reply request surface of the live account. There is deliberately no
+/// edit, raw redaction, receipt, typing or account-data variant, so those remain
+/// unrepresentable in this module. The reaction toggle returns no send handle
+/// and lives in [`react`].
 #[derive(Clone, Copy, Debug)]
 pub enum Request<'a> {
     Text(&'a str),
@@ -210,6 +218,52 @@ impl Request<'_> {
             Request::Reply { body, event_id } => send_reply(timeline, body, event_id).await,
         }
     }
+}
+
+/// Add or remove this account's own reaction `key` on `item_id`.
+///
+/// `Timeline::toggle_reaction` performs the only lookup this module needs: it
+/// asks the timeline whether the own user already has `key` on the target, and
+/// either sends one `m.reaction` annotation or redacts exactly the aggregated
+/// reaction event id. There is no event id parameter here other than the
+/// target, so no code path can redact a message or another sender's reaction.
+///
+/// `item_id` is the row id as the UI carries it: a remote event id, or a
+/// not-yet-sent local echo's transaction id (the timeline resolves both).
+/// Returns `true` when a reaction was added, `false` when one was removed.
+pub async fn react(timeline: &Timeline, item_id: &str, key: &str) -> Result<bool, SendError> {
+    check_reaction_key(key)?;
+    let target = reaction_target(item_id)?;
+    timeline
+        .toggle_reaction(&target, key)
+        .await
+        .map_err(|e| SendError::new(format!("reaction: {e}")))
+}
+
+/// The timeline item a reaction targets. A remote row is its event id; a local
+/// echo has no event id yet and is addressed by transaction id.
+fn reaction_target(item_id: &str) -> Result<TimelineEventItemId, SendError> {
+    if item_id.starts_with('$') {
+        OwnedEventId::try_from(item_id)
+            .map(TimelineEventItemId::EventId)
+            .map_err(|_| SendError::new("the reaction target is not an event id"))
+    } else if item_id.is_empty() {
+        Err(SendError::new("the reaction target is unknown"))
+    } else {
+        Ok(TimelineEventItemId::TransactionId(item_id.into()))
+    }
+}
+
+fn check_reaction_key(key: &str) -> Result<(), SendError> {
+    if key.trim().is_empty() {
+        return Err(SendError::new("refusing to send an empty reaction"));
+    }
+    // Matrix caps a reaction key at 64 bytes; refusing here means the queue
+    // never holds an event the homeserver would reject.
+    if key.len() > 64 {
+        return Err(SendError::new("the reaction key is over 64 bytes"));
+    }
+    Ok(())
 }
 
 fn check_body(body: &str) -> Result<(), SendError> {
@@ -350,5 +404,24 @@ mod tests {
         // The cap is characters, not bytes: a multi-byte body at the limit is fine.
         let wide = "é".repeat(MAX_BODY_CHARS);
         assert!(check_body(&wide).is_ok());
+    }
+
+    #[test]
+    fn a_reaction_key_and_target_are_validated_before_the_queue() {
+        assert!(check_reaction_key("").is_err());
+        assert!(check_reaction_key("   ").is_err());
+        assert!(check_reaction_key("👍").is_ok());
+        assert!(check_reaction_key(&"x".repeat(65)).is_err());
+
+        // Remote rows are event ids; local echoes are transaction ids.
+        assert!(matches!(
+            reaction_target("$event"),
+            Ok(TimelineEventItemId::EventId(_))
+        ));
+        assert!(matches!(
+            reaction_target("txn-1"),
+            Ok(TimelineEventItemId::TransactionId(_))
+        ));
+        assert!(reaction_target("").is_err());
     }
 }

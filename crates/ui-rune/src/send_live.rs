@@ -7,12 +7,13 @@
 //! backend. Without the feature the functions below compile to `false` and the
 //! Matrix send code is not part of the build at all.
 //!
-//! The typed surface is text, an optional reply, and one staged attachment with
-//! its caption — nothing else. There is no function here for an edit, a
-//! redaction, a reaction, a receipt, a typing notification or account data, and
-//! `scripts/check-readonly.sh` fails the build if a forbidden API appears
-//! anywhere else. The upload path itself is `ui-model::live_send`'s typed
-//! `send_attachment`; this file only hands it plain data and the gate.
+//! The typed surface is text, an optional reply, one staged attachment with its
+//! caption, and the user's own reaction toggle — nothing else. There is no
+//! function here for an edit, a raw redaction, a receipt, a typing notification
+//! or account data, and `scripts/check-readonly.sh` fails the build if a
+//! forbidden API appears anywhere else. The upload path itself is
+//! `ui-model::live_send`'s typed `send_attachment`, and the reaction path is
+//! that module's `react`; this file only hands them plain data and the gate.
 //!
 //! On a live-send build the local echo is matrix-sdk-ui's, not ours: the SDK
 //! appends the pending bubble and moves it `Sending → Sent → Failed`, and the
@@ -120,6 +121,25 @@ pub fn retry_attachment(backend: &dyn Backend, chat_id: &str, txn_id: &str) -> b
     }
 }
 
+/// Toggle the account's own reaction `emoji` on `msg_id` on a live-send build.
+///
+/// The backend does the lookup and the write inside `ui-model::live_send`: an
+/// `m.reaction` annotation when the account has not reacted, or a redaction of
+/// exactly its own reaction event. A default build compiles this hand-off out,
+/// so a live account stays reaction-read-only there; the mock applies its
+/// reaction locally in `AppState` and never reaches this function.
+pub fn submit_reaction(backend: &dyn Backend, chat_id: &str, msg_id: &str, emoji: &str) -> bool {
+    #[cfg(feature = "live-send")]
+    {
+        backend.react(chat_id, msg_id, emoji)
+    }
+    #[cfg(not(feature = "live-send"))]
+    {
+        let _ = (backend, chat_id, msg_id, emoji);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
@@ -140,6 +160,7 @@ mod tests {
         retried: Arc<Mutex<Vec<(String, String)>>>,
         attachments: Arc<Mutex<Vec<AttachmentRequest>>>,
         retried_attachments: Arc<Mutex<Vec<(String, String)>>>,
+        reactions: Arc<Mutex<Vec<(String, String, String)>>>,
     }
 
     impl Backend for GateBackend {
@@ -190,6 +211,13 @@ mod tests {
         fn retry_attachment(&self, chat_id: &str, txn_id: &str) -> bool {
             if let Ok(mut retried) = self.retried_attachments.lock() {
                 retried.push((chat_id.into(), txn_id.into()));
+            }
+            true
+        }
+
+        fn react(&self, chat_id: &str, msg_id: &str, emoji: &str) -> bool {
+            if let Ok(mut reactions) = self.reactions.lock() {
+                reactions.push((chat_id.into(), msg_id.into(), emoji.into()));
             }
             true
         }
@@ -254,6 +282,145 @@ mod tests {
                 "a refused send says so"
             );
         }
+    }
+
+    /// Reactions are the same gate as text: a live account reacts only when the
+    /// `live-send` feature compiled an outgoing path.
+    #[test]
+    fn a_reaction_toggle_takes_the_same_gate_as_text() {
+        use booplet_ui_model::model::Reaction;
+
+        let backend = GateBackend::default();
+        let reactions = backend.reactions.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+        assert_eq!(state.can_react(), ENABLED);
+        let mut msg = Msg::new("$r1", "Maya", "hello", false, 0);
+        msg.reactions = vec![Reaction::new("👍", 1, false)];
+        state.timeline = vec![msg];
+        let chat_id = state.selected.clone();
+
+        state.update(
+            AppMsg::React {
+                chat_id,
+                msg_id: "$r1".into(),
+                emoji: "👍".into(),
+            },
+            &mut Tx::default(),
+        );
+
+        let seen = reactions.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(
+            seen.len(),
+            usize::from(ENABLED),
+            "a reaction hand-off exists only on a live-send build"
+        );
+        if ENABLED {
+            assert_eq!(
+                seen.first(),
+                Some(&("room-a".to_string(), "$r1".to_string(), "👍".to_string()))
+            );
+            assert!(
+                state.timeline[0].reactions[0].mine,
+                "the pill is optimistic: the toggle shows before the server"
+            );
+        } else {
+            assert!(
+                !state.timeline[0].reactions[0].mine,
+                "a live build without live-send leaves the reaction alone"
+            );
+            assert!(
+                state
+                    .toasts
+                    .iter()
+                    .any(|t| t.text.contains("reactions are disabled")),
+                "the refused toggle says the account is read-only"
+            );
+        }
+    }
+
+    /// A refused live reaction must not leave the optimistic pill on screen.
+    #[cfg(feature = "live-send")]
+    #[test]
+    fn a_failed_reaction_rolls_back_and_explains_itself() {
+        use booplet_ui_model::model::Reaction;
+
+        let (mut state, _sent) = state_over(GateBackend::default());
+        let chat_id = state.selected.clone();
+        let mut other = Msg::new("$r1", "Maya", "hello", false, 0);
+        other.reactions = vec![Reaction::new("👍", 1, false)];
+        // An own reaction on a second row, for the remove direction.
+        let mut own = Msg::new("$r2", "Maya", "hello again", false, 0);
+        let mut mine = Reaction::new("❤️", 2, true);
+        mine.senders = vec!["You".into(), "Maya".into()];
+        own.reactions = vec![mine];
+        state.timeline = vec![other, own];
+
+        let mut tx = Tx::default();
+        state.update(
+            AppMsg::React {
+                chat_id: chat_id.clone(),
+                msg_id: "$r1".into(),
+                emoji: "👍".into(),
+            },
+            &mut tx,
+        );
+        assert!(state.timeline[0].reactions[0].mine, "optimistic add");
+        state.update(
+            AppMsg::Backend(BackendEvent::ReactionRejected {
+                chat_id: chat_id.clone(),
+                msg_id: "$r1".into(),
+                emoji: "👍".into(),
+            }),
+            &mut tx,
+        );
+        assert_eq!(
+            state.timeline[0].reactions[0].count, 1,
+            "a refused add is rolled back"
+        );
+        assert!(
+            state.timeline[0].reactions[0]
+                .senders
+                .iter()
+                .all(|n| n != "You")
+        );
+        assert!(
+            state
+                .toasts
+                .iter()
+                .any(|t| t.text.contains("Could not add your reaction")),
+            "the failure is explained: {:?}",
+            state.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+        );
+
+        state.update(
+            AppMsg::React {
+                chat_id: chat_id.clone(),
+                msg_id: "$r2".into(),
+                emoji: "❤️".into(),
+            },
+            &mut tx,
+        );
+        assert!(!state.timeline[1].reactions[0].mine, "optimistic remove");
+        state.update(
+            AppMsg::Backend(BackendEvent::ReactionRejected {
+                chat_id,
+                msg_id: "$r2".into(),
+                emoji: "❤️".into(),
+            }),
+            &mut tx,
+        );
+        assert_eq!(
+            state.timeline[1].reactions[0].count, 2,
+            "a refused remove restores the own reaction"
+        );
+        assert!(state.timeline[1].reactions[0].mine);
+        assert!(
+            state
+                .toasts
+                .iter()
+                .any(|t| t.text.contains("Could not remove your reaction")),
+            "the remove failure is explained"
+        );
     }
 
     #[cfg(feature = "live-send")]

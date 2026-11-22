@@ -58,9 +58,12 @@ Research: docs/research/01-environment.md, 02-beeper-protocol.md, 03-tech-stack.
   typing notifications, read receipts/read markers, edits, redactions, or account-data/tag changes to the
   live account — not even a test room. Disable outgoing read receipts/typing in test builds. Test send
   paths with unit tests / mock servers only.
-  EXCEPTION (user request, 2026-11-15): a `live-send` build may send text messages + replies ONLY
-  when the user personally types and sends them. Agents still never send anything live, never run a
-  live-send build against the real account, and receipts/typing/inbox writes stay disabled. Never print or commit tokens/recovery codes.
+  EXCEPTION (user request, 2026-11-15, extended 2026-11-21): a `live-send` build may send
+  text messages + replies + one attachment, and may add or remove the user's own reaction
+  (`m.reaction` annotation; removal redacts only that own reaction event), ONLY when the user
+  personally performs the action. Agents still never send anything live, never run a
+  live-send build against the real account, and receipts/typing/inbox writes stay disabled.
+  Never print or commit tokens/recovery codes.
 - Interactive secrets (email code, recovery code) are entered by the user in their own terminal — build a
   CLI/prompt for it; do not ask for them in chat.
 - Keep docs/STATUS.md updated with what was done, measurements, and open issues.

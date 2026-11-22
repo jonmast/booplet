@@ -1856,3 +1856,34 @@ Agent: cleanup for booplet-e6y. No live build was run.
   read floors; only the GTK-interop wording changed.
 - Images and reports under `docs/qa/` from the GTK era are left as history, as
   are `docs/research/*` and `docs/decisions/*`.
+
+---
+
+# Reactions work in live-send builds (2026-11-21, booplet-lq9)
+
+Agent: implementation for booplet-lq9. No live build was run; all transports
+were tested against matrix-sdk's in-process mock homeserver.
+
+- Policy change (repo owner): the `live-send` exception now covers the user's
+  own reaction as well as text, replies and one attachment. `PLAN.md` and
+  `scripts/check-readonly.sh` say so explicitly.
+- Transport: `ui-model::live_send::react` calls `Timeline::toggle_reaction`, so
+  a missing reaction sends one `m.reaction` with the `m.annotation` relation
+  (target + emoji) and an existing own reaction redacts exactly that own
+  reaction event. Raw `.redact(` stays forbidden everywhere, including the
+  live-send module; the UI reaches it only through `Backend::react` and
+  `ui-rune::send_live::submit_reaction`.
+- UI: live-send builds restore quick reactions, React…, the emoji picker and
+  clickable pills (own → remove, another's key → add the same key). The pill is
+  optimistic; `BackendEvent::ReactionRejected` rolls it back and shows
+  "Could not add/remove your reaction — try again". Live builds without
+  `live-send` keep reaction controls hidden and pills read-only; mock builds
+  are unchanged.
+- Guard: `check-readonly.sh` allows `Timeline::toggle_reaction` only in
+  `crates/ui-model/src/live_send.rs`, still fails for any raw redaction,
+  reaction write, receipt, typing, edit or state write elsewhere, and gained a
+  `--self-test` for those patterns.
+- Tests: mock-server tests assert the PUT `/send/m.reaction/{txn}` annotation
+  body and that toggling off issues one redaction of the own reaction event id;
+  UI tests cover the live-send controls, the live-only hidden state and the
+  optimistic rollback/toast.

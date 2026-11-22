@@ -2,13 +2,15 @@
 //! homeserver (wiremock). Nothing here opens a session, reads the stored
 //! account or reaches the network: `MatrixMockServer` listens on loopback only.
 //!
-//! The tests prove the four properties the package is accepted on:
+//! The tests prove the properties the package is accepted on:
 //! * a plain send queues exactly one `m.room.message`/`m.text` with no relation,
 //!   and its local echo's transaction id is the id in the HTTP path;
 //! * a reply carries the spec's `m.relates_to.m.in_reply_to` relation;
 //! * a permanent failure can be retried in place, and the retry reuses the
 //!   **same transaction id** (so a retried send that raced a success cannot
 //!   duplicate the event);
+//! * a reaction is one `m.reaction` with the `m.annotation` relation, and
+//!   toggling it off redacts exactly the account's own reaction event;
 //! * no receipt or typing request is ever posted by the send path.
 
 #![cfg(feature = "live-send")]
@@ -18,7 +20,7 @@
 
 use std::time::Duration;
 
-use booplet_ui_model::live_send::{Upload, retry, send_attachment, send_reply, send_text};
+use booplet_ui_model::live_send::{Upload, react, retry, send_attachment, send_reply, send_text};
 use futures_util::StreamExt;
 use matrix_sdk::ruma::{event_id, mxc_uri, room_id, user_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
@@ -77,6 +79,89 @@ async fn upload_requests(server: &MatrixMockServer) -> usize {
             path.contains("/upload") && !path.contains("/keys")
         })
         .count()
+}
+
+/// Wait until a request whose path contains `needle` has reached the mock.
+async fn wait_for_path(server: &MatrixMockServer, needle: &str) {
+    for _ in 0..200 {
+        let requests = server.received_requests().await.expect("recorded requests");
+        if requests.iter().any(|r| r.url.path().contains(needle)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no request path contained {needle}");
+}
+
+/// Wait until the timeline owns the synced event `event_id`.
+async fn wait_for_item(timeline: &matrix_sdk_ui::timeline::Timeline, event_id: &str) {
+    for _ in 0..200 {
+        let found = timeline.items().await.iter().any(|item| {
+            item.as_event()
+                .and_then(|event| event.event_id())
+                .is_some_and(|id| id.as_str() == event_id)
+        });
+        if found {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the timeline never received {event_id}");
+}
+
+/// Wait until `key` is aggregated as this account's own reaction on `event_id`.
+async fn wait_for_own_reaction(
+    timeline: &matrix_sdk_ui::timeline::Timeline,
+    event_id: &str,
+    key: &str,
+) {
+    let own = timeline.room().client().user_id().map(ToOwned::to_owned);
+    for _ in 0..200 {
+        let found = timeline.items().await.iter().any(|item| {
+            let Some(event) = item.as_event() else {
+                return false;
+            };
+            if !event.event_id().is_some_and(|id| id.as_str() == event_id) {
+                return false;
+            }
+            event.content().reactions().is_some_and(|reactions| {
+                reactions.get(key).is_some_and(|by_sender| {
+                    own.as_ref().is_some_and(|me| by_sender.contains_key(me))
+                })
+            })
+        });
+        if found {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the timeline never aggregated {key} on {event_id}");
+}
+
+/// The `PUT /rooms/…/send/m.reaction/{txn}` requests the mock saw.
+async fn reaction_sends(server: &MatrixMockServer) -> Vec<(String, Value)> {
+    let requests = server.received_requests().await.expect("recorded requests");
+    let mut out = Vec::new();
+    for request in &requests {
+        let path = request.url.path();
+        if !path.contains("/send/m.reaction/") {
+            continue;
+        }
+        let txn = path.rsplit('/').next().unwrap_or_default().to_owned();
+        let body = serde_json::from_slice(&request.body).expect("JSON reaction body");
+        out.push((txn, body));
+    }
+    out
+}
+
+/// The `PUT /rooms/…/redact/{event}/{txn}` request paths the mock saw.
+async fn redact_paths(server: &MatrixMockServer) -> Vec<String> {
+    let requests = server.received_requests().await.expect("recorded requests");
+    requests
+        .iter()
+        .filter(|r| r.url.path().contains("/redact/"))
+        .map(|r| r.url.path().to_owned())
+        .collect()
 }
 
 async fn wait_for_sends(server: &MatrixMockServer, expected: usize) {
@@ -299,8 +384,141 @@ async fn an_empty_body_never_reaches_the_queue() {
             .await
             .is_err()
     );
+    // The reaction path validates its key and target before touching the SDK.
+    assert!(react(&timeline, "$original", "  ").await.is_err());
+    assert!(react(&timeline, "", "👍").await.is_err());
+    assert!(
+        react(&timeline, "$original", &"x".repeat(65))
+            .await
+            .is_err()
+    );
     // Nothing was queued, so the mock saw no send request at all.
     assert!(send_requests(&server).await.is_empty());
+    assert!(reaction_sends(&server).await.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Reactions: add, and remove only the account's own reaction
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_reaction_is_one_annotation_on_the_target_event() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let _stream = timeline.subscribe().await;
+    // The room was synced before the timeline existed, so deliver the target as
+    // a live sync event: the timeline then owns the item id the reaction names.
+    let factory = EventFactory::new()
+        .room(room.room_id())
+        .sender(user_id!("@alice:example.org"));
+    server
+        .sync_room(
+            &room.client(),
+            JoinedRoomBuilder::new(room.room_id()).add_timeline_event(
+                factory
+                    .text_msg("the original")
+                    .event_id(event_id!("$original"))
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    wait_for_item(&timeline, "$original").await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$reaction"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let added = react(&timeline, "$original", "👍")
+        .await
+        .expect("toggle the reaction on");
+    assert!(added, "a new reaction reports that it was added");
+
+    wait_for_path(&server, "/send/m.reaction/").await;
+    let sends = reaction_sends(&server).await;
+    assert_eq!(sends.len(), 1, "one reaction is one event");
+    let (txn, body) = &sends[0];
+    assert!(!txn.is_empty(), "the send has a transaction id");
+    assert_eq!(
+        body["m.relates_to"],
+        json!({
+            "rel_type": "m.annotation",
+            "event_id": "$original",
+            "key": "👍",
+        }),
+        "the annotation relation names the target and the emoji: {body}"
+    );
+    assert_no_receipts_or_typing(&server).await;
+}
+
+#[tokio::test]
+async fn removing_the_own_reaction_redacts_only_that_reaction_event() {
+    let (server, room) = setup().await;
+    let own = room.client().user_id().expect("own user id").to_owned();
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let _stream = timeline.subscribe().await;
+
+    let factory = EventFactory::new()
+        .room(room.room_id())
+        .sender(user_id!("@alice:example.org"));
+    server
+        .sync_room(
+            &room.client(),
+            JoinedRoomBuilder::new(room.room_id()).add_timeline_event(
+                factory
+                    .text_msg("the original")
+                    .event_id(event_id!("$original"))
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    wait_for_item(&timeline, "$original").await;
+    // This account's own reaction, delivered by sync and aggregated onto the
+    // target. Toggling it off must redact this event and nothing else.
+    server
+        .sync_room(
+            &room.client(),
+            JoinedRoomBuilder::new(room.room_id()).add_timeline_event(
+                EventFactory::new()
+                    .room(room.room_id())
+                    .sender(&own)
+                    .reaction(event_id!("$original"), "👍")
+                    .event_id(event_id!("$own-reaction"))
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    wait_for_own_reaction(&timeline, "$original", "👍").await;
+
+    server
+        .mock_room_redact()
+        .ok(event_id!("$redaction"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let added = react(&timeline, "$original", "👍")
+        .await
+        .expect("toggle the reaction off");
+    assert!(!added, "the existing own reaction is removed");
+
+    wait_for_path(&server, "/redact/").await;
+    let redacts = redact_paths(&server).await;
+    assert_eq!(redacts.len(), 1, "exactly one redaction");
+    assert!(
+        redacts[0].contains("own-reaction"),
+        "the redaction names the own reaction event, never the message: {redacts:?}"
+    );
+    assert!(
+        !redacts[0].contains("original"),
+        "the target message is not redacted: {redacts:?}"
+    );
+    assert!(
+        reaction_sends(&server).await.is_empty(),
+        "removing a reaction sends no new annotation"
+    );
+    assert_no_receipts_or_typing(&server).await;
 }
 
 // ---------------------------------------------------------------------------
