@@ -205,7 +205,8 @@ Open, tracked:
 
 - Write build incomplete (see above): booplet-sr9, booplet-9yd.
 - Desktop notifications: booplet-184.
-- Search: in-chat over full history booplet-qcv; global booplet-2th.
+- Search: in-chat over full history (booplet-qcv) is implemented and mock-tested; it still
+  needs the user's read-only live check. Global message search is booplet-2th.
 - Image with caption fails to send on Google Messages: booplet-doi.
 - New chat from the + button: booplet-k6o.
 - Tooltips for icon-only buttons: booplet-rog.
