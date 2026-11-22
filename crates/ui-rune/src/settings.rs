@@ -182,15 +182,19 @@ impl Section {
     }
 }
 
-/// The default notification policy. Mock only: nothing here schedules a
-/// notification yet (P11 owns delivery), but the preferences are real state and
-/// are persisted so the policy can be wired to it without a second store.
+/// The notification policy and the window's background lifetime. The
+/// preferences are persisted state and feed [`crate::notify::policy_from`] and
+/// the close policy in [`crate::tray`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Notifications {
     pub enabled: bool,
     pub preview: bool,
     pub sound: bool,
     pub mentions_only: bool,
+    /// Closing the window hides it and keeps the app running (booplet-e16).
+    /// Off by default: a build without a tray host must keep quitting, so the
+    /// app is never invisible with no way back.
+    pub close_to_tray: bool,
 }
 
 impl Default for Notifications {
@@ -200,6 +204,7 @@ impl Default for Notifications {
             preview: true,
             sound: false,
             mentions_only: false,
+            close_to_tray: false,
         }
     }
 }
@@ -247,6 +252,7 @@ pub enum Pref {
     Preview,
     Sound,
     MentionsOnly,
+    CloseToTray,
     ReadOnlyBadge,
     LinkPreviews,
     Typing,
@@ -259,6 +265,7 @@ impl Pref {
             Pref::Preview => "notifications-preview",
             Pref::Sound => "notifications-sound",
             Pref::MentionsOnly => "notifications-mentions",
+            Pref::CloseToTray => "notifications-close-to-tray",
             Pref::ReadOnlyBadge => "privacy-badge",
             Pref::LinkPreviews => "privacy-previews",
             Pref::Typing => "privacy-typing",
@@ -489,6 +496,7 @@ impl Settings {
             Pref::Preview => self.notifications.preview,
             Pref::Sound => self.notifications.sound,
             Pref::MentionsOnly => self.notifications.mentions_only,
+            Pref::CloseToTray => self.notifications.close_to_tray,
             Pref::ReadOnlyBadge => self.privacy.read_only_badge,
             Pref::LinkPreviews => self.privacy.link_previews,
             Pref::Typing => self.privacy.typing,
@@ -501,6 +509,7 @@ impl Settings {
             Pref::Preview => self.notifications.preview = on,
             Pref::Sound => self.notifications.sound = on,
             Pref::MentionsOnly => self.notifications.mentions_only = on,
+            Pref::CloseToTray => self.notifications.close_to_tray = on,
             Pref::ReadOnlyBadge => self.privacy.read_only_badge = on,
             Pref::LinkPreviews => self.privacy.link_previews = on,
             Pref::Typing => self.privacy.typing = on,
@@ -640,6 +649,7 @@ impl Settings {
                 preview: self.notifications.preview,
                 sound: self.notifications.sound,
                 mentions_only: self.notifications.mentions_only,
+                close_to_tray: self.notifications.close_to_tray,
             },
             accounts: self
                 .accounts
@@ -713,6 +723,7 @@ impl Settings {
             preview: stored.notifications.preview,
             sound: stored.notifications.sound,
             mentions_only: stored.notifications.mentions_only,
+            close_to_tray: stored.notifications.close_to_tray,
         };
         self.accounts = stored
             .accounts
@@ -884,6 +895,10 @@ struct StoredNotifications {
     preview: bool,
     sound: bool,
     mentions_only: bool,
+    /// Added after v3; a previous v3 file has no field and keeps the default
+    /// (off), so no `STORE_VERSION` bump is needed.
+    #[serde(default)]
+    close_to_tray: bool,
 }
 
 impl Default for StoredNotifications {
@@ -894,6 +909,7 @@ impl Default for StoredNotifications {
             preview: defaults.preview,
             sound: defaults.sound,
             mentions_only: defaults.mentions_only,
+            close_to_tray: defaults.close_to_tray,
         }
     }
 }
