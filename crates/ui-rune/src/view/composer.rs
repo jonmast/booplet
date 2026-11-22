@@ -47,6 +47,10 @@ const JUMP: i32 = 1_000;
 /// The composer's width, which the picker matches. The sidebar and its hairline
 /// divider are fixed, so the chat column is what is left of the window. (There is
 /// no icon rail in this port, so the compact column is the full width.)
+const ATTACH_SIZE: f32 = 28.0;
+const SEND_SIZE: f32 = 30.0;
+const CARD_PY: f32 = 8.0;
+
 pub fn panel_width(w: f32) -> f32 {
     let chat = if w >= crate::app::WIDE_AT {
         w - crate::app::SIDEBAR_W - 1.0
@@ -61,7 +65,11 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
     // The picker's grid columns, so arrow keys move by one visual row. The view knows the
     // window width; the key handler does not, so it travels with the message.
     let columns = emoji::columns(panel_width(w));
-    let field = widgets::text_input(&s.composer, TextStyle::new(13.5, 400.0), sk)
+    let style = TextStyle::new(13.5, 400.0);
+    // The card bottom-aligns its children so the buttons stay by the last line as the draft
+    // grows; padding the field to the button's height puts a line's centre on the icon's.
+    let field_pad = ((ATTACH_SIZE - style.line_px()) / 2.0).max(0.0);
+    let field = widgets::text_input(&s.composer, style, sk)
         .key(ComposerKey::raw())
         .w_full()
         .label("Message")
@@ -110,8 +118,8 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         sk.accent_top
     };
     let send = el()
-        .size(30.0, 30.0)
-        .radius(15.0)
+        .size(SEND_SIZE, SEND_SIZE)
+        .radius(SEND_SIZE / 2.0)
         .gradient(
             send_fill,
             if empty || !can_send {
@@ -166,7 +174,7 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         .grow(1.0)
         .min_w(0.0)
         .px(6.0)
-        .py(8.0)
+        .py(CARD_PY)
         .gap(4.0)
         .items_end()
         .radius(16.0)
@@ -183,7 +191,13 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         )
         .shadow(1.0, 6.0, Color::BLACK.alpha(0.12))
         .child(attach)
-        .child(auto_grow(field, 1, 5).grow(1.0).min_w(0.0));
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .py(field_pad)
+                .child(auto_grow(field, 1, 5)),
+        );
     if drop {
         // The drop target says what it will do while the drag is over it.
         card = card.child(
@@ -210,6 +224,8 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
                 ),
         );
     }
+    // Outside the card, the emoji and send buttons are lifted by the card's inner padding so
+    // their centres share the attach button's line (the last line of the draft).
     let input = row()
         .w_full()
         .px(6.0)
@@ -217,8 +233,8 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         .gap(8.0)
         .items_end()
         .child(card)
-        .child(emoji)
-        .child(send);
+        .child(el().pb(CARD_PY).child(emoji))
+        .child(el().pb(CARD_PY + (ATTACH_SIZE - SEND_SIZE) / 2.0).child(send));
 
     // The whole composer is one box, so the picker's anchor is above a reply/edit bar too,
     // not just above the input row. It is also the drop target: a file dropped anywhere on
@@ -312,8 +328,8 @@ fn attach_button(s: &AppState, sk: &Skin) -> El {
     let open = s.attach_menu;
     let can = s.can_compose();
     el().key(AttachButtonKey::raw())
-        .size(28.0, 28.0)
-        .radius(14.0)
+        .size(ATTACH_SIZE, ATTACH_SIZE)
+        .radius(ATTACH_SIZE / 2.0)
         .center()
         .fill(if open {
             sk.accent.alpha(0.22)
