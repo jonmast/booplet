@@ -673,7 +673,7 @@ fn notifications(s: &AppState, sk: &Skin, inner: f32) -> El {
         ))
         .child(toggle_row(
             Pref::CloseToTray.id(),
-            "Run in the background when closed",
+            "Close to tray",
             "Closing the window hides Booplet instead of quitting. Sync and \
              notifications keep running; the tray icon brings it back.",
             s.settings.notifications.close_to_tray,

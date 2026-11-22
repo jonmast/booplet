@@ -223,6 +223,39 @@ the open *focused* chat produce none; a group mention notifies and a plain group
 badges; turning desktop notifications off (or one account's switch) makes it quiet. Not yet
 verified live by the agent — agents never run the write build and never post from tests.
 
+## Close to tray
+
+The Notifications page's **Close to tray** switch (off by default, booplet-e16) makes closing
+the window hide it instead of quitting, so the sync loop and desktop notifications keep
+running with no visible window.
+
+- **The icon** is Rune's StatusNotifierItem (`crates/ui-rune/src/tray.rs`), created only while
+  the switch is on. Its menu is Show/Hide, the unread-chat count (a disabled status row) and
+  Quit. A primary click brings the window back with the host's XDG activation token; a
+  notification click selects its chat first, then re-shows.
+- **The way back is checked, not assumed.** Before hiding, the app probes
+  `org.kde.StatusNotifierWatcher` and requires a registered icon and a host. Without a host
+  (GNOME without the AppIndicator extension, a bare Hyprland, no bar) closing quits exactly as
+  before and the settings pane shows a warning; the probe follows `NameOwnerChanged`, so a bar
+  that starts later enables the switch. The window is never left invisible with no route back.
+- **The process** keeps Rune's event loop, backend, media and notifier. A hidden window runs
+  `poll` but renders zero frames, releases the GPU while closed, and hiding clears
+  `window_focused`, so the open chat stops counting as on screen for notifications.
+- **Single instance:** Rune's `single_instance` makes a second launch hand off and re-show the
+  running window instead of failing. The Nix launcher's live lock no longer reports "another
+  process" for a hidden Booplet: when the lock is held it runs `booplet-rune --reopen`, which
+  exits 0 after the handoff (or 1, without touching the store, when a QA run holds the lock and
+  no app answers).
+- **macOS** has no status item yet: closing hides the window and the Dock icon reopens it.
+  Notification delivery on macOS remains a follow-up.
+
+**The user's live check (Hyprland, with a bar tray such as waybar's `tray` module):** enable
+Close to tray, close the window, send a DM from the phone → one notification while no window
+shows; click it → the window comes back on that chat; click the tray icon → the window comes
+back; use the menu's Hide and Quit → hide keeps notifications, Quit exits; launch `booplet`
+again while hidden → the existing window reappears instead of an error; disable a tray host
+(stop waybar) → the settings pane warns and closing quits. Not yet verified live by the agent.
+
 ## E2EE recovery and verification
 
 Preferred: the recovery code, in the app's sign-in flow or `booplet recover`.
@@ -248,8 +281,8 @@ to-device events only; nothing is posted to a room.
 Open, tracked:
 
 - Write build incomplete (see above): booplet-sr9, booplet-9yd.
-- Desktop notifications (booplet-184) wait on the user's live check; macOS/Windows delivery and
-  closing to a tray are booplet-e16 and later.
+- Desktop notifications (booplet-184) and close to tray (booplet-e16) wait on the user's live
+  check; macOS/Windows notification delivery is still a follow-up.
 - A notification is not withdrawn when its chat is read or the window comes forward.
 - Search: in-chat over full history (booplet-qcv) is implemented and mock-tested; it still
   needs the user's read-only live check. Global message search is booplet-2th.

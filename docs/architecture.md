@@ -82,6 +82,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state (the matcher itself is re-exported from `ui-model`) |
 | `notify.rs` | notification policy and the `Desktop` seam |
 | `notify_desktop.rs` | the real notifier: XDG portal / `org.freedesktop.Notifications` over D-Bus (Linux; booplet-184) |
+| `tray.rs` | close to tray: Rune's StatusNotifierItem, the tray-host probe and the one close policy (booplet-e16) |
 | `settings.rs` | the settings model and the versioned store |
 | `wizard.rs`, `wizard_flows.rs`, `wizard_fields.rs`, `wizard_login.rs`, `wizard_qr.rs` | accounts surface, sign-in, add-account flows (mock-only), field validation, the QR picture |
 | `mac.rs` | macOS seams: menu bar, titlebar inset |
@@ -120,6 +121,13 @@ and `reactions_live_write`. Fixtures are in `tests/fixtures/`.
   Matrix thread. `AppSpec::setup` gives the window's `Waker` to `AppState::attach_waker`, which
   passes it to the backend and the image decoder. A live window wakes when a sync event arrives,
   and a window at rest asks for no frames.
+- **Window lifetime:** Rune always keeps the process (`keep_running`) and releases the GPU when
+  the window closes. `AppState::closing` decides hide vs quit from the `close_to_tray` setting,
+  a registered tray icon and the StatusNotifier host probe (`tray.rs`); anything short of all
+  three quits so the app cannot become unreachable. A hidden window still polls (backend events,
+  notification clicks and tray clicks) but renders no frames. One process per app: `main` calls
+  `rune::single_instance` before the store, and a later launch (or the launcher's `--reopen`)
+  re-shows the running window.
 - **Builds and writes** (PLAN.md "Builds and account writes"):
   - default: mock data. All tests, goldens and headless tooling use it.
   - `live`: the real account, **read-only**. Its only writes are login/logout, device

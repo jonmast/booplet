@@ -550,3 +550,42 @@ design above:
   notification when the chat is read or the window comes forward; a "test
   notification" button; the tray/hide half (booplet-e16). `notify_desktop` is
   Linux-only, so the macOS cross-check is untouched.
+
+## 10. Close to tray shipped (booplet-e16, 2026-11-22)
+
+Where §6 differs from the implementation:
+
+- **One module, one policy.** `crates/ui-rune/src/tray.rs` holds `TrayAction`,
+  the `Tray` seam (`NoopTray`, test `SharedTray`, Linux `SystemTray`, macOS
+  `PlatformTray`) and `close_action(wanted, registered, host)`. The close
+  decision is pure and table-tested; `AppState::closing` saves the visit,
+  returns early while Rune is already quitting, and otherwise asks for a hide
+  or `tx.quit()`.
+- **The ladder is on the icon too.** Hiding needs the setting, a tray icon Rune
+  actually registered, and `Some(true)` from the watcher probe. A probe that has
+  not answered counts as "no", and the settings pane warns while the switch is on
+  but closing would quit.
+- **Probe.** A `booplet-tray` thread owns one session connection, subscribes to
+  `NameOwnerChanged` for `org.kde.StatusNotifierWatcher` *before* the first
+  `NameHasOwner` query, and publishes the answer in an `AtomicU8`; the first
+  answer is bounded at 2 s so a broken bus cannot stall the first frame. Rune's
+  `Tray::new` still succeeds without a host and shows the icon when a bar starts.
+- **Lifetime.** `ready_warm_up` sets `keep_running().release_gpu_when_closed()`
+  on every platform and registers `on_visibility` (hide clears focus) and
+  `on_quit` (the tray's Quit closes without `on_close`, so the visit is saved
+  there too). Rune's `WakeWork::Nothing` for a hidden regular window is what keeps
+  frames at zero.
+- **Menu.** Show/Hide (the id matches the action, so a stale label cannot
+  invert it), a disabled unread-chat count and Quit. `poll` pushes a new menu
+  only when the visibility or the count changed.
+- **Single instance.** `main` calls `rune::single_instance("org.booplet.Booplet")`
+  after the tooling check and before `migrate`, the store or a session. The
+  launcher runs `booplet-rune --reopen` with the lock held instead of failing:
+  `--reopen` exits 0 on a handoff and 1, without opening the store, when no app
+  answers (a QA live run holds the lock). `launch_decision` is unit-tested.
+- **Icon.** `assets/AppIcon.png` is decoded with `image` (already in the lock via
+  Rune) to 32×32 RGBA; the theme name `booplet` is also advertised.
+- **macOS.** `PlatformTray` reports a host so the same policy hides the window
+  while the Dock icon remains the reopen path. No `NSStatusItem` yet.
+- **Follow-ups.** Start minimized / XDG autostart (filed separately); macOS
+  notification delivery; withdrawing a notification when its chat is read.
