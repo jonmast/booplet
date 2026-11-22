@@ -1,6 +1,13 @@
 //! One message bubble: the reply quote, the body (with inline links), the media
 //! variant, the link-preview card, the reactions and the time/edited/tick meta.
 //!
+//! The meta *nests*: a short last line leaves room at the bubble's trailing edge,
+//! so the clock, an "edited" mark and the delivery ticks sit on that line instead
+//! of taking a row of their own (WhatsApp, Telegram and Signal all do this). When
+//! the last line is too long the meta falls back to a right-aligned row, and on a
+//! picture with no caption it overlays the picture's corner behind a scrim. That
+//! keeps one line of text to one line of bubble.
+//!
 //! Bubble *variants* live here so the view shell stays about rows and scrolling:
 //! text, image, gallery, video, voice, file, sticker, an edited body, a
 //! redacted placeholder, an undecryptable placeholder and a failed send.
@@ -10,7 +17,7 @@ use rune::{Color, El, Link, Span, TextStyle, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
 use crate::keys::{
-    LinkCardKey, MessageBodyKey, MsgActionKey, MsgActionsKey, ReplyQuoteKey, TicksKey,
+    LinkCardKey, MessageBodyKey, MetaTimeKey, MsgActionKey, MsgActionsKey, ReplyQuoteKey, TicksKey,
     UploadRingDotKey, UploadRingKey,
 };
 use crate::theme::{Skin, avatar_color, sender_color};
@@ -22,6 +29,33 @@ use crate::timeline_rows::{RowKind, RowPlan};
 const RADIUS: f32 = 15.0;
 /// The radius a continuation row and a tail corner use, as iMessage's stack.
 const TIGHT: f32 = 5.0;
+/// The bubble's horizontal padding. `text_w` and the inline meta's fit test both
+/// subtract two of these, so a change here keeps them in step.
+const PAD_X: f32 = 12.0;
+/// The bubble's vertical padding (`px`/`py`); the meta's inset starts from it.
+const PAD_Y: f32 = 8.0;
+/// Room between the body's last glyph and the nested meta (WhatsApp's ~7 points
+/// reads as a breath, not a collision), and between the meta's own items.
+const INLINE_GAP: f32 = 7.0;
+const META_GAP: f32 = 4.0;
+/// Extra room the fit test keeps beyond the meta's own width: shaping and device
+/// rounding can differ from the measured advance by a fraction of a point.
+const META_CLEARANCE: f32 = 2.0;
+
+/// The body's text style. The nested meta's fit is measured with exactly this,
+/// so the bubble and the measurement cannot drift apart.
+fn body_style() -> TextStyle {
+    TextStyle::new(13.5, 400.0)
+}
+
+/// The clock's style: tabular figures so a ticking minute does not shift it.
+fn clock_style() -> TextStyle {
+    TextStyle::new(10.0, 400.0).features("'tnum' 1")
+}
+
+fn tick_style() -> TextStyle {
+    TextStyle::new(10.0, 550.0)
+}
 
 /// URLs in a body, as `(byte range, url)` pairs for inline link styling.
 pub fn links_in(body: &str) -> Vec<(std::ops::Range<usize>, String)> {
@@ -71,7 +105,7 @@ fn body_text(msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El {
         .collect();
     let mut t = text(msg.body.clone())
         .key(MessageBodyKey::new(&msg.id))
-        .font(TextStyle::new(13.5, 400.0))
+        .font(body_style())
         .color(fg)
         .wrap()
         .max_w(max_w)
@@ -262,83 +296,216 @@ fn tick_glyph(tick: Tick) -> &'static str {
     }
 }
 
-fn meta(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, plan: &RowPlan) -> El {
-    let dim = if mine {
+/// One item in a bubble's trailing meta, in reading order.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MetaItem {
+    Time,
+    Edited,
+    /// The delivery ticks, or the upload ring beside them.
+    Tick,
+    /// The failed send's retry pill. It is taller than a line of meta and always
+    /// goes on a row of its own.
+    Retry,
+}
+
+/// Which meta items this row shows. The clock belongs to the last bubble of a
+/// sender run: a run reads as one block, and a time under every line is noise.
+/// A failed send keeps its clock so the reader knows when it was attempted, and
+/// its retry pill is always actionable.
+fn meta_items(msg: &Msg, plan: &RowPlan) -> Vec<MetaItem> {
+    let mut items = Vec::new();
+    let shown = plan.last || msg.tick == Tick::Failed;
+    if shown {
+        items.push(MetaItem::Time);
+    }
+    if msg.edited {
+        items.push(MetaItem::Edited);
+    }
+    if msg.mine && shown {
+        if msg.tick == Tick::Failed {
+            items.push(MetaItem::Retry);
+        } else if !tick_glyph(msg.tick).is_empty() {
+            items.push(MetaItem::Tick);
+        }
+    }
+    items
+}
+
+/// Whether an upload ring rides beside this row's tick, as [`meta`] draws it.
+fn shows_upload_ring(s: &AppState, msg: &Msg) -> bool {
+    msg.media != booplet_ui_model::model::Media::None
+        && msg.tick == Tick::Sending
+        && s.upload_fraction(&msg.id).is_some()
+}
+
+/// The advance of `text` in `style` on one line, in points.
+fn advance(text: &str, style: TextStyle) -> f32 {
+    rune::text::measure(text, &[], style, None).0
+}
+
+/// The meta's exact drawn width: the same pieces [`meta`] builds, measured with
+/// their own styles and joined by the row's gap. Mirrors the builder, so the fit
+/// test and the drawn row agree.
+fn meta_width(s: &AppState, msg: &Msg, items: &[MetaItem]) -> f32 {
+    let mut width = META_GAP * items.len().saturating_sub(1) as f32;
+    for item in items {
+        width += match item {
+            MetaItem::Time => advance(&crate::util::clock(msg.ts), clock_style()),
+            MetaItem::Edited => advance("edited", TextStyle::new(9.5, 500.0)),
+            MetaItem::Tick => {
+                let glyph = advance(tick_glyph(msg.tick), tick_style());
+                if shows_upload_ring(s, msg) {
+                    // The ring's 13-point circle and the 3-point gap beside it.
+                    13.0 + 3.0 + glyph
+                } else {
+                    glyph
+                }
+            }
+            MetaItem::Retry => advance("! retry", TextStyle::new(9.5, 700.0)) + 2.0 * 6.0,
+        };
+    }
+    width
+}
+
+/// One line of the measured body: where it ends, and how wide the text is.
+struct BodyFit {
+    /// The body's width as a single line, or the width it wraps at.
+    content_w: f32,
+    /// The last line fits the meta beside it.
+    fits: bool,
+}
+
+/// Measure how the body lays out at `text_w` and whether the meta can nest into
+/// the end of its last line.
+///
+/// Rune lays the text out itself, so the guess is made the same way: append a
+/// word exactly as wide as the meta, and see whether the paragraph still takes
+/// the same height. A wrapped word moves wholly to the next line (line breaks
+/// never split an ordinary word), which is precisely "the meta needs its own
+/// row"; text that still fits grew inside the last line, where the meta will be
+/// drawn. No text is added to the drawn element, so layout, copying and the
+/// accessibility text stay byte-for-byte the message.
+///
+/// This relies on greedy wrapping, Rune's default (`text::set_pretty_wrap` is not
+/// enabled): appending a word can then only extend or move the last line, never
+/// re-flow the lines above it.
+fn body_fit(msg: &Msg, text_w: f32, meta_w: f32) -> BodyFit {
+    let style = body_style();
+    let (unwrapped, unwrapped_h) = rune::text::measure(&msg.body, &[], style, None);
+    let (_, wrapped_h) = rune::text::measure(&msg.body, &[], style, Some(text_w));
+    // A forced paragraph break takes the same height unwrapped and wrapped, so
+    // it needs the explicit test: only a single paragraph can be "one line".
+    let one_line = !msg.body.contains('\n') && (wrapped_h - unwrapped_h).abs() < 0.5;
+    let need = meta_w + INLINE_GAP + META_CLEARANCE;
+    if one_line {
+        return BodyFit {
+            content_w: unwrapped,
+            fits: unwrapped + need <= text_w,
+        };
+    }
+    // A word as wide as the meta plus its gap. A repeated "l" has no break
+    // opportunity inside it, so it lands on the last line whole or not at all.
+    let glyph = rune::text::measure("l", &[], style, None).0.max(0.5);
+    let probe = "l".repeat((need / glyph).ceil() as usize);
+    let (_, with_meta_h) =
+        rune::text::measure(&format!("{} {probe}", msg.body), &[], style, Some(text_w));
+    BodyFit {
+        content_w: text_w,
+        fits: with_meta_h <= wrapped_h + 0.5,
+    }
+}
+
+/// Where a row's meta draws.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MetaSpot {
+    /// Nested at the end of the body's last line, inside the bubble's padding.
+    Inline,
+    /// Overlaid on a captionless picture, behind a scrim at its trailing corner.
+    OnMedia,
+    /// A right-aligned row under the content (a long last line, a failure, or a
+    /// voice note / file card, which have no text line to nest into).
+    OwnRow,
+}
+
+/// Build the meta row. `on_media` swaps the palette for legible white ink over a
+/// picture; the scrim behind it is added by the caller.
+fn meta(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, items: &[MetaItem], on_media: bool) -> El {
+    let dim = if on_media {
+        Color::WHITE.alpha(0.94)
+    } else if mine {
         Color::WHITE.alpha(0.72)
     } else {
         sk.dim
     };
-    let mut out = row().w_full().justify_end().items_center().gap(4.0);
-    // The clock belongs to the last bubble of a sender run: a run reads as one
-    // block, and a time under every line is noise (the GTK timeline's rule). A
-    // failed send keeps its clock so the reader knows when it was attempted.
-    if plan.last || msg.tick == Tick::Failed {
-        out = out.child(
-            text(crate::util::clock(msg.ts))
-                .font(TextStyle::new(10.0, 400.0).features("'tnum' 1"))
-                .color(dim),
-        );
-    }
-    if msg.edited {
-        out = out.child(
-            // Keyed on "edited" so the label pops in when an edit lands.
-            el().key(format!("edited-{}", msg.id))
-                .transition(crate::motion::pop_in(0.6))
-                .motion(rune::tok::motion::POP)
-                .child(
-                    text("edited")
-                        .font(TextStyle::new(9.5, 500.0))
-                        .color(dim.alpha(0.85)),
-                ),
-        );
-    }
-    // A failure is always actionable, whether or not this row ends a run.
-    if mine && (plan.last || msg.tick == Tick::Failed) {
-        let glyph = tick_glyph(msg.tick);
-        if msg.tick == Tick::Failed {
-            let id = msg.id.clone();
-            out = out.child(
-                el().key(TicksKey::new(&msg.id))
-                    .h(18.0)
-                    .px(6.0)
-                    .radius(9.0)
-                    .fill(sk.danger)
-                    .center()
-                    .press_scale(0.92)
-                    .label("Not delivered — press to retry")
-                    .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
-                        s.update(AppMsg::Retry(id.clone()), tx)
-                    })
-                    .child(
-                        text("! retry")
-                            .font(TextStyle::new(9.5, 700.0))
-                            .color(Color::WHITE),
-                    ),
-            );
-        } else if !glyph.is_empty() {
-            // A sending attachment wears the upload ring beside its clock: the
-            // fraction is the app's frame-clock estimate, the ring is the same
-            // "working" signal the pending glyph is, and it unmounts the moment
-            // the row leaves Sending.
-            let ring = (msg.media != booplet_ui_model::model::Media::None
-                && msg.tick == Tick::Sending)
-                .then(|| s.upload_fraction(&msg.id))
-                .flatten()
-                .map(|fraction| upload_ring(fraction, sk));
-            let tick = el()
-                .key(format!("tick-{}-{}", msg.id, msg.tick.stage()))
-                .transition(crate::motion::pop_in(0.5))
-                .motion(rune::tok::motion::POP)
-                .child(
-                    text(glyph)
-                        .font(TextStyle::new(10.0, 550.0))
-                        .color(tick_color(msg.tick, dim, sk, mine)),
+    let mut out = row().items_center().gap(META_GAP);
+    for item in items {
+        match item {
+            MetaItem::Time => {
+                out = out.child(
+                    text(crate::util::clock(msg.ts))
+                        .key(MetaTimeKey::new(&msg.id).as_str())
+                        .font(clock_style())
+                        .color(dim),
                 );
-            let tick = match ring {
-                Some(ring) => row().gap(3.0).items_center().child(ring).child(tick),
-                None => row().items_center().child(tick),
-            };
-            out = out.child(el().key(TicksKey::new(&msg.id)).child(tick));
+            }
+            MetaItem::Edited => {
+                out = out.child(
+                    // Keyed on "edited" so the label pops in when an edit lands.
+                    el().key(format!("edited-{}", msg.id))
+                        .transition(crate::motion::pop_in(0.6))
+                        .motion(rune::tok::motion::POP)
+                        .child(
+                            text("edited")
+                                .font(TextStyle::new(9.5, 500.0))
+                                .color(dim.alpha(0.85)),
+                        ),
+                );
+            }
+            MetaItem::Tick => {
+                // A sending attachment wears the upload ring beside its clock:
+                // the fraction is the app's frame-clock estimate, the ring is
+                // the same "working" signal the pending glyph is, and it
+                // unmounts the moment the row leaves Sending.
+                let ring = shows_upload_ring(s, msg)
+                    .then(|| s.upload_fraction(&msg.id))
+                    .flatten()
+                    .map(|fraction| upload_ring(fraction, sk));
+                let tick = el()
+                    .key(format!("tick-{}-{}", msg.id, msg.tick.stage()))
+                    .transition(crate::motion::pop_in(0.5))
+                    .motion(rune::tok::motion::POP)
+                    .child(
+                        text(tick_glyph(msg.tick))
+                            .font(tick_style())
+                            .color(tick_color(msg.tick, dim, sk, mine)),
+                    );
+                let tick = match ring {
+                    Some(ring) => row().gap(3.0).items_center().child(ring).child(tick),
+                    None => row().items_center().child(tick),
+                };
+                out = out.child(el().key(TicksKey::new(&msg.id)).child(tick));
+            }
+            MetaItem::Retry => {
+                let id = msg.id.clone();
+                out = out.child(
+                    el().key(TicksKey::new(&msg.id))
+                        .h(18.0)
+                        .px(6.0)
+                        .radius(9.0)
+                        .fill(sk.danger)
+                        .center()
+                        .press_scale(0.92)
+                        .label("Not delivered — press to retry")
+                        .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
+                            s.update(AppMsg::Retry(id.clone()), tx)
+                        })
+                        .child(
+                            text("! retry")
+                                .font(TextStyle::new(9.5, 700.0))
+                                .color(Color::WHITE),
+                        ),
+                );
+            }
         }
     }
     out
@@ -518,11 +685,17 @@ fn action_bar(msg: &Msg, sk: &Skin, can_react: bool) -> El {
 /// reactions. `plan` is the row plan (`autoplay` grouping and gallery tiles).
 pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f32) -> El {
     let mine = msg.mine;
-    let text_w = (max_w - 26.0).max(120.0);
+    // The bubble's inner width: its own padding plus the 1-point border column the
+    // meta's 2-point clearance accounts for.
+    let text_w = (max_w - (PAD_X * 2.0 + 2.0)).max(120.0);
     let fill = if mine { sk.accent_bottom } else { sk.card };
     let flashed = s.flash.as_deref() == Some(msg.id.as_str());
 
     let mut inner = col().gap(5.0);
+    // What the content ends in decides where the meta can go: a text line can
+    // nest it, a captionless picture can wear it, everything else gets a row.
+    let mut ends_with_body = false;
+    let mut ends_with_picture = false;
 
     if let Some(quote) = reply_quote(msg, sk, mine, text_w) {
         inner = inner.child(quote);
@@ -553,9 +726,11 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
                 )
                 .collect::<Vec<_>>();
                 inner = inner.child(timeline_media::gallery(s, &tiles, sk, max_w, mine));
+                ends_with_picture = true;
             }
             Media::Image | Media::Video => {
                 inner = inner.child(timeline_media::single(s, msg, sk, max_w, mine));
+                ends_with_picture = true;
             }
             Media::Voice => {
                 inner = inner.child(timeline_media::voice(s, msg, sk, mine));
@@ -570,15 +745,80 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             }
             Media::None => {}
         }
-        if msg.media != Media::Sticker && !msg.body.is_empty() {
+        // A sticker has no caption line, and a file's body *is* its name, which
+        // the card already draws: repeating either as body text is a duplicate.
+        if !matches!(msg.media, Media::Sticker | Media::File) && !msg.body.is_empty() {
             inner = inner.child(body_text(msg, sk, text_w, mine));
+            ends_with_body = true;
+            ends_with_picture = false;
         }
         if let Some(card) = link_card(s, msg, sk, mine, text_w) {
             inner = inner.child(card);
+            // The card is the last thing in the bubble: a row under it, never an
+            // overlay over it.
+            ends_with_body = false;
+            ends_with_picture = false;
         }
     }
 
-    inner = inner.child(meta(s, msg, sk, mine, plan));
+    let items = meta_items(msg, plan);
+    let mut inline_need = None;
+    // Meta that draws over the content (nested on the last line, or on a bare
+    // picture) is a child of the *bubble*, not of the content column: the bubble
+    // is the box the meta aligns to. The column shrinks to its widest in-flow
+    // child, which would put the meta at the text's edge instead of the bubble's.
+    let mut overlay = None;
+    let spot = if items.is_empty() {
+        None
+    } else if items.contains(&MetaItem::Retry) || msg.utd {
+        Some(MetaSpot::OwnRow)
+    } else if ends_with_body {
+        let meta_w = meta_width(s, msg, &items);
+        let fit = body_fit(msg, text_w, meta_w);
+        if fit.fits {
+            inline_need = Some((fit.content_w, meta_w));
+            Some(MetaSpot::Inline)
+        } else {
+            Some(MetaSpot::OwnRow)
+        }
+    } else if ends_with_picture {
+        Some(MetaSpot::OnMedia)
+    } else {
+        Some(MetaSpot::OwnRow)
+    };
+    if let Some(spot) = spot {
+        match spot {
+            MetaSpot::Inline => {
+                overlay = Some(
+                    // Inset by the bubble's own padding: the containing block is
+                    // the padding box, and the clock belongs on the content edge.
+                    meta(s, msg, sk, mine, &items, false).pin(None, None, Some(PAD_X), Some(PAD_Y)),
+                );
+            }
+            MetaSpot::OnMedia => {
+                overlay = Some(
+                    el()
+                        // A scrim, not a flat band: the pill rides the picture's
+                        // corner and only the meta's own corner darkens, as
+                        // Signal's does.
+                        .px(5.0)
+                        .py(1.0)
+                        .radius(8.0)
+                        .fill(Color::BLACK.alpha(0.42))
+                        .pin(None, None, Some(PAD_X + 8.0), Some(PAD_Y + 6.0))
+                        .child(meta(s, msg, sk, mine, &items, true)),
+                );
+            }
+            MetaSpot::OwnRow => {
+                inner = inner.child(
+                    row()
+                        .w_full()
+                        .justify_end()
+                        .child(meta(s, msg, sk, mine, &items, false)),
+                );
+            }
+        }
+    }
 
     let actions_id = msg.id.clone();
     let showing = s.actions_msg.as_deref() == Some(msg.id.as_str());
@@ -599,8 +839,8 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             s.update(AppMsg::ShowActions(next), tx)
         })
         .max_w(max_w)
-        .px(12.0)
-        .py(8.0)
+        .px(PAD_X)
+        .py(PAD_Y)
         .corners(corners(mine, plan))
         .continuous_corners()
         .fill(fill)
@@ -614,6 +854,20 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             10.0,
             Color::BLACK.alpha(if sk.dark { 0.28 } else { 0.10 }),
         );
+    // A nested meta sits in room the bubble makes for it, so a one-line message
+    // is wider by exactly the clock (and ticks) beside it, never narrower than its
+    // text, and never wider than the bubble's cap.
+    if let Some((content_w, meta_w)) = inline_need {
+        let needed = content_w + INLINE_GAP + meta_w + PAD_X * 2.0 + 2.0;
+        bubble = bubble.min_w(needed.min(max_w));
+    }
+    // The bubble's padding box is the meta's containing block. It goes after the
+    // content column so it paints over the picture, and the min width above keeps
+    // its column clear of the text.
+    bubble = bubble.child(inner);
+    if let Some(overlay) = overlay {
+        bubble = bubble.child(overlay);
+    }
     if flashed {
         // No key on the bubble itself: a key change would remount it and drop a
         // selection inside it. The border and glow spring to the accent and back.
@@ -645,7 +899,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
     const AVATAR_GAP: f32 = 8.0;
 
     let row_el = if mine {
-        let mut stack = col().gap(3.0).child(bubble.child(inner));
+        let mut stack = col().gap(3.0).child(bubble);
         if let Some(actions) = actions {
             stack = stack.child(actions);
         }
@@ -708,7 +962,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
                 } else {
                     el()
                 }))
-                .child(bubble.child(inner)),
+                .child(bubble),
         );
         if let Some(actions) = actions {
             group = group.child(actions.pl(AVATAR_W + AVATAR_GAP));

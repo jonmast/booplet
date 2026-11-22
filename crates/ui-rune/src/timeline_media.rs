@@ -284,7 +284,10 @@ fn tile(
                     .child(play_badge(34.0, Color::BLACK.alpha(0.42), Color::WHITE)),
             )
             .child(
-                el().absolute(w - 44.0, h - 22.0)
+                // The duration sits top-right, where YouTube and Telegram put it:
+                // the bottom-right corner belongs to the message's nested clock
+                // and ticks on a captionless clip.
+                el().absolute(w - 44.0, 6.0)
                     .h(16.0)
                     .px(5.0)
                     .radius(8.0)

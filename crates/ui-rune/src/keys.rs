@@ -470,6 +470,12 @@ keyed!(
     "ticks-"
 );
 keyed!(
+    /// The clock in a bubble's trailing meta; the id is the message id. It has no
+    /// entrance of its own: a clock changes on the minute, not on a tick.
+    MetaTimeKey,
+    "meta-time-"
+);
+keyed!(
     /// A media tile (photo, video poster, gallery cell); the id is
     /// `{message id}-{tile index}`.
     MediaKey,
