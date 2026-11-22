@@ -15,12 +15,13 @@
 
 use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::keys::{
-    FindAllKey, FindBarKey, FindCloseKey, FindCountKey, FindEmptyKey, FindHitKey, FindInputKey,
-    FindMarkKey, FindNextKey, FindProgressKey, FindStopKey, MessageRowKey, SearchEmptyKey,
-    SearchInputKey, SearchKey, SearchRowKey, TimelineKey,
+    BackToLatestKey, ContextBannerKey, FindAllKey, FindBarKey, FindCloseKey, FindCountKey,
+    FindEmptyKey, FindHitKey, FindInputKey, FindMarkKey, FindNextKey, FindProgressKey, FindStopKey,
+    MessageRowKey, SearchEmptyKey, SearchInputKey, SearchKey, SearchRowKey, TimelineKey,
 };
 use booplet_rune::search_state::{HistoryState, Row, SearchMsg};
 use booplet_rune::{view, view::view as root_view};
+use booplet_ui_model::backend::BackendEvent;
 use booplet_ui_model::model::Msg;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
@@ -761,6 +762,63 @@ fn the_global_layer_never_fabricates_messages_for_a_live_account() {
         .filter(|r| matches!(r, Row::Message(_)))
         .count();
     assert_eq!(fabricated, 0, "the fake live room has no loaded messages");
+}
+
+/// A live jump into old history answers with a context window (the SDK's
+/// `/context`): the conversation says it is not the live tail, is read-only, and
+/// a single control returns to the newest messages.
+#[test]
+fn a_context_window_shows_a_back_to_latest_banner_and_is_read_only() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let backend = Rc::new(fake_live());
+    let mut rt = runtime(
+        AppState::with_backend_for_test(backend, Some(rx)),
+        1000.0,
+        800.0,
+    );
+    let chat = rt.state.selected.clone();
+    assert!(!chat.is_empty(), "the fake live account has one chat");
+    let rows = vec![
+        Msg::new("$old", "Maya", "the radiator is fixed", false, 10),
+        Msg::new("$target", "Maya", "we booked the table for 8", false, 20),
+    ];
+    tx.send(BackendEvent::TimelineContext {
+        chat_id: chat,
+        target: "$target".into(),
+        rows,
+    })
+    .expect("the event channel is open");
+    settle(&mut rt, 10);
+
+    assert_eq!(rt.state.context_hit.as_deref(), Some("$target"));
+    assert_eq!(rt.state.timeline.len(), 2, "the context rows are shown");
+    assert!(
+        rect(&rt, ContextBannerKey::raw().as_str()).is_some(),
+        "the banner is mounted"
+    );
+    assert_eq!(
+        rt.state.flash.as_deref(),
+        Some("$target"),
+        "the target is rung"
+    );
+
+    // The context-window rule is independent of the write build: a mock state
+    // (which can normally send) is read-only while a context window is up.
+    let mut mock = AppState::fixture();
+    assert!(mock.can_compose());
+    mock.context_hit = Some("$target".into());
+    assert!(
+        !mock.can_compose(),
+        "a context window is read-only even on a writable backend"
+    );
+    mock.context_hit = None;
+    assert!(mock.can_compose());
+
+    apply(&mut rt, AppMsg::BackToLatest);
+    settle(&mut rt, 6);
+    assert!(rt.state.context_hit.is_none(), "back to the live tail");
+    assert!(rect(&rt, ContextBannerKey::raw().as_str()).is_none());
+    assert!(rect(&rt, BackToLatestKey::raw().as_str()).is_none());
 }
 
 fn fake_live() -> impl booplet_ui_model::backend::Backend {

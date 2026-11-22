@@ -977,6 +977,13 @@ impl LiveBackend {
     /// page backwards from the event but never receives new sync rows.
     fn build_room(&self, chat_id: &str, focus: Option<String>) {
         let Some(client) = self.shared.client.lock().ok().and_then(|c| c.clone()) else {
+            if let Some(target) = focus {
+                self.shared.events.send(BackendEvent::TimelineContext {
+                    chat_id: chat_id.to_string(),
+                    target,
+                    rows: Vec::new(),
+                });
+            }
             return;
         };
         let events = self.shared.events.clone();
@@ -1029,6 +1036,8 @@ impl LiveBackend {
         // finishes; it takes the room label and never touches the slot again.
         let build = generation.fetch_add(1, Ordering::SeqCst) + 1;
 
+        let failed_focus = focus.clone();
+        let failed_chat = room_id.clone();
         let handle = self.rt.spawn(async move {
             let ctx = MapContext::new(me.clone(), network);
             if let Err(e) = run_timeline(
@@ -1037,13 +1046,24 @@ impl LiveBackend {
                 ctx,
                 events.clone(),
                 open_slot,
-                generation,
-                build,
+                BuildTicket { generation, build },
                 focus,
             )
             .await
             {
-                events.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
+                match failed_focus {
+                    // The jump can complete visibly instead of waiting forever.
+                    Some(target) => {
+                        events.send(BackendEvent::TimelineContext {
+                            chat_id: failed_chat,
+                            target,
+                            rows: Vec::new(),
+                        });
+                    }
+                    None => {
+                        events.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
+                    }
+                }
             }
         });
         if let Ok(mut task) = build_task.lock() {
@@ -1306,19 +1326,22 @@ impl Backend for LiveBackend {
     /// start, or [`Backend::cancel_search`].
     fn search_history(&self, request: crate::search_history::Request) {
         let Some(client) = self.shared.client.lock().ok().and_then(|c| c.clone()) else {
+            end_search(&self.shared.events, &request);
             return;
         };
         let Ok(id) = RoomId::parse(&request.chat_id) else {
+            end_search(&self.shared.events, &request);
             return;
         };
         let Some(room) = client.get_room(&id) else {
+            end_search(&self.shared.events, &request);
             return;
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        if let Ok(mut walks) = self.shared.searches.lock() {
-            if let Some(old) = walks.insert(request.id, cancel.clone()) {
-                old.store(true, Ordering::SeqCst);
-            }
+        if let Ok(mut walks) = self.shared.searches.lock()
+            && let Some(old) = walks.insert(request.id, cancel.clone())
+        {
+            old.store(true, Ordering::SeqCst);
         }
         let events = self.shared.events.clone();
         let walks = self.shared.searches.clone();
@@ -1385,10 +1408,10 @@ impl Backend for LiveBackend {
     }
 
     fn cancel_search(&self, id: u64) {
-        if let Ok(mut walks) = self.shared.searches.lock() {
-            if let Some(flag) = walks.remove(&id) {
-                flag.store(true, Ordering::SeqCst);
-            }
+        if let Ok(mut walks) = self.shared.searches.lock()
+            && let Some(flag) = walks.remove(&id)
+        {
+            flag.store(true, Ordering::SeqCst);
         }
     }
 
@@ -1581,23 +1604,43 @@ impl Drop for LiveBackend {
 // One open room
 // ---------------------------------------------------------------------------
 
+/// The generation counter plus this build's number: a build publishes only while
+/// it is still the newest request.
+struct BuildTicket {
+    generation: Arc<AtomicU64>,
+    build: u64,
+}
+
+impl BuildTicket {
+    fn current(&self) -> bool {
+        self.generation.load(Ordering::SeqCst) == self.build
+    }
+}
+
 async fn run_timeline(
     client: matrix_sdk::Client,
     room_id: String,
     mut ctx: MapContext,
     events: Events,
     open_slot: Arc<Mutex<Option<OpenTimeline>>>,
-    generation: Arc<AtomicU64>,
-    build: u64,
+    ticket: BuildTicket,
     focus: Option<String>,
 ) -> Result<()> {
     let id = RoomId::parse(&room_id).context("parsing the room id")?;
     let Some(room) = client.get_room(&id) else {
+        if let Some(target) = focus {
+            // Do not leave the UI in "loading around that message" forever.
+            events.send(BackendEvent::TimelineContext {
+                chat_id: room_id,
+                target,
+                rows: Vec::new(),
+            });
+        }
         return Ok(());
     };
     let label = room_label(&room_id);
     let opened_at = std::time::Instant::now();
-    let current = || generation.load(Ordering::SeqCst) == build;
+    let current = || ticket.current();
 
     // Ephemeral typing (receiving only). The list is user ids; a name comes from
     // the room's joined-member store, and an id the client cannot name is left
@@ -1986,6 +2029,20 @@ async fn open_timeline(room: &matrix_sdk::Room, focus: Option<&str>) -> Result<A
         .await
         .context("building the room timeline")?;
     Ok(Arc::new(timeline))
+}
+
+/// Tell the UI a walk ended before it could start (no session, no room). The
+/// find bar then says how far it got instead of waiting on a batch that will
+/// never come.
+fn end_search(events: &Events, request: &crate::search_history::Request) {
+    events.send(BackendEvent::HistoryBatch(crate::search_history::Batch {
+        search_id: request.id,
+        chat_id: request.chat_id.clone(),
+        hits: Vec::new(),
+        scanned: 0,
+        at_start: false,
+        done: true,
+    }));
 }
 
 /// The room's joined members by user id, for display names the event itself
@@ -2891,9 +2948,26 @@ mod tests {
         // `request_chat` used to take the open slot, see the same room and return,
         // dropping the cancel sender: the live timeline then ended silently. The
         // decision is a peek now, so the slot (and its sender) stays.
-        assert!(keeps_open_timeline(Some("!room:x"), "!room:x"));
-        assert!(!keeps_open_timeline(Some("!room:x"), "!room:y"));
-        assert!(!keeps_open_timeline(None, "!room:x"));
+        assert!(keeps_open_timeline("!room:x", None, "!room:x", None));
+        assert!(!keeps_open_timeline("!room:x", None, "!room:y", None));
+        assert!(!keeps_open_timeline(
+            "!room:x",
+            None,
+            "!room:x",
+            Some("$ev")
+        ));
+        assert!(!keeps_open_timeline(
+            "!room:x",
+            Some("$ev"),
+            "!room:x",
+            None
+        ));
+        assert!(keeps_open_timeline(
+            "!room:x",
+            Some("$ev"),
+            "!room:x",
+            Some("$ev")
+        ));
     }
 
     /// A cache seeded by the old `dir=b` path has the right newest event in the
@@ -3148,7 +3222,7 @@ mod tests {
             "the empty cache is seeded"
         );
 
-        let timeline = open_timeline(&room).await.expect("timeline");
+        let timeline = open_timeline(&room, None).await.expect("timeline");
         let (mut items, mut stream) = timeline.subscribe().await;
         let mut ctx = MapContext::new("@me:example.org", Network::WhatsApp);
         ctx.names.insert("@mel:example.org".into(), "Mel".into());

@@ -268,19 +268,15 @@ impl Search {
         match h.state {
             HistoryState::Idle | HistoryState::Unavailable => String::new(),
             HistoryState::Running => {
-                let mut out = format!("Searching older messages · {} scanned", h.scanned);
                 if h.scanned == 0 {
-                    out = "Searching older messages…".to_string();
+                    "Searching older messages…".to_string()
+                } else {
+                    format!("Searching older messages · {} scanned", h.scanned)
                 }
-                if h.at_start {
-                    out.push_str(" · start of chat");
-                }
-                out
             }
-            HistoryState::Done if h.capped => format!(
-                "Showing the first {MAX_HISTORY_HITS} hits · {} messages searched",
-                h.scanned
-            ),
+            HistoryState::Done if h.capped => {
+                format!("Hit limit reached · {} messages searched", h.scanned)
+            }
             HistoryState::Done if h.at_start => {
                 format!("Searched the whole chat · {} messages", h.scanned)
             }

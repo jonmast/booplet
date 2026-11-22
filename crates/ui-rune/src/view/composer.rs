@@ -80,6 +80,8 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         .placeholder(
             if s.composer.focused {
                 ""
+            } else if s.context_hit.is_some() {
+                "Viewing an older message — Back to latest to reply"
             } else if can_send {
                 "Message…"
             } else {

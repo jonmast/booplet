@@ -843,7 +843,7 @@ fn build_history(chat: &Chat) -> Vec<Msg> {
         };
         // Every 37th archived row is the marker: fixed cadence, so the search and
         // the jump find the same message with any page size.
-        let body = if ts < deep_at && n % 37 == 0 {
+        let body = if ts < deep_at && n.is_multiple_of(37) {
             DEEP_BODY.to_string()
         } else if mine {
             rng.pick(OWN).to_string()

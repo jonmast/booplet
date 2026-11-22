@@ -1030,7 +1030,11 @@ impl AppState {
     /// does not write again, and the local row is cleared so the inbox badge
     /// agrees with the request.
     fn mark_open_read(&mut self) {
-        if !self.backend.is_live() || !self.can_write() || self.selected.is_empty() {
+        if !self.backend.is_live()
+            || !self.can_write()
+            || self.selected.is_empty()
+            || self.context_hit.is_some()
+        {
             return;
         }
         let Some(event_id) = self
@@ -2444,6 +2448,9 @@ impl AppState {
         if self.backend.is_live() {
             // The focused timeline ends and the live one is rebuilt from the
             // event cache; the old rows stay on screen until the reset arrives.
+            self.pages = 0;
+            self.loading_older = false;
+            self.begin_visit();
             self.backend.request_chat(&chat_id);
         } else {
             self.timeline = self.open_timeline(&chat_id);
@@ -2757,6 +2764,10 @@ impl AppState {
                 if chat_id != self.selected {
                     return;
                 }
+                // A live tail replaces whatever view was there (including a
+                // context window): the banner and any pending jump are over.
+                self.context_hit = None;
+                self.pending_context = None;
                 let mut rows = rows;
                 if let Some(local) = self.sent.get(&chat_id) {
                     rows.extend(local.iter().cloned());
@@ -2897,6 +2908,14 @@ impl AppState {
                 rows,
             } => {
                 if chat_id != self.selected {
+                    return;
+                }
+                if rows.is_empty() {
+                    // The SDK could not fetch a window (the event is gone, the
+                    // room is not readable, the build failed): do not strand the
+                    // reader in a read-only view with no rows.
+                    self.pending_context = None;
+                    self.toast("Could not open that message".into());
                     return;
                 }
                 // A context window is not a visit: the unread divider belongs to

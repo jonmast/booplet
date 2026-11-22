@@ -27,6 +27,8 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `seed.rs` | stable string hashing shared by fixtures and the live adapter (avatar colours) |
 | `fuzzy.rs` | subsequence scoring for the Ctrl+K switcher |
 | `cache.rs` | `BoundedCache` (entry LRU) and `WeightedCache` (byte-weighted LRU) for decoded media |
+| `search_hits.rs` | the one matcher (byte ranges, snippets, hits, the mock global index) and hit merging by id |
+| `search_history.rs` | the cancellable, incremental full-history `Walk` shared by the find bar's backfill and the future global index |
 | `live.rs` | the live adapter (feature `live`): session, roomlist, one timeline, media, gated writes |
 | `live_auth.rs` | in-app sign-in: email → emailed code → session → recovery code or skip |
 | `live_map.rs` | the one Matrix/Beeper event → `Msg` mapper |
@@ -77,7 +79,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `media_heic.rs` | the viewer's HEIF consumer |
 | `media_save.rs` | Save to Downloads and the PNG encoder |
 | `info_panel.rs` | chat-info breakpoint, people and shared-media lists |
-| `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state |
+| `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state (the matcher itself is re-exported from `ui-model`) |
 | `notify.rs` | notification policy and the `Desktop` seam |
 | `settings.rs` | the settings model and the versioned store |
 | `wizard.rs`, `wizard_flows.rs`, `wizard_fields.rs`, `wizard_login.rs`, `wizard_qr.rs` | accounts surface, sign-in, add-account flows (mock-only), field validation, the QR picture |
@@ -198,6 +200,19 @@ from GTK 8fcbd17 (a stale compact pin).
    the first page and the stale-tail repair send a full list. `app.rs` applies changes by
    splice/update/drain;
 6. answers `request_older` with `paginate_backwards`.
+
+**In-chat search over the whole history (Ctrl+F):** rooms are encrypted, so there is no
+server-side search to call. The find bar walks the room's decrypted history backwards with a
+read-only `/messages` request (`ui-model::search_history::Walk`, the same rules the loaded page
+uses) on a cancellable task, streaming `HistoryBatch`es until 200 hits or the room's first page.
+Progress and a Stop control live in the bar; hits are merged **by message id** with the loaded
+page's matches, so a prepend, a late batch or a chat switch can add rows but never renumber the
+current one. The mock drives the same `Walk` one page per frame through `Backend::older` (its
+fixture history is finite and page-size independent), which is what the tests exercise. A hit
+older than the loaded page is reached with [`Backend::request_context`]: the live adapter opens
+an SDK event-focused (`TimelineFocus::Event`, `/context`) timeline, the UI shows a **Back to
+latest** banner and keeps the composer read-only; the mock pages back to the hit instead. The
+walk and its batch shape are the seam the global index (booplet-2th) will backfill with.
 
 **Mapping:** `live_map.rs` handles per-message profiles (with `has_fallback` stripping),
 `com.beeper.message_send_status` ticks, reactions with sender names, replies, edits via
@@ -373,7 +388,12 @@ scenarios are read-only and run one process at a time.
 5. **Live media (read-only):** open a chat with an image, a sticker and a link preview, then
    switch chats. *Pass:* each key is requested once, paints a decoded texture and is cancelled on
    switch (`docs/qa/rune-live-media.md`).
-6. **Live send (user only):** `docs/qa/rune-live-attach.md`. Agents must not run it.
+6. **Live full-history search (read-only):** Ctrl+F in a long chat and type a word from a message
+   older than the loaded page. *Pass:* the count grows while "Searching older messages" shows
+   progress, Stop freezes it, the hit row jumps with a **Viewing an older message / Back to
+   latest** banner, the target is rung, and Back to latest returns to the newest messages with the
+   composer writable again.
+7. **Live send (user only):** `docs/qa/rune-live-attach.md`. Agents must not run it.
 
 ## 9. Conventions
 
@@ -417,7 +437,8 @@ pass the lint, and there is no new `unwrap`/`expect`/`panic!`/`RefCell` outside 
 - **Notifications are in-app only.** `notify::Desktop` has only the `Noop` implementation (tests
   install a recorder), so nothing posts to the OS.
 - **Global search on live** only sees the open chat's loaded timeline. The mock index is empty
-  on a live backend, so results are never fabricated.
+  on a live backend, so results are never fabricated. (The in-chat find bar is different: it
+  walks the open room's decrypted history, booplet-qcv; global indexing is booplet-2th.)
 - **A failed send retried after a restart** has no `SendHandle` (the `Outbox` is memory-only).
   It falls back to a fresh queued send only while the room stays open.
 - **Attachment progress** is time-based. The SDK's queued upload exposes no per-byte progress.
