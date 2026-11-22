@@ -24,9 +24,11 @@ constraints live in [PLAN.md](../PLAN.md); build/check commands in [AGENTS.md](.
 - Never `cargo clean` unless the user asks. Delete release artifacts after measuring.
   Standing approval (Jon, 2026-11-22): the coordinator may `cargo clean` the shared target and
   run `kache gc` between tasks, when no build is running and free disk is under 8 GB.
-- One building agent at a time; reuse one worktree path (`/home/jon/beeper-lite-wt/work`) so
-  artifacts carry over between tasks. Each new worktree path rebuilds the workspace and
-  vendored Rune (~6 GB). Use `CARGO_BUILD_JOBS=6` (14 GB RAM).
+- At most two building agents, each reusing a fixed worktree path (`/home/jon/beeper-lite-wt/work`,
+  `/home/jon/beeper-lite-wt/work2`) so artifacts carry over between tasks. Each new worktree
+  path rebuilds the workspace and vendored Rune (~6 GB). Builds serialize on the shared
+  target dir's lock, which also bounds RAM. Use `CARGO_BUILD_JOBS=6` (14 GB RAM), and drop to
+  one builder when free disk is under ~15 GB.
 - Check `df` before big builds and keep at least 6 GB free.
 
 ## Branches and commits
