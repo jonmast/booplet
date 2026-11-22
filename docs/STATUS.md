@@ -1826,3 +1826,33 @@ tests it.
   `crates/ui-rune/README.md`, `docs/port/rune-port.md` §2/P4/P10,
   `docs/port/parity-audit.md` auth rows/probe 7.
 
+
+---
+
+# GTK app removed; Rune is the only UI (2026-11-21, booplet-e6y)
+
+Agent: cleanup for booplet-e6y. No live build was run.
+
+- Deleted `crates/app` (package `booplet-app`, binary `booplet-gtk`, GTK4 +
+  libadwaita) and its workspace membership. `booplet-rune` is now the only
+  desktop binary; `booplet` remains the CLI.
+- `Cargo.lock` no longer resolves gtk4/glib/adwaita/gstreamer/qrcode/blurhash
+  or the GTK app's other dependencies.
+- `flake.nix`: dropped gtk4(+dev), libadwaita(+dev), adwaita-icon-theme,
+  gobject-introspection and the GStreamer packages plus
+  `GST_PLUGIN_SYSTEM_PATH`. Kept Rune's stack (wgpu/winit/fontconfig/vulkan/
+  xkbcommon/wayland/ALSA), openSSL/sqlite, libheif (heic feature), beads/dolt.
+- CI (`ui-rune.yml`): removed the `gtk` job, `booplet-app` from
+  `cargo fmt --check`, and the GTK/GStreamer lines from the environment notes.
+  Release CI was already Rune-only.
+- Scripts: deleted the GTK-only headless-Wayland harness (`snapshot-bin.sh`,
+  `session.sh`, `headless-session.sh`, `layout-responsive.sh`,
+  `kill-leaked-portals.sh`, `pointerd.c`). `check-readonly.sh` keeps every Rune
+  gate (and now checks receipt tracking on the live adapter); `lib.sh` keeps
+  only the tools/sandbox helpers `rune-snap.sh` and `rune-idle.sh` need.
+- `ui-model`: removed the comments that described the GTK app as a current
+  consumer; the shared shapes and policies stay (Rune uses them).
+- `ui-state.json` remains the same path so an upgrade keeps `last_chat` and the
+  read floors; only the GTK-interop wording changed.
+- Images and reports under `docs/qa/` from the GTK era are left as history, as
+  are `docs/research/*` and `docs/decisions/*`.

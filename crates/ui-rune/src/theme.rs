@@ -106,8 +106,8 @@ impl Skin {
     }
 }
 
-/// The fourteen avatar hues the GTK app uses (`crates/app/src/util.rs`), so a
-/// sender keeps the same identity in both clients.
+/// The fourteen avatar hues carried over from the GTK app, so a sender keeps
+/// the same identity a returning user remembers.
 const SENDER_HEX: [&str; 14] = [
     "#d9576b", "#cf7a2a", "#b8872b", "#3f9e63", "#2f8f86", "#3b82c4", "#5865d8", "#7a5bd0",
     "#a25bbd", "#c05a92", "#6b7f3c", "#4a7f9e", "#b25a4a", "#78624f",

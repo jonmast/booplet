@@ -131,7 +131,7 @@ for c in "${PATCHED[@]}" tiny-skia-path; do
     echo "ERROR: $VENDOR/Cargo.toml does not exclude vendor/$c." >&2; exit 1; }
 done
 
-# The default build must be unable to send, exactly as in the GTK crate.
+# The default build must be unable to send.
 if grep -qE '^default\s*=\s*\[.*live-send' crates/ui-rune/Cargo.toml; then
   echo "ERROR: live-send must not be a default feature of ui-rune." >&2
   exit 1

@@ -4,10 +4,10 @@
 //!
 //! Everything here is a pure function of `&[Msg]` and an index, so the rules are
 //! unit-tested without a window and the view only decides *how* to draw a plan.
-//! The grouping rules are the GTK app's (`crates/app/src/ui/chat.rs::grouping`):
-//! a run breaks on a sender, direction or day change, and after a five-minute
-//! gap; a gallery is up to four back-to-back images/videos on one day, drawn by
-//! its first row while the rest collapse.
+//! The grouping rules were carried over from the GTK app: a run breaks on a
+//! sender, direction or day change, and after a five-minute gap; a gallery is
+//! up to four back-to-back images/videos on one day, drawn by its first row
+//! while the rest collapse.
 
 use booplet_ui_model::model::{Media, Msg};
 

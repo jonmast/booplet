@@ -13,7 +13,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 
-if pgrep -af 'target/(debug|release)/(booplet|booplet-gtk)$|target/debug/booplet ' | grep -vq .; then
+if pgrep -af 'target/(debug|release)/booplet$|target/debug/booplet ' | grep -vq .; then
     echo "check-sync-retention: the app or another booplet run is using the live store; close it first" >&2
     exit 2
 fi

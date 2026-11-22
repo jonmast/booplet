@@ -1,7 +1,11 @@
 # beeper-lite — Beeper Desktop UX Reproduction Spec
 
-Goal: document the Beeper desktop app's UX in enough detail to reproduce it in GTK4/libadwaita,
-then translate it into a concrete widget/size spec plus a prioritized "make it feel like Beeper" list.
+Goal: document the Beeper desktop app's UX in enough detail to reproduce it in the Booplet UI,
+plus a prioritized "make it feel like Beeper" list.
+
+> **Historical note:** the widget/size spec in §12 describes the GTK4/libadwaita client that was
+> removed in favour of Rune (booplet-e6y, 2026-11-21). Sections 1–11 are the toolkit-neutral UX
+> reference Rune is built against.
 
 Scope: UI/UX research only (no code). Target reference client: **Beeper Desktop v4** (the 2025 rewrite,
 current in 2026), which is the app beeper-lite is cloning. Where a behavior comes from the older v3 UI

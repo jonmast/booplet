@@ -1,6 +1,6 @@
 //! The shared live-event mapper: Matrix/Beeper event JSON → [`crate::model::Msg`].
 //!
-//! This is the converged form of `crates/app/src/live/timeline.rs`'s `Mapper`.
+//! This is the converged form of the retired GTK app's `Mapper`.
 //! It is pure: no Matrix client, no timeline handle, no thread. `ui-model`'s live
 //! adapter decodes an SDK timeline item into [`EventInput`] and calls
 //! [`map_event`]; fixture tests build the same [`EventInput`] from recorded JSON

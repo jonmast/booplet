@@ -1,11 +1,11 @@
 #![recursion_limit = "512"]
 
-//! Plain, UI-agnostic view models shared by `ui-rune` (and, later, the GTK app).
+//! Plain, UI-agnostic view models for the Rune UI.
 //!
 //! Nothing in this crate knows about a widget toolkit, a window or a GPU. A UI
-//! owns its own state and reads these values; a backend produces them. That is
-//! deliberate: the GTK app keeps its GObject wrapper (`crates/app/src/model.rs`)
-//! for now, and the Rune port consumes the same shapes directly.
+//! owns its own state and reads these values; a backend produces them. The
+//! shapes were carried over from the retired GTK app so the port could be
+//! compared side by side; `crates/ui-rune` consumes them directly.
 
 pub mod backend;
 pub mod cache;

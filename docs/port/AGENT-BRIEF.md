@@ -1,4 +1,8 @@
-# Port agent brief (shared by all Rune port work-package agents)
+# Port agent brief (historical: the Rune port work packages)
+
+> **Historical.** The GTK app (`crates/app`) has been removed (booplet-e6y, 2026-11-21) and the
+> port is complete; Rune is the only UI. The workflow below documents how the port was built.
+> "GTK reference" paths are gone and are only meaningful in git history.
 
 You are porting Booplet (a Rust Beeper/Matrix desktop client) from GTK to Rune. Coordinator
 decided Rune (docs/decisions/ui-toolkit.md). Work happens on branch `ui/rune` in the worktree

@@ -1,5 +1,9 @@
 # GTK vs Rune feature-parity audit
 
+> **Historical.** The GTK app (`crates/app`) was removed on 2026-11-21 (booplet-e6y); Rune is the
+> only UI. This audit records the state at the time of the port, and its `crates/app` paths are
+> historical references.
+
 - **Date:** 2026-11-16
 - **Scope:** GTK daily driver (`crates/app`, branch `main`) vs the Rune port (`crates/ui-rune` +
   `crates/ui-model`, branch `ui/rune` @ `b491fa4`).

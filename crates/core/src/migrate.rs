@@ -105,7 +105,7 @@ pub async fn run(config: &Config) {
     secrets(config).await;
 }
 
-/// [`run`] from a synchronous `main` (the GTK and Rune binaries).
+/// [`run`] from a synchronous `main` (the Rune binary).
 ///
 /// The platform secret stores are async, so this builds a current-thread
 /// runtime. Migration finishes before any window or backend exists, and must

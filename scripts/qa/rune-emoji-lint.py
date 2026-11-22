@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Attachment lint for the composer's emoji picker, over `booplet-rune --trace`.
 
-The GTK picker opened in the middle of the message pane. The port claims a different
+The former GTK picker opened in the middle of the message pane. Rune claims a different
 thing, and this script checks the claim on the runtime's own trace rather than on a
 screenshot:
 

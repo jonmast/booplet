@@ -1,8 +1,8 @@
 //! Outgoing text messages and replies on the live account (feature
 //! `live-send`, off by default).
 //!
-//! This is the Rune port's equivalent of `crates/app/src/live/send.rs`, and the
-//! only module in `ui-model`/`ui-rune` that may call a Matrix outgoing API.
+//! This is the Rune port's equivalent of the retired GTK app's send module, and
+//! the only module in `ui-model`/`ui-rune` that may call a Matrix outgoing API.
 //! `scripts/check-readonly.sh` enforces both halves: the forbidden APIs cannot
 //! appear anywhere else, and this file may not contain a receipt, read marker,
 //! typing notification, edit, redaction, reaction, room or account-data write.

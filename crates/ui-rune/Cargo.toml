@@ -7,7 +7,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [[bin]]
-# The names are distinct so the shared target dir never clobbers the CLI or GTK app.
+# The name is distinct so the shared target dir never clobbers the CLI binary.
 name = "booplet-rune"
 path = "src/main.rs"
 
@@ -20,12 +20,12 @@ default = []
 # The read-only live backend (booplet-core + matrix-sdk). Never on by
 # default: mock builds, snapshots and tests must not open a session.
 live = ["booplet-ui-model/live"]
-# Outgoing messages. The account is READ-ONLY by policy; this feature exists so
-# the GTK feature semantics carry over exactly. It must never be enabled by
-# default and no agent may run it against the live account.
+# Outgoing messages. The account is READ-ONLY by policy; this feature is the
+# one opt-in exception. It must never be enabled by default and no agent may run
+# it against the live account.
 live-send = ["live", "booplet-core/live-send", "booplet-ui-model/live-send"]
 # HEIC/HEIF stills (the iPhone's default photo format), decoded through the
-# system libheif — the same C library the GTK app needs. Off by default: it is
+# system libheif — the same C library the retired GTK app used. Off by default: it is
 # the only dependency in this crate that links a C library, so mock builds,
 # snapshots and CI stay pure Rust. Without it a HEIC bubble keeps its
 # aspect-correct placeholder and reports "no decoder in this build"; the

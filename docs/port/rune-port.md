@@ -1,9 +1,14 @@
 # Booplet on Rune — port architecture and work packages
 
-- **Status:** foundation merged on `ui/rune`; GTK remains the daily driver until parity.
+- **Status:** Rune is the only UI; the GTK app (`crates/app`) was removed on 2026-11-21
+  (booplet-e6y).
 - **Decision:** `docs/decisions/ui-toolkit.md` (Rune wins; rev pinned).
 - **Bake-off evidence:** `docs/experiments/rune/REPORT.md`, reviews A and B.
 - **Crate:** `crates/ui-rune` (bin `booplet-rune`) + `crates/ui-model` (shared, UI-agnostic).
+
+> **Historical note:** this document was written while the GTK app was still the daily driver.
+> References to `crates/app`, "GTK reference" files and GTK bug IDs are historical comparisons
+> and tests of the port's behaviour; those paths no longer exist.
 
 This document is the map for parallel agents: what exists, the rules that keep the port from
 repeating GTK's crash classes, how to verify a change without a compositor, and a package split
@@ -15,8 +20,6 @@ with explicit file ownership so two agents never edit the same file.
 
 ```
 crates/core                     auth, session, sync, roomlist, inbox state, emoji data, media ids
-      │
-crates/app (GTK4)               daily driver; unchanged
       │
 crates/ui-model                 plain view models + fixtures + backend adapters
    model.rs      Chat, Msg, Network, Tick, Media, InboxFilter, Account (no UI types)
@@ -126,8 +129,8 @@ page and is not mounted (or hit-testable) while the compact inbox page is showin
 5. answers `request_older` with `paginate_backwards` and re-sends the mapped page.
 
 Rich mapping (media textures, edits, redactions, reactions on redactions, per-message profiles,
-delivery reports) still lives in `crates/app/src/live/timeline.rs`; package P8 converges it into
-`ui-model` behind plain structs. The GTK app must keep building throughout.
+delivery reports) lives in `ui-model::live_map` behind plain structs (the P8 convergence). The
+workspace must keep building throughout.
 
 ---
 
@@ -863,8 +866,8 @@ window is in and tested in-process (no account is opened).
 entries to paths (or a mirror clone), an offline clean-cache build job, a CI job running
 `rune-snap.sh` + motion lint + `check-readonly.sh`, and the written bump checklist: bump the rev,
 build, render the reference matrix, diff PNGs and trace geometry, review the changelog, commit.
-**Acceptance:** `cargo build --locked` from a clean cache; strict snapshot job green; GTK still
-builds. **Depends:** none; do before the first upstream bump.
+**Acceptance:** `cargo build --locked` from a clean cache; strict snapshot job green. **Depends:**
+none; do before the first upstream bump.
 
 **Status (P9, 2026-11-15): delivered — vendored, offline, gated; CI written but not yet run.**
 - **Vendored tree.** `vendor/rune` is a byte-for-byte copy of `anomalyco/rune@2c4cf4d9` (29 MB,
@@ -898,18 +901,17 @@ builds. **Depends:** none; do before the first upstream bump.
   `build` (`cargo fetch`, then `--locked --offline`, then asserts no `~/.cargo/git/checkouts/rune-*`
   was created and the lock names no Rune remote), `tests` (ui-model + ui-rune), `snapshots`
   (`RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh`: matrix, strips, traces, motion lint, emoji
-  colour/lint, strict golden compare; Mesa lavapipe ICD for a runner with no GPU stack), `gtk`
-  (`cargo check -p booplet-app`). Everything runs through `nix develop`; the file's header
+  colour/lint, strict golden compare; Mesa lavapipe ICD for a runner with no GPU stack).
+  Everything runs through `nix develop`; the file's header
   lists the system deps each job relies on. Runs headless: no compositor, no display.
 - **Bump checklist.** The ADR now has "Bumping Rune" (recorded rev → changelog review → re-copy +
   `REV` + sums → lock re-resolve and its diff read → build/tests → reference matrix strict with
-  every changed PNG reviewed → trace-geometry/run-count diff → read-only + GTK + pin gates →
+  every changed PNG reviewed → trace-geometry/run-count diff → read-only + pin gates →
   sliced commits → rollback), plus a bump log.
 - **Acceptance evidence (run here).** At the vendoring commit, `RUNE_SNAP_STRICT=1
   scripts/qa/rune-snap.sh` rendered all 80 goldens with **zero** git changes and every lint green
   (motion: 1–61 animations per run, longest 1150 ms (bounded QR pulse), 0 off-window, 0 left
-  animating; emoji: anchor 8 pt, width 630 pt); `cargo check -p booplet-app` green;
-  `cargo build --locked --offline` green.
+  animating; emoji: anchor 8 pt, width 630 pt); `cargo build --locked --offline` green.
 - **Gaps.** The workflow has not been run on GitHub: `nix develop` on a stock runner and the
   `nixpkgs#mesa` lavapipe ICD path are unexercised (they are the two things to watch on its first
   run). "Offline" means no network *for Rune* and no git checkout: the crates.io cache is still
@@ -1089,8 +1091,8 @@ already gated. **Acceptance:** mock-server tests only; the user performs any liv
   `ui-rune::send_live`'s unit tests prove the double gate, the reply target hand-off, the live
   retry and that a default build keeps a refused draft.
 - **Gates.** `cargo test -p booplet-ui-model -p booplet-rune` (my slices),
-  `cargo check -p booplet-rune --features live` and `--features live,live-send`, and
-  `cargo check -p booplet-app` pass; `scripts/check-readonly.sh` is green. Goldens and motion
+  `cargo check -p booplet-rune --features live` and `--features live,live-send` pass;
+  `scripts/check-readonly.sh` is green. Goldens and motion
   lint are unchanged (no new scene: the clock appears inside the existing timeline/inbox rows).
 - **Gaps / for the user.** No agent may run a live-send build, so the real path is unexercised
   against the account: the coordinator/user must do the first live send (see the report for the
@@ -1106,7 +1108,6 @@ already gated. **Acceptance:** mock-server tests only; the user performs any liv
 - `scripts/check-readonly.sh` and `scripts/qa/check-rune-pin.sh` green.
 - New/changed screens have a snapshot in `docs/qa/rune/`; motion scenes pass the lint.
 - No new `unwrap`/`expect`/`panic!`/`RefCell` outside tests; new keys are newtypes.
-- GTK `crates/app` still builds (`cargo check -p booplet-app`).
 
 ---
 

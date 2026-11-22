@@ -5,7 +5,7 @@
 //! paint the same avatar. It lives outside `mock` because the live binary links
 //! it too.
 
-/// FxHash-style 64-bit hash (identical to `crates/app/src/util.rs`).
+/// FxHash-style 64-bit hash (identical to the retired GTK app's).
 pub fn hash64(s: &str) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in s.bytes() {

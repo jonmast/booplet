@@ -1,5 +1,6 @@
-//! Deterministic fixtures: the same 1,000-chat Beeper account the GTK app's
-//! `MockBackend` fabricates (same PRNG, seed, pools and weights), in plain data.
+//! Deterministic fixtures: the same 1,000-chat Beeper account the retired GTK
+//! app's `MockBackend` fabricated (same PRNG, seed, pools and weights), in plain
+//! data.
 //!
 //! The account is a fixture, not a simulation: the UI owns sending, drafts and
 //! local mutations. That is what keeps the Rune state single-owner and makes the
@@ -16,7 +17,7 @@ use crate::model::{Account, Chat, Media, Msg, Network, Reaction, ReplyRef, Tick,
 use crate::seed::hash64;
 
 // ---------------------------------------------------------------------------
-// Deterministic PRNG (identical to crates/app/src/backend.rs)
+// Deterministic PRNG (identical to the retired GTK backend's)
 // ---------------------------------------------------------------------------
 
 pub struct Rng(u64);
@@ -97,7 +98,7 @@ pub fn now_secs() -> i64 {
 }
 
 // ---------------------------------------------------------------------------
-// Pools (copied from crates/app/src/backend.rs)
+// Pools (copied from the retired GTK backend)
 // ---------------------------------------------------------------------------
 
 const FIRST: &[&str] = &[

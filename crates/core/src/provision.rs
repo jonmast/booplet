@@ -343,7 +343,7 @@ pub enum ProvisioningError {
 
 /// The provisioner for one bridge network.
 ///
-/// Implementations are synchronous: the wizard calls them from the GTK thread
+/// Implementations are synchronous: the wizard calls them from the UI thread
 /// (the mock is instant; the real client can block for a round-trip and is
 /// only reachable with `live-send` enabled).
 pub trait Provisioning {

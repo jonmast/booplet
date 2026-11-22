@@ -724,7 +724,7 @@ fn a_stale_or_missing_last_chat_falls_back_to_the_first_row() {
         .unwrap_or_default();
     assert_eq!(state.selected, expected, "an unknown id is ignored");
 
-    // The GTK app's other keys are preserved when Rune writes its own.
+    // Unknown keys already in the file are preserved when Rune writes its own.
     let body = std::fs::read_to_string(&path).unwrap_or_default();
     assert!(body.contains("room-that-was-archived"));
     save_last_chat_in(&path, "room-b");

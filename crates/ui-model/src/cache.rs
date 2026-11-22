@@ -5,9 +5,9 @@
 //! over the value type (`Pixels`, a texture handle, a decoded RGBA buffer) so
 //! eviction is unit-tested without a display or a GPU.
 //!
-//! Converted from the GTK app's `media_cache.rs` so both UIs share one policy:
+//! The policy was carried over from the retired GTK app's `media_cache.rs`:
 //! failed keys are remembered and never retried in a loop, and the cache is
-//! bounded by entry count (the port bounds bytes in the media package).
+//! bounded by entry count (Rune bounds bytes in the media package).
 //!
 //! [`WeightedCache`] is the byte-weighted variant for media whose entries vary
 //! from tens of kilobytes (an avatar) to megabytes (a bubble); it leaves

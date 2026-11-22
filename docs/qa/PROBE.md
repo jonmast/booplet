@@ -1,4 +1,8 @@
-# QA probe instructions (read fully before starting)
+# QA probe instructions (historical — GTK app)
+
+> **Historical.** The GTK app and its headless-Wayland harness were removed (booplet-e6y,
+> 2026-11-21). Rune QA uses `scripts/qa/rune-snap.sh` / `rune-idle.sh` and the in-process tests;
+> the instructions below are kept as a record of the GTK-era probe.
 
 You are a small, focused, skeptical QA probe for beeper-lite (Rust GTK4/libadwaita Beeper clone).
 Your job is to find problems in ONE narrow area, fast. Report-only: never edit source, scripts, or

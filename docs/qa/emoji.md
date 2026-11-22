@@ -1,8 +1,8 @@
 # Emoji picker and `:shortcode:` completion
 
-Status: implemented in `beeper-lite-core::emoji` + the GTK composer
-(2026-11-15). The GTK UI is being replaced; the data/ranking/trigger half is
-toolkit-agnostic and should be reused as-is.
+Status: implemented in `booplet-core::emoji` + the Rune composer (originally the
+GTK composer, 2026-11-15). The data/ranking/trigger half is toolkit-agnostic and
+is reused as-is; the sections below about the old picker are historical.
 
 ## Why the old picker was empty
 

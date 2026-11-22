@@ -2,7 +2,7 @@
 //! decoder (behind the `heic` feature, linked against the system libheif).
 //!
 //! Why a feature: HEIC is HEVC inside ISO-BMFF, and no Rust decoder in this
-//! tree can read it. The GTK app needs libheif for the same reason. A chat that
+//! tree can read it. The former GTK app needed libheif for the same reason. A chat that
 //! receives an iPhone photo must still do something sensible with it, so this
 //! module splits in two:
 //!

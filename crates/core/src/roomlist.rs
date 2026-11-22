@@ -65,7 +65,7 @@ const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
 // Pure data
 // ---------------------------------------------------------------------------
 
-/// One inbox row. Plain data: the GTK app maps it to its own `ChatData`, the
+/// One inbox row. Plain data: the Rune UI maps it to its own view model, the
 /// CLI renders it directly, and the local row cache serialises it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoomRow {

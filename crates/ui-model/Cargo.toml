@@ -12,8 +12,8 @@ default = []
 # mock builds, snapshots and CI never touch a session, a store or the network.
 live = ["dep:matrix-sdk", "dep:matrix-sdk-ui", "dep:matrix-sdk-base", "dep:tokio", "dep:futures-util", "dep:tracing"]
 # Outgoing text and replies (P12). The account is READ-ONLY by policy; this
-# feature exists so the port can opt in exactly like the GTK crate. It must
-# never be on by default and no agent may run it against the live account.
+# feature is the one opt-in exception. It must never be on by default and no
+# agent may run it against the live account.
 live-send = ["live"]
 
 [dependencies]

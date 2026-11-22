@@ -11,8 +11,8 @@
 //!
 //! The rich mapping (per-message profiles, Beeper delivery reports, edits,
 //! redactions, stickers, link previews, media specs, reactions) lives in
-//! [`crate::live_map`], shared with fixture tests and the GTK app. This file is
-//! the SDK adapter:
+//! [`crate::live_map`], shared with fixture tests. This file is the SDK
+//! adapter:
 //!
 //! 1. `eventcache::seed_from_history` seeds an empty room in one round-trip
 //!    instead of matrix-sdk's 3 s `prev_batch` wait;

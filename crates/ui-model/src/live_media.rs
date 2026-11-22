@@ -1,13 +1,15 @@
 //! Fetching timeline media and avatars through matrix-sdk's media cache.
 //!
-//! Converged from the GTK app's `MediaSpec::fetch` / `fetch_full` so both UIs
-//! request the same bytes for the same event. It is read-only: `get_media_content`
-//! downloads and decrypts; there is no upload or send path here.
+//! Converged from the retired GTK app's `MediaSpec::fetch` / `fetch_full`, so a
+//! request matches what that client fetched for the same event. It is
+//! read-only: `get_media_content` downloads and decrypts; there is no upload or
+//! send path here.
 //!
 //! The *returned bytes are still encoded* (JPEG, PNG, WebP, GIF, HEIC). Rune's
 //! `ImageCache::load` decodes and builds mips on a worker thread, so this crate
-//! does not re-encode (the GTK app re-encoded to PNG because its GDK loader had
-//! no JPEG module on the target host — a toolkit problem, not a data problem).
+//! does not re-encode (the GTK app had to re-encode to PNG because its GDK
+//! loader had no JPEG module on the target host — a toolkit problem, not a data
+//! problem).
 
 use anyhow::{Context, Result};
 use matrix_sdk::Client;

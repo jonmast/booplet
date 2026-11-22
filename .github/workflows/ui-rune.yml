@@ -19,20 +19,17 @@
 #               Strict fails if a committed PNG under docs/qa/rune/ changed. CI renders on
 #               lavapipe, so the comparison allows 0.2% of a frame's pixels to differ
 #               (`RUNE_SNAP_TOLERANCE`): driver antialiasing, not a visual change.
-#   gtk         `cargo check -p booplet-app`: the port must not break the GTK daily driver.
 #
 # Environment: everything goes through `nix develop` (flake.nix), which is the only definition of
 # this project's toolchain. The default shell supplies, for the whole workspace:
 #   - rustc/cargo/clippy/rustfmt (no rustup on the host),
 #   - pkg-config, cmake, perl, openssl, sqlite, dbus (core), git,
-#   - GTK: gtk4, gtk4.dev, libadwaita, libadwaita.dev, gobject-introspection, adwaita-icon-theme,
 #   - Rune's native links and dlopens: libxkbcommon, wayland, vulkan-loader, libGL, fontconfig,
-#     freetype, and LD_LIBRARY_PATH/VK_ICD_FILENAMES/FONTCONFIG_FILE wired in shellHook,
-#   - media: gstreamer + base/good for GTK voice/video.
+#     freetype, and LD_LIBRARY_PATH/VK_ICD_FILENAMES/FONTCONFIG_FILE wired in shellHook.
 # The snapshot job additionally needs a Vulkan ICD in CI (a runner has no /run/opengl-driver);
 # it installs Mesa's software rasteriser (lavapipe) through `nix shell nixpkgs#mesa` and points
 # VK_ICD_FILENAMES at it. No compositor, X server or Wayland session is used anywhere: every Rune
-# run is offscreen (`--snap`/`--strip`/`--trace`) and every GTK command is `cargo check`.
+# run is offscreen (`--snap`/`--strip`/`--trace`).
 name: ui-rune
 
 on:
@@ -161,7 +158,7 @@ jobs:
       # Our crates only: `--all` would also check the vendored Rune tree, which keeps upstream's style.
       - name: cargo fmt --check
         run: |
-          nix develop -c cargo fmt --check -p booplet-app -p booplet-cli -p booplet-core \
+          nix develop -c cargo fmt --check -p booplet-cli -p booplet-core \
             -p booplet-ui-model -p booplet-rune
       - name: "cargo clippy --all-targets (crate denies: unwrap/expect/panic)"
         run: |
@@ -212,23 +209,3 @@ jobs:
           path: |
             docs/qa/rune/
           retention-days: 7
-
-  gtk:
-    name: gtk app still builds
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - uses: DeterminateSystems/nix-installer-action@main
-      - uses: DeterminateSystems/magic-nix-cache-action@main
-      # The crates.io registry cache only: `target` is 10+ GB here and the repository's whole
-      # cache budget is 10 GB, so caching it would evict the other jobs. A cold build is ~10 min.
-      - uses: actions/cache@v4
-        with:
-          path: ~/.cargo/registry
-          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
-          restore-keys: cargo-registry-
-      - name: cargo check -p booplet-app (GTK4 + libadwaita from the devshell)
-        run: |
-          nix develop -c cargo fetch --locked
-          nix develop -c cargo check --locked --offline -p booplet-app

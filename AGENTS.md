@@ -1,7 +1,7 @@
 # Agent Instructions
 
 Booplet: read-only Beeper desktop client in Rust (`crates/core`, `crates/cli`,
-`crates/app`, `crates/ui-model`, `crates/ui-rune`). Product constraints live in
+`crates/ui-model`, `crates/ui-rune`; Rune is the only UI). Product constraints live in
 [PLAN.md](PLAN.md); progress in [docs/STATUS.md](docs/STATUS.md).
 
 ## Build and check

@@ -929,7 +929,7 @@ impl AppState {
 
     /// The composer may send. The live account is read-only unless the
     /// `live-send` feature is compiled in *and* the backend has an outgoing
-    /// path; the mock is always writable. This is the same gate as the GTK app.
+    /// path; the mock is always writable.
     pub fn can_compose(&self) -> bool {
         if self.backend.is_live() {
             cfg!(feature = "live-send") && self.backend.can_send()
@@ -1542,7 +1542,8 @@ impl AppState {
 
     /// Remember `id` as the newest entry of the MRU list (⌃⇥ walks it) and reset the
     /// walk to the top, because a plain switch is a new starting point. The list is
-    /// persisted in the versioned settings store (P7), not GTK's `ui-state.json`.
+    /// persisted in the versioned settings store (P7), not the legacy
+    /// `ui-state.json`.
     fn note_recent(&mut self, id: &str) {
         if id.is_empty() {
             return;
@@ -3496,8 +3497,9 @@ impl Default for AppState {
 // The last opened chat (`ui-state.json`)
 // ---------------------------------------------------------------------------
 
-/// The GTK app's UI-state file name. Both UIs read `last_chat` from the same
-/// place because both write the same data dir; Rune preserves every other key.
+/// The store Rune inherited from the GTK app: `last_chat` plus the local read
+/// floors in `ui-state.json` in the core data dir. Rune keeps the same path and
+/// preserves every other key, so upgrading from the GTK app keeps the open chat.
 pub const UI_STATE_FILE: &str = "ui-state.json";
 
 /// Where the last-chat store lives: an explicit `BOOPLET_UI_STATE` file, or
@@ -3566,8 +3568,8 @@ pub fn load_read_floors_in(
 }
 
 /// Write `last_chat` and the local read floors into a `ui-state.json`, keeping
-/// every other key the GTK app (or a later version) put there. Best effort: a
-/// read-only home directory must not take the UI down.
+/// every other key already in the file (from the GTK app or a later version).
+/// Best effort: a read-only home directory must not take the UI down.
 pub fn save_ui_state_in(
     path: &std::path::Path,
     chat_id: &str,
@@ -3612,7 +3614,7 @@ pub fn save_ui_state_in(
 }
 
 /// Write only `last_chat`, preserving any read floors already stored (the live
-/// integration test and the GTK-compatible path use this).
+/// integration test and the legacy import path use this).
 pub fn save_last_chat_in(path: &std::path::Path, chat_id: &str) {
     let floors = load_read_floors_in(path);
     save_ui_state_in(path, chat_id, &floors);

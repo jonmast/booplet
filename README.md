@@ -23,10 +23,15 @@ forbidden APIs.
 ## Layout
 
 ```
-crates/core   UI-agnostic: login, session/secrets, Matrix client, sync, report,
-              room classification (network / DM / infra) and inbox precedence
-crates/cli    `booplet` testing CLI (login, recover, sync-report, status, logout, probe)
+crates/core      UI-agnostic: login, session/secrets, Matrix client, sync, report,
+                 room classification (network / DM / infra) and inbox precedence
+crates/cli       `booplet` testing CLI (login, recover, sync-report, status, logout, probe)
+crates/ui-model  plain view models, mock fixtures and the read-only live adapter
+crates/ui-rune   the Rune desktop app (`booplet-rune`), the only UI
 ```
+
+The GTK app (`crates/app`, `booplet-gtk`) was removed once Rune reached parity;
+`booplet-rune` is the app users install as "booplet".
 
 ## Development
 

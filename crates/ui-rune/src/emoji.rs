@@ -2,8 +2,8 @@
 //!
 //! Data and ranking are not duplicated here: `booplet_core::emoji` owns the dataset
 //! (Unicode 18 / gemoji shortcodes), the trigger rules, the tier ranking and the recents
-//! algebra, and the GTK app reads the same code. This module is the UI seam the composer
-//! view needs:
+//! algebra; the retired GTK app read the same code. This module is the UI seam the
+//! composer view needs:
 //!
 //! * what the picker shows for a query, a category, or nothing typed yet;
 //! * where the active cell is, given the grid's column count;

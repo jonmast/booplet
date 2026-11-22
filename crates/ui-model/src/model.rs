@@ -1,8 +1,8 @@
 //! Plain data for an inbox row and a timeline row.
 //!
-//! These are the shapes a view reads. They intentionally mirror the GTK app's
-//! `ChatData`/`MsgData` fields (so the port can be compared side by side) while
-//! staying free of GObject or Rune types.
+//! These are the shapes a view reads. They mirror the retired GTK app's
+//! `ChatData`/`MsgData` fields (so the port could be compared side by side)
+//! while staying free of GObject or Rune types.
 
 use serde::{Deserialize, Serialize};
 
@@ -450,8 +450,8 @@ impl Msg {
 // ---------------------------------------------------------------------------
 
 /// One bridge login's state. `com.beeper.bridge_state` sends ten coarse states;
-/// the accounts surface must show every one of them (the GTK probe's P3-0
-/// listed them as the ux-spec vocabulary). The older five-variant model could
+/// the accounts surface must show every one of them (the ux-spec vocabulary).
+/// The older five-variant model could
 /// not tell "backfilling" from "connecting" or "needs attention" from
 /// "bridge unreachable", which is exactly the difference that decides whether
 /// the row offers Reconnect, Restart or nothing.

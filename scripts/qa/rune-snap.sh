@@ -117,7 +117,7 @@ snap "scene-inbox-hover-1000.png" --size 1000x800 --scale 2 --at 0.4 \
 snap "scene-inbox-disconnected-1000.png" --size 1000x800 --scale 1.5 --at 0.2 --scene inbox-disconnected
 # D1 — the favourites grid: nine unarchived pins across two lines, with an
 # unread, a mention, a muted chat and the open chat's ring. At 400 the shell is
-# compact and has no inbox at all (GTK's compact mode has none either), so that
+# compact and has no inbox at all (as the former GTK compact mode did), so that
 # frame is the compact-layout evidence, not a second grid.
 snap "scene-inbox-favourites-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene inbox-favourites
 snap "scene-inbox-favourites-1400.png" --size 1400x800 --scale 1.5 --at 0.4 --scene inbox-favourites

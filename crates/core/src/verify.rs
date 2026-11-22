@@ -16,7 +16,7 @@
 //!
 //! The driver is deliberately UI-agnostic: it reports progress through an
 //! `mpsc` channel, takes confirm/mismatch/cancel decisions from another, and
-//! exposes English emoji names for terminals or a GTK label.
+//! exposes English emoji names for terminals or a UI label.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};

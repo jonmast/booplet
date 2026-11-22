@@ -372,7 +372,7 @@ pub struct Settings {
     /// (`view::accounts::row_id`: bridge/login id, else the network).
     pub accounts: BTreeMap<String, AccountNotify>,
     /// The quick switcher's most-recently-used chat ids, newest first (P7).
-    /// Persisted here rather than in the GTK `ui-state.json`: this file is the
+    /// Persisted here rather than in the legacy `ui-state.json`: this file is the
     /// port's own versioned store, and a stale list is filtered against the
     /// inbox at launch, so a chat that left the account can never reopen.
     pub recent: Vec<String>,

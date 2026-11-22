@@ -1,10 +1,11 @@
 //! The inbox chrome around the list: the pane header, the filter chips (with
 //! the per-network breakdown) and the empty states.
 //!
-//! This port has **no icon rail**. GTK's rail spaces (Inbox/Archive) are two of
-//! the filter chips and its per-network buttons are the network chips below
-//! them, so every navigation entry point is one flat chip cluster above the
-//! list; search and settings live in the header. See "Responsive shell" in
+//! This port has **no icon rail**. The former GTK app's rail spaces
+//! (Inbox/Archive) are two of the filter chips and its per-network buttons are
+//! the network chips below them, so every navigation entry point is one flat
+//! chip cluster above the list; search and settings live in the header. See
+//! "Responsive shell" in
 //! `docs/port/rune-port.md` for the divergence.
 //!
 //! Counts are unread *chats*, never messages, and a network count is a
@@ -359,13 +360,13 @@ fn network_chip(s: &AppState, net: Network, sk: &Skin) -> El {
 // ---------------------------------------------------------------------------
 //
 // Beeper's favourites strip is "favourite or pinned, unarchived, newest first, at
-// most nine" (`crates/app/src/ui/inbox.rs::rebuild_favorites`). This model has
-// pins and no separate favourite flag, so a pin *is* a favourite. The strip is a
+// most nine" (the rule the GTK app implemented). This model has pins and no
+// separate favourite flag, so a pin *is* a favourite. The strip is a
 // wrap grid (five columns at the 320 pt sidebar) rather than GTK's one scrolling
 // row: every favourite is visible without a horizontal scroll gesture Rune has
 // no affordance for.
 
-/// At most nine favourite avatars, like GTK.
+/// At most nine favourite avatars, as in the GTK app.
 pub const FAV_MAX: usize = 9;
 /// The strip's own side padding, on both edges.
 const FAV_PAD: f32 = 12.0;
@@ -454,15 +455,15 @@ pub fn favourite_chats(s: &AppState) -> Vec<&Chat> {
     favs
 }
 
-/// GTK shows favourites in the Inbox's own space only: not in the Archive, and
-/// not under a per-network breakdown.
+/// The GTK app showed favourites in the Inbox's own space only: not in the
+/// Archive, and not under a per-network breakdown.
 pub fn favourites_visible(s: &AppState) -> bool {
     !matches!(s.filter, InboxFilter::Archived | InboxFilter::Network(_))
         && s.chats.iter().any(|c| c.pinned && !c.archived)
 }
 
-/// A favourite's caption: GTK shows the name's first word, truncated, so two
-/// long names cannot make neighbouring cells uneven.
+/// A favourite's caption: the GTK app showed the name's first word, truncated,
+/// so two long names cannot make neighbouring cells uneven.
 fn first_word(name: &str) -> String {
     let word = name.split_whitespace().next().unwrap_or(name);
     word.chars().take(9).collect()

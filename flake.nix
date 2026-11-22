@@ -77,30 +77,15 @@
             sqlite
             dbus
   
-            # GUI stack, needed from phase 2 onwards (kept here so the shell is stable).
-            gtk4
-            gtk4.dev
-            libadwaita
-            libadwaita.dev
-            # Rune's winit/wayland stack links these directly; fontique and wgpu
-            # also dlopen fontconfig/vulkan at runtime. Keeping them in the shell
-            # puts their lib dirs in NIX_LDFLAGS for `cargo test` and the app.
+            # Rune's GUI stack. winit/wayland link these directly; fontique and
+            # wgpu also dlopen fontconfig/vulkan at runtime. Keeping them in the
+            # shell puts their lib dirs in NIX_LDFLAGS for `cargo test` and the app.
             libxkbcommon
             wayland
             vulkan-loader
             libGL
             fontconfig
             freetype
-            # Runtime icon theme — part of the ad-hoc shell crates/app was built
-            # with (docs/STATUS.md "App shell"); not needed to compile.
-            adwaita-icon-theme
-            gobject-introspection
-  
-            # Media: voice-note playback (playbin) and GtkVideo. Plugins must be
-            # on GST_PLUGIN_SYSTEM_PATH below for the app's pool.
-            gst_all_1.gstreamer
-            gst_all_1.gst-plugins-base
-            gst_all_1.gst-plugins-good
             # Rune's voice notes (Batch C) decode in Rust and write through
             # cpal's ALSA host. The devshell needs alsa.pc to build alsa-sys;
             # runtime ALSA is PipeWire's plugin on this host.
@@ -126,7 +111,7 @@
             # cheap without it (PLAN.md disk rule).
             export CARGO_INCREMENTAL=0
             export RUST_BACKTRACE="''${RUST_BACKTRACE:-1}"
-            # Rune (and GTK's fontconfig) load libraries by soname at runtime:
+            # Rune loads libraries by soname at runtime:
             # fontique dlopens libfontconfig.so.1 and wgpu dlopens
             # libvulkan/libEGL, and a Nix devShell puts no library directories on
             # the loader path. Keep them on the path for every process started
@@ -157,13 +142,6 @@
             if [[ -z "''${VK_ICD_FILENAMES:-}" && -d /run/opengl-driver/share/vulkan/icd.d ]]; then
               export VK_ICD_FILENAMES=/run/opengl-driver/share/vulkan/icd.d/radeon_icd.x86_64.json:/run/opengl-driver/share/vulkan/icd.d/lvp_icd.x86_64.json
             fi
-            export GST_PLUGIN_SYSTEM_PATH_1_0="${
-              pkgs.lib.makeSearchPathOutput "lib" "lib/gstreamer-1.0" (with pkgs.gst_all_1; [
-                gstreamer
-                gst-plugins-base
-                gst-plugins-good
-              ])
-            }"
             # `booplet` is a workspace binary in the shared target dir; build it on
             # first entry so `nix develop -c booplet ...` works from a fresh clone.
             if [[ ! -x "$CARGO_TARGET_DIR/debug/booplet" ]]; then

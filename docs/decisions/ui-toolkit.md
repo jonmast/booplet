@@ -1,5 +1,8 @@
 # ADR 0001 — UI toolkit for the beeper-lite port: Rune
 
+> **Update (2026-11-21):** the GTK app (`crates/app`) has been removed in favour of Rune
+> (booplet-e6y). Rune is the only UI; the decision below stands.
+
 - **Status:** accepted (2026-11-15)
 - **Deciders:** coordinator, from two independent bake-off reviews
 - **Scope:** every surface currently in `crates/app` (GTK4 + libadwaita); `crates/core` and the

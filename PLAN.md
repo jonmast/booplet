@@ -38,7 +38,8 @@ Research: docs/research/01-environment.md, 02-beeper-protocol.md, 03-tech-stack.
 
 ## Stack (decided)
 - Rust, Cargo workspace. `core` crate (UI-agnostic: auth, sync, room classification, inbox model,
-  bridges) + `app` crate (GTK4 + libadwaita via gtk4-rs). matrix-sdk / matrix-sdk-ui 0.19.x
+  bridges) + `ui-model` (plain view models) + `ui-rune` (the Rune UI; vendored, pinned). matrix-sdk /
+  matrix-sdk-ui 0.19.x
   (SyncService + RoomListService + Timeline over Simplified Sliding Sync, which Beeper supports).
   Fractal = code donor only. License AGPL-3.0.
 - Desktop is Hyprland/Wayland on NixOS (not GNOME): no GNOME-only services; secrets via
@@ -70,7 +71,7 @@ Research: docs/research/01-environment.md, 02-beeper-protocol.md, 03-tech-stack.
    full account, E2EE decryption of latest messages, bridge_state accounts, room classification
    (network, DM/group, infra-hidden), inbox state. Measure first-sync time, warm start, RSS.
    Fallback if SSS E2EE is broken: classic /sync via matrix-sdk, or gomuks-backend architecture.
-2. App shell: GTK4 window, login + recovery flow, virtualized inbox list with network icons, timeline
+2. App shell: Rune window, login + recovery flow, virtualized inbox list with network icons, timeline
    view (text, replies, reactions, edits, send status), composer, read-only by default.
 3. Beeper richness: link previews, media/galleries, voice, per-message profiles, room_features gating,
    inbox actions (archive/pin/mute/unread), typing, receipts, notifications (libnotify/portal).

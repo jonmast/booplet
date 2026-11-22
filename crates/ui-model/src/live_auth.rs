@@ -1,7 +1,7 @@
 //! Beeper sign-in for the live backend: email → emailed code → Matrix session
 //! → recovery code (or a skip).
 //!
-//! This is the Rune port of `crates/app/src/live/auth.rs`, driven by
+//! This is the Rune port of the retired GTK app's live auth flow, driven by
 //! [`crate::backend::AuthRequest`] and reporting through
 //! [`crate::backend::AuthEvent`]. It runs on [`LiveBackend`]'s tokio runtime, so
 //! the UI thread never blocks on Beeper or Matrix.

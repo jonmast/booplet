@@ -1,5 +1,9 @@
 # QA backlog (coordinator-owned)
 
+> **Historical:** this backlog drove the GTK app's headless QA loop. The GTK app and its harness
+> were removed on 2026-11-21 (booplet-e6y); Rune QA is `scripts/qa/rune-snap.sh` plus the
+> in-process tests.
+
 Loop: small parallel QA probes on headless displays (scripts/qa) -> triage -> serialized fix batches
 (one fix agent at a time) -> headless re-verify -> periodic real-display (Hyprland) verification.
 
