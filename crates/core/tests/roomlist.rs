@@ -6,8 +6,8 @@
 
 use booplet_core::classify::ChatType;
 use booplet_core::roomlist::{
-    RoomDiff, RoomListModel, RoomRow, arrival_from, message_preview_from_json, network_counts,
-    per_message_displayname, preview_from_events,
+    RoomDiff, RoomListModel, RoomRow, arrival_from, live_arrivals, message_preview_from_json,
+    network_counts, per_message_displayname, preview_from_events,
 };
 use serde_json::json;
 
@@ -555,4 +555,41 @@ fn an_undecryptable_newest_message_is_an_arrival_with_no_body() {
     let arrival = arrival_from(Some(&old), &next).expect("arrival");
     assert!(arrival.utd);
     assert_eq!(arrival.body, None, "never the ciphertext");
+}
+
+#[test]
+fn the_first_response_of_a_stream_and_a_stale_backlog_are_quiet() {
+    let old = row("!plain:beeper.local");
+    let fresh = arrival_from(Some(&old), &moved(&old)).expect("a new message");
+    let live_at = fresh.ts_ms;
+
+    // Normal: the message arrived after the stream went live.
+    assert_eq!(
+        live_arrivals(vec![fresh.clone()], false, live_at).len(),
+        1,
+        "a live message notifies"
+    );
+
+    // Startup, warm start, reconnect: the generation's first response is catch-up.
+    assert!(
+        live_arrivals(vec![fresh.clone()], true, live_at).is_empty(),
+        "initial sync and catch-up are silent"
+    );
+
+    // A backlog split over several responses: its messages predate the stream.
+    let mut stale = fresh.clone();
+    stale.ts_ms = live_at - 5 * 60_000;
+    assert!(
+        live_arrivals(vec![stale], false, live_at).is_empty(),
+        "backfill from before the stream went live is silent"
+    );
+
+    // Ordinary clock skew (a message timestamped 20 s before "now") still counts.
+    let mut skewed = fresh;
+    skewed.ts_ms = live_at - 20_000;
+    assert_eq!(
+        live_arrivals(vec![skewed], false, live_at).len(),
+        1,
+        "the slack absorbs skew without hiding a real message"
+    );
 }

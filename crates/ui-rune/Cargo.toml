@@ -39,11 +39,11 @@ booplet-core = { path = "../core" }
 booplet-ui-model = { path = "../ui-model" }
 anyhow.workspace = true
 chrono.workspace = true
+tracing.workspace = true
 # The versioned settings store (`src/settings.rs`). Both are already in the
 # workspace graph through `booplet-ui-model`, so this adds no new package.
 serde.workspace = true
-serde_json.workspace = true
-# Voice notes (Batch C): pure-Rust decode, no C library and no GStreamer.
+serde_json.workspace = true# Voice notes (Batch C): pure-Rust decode, no C library and no GStreamer.
 # Opus comes through `opuscule` (an Opus decoder in Rust); symphonia covers the
 # Ogg/Vorbis, MP3, AAC-in-MP4 and WAV a bridge may send. Both are already in
 # Cargo.lock through Rune's optional macOS `ogg-audio` feature.
@@ -55,3 +55,11 @@ opuscule.workspace = true
 # there. Target-gating keeps the macOS cross-check free of alsa-sys.
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = "0.18"
+# Desktop notifications (booplet-184): one thread with a current-thread runtime
+# talks `org.freedesktop.portal.Notification` / `org.freedesktop.Notifications`
+# over the session bus (`src/notify_desktop.rs`). zbus 6 is already compiled
+# into the app through Rune's default `dbus` feature and tokio/futures-util are
+# workspace dependencies, so this adds no new package.
+zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
+tokio.workspace = true
+futures-util.workspace = true

@@ -49,6 +49,10 @@ pub mod media_voice;
 pub mod motion;
 pub mod network_marks;
 pub mod notify;
+/// The real notifier over D-Bus (booplet-184). Linux only: the two interfaces
+/// it speaks are freedesktop ones, and macOS/Windows keep [`notify::Noop`].
+#[cfg(target_os = "linux")]
+pub mod notify_desktop;
 #[cfg(not(feature = "live"))]
 pub mod photos;
 pub mod search_hits;

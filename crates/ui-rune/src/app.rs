@@ -478,11 +478,20 @@ pub struct AppState {
     /// and centred, exactly as a loaded-page jump is.
     pub pending_context: Option<String>,
     /// When an arriving message earns a toast, and whether a desktop note would
-    /// go out at all (P11; P5's notifications page drives the same flags).
-    pub notify_policy: crate::notify::Policy,
+    /// go out at all. Derived from the Notifications settings page
+    /// ([`crate::notify::policy_from`]), never stored twice.
+    ///
     /// The desktop seam. [`crate::notify::Noop`] everywhere but a build that opts
     /// in *and* a test that installs a recorder — nothing posts by default.
     pub desktop: Box<dyn crate::notify::Desktop>,
+    /// Whether the window has keyboard focus (`AppSpec::on_focus`). An open chat
+    /// only suppresses its notification while this is true: a background window
+    /// still tells you about the chat it shows.
+    pub window_focused: bool,
+    /// Rune's handle for the running app, used by a notification click to show,
+    /// raise and focus the window (with the portal's activation token where the
+    /// compositor needs one). `None` in fixtures, scenes and headless runs.
+    handle: Option<rune::AppHandle<AppState>>,
     /// The last policy answer, kept for the tests and for `--trace` debugging:
     /// "why did that message not toast" is a value, not a guess.
     pub last_decision: Option<crate::notify::Decision>,
@@ -566,6 +575,14 @@ impl AppState {
         if !crate::settings::tooling_run() {
             state.audio = crate::media_audio::AudioEngine::system();
             state.external = Box::new(crate::media_video::SystemExternal::new());
+            // Desktop notifications are a live feature: a mock session's
+            // simulated messages must never reach the OS. The real notifier
+            // starts its own D-Bus thread and answers `false` while there is no
+            // session bus, so nothing here blocks the first frame.
+            #[cfg(all(target_os = "linux", feature = "live"))]
+            {
+                state.desktop = Box::new(crate::notify_desktop::SystemDesktop::new());
+            }
         }
         state
     }
@@ -857,8 +874,9 @@ impl AppState {
             search: crate::search_state::Search::new(),
             context_hit: None,
             pending_context: None,
-            notify_policy: crate::notify::Policy::default(),
             desktop: Box::new(crate::notify::Noop),
+            window_focused: true,
+            handle: None,
             last_decision: None,
             ui_state: store,
             last_chat,
@@ -2344,8 +2362,17 @@ impl AppState {
         // A staged photo's thumbnail decodes on the same worker as the bubbles.
         self.attach_decoder = Some(rune::ImageCache::new(waker.clone()));
         self.backend.set_waker(waker.clone());
+        // A notification click must reach `poll` while the window rests.
+        self.desktop.attach_wake(waker.clone());
         // A deferred live start installs this on the real adapter.
         self.waker = Some(waker);
+    }
+
+    /// Attach Rune's app handle, which a notification click uses to show and
+    /// focus the window. Called once from `App::on_ready`; fixtures and headless
+    /// runs have no handle and simply select the chat.
+    pub fn attach_handle(&mut self, handle: rune::AppHandle<AppState>) {
+        self.handle = Some(handle);
     }
 
     /// The timeline viewport's visible rows changed: plan fetches for the media
@@ -2870,6 +2897,14 @@ impl AppState {
                 self.plan_header_avatar();
             }
             BackendEvent::Accounts(accounts) => self.accounts = accounts,
+            // Genuinely new live messages (booplet-184). The batch's diffs
+            // arrived first, so each row is already up to date; the arrival
+            // carries everything the policy needs either way.
+            BackendEvent::Arrived(arrivals) => {
+                for arrival in &arrivals {
+                    self.notify_arrival(arrival);
+                }
+            }
             BackendEvent::SessionReady { account_name } => {
                 self.account_name = account_name;
                 self.live_error = None;
@@ -3221,6 +3256,24 @@ impl AppState {
         self.last_frame = t;
         self.now = crate::util::now_secs();
         let mut changed = false;
+
+        // A notification click is an input from outside this window: open the
+        // chat it names, then show/raise the window (with the portal's
+        // activation token on Wayland) so it can take focus. Selecting first
+        // means the window opens on the right room. A click changes nothing to
+        // write to the account: read markers still need `can_write`.
+        let clicks = self.desktop.take_clicks();
+        if !clicks.is_empty() {
+            for click in clicks {
+                self.update(AppMsg::Select(click.chat_id), tx);
+                match (self.handle.as_ref(), click.token.as_deref()) {
+                    (Some(handle), Some(token)) if !token.is_empty() => handle.activate(token),
+                    (Some(handle), _) => handle.open(),
+                    (None, _) => {}
+                }
+            }
+            changed = true;
+        }
 
         // A decoded picture reports its real pixel size only after Rune's worker
         // finishes. Re-weigh it against the media budget here, on the frame the

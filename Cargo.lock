@@ -807,11 +807,15 @@ dependencies = [
  "booplet-ui-model",
  "chrono",
  "cpal",
+ "futures-util",
  "opuscule",
  "rune",
  "serde",
  "serde_json",
  "symphonia",
+ "tokio",
+ "tracing",
+ "zbus 6.3.0",
 ]
 
 [[package]]

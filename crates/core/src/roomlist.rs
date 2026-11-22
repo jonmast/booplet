@@ -386,6 +386,30 @@ pub fn arrival_from(old: Option<&RoomRow>, row: &RoomRow) -> Option<Arrival> {
     })
 }
 
+/// Which arrivals from one sync response are live news for the person at the
+/// machine?
+///
+/// * `catch_up` — this is the first response of a sync-stream generation, so
+///   everything in it was sent while the process was not listening: cold start,
+///   warm start after the app was closed, a reconnect after a network drop, or a
+///   server error. Nothing in it is new, and nothing may notify.
+/// * otherwise, an arrival whose message is older than the moment the stream
+///   went live (`live_since_ms`, minus [`ARRIVAL_SLACK_MS`] for clock skew) is
+///   backlog the server split across several responses.
+///
+/// Pure, so the acceptance rule "initial sync, catch-up and backfill are quiet"
+/// is a unit test rather than a live experiment.
+pub fn live_arrivals(arrivals: Vec<Arrival>, catch_up: bool, live_since_ms: i64) -> Vec<Arrival> {
+    if catch_up {
+        return Vec::new();
+    }
+    let floor = live_since_ms.saturating_sub(ARRIVAL_SLACK_MS);
+    arrivals
+        .into_iter()
+        .filter(|arrival| arrival.ts_ms >= floor)
+        .collect()
+}
+
 /// Incremental room-list change. The UI applies these; it never rebuilds the
 /// full list per sync.
 #[derive(Debug, Clone, PartialEq)]
@@ -1358,10 +1382,10 @@ impl ClassicRoomList {
                             progressed = true;
                             backoff = Duration::from_secs(1);
                             let mut outcome = self.handle_response(&response).await;
+                            let catch_up = baseline;
                             if baseline {
                                 baseline = false;
                                 live_since_ms = now_ms();
-                                outcome.arrivals.clear();
                             }
                             if outcome.needs_reconcile {
                                 let mut diffs = self.reconcile_store().await;
@@ -1379,12 +1403,11 @@ impl ClassicRoomList {
                             }
                             // Arrivals last: the row each one names is already in
                             // the UI, so a click has somewhere to go.
-                            let floor = live_since_ms.saturating_sub(ARRIVAL_SLACK_MS);
-                            let arrivals: Vec<Arrival> = outcome
-                                .arrivals
-                                .into_iter()
-                                .filter(|arrival| arrival.ts_ms >= floor)
-                                .collect();
+                            let arrivals = live_arrivals(
+                                outcome.arrivals,
+                                catch_up,
+                                live_since_ms,
+                            );
                             if !arrivals.is_empty() {
                                 emit(RoomListEvent::Arrived(arrivals));
                             }

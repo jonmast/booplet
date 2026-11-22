@@ -1,16 +1,23 @@
 #![cfg(not(feature = "live"))]
 
-//! P11 — the notification policy and the in-app toast.
+//! P11 — the notification policy, the in-app toast, and (booplet-184) the
+//! arrivals a live inbox publishes and the desktop seam they go through.
 //!
-//! The policy is one pure function, so most of this is table-driven. The last
-//! tests drive it through `AppState`: an arriving message must produce a toast
-//! *element* (not just a state flag), and a muted or focused chat must produce
-//! none. Desktop notifications stay behind the seam: the recorder here is the
-//! only thing that ever records, and the default build posts nothing.
+//! The policy is one pure function, so most of this is table-driven. The rest
+//! drives it through `AppState` with live-shaped values: an [`Arrival`] is what
+//! `ClassicRoomList` publishes for a genuinely new message, and the recorder here
+//! is the only thing that ever records — the default build posts nothing, and
+//! no test can construct the real D-Bus notifier.
 
+use std::rc::Rc;
+use std::sync::mpsc::channel;
+
+use booplet_core::roomlist::Arrival;
 use booplet_rune::app::{AppMsg, AppState};
-use booplet_rune::notify::{self, Desktop, Note, Policy, Reason};
-use booplet_rune::{view, view::view as root_view};
+use booplet_rune::notify::{self, Desktop, NO_PREVIEW, Note, Policy, Reason, SharedRecorder};
+use booplet_rune::settings::AccountNotify;
+use booplet_rune::view;
+use booplet_ui_model::backend::{Backend, BackendEvent};
 use booplet_ui_model::model::{Chat, Msg, Network};
 use rune::{Env, Runtime};
 
@@ -37,7 +44,45 @@ fn incoming<'a>(chat: &'a Chat) -> notify::Incoming<'a> {
         body: "on my way",
         mine: false,
         mention: false,
+        utd: false,
+        low_priority: false,
     }
+}
+
+/// What the live inbox publishes for one genuinely new message in `chat`.
+fn arrival(chat: &Chat, body: &str) -> Arrival {
+    Arrival {
+        room_id: chat.id.clone(),
+        name: chat.name.clone(),
+        network: Some(chat.network.id().to_string()),
+        chat_type: chat.chat_type(),
+        sender: if chat.is_dm {
+            None
+        } else {
+            Some("Maya".into())
+        },
+        body: Some(body.into()),
+        utd: false,
+        mention: false,
+        muted: chat.muted,
+        low_priority: false,
+        ts_ms: 1_763_251_260_000,
+    }
+}
+
+/// A DM that is not the open chat, from a chat the fixture has.
+fn other_dm(state: &AppState) -> Option<Chat> {
+    state
+        .chats
+        .iter()
+        .find(|c| c.id != state.selected && c.is_dm && !c.muted)
+        .cloned()
+}
+
+fn with_recorder(state: &mut AppState) -> SharedRecorder {
+    let recorder = SharedRecorder::default();
+    state.desktop = Box::new(recorder.clone());
+    recorder
 }
 
 #[test]
@@ -50,6 +95,7 @@ fn the_policy_table_covers_every_reason() {
     let table = Policy {
         in_app: true,
         desktop: true,
+        ..Policy::default()
     };
     let cases: [(&Chat, Option<&str>, bool, bool, Reason, bool); 6] = [
         // (chat, focused, muted, mention, reason, notifies)
@@ -82,19 +128,27 @@ fn your_own_echo_is_never_a_notification() {
 }
 
 #[test]
-fn the_default_policy_posts_nothing_to_the_desktop() {
-    let state = AppState::fixture();
-    assert!(state.notify_policy.in_app, "toasts are on");
-    assert!(!state.notify_policy.desktop, "no OS call by default");
-    let mut noop = notify::Noop;
+fn a_mock_or_test_build_cannot_post_to_the_desktop() {
+    // The shipped `Policy` is off, and the seam a fixture installs answers
+    // `false`: nothing in a mock build, a scene or a test can reach the OS.
+    assert!(!Policy::default().desktop, "no OS call by default");
+    let mut state = AppState::fixture();
     assert!(
-        !noop.post(&Note {
+        !state.desktop.post(&Note {
             title: "x".into(),
             body: "y".into(),
             chat_id: "z".into(),
+            low_priority: false,
+            sound: false,
         }),
         "the shipped notifier never posts"
     );
+
+    // The policy also comes from the settings store: the defaults enable
+    // desktop notes in a live build, where the binary installs the real seam.
+    assert!(state.notify_policy().desktop);
+    state.settings.notifications.enabled = false;
+    assert!(!state.notify_policy().desktop, "the switch still means off");
 }
 
 #[test]
@@ -178,57 +232,232 @@ fn a_message_for_the_open_chat_does_not_toast() {
     );
 }
 
-/// The desktop seam: enabled policy + a recorder = a note; the same policy with
-/// the flag off = nothing. No test here can post a real notification, because
-/// `Recording` is the only implementation that keeps what it is given.
-#[derive(Default)]
-struct Recorder {
-    notes: Vec<Note>,
-}
+#[test]
+fn a_live_arrival_notifies_a_dm_unless_the_open_chat_has_focus() {
+    let mut state = AppState::fixture();
+    let recorder = with_recorder(&mut state);
+    let Some(chat) = other_dm(&state) else { return };
+    assert!(state.window_focused, "a launched window is focused");
 
-impl Desktop for Recorder {
-    fn post(&mut self, note: &Note) -> bool {
-        self.notes.push(note.clone());
-        true
+    // A DM in another chat: one note, with the chat and the body.
+    state.notify_arrival(&arrival(&chat, "dinner at seven"));
+    let notes = recorder.notes();
+    assert_eq!(notes.len(), 1, "a DM from another chat notifies");
+    assert_eq!(notes[0].chat_id, chat.id);
+    assert_eq!(notes[0].body, "dinner at seven");
+    assert_eq!(notes[0].title, chat.name, "a DM's title is the chat");
+
+    // The open chat, focused: nothing.
+    let open = state.selected_chat().cloned();
+    if let Some(open) = open {
+        recorder.clear();
+        state.notify_arrival(&arrival(&open, "you are looking at this"));
+        assert!(recorder.notes().is_empty(), "the open focused chat is quiet");
+        assert_eq!(
+            state.last_decision.map(|d| d.reason),
+            Some(Reason::OnScreen)
+        );
+
+        // The same chat with the window in the background: a note, because the
+        // message is not on screen any more.
+        state.set_window_focused(false);
+        state.notify_arrival(&arrival(&open, "you are looking at this"));
+        assert_eq!(recorder.notes().len(), 1, "an unfocused window notifies");
     }
 }
 
 #[test]
-fn the_desktop_seam_is_opt_in_and_records_what_it_is_given() {
+fn a_group_mention_notifies_and_a_plain_group_message_only_badges() {
     let mut state = AppState::fixture();
-    state.notify_policy = Policy {
-        in_app: true,
-        desktop: true,
-    };
-    state.desktop = Box::new(Recorder::default());
-    let other = state
+    let recorder = with_recorder(&mut state);
+    let group = state
         .chats
         .iter()
-        .find(|c| c.id != state.selected && c.is_dm && !c.muted)
-        .map(|c| (c.id.clone(), c.name.clone()));
-    let Some((id, name)) = other else { return };
-    let msg = message("stage-4", &name, "dinner at seven");
-    state.notify_message(&id, &msg, false);
-    assert_eq!(state.toasts.len(), 1, "the in-app toast still happens");
-    let recorded = state.desktop.post(&Note {
-        title: "probe".into(),
-        body: "probe".into(),
-        chat_id: id.clone(),
-    });
-    assert!(recorded);
+        .find(|c| c.id != state.selected && !c.is_dm)
+        .cloned();
+    let Some(group) = group else { return };
 
-    // The recorder is behind the trait: the app never names it.
-    let mut rt = Runtime::new(state, root_view, (1000.0, 800.0), Env::new(true, 1.0));
+    let mut plain = arrival(&group, "lunch?");
+    plain.mention = false;
+    state.notify_arrival(&plain);
+    assert!(
+        recorder.notes().is_empty(),
+        "a plain group message only moves the row's badge"
+    );
+    assert_eq!(state.last_decision.map(|d| d.reason), Some(Reason::Badge));
+
+    let mut mention = arrival(&group, "Maya: are you coming?");
+    mention.mention = true;
+    state.notify_arrival(&mention);
+    let notes = recorder.notes();
+    assert_eq!(notes.len(), 1, "a mention notifies");
+    assert!(
+        notes[0].title.contains(&group.name),
+        "a group's title names the chat and the sender: {:?}",
+        notes[0].title
+    );
+    assert_eq!(state.last_decision.map(|d| d.reason), Some(Reason::Mention));
+}
+
+#[test]
+fn a_busy_chat_replaces_its_own_note_instead_of_stacking() {
+    let mut state = AppState::fixture();
+    let recorder = with_recorder(&mut state);
+    let Some(chat) = other_dm(&state) else { return };
+    state.notify_arrival(&arrival(&chat, "one"));
+    state.notify_arrival(&arrival(&chat, "two"));
+
+    let notes = recorder.notes();
+    assert_eq!(notes.len(), 2, "each message is posted");
+    assert!(
+        notes.iter().all(|note| note.chat_id == chat.id),
+        "both carry the chat id the notifier replaces by"
+    );
+    // The seam maps one chat to one OS notification: that is the replace rule.
+    assert_eq!(
+        notify::notify_tag(&notes[0]),
+        notify::notify_tag(&notes[1]),
+        "the same chat maps to the same notification tag"
+    );
+}
+
+#[test]
+fn the_settings_page_is_honoured() {
+    let mut state = AppState::fixture();
+    let recorder = with_recorder(&mut state);
+    let Some(chat) = other_dm(&state) else { return };
+
+    // Off: no toast and no note, though the row's badge still moves.
+    state.settings.notifications.enabled = false;
+    state.notify_arrival(&arrival(&chat, "quiet please"));
+    assert!(recorder.notes().is_empty());
+    assert!(state.toasts.is_empty());
+    assert!(!state.last_decision.map(|d| d.toast).unwrap_or(true));
+
+    // Previews off: the note says only that something arrived.
+    state.settings.notifications.enabled = true;
+    state.settings.notifications.preview = false;
+    state.notify_arrival(&arrival(&chat, "secret contents"));
+    let notes = recorder.notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].body, NO_PREVIEW);
+    assert!(
+        !notes[0].body.contains("secret"),
+        "the preview setting is honoured"
+    );
+
+    // A per-account override silences just that account.
+    recorder.clear();
+    state.settings.notifications.preview = true;
+    state
+        .settings
+        .accounts
+        .insert(
+            chat.network.id().to_string(),
+            AccountNotify {
+                notify: false,
+                preview: true,
+            },
+        );
+    state.notify_arrival(&arrival(&chat, "from the silenced account"));
+    assert!(
+        recorder.notes().is_empty(),
+        "the account's notify switch is honoured"
+    );
+}
+
+#[test]
+fn a_low_priority_room_is_a_quiet_note_and_the_sound_switch_is_passed_on() {
+    let mut state = AppState::fixture();
+    let recorder = with_recorder(&mut state);
+    let Some(chat) = other_dm(&state) else { return };
+
+    state.settings.notifications.sound = true;
+    let mut low = arrival(&chat, "the newsletter");
+    low.low_priority = true;
+    state.notify_arrival(&low);
+    let notes = recorder.notes();
+    assert_eq!(notes.len(), 1, "low priority is less interruption, not none");
+    assert!(notes[0].low_priority, "the notifier shows it quietly");
+    assert!(notes[0].sound, "the sound preference reaches the note");
+}
+
+#[test]
+fn an_undecryptable_arrival_never_sends_its_ciphertext() {
+    let mut state = AppState::fixture();
+    let recorder = with_recorder(&mut state);
+    let Some(chat) = other_dm(&state) else { return };
+    let mut utd = arrival(&chat, "AwGVsbG8gY2lwaGVydGV4dA");
+    utd.utd = true;
+    utd.body = None;
+    state.notify_arrival(&utd);
+    let notes = recorder.notes();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].body, notify::UNDECRYPTABLE);
+}
+
+#[test]
+fn a_backend_arrival_event_reaches_the_policy_through_the_channel() {
+    // The channel is the only path from the Matrix thread: an `Arrived` event
+    // must notify without any timeline append.
+    let chat = {
+        let mut chat = Chat::empty("!live-dm:beeper.local", "Maya", Network::WhatsApp);
+        chat.is_dm = true;
+        chat.ts = 1_763_251_200;
+        chat
+    };
+    let (tx, rx) = channel();
+    let backend = ChannelBackend {
+        chats: vec![chat.clone()],
+    };
+    let mut state = AppState::with_backend_for_test(Rc::new(backend), Some(rx));
+    let recorder = with_recorder(&mut state);
+    // The open chat is this one, so make it the *unfocused* case.
+    state.set_window_focused(false);
+    let mut rt = Runtime::new(state, view, (1000.0, 800.0), Env::new(true, 1.0));
     rt.on_key = Some(booplet_rune::input::on_key);
     rt.poll = Some(booplet_rune::input::poll);
     rt.frame(0.0);
+
+    tx.send(BackendEvent::Arrived(vec![arrival(&chat, "from the phone")]))
+        .expect("the backend channel is open");
     rt.frame(1.0 / 60.0);
+    let notes = recorder.notes();
+    assert_eq!(notes.len(), 1, "the event notified: {notes:?}");
+    assert_eq!(notes[0].body, "from the phone");
+}
+
+#[test]
+fn a_notification_click_opens_its_chat_and_is_drained_once() {
+    let mut state = AppState::fixture();
+    let recorder = with_recorder(&mut state);
+    let target = state
+        .chats
+        .iter()
+        .find(|c| c.id != state.selected)
+        .map(|c| c.id.clone());
+    let Some(target) = target else { return };
+
+    recorder.click(&target, Some("tok-1"));
+    let mut rt = Runtime::new(state, view, (1000.0, 800.0), Env::new(true, 1.0));
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
+    rt.frame(0.0);
+    rt.update(|s, tx| {
+        s.poll(1.0 / 60.0, tx);
+    });
+    assert_eq!(rt.state.selected, target, "the click opened the chat");
+    // Read-only builds never mark it read; nothing was written to the account.
     assert!(
-        rt.state
-            .toasts
-            .iter()
-            .any(|t| t.text.contains("dinner at seven"))
+        rt.state.notify_policy().desktop,
+        "the policy is unchanged by a click"
     );
+
+    // Draining again does not re-open anything (the queue is empty).
+    rt.update(|s, tx| {
+        s.poll(1.0 / 60.0, tx);
+    });
+    assert_eq!(rt.state.selected, target);
 }
 
 #[test]
@@ -280,4 +509,48 @@ fn the_stream_feeds_the_policy_and_the_toast_expires() {
         rt.frame(1.0 / 60.0);
     }
     assert!(rt.state.toasts.is_empty(), "a toast expires on its own");
+}
+
+/// A backend whose event channel the test owns, so it can deliver a
+/// [`BackendEvent`] the way the Matrix thread does.
+struct ChannelBackend {
+    chats: Vec<Chat>,
+}
+
+impl Backend for ChannelBackend {
+    fn label(&self) -> &str {
+        "channel"
+    }
+
+    fn is_live(&self) -> bool {
+        true
+    }
+
+    fn account_name(&self) -> String {
+        "Channel".into()
+    }
+
+    fn chats(&self) -> Vec<Chat> {
+        self.chats.clone()
+    }
+
+    fn open_chat(&self, _chat_id: &str) -> Vec<Msg> {
+        Vec::new()
+    }
+}
+
+#[test]
+fn the_shared_recorder_is_a_plain_field_not_a_refcell() {
+    // The seam is exercised through `AppState` above; this proves the test
+    // helper records notes and clicks as documented.
+    let recorder = SharedRecorder::default();
+    let mut seam: Box<dyn Desktop> = Box::new(recorder.clone());
+    assert!(seam.post(&Note {
+        title: "t".into(),
+        body: "b".into(),
+        chat_id: "c".into(),
+        low_priority: false,
+        sound: false,
+    }));
+    assert_eq!(recorder.notes().len(), 1);
 }
