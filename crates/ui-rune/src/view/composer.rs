@@ -234,7 +234,10 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         .items_end()
         .child(card)
         .child(el().pb(CARD_PY).child(emoji))
-        .child(el().pb(CARD_PY + (ATTACH_SIZE - SEND_SIZE) / 2.0).child(send));
+        .child(
+            el().pb(CARD_PY + (ATTACH_SIZE - SEND_SIZE) / 2.0)
+                .child(send),
+        );
 
     // The whole composer is one box, so the picker's anchor is above a reply/edit bar too,
     // not just above the input row. It is also the drop target: a file dropped anywhere on

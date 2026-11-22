@@ -13,10 +13,15 @@ agents never run it against the real account. Product constraints live in
 Run inside `nix develop` (the Nix toolchain; rustup is not used):
 
 ```bash
+cargo fmt --check
 cargo test --workspace
 cargo clippy --workspace --all-targets
 scripts/check-readonly.sh
 ```
+
+`cargo fmt --check` covers the workspace crates only. Do not run `cargo fmt --all`: it
+also walks the vendored Rune path dependencies under `vendor/`, which keep upstream's
+formatting, and would rewrite them.
 
 `check-readonly.sh` must exit 0. It enforces that every account write (sends,
 reactions, typing, receipts/read markers, edits, redactions, account-data) sits

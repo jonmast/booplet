@@ -101,11 +101,7 @@ fn runtime(count: usize) -> (Runtime<AppState>, Arc<Mutex<Recorded>>) {
     runtime_at(count, 1000.0, 800.0)
 }
 
-fn runtime_at(
-    count: usize,
-    w: f32,
-    h: f32,
-) -> (Runtime<AppState>, Arc<Mutex<Recorded>>) {
+fn runtime_at(count: usize, w: f32, h: f32) -> (Runtime<AppState>, Arc<Mutex<Recorded>>) {
     let (backend, recorded) = backend(count);
     let mut state = AppState::with_backend_for_test(backend, None);
     // A decoder is attached exactly as `AppSpec::setup` does in a window; the
@@ -195,7 +191,10 @@ fn every_visible_row_asks_for_its_room_avatar_once() {
         first.len(),
         window.len().min(MAX_INFLIGHT),
         "one fetch per visible row, up to the cap: {:?}",
-        first.iter().map(|r| (&r.key, &r.spec.mxc)).collect::<Vec<_>>()
+        first
+            .iter()
+            .map(|r| (&r.key, &r.spec.mxc))
+            .collect::<Vec<_>>()
     );
     let mut keys: Vec<String> = first.iter().map(|r| r.key.clone()).collect();
     keys.sort();

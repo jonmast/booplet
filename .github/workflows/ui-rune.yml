@@ -155,11 +155,12 @@ jobs:
           path: ~/.cargo/registry
           key: cargo-registry-${{ hashFiles('Cargo.lock') }}
           restore-keys: cargo-registry-
-      # Our crates only: `--all` would also check the vendored Rune tree, which keeps upstream's style.
+      # Workspace members only: `cargo fmt --all` would also walk the vendored Rune path
+      # dependencies (vendor/), which keep upstream's formatting, so `--all -- --check` can
+      # never pass. A plain `cargo fmt --check` at the workspace root covers every member.
       - name: cargo fmt --check
         run: |
-          nix develop -c cargo fmt --check -p booplet-cli -p booplet-core \
-            -p booplet-ui-model -p booplet-rune
+          nix develop -c cargo fmt --check
       - name: "cargo clippy --all-targets (crate denies: unwrap/expect/panic)"
         run: |
           nix develop -c cargo fetch --locked

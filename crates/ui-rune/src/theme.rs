@@ -384,7 +384,14 @@ mod tests {
             }
         }
         let mut hits = Vec::new();
-        scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), needle, &mut hits);
-        assert!(hits.is_empty(), "hover veil rescaled with alpha at {hits:?}");
+        scan(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            needle,
+            &mut hits,
+        );
+        assert!(
+            hits.is_empty(),
+            "hover veil rescaled with alpha at {hits:?}"
+        );
     }
 }
