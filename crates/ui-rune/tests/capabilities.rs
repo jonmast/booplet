@@ -95,7 +95,7 @@ fn an_sms_menu_greys_reply_edit_and_delete_with_reasons() {
         ("edit", "Editing is not supported in this chat"),
         ("delete", "Deleting is not supported in this chat"),
     ] {
-        let item = label(&rt, &MessageMenuItemKey::new(format!("$m-{name}")).as_str())
+        let item = label(&rt, MessageMenuItemKey::new(format!("$m-{name}")).as_str())
             .unwrap_or_else(|| panic!("the {name} item is drawn, greyed rather than hidden"));
         assert!(item.contains(reason), "the label explains why: {item}");
     }
@@ -189,7 +189,7 @@ fn the_attach_menu_greys_the_kind_the_network_lacks() {
     let mut rt = runtime(state);
 
     // The File row is drawn, explains itself, and is inert.
-    let file_row = label(&rt, &booplet_rune::keys::AttachOptionKey::new("1").as_str())
+    let file_row = label(&rt, booplet_rune::keys::AttachOptionKey::new("1").as_str())
         .expect("the File option is drawn");
     assert!(
         file_row.contains("does not accept that attachment"),
@@ -204,7 +204,7 @@ fn the_attach_menu_greys_the_kind_the_network_lacks() {
     // Clicking it stages nothing: the handler refuses before the picker runs.
     let (x, y) = {
         let (rect, _) = rt
-            .presented(&booplet_rune::keys::AttachOptionKey::new("1").as_str())
+            .presented(booplet_rune::keys::AttachOptionKey::new("1").as_str())
             .expect("presented");
         (rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0)
     };
