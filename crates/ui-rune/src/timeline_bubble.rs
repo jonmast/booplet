@@ -255,11 +255,7 @@ fn link_card(s: &AppState, msg: &Msg, sk: &Skin, mine: bool, max_w: f32) -> Opti
             .w_full()
             .max_w(max_w)
             .radius(10.0)
-            .hover(if mine {
-                Color::WHITE.alpha(0.09)
-            } else {
-                sk.hover.alpha(0.8)
-            })
+            .hover(crate::theme::quote_hover(mine, sk))
             .press_scale(0.99)
             .label(format!("Open {url}"))
             .on_press_tx(move |_s: &mut AppState, tx: &mut rune::Tx| {

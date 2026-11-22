@@ -133,7 +133,8 @@ fn t_dim(dark: bool) -> Color {
     tok::theme(dark).text_secondary
 }
 
-/// The hover wash over a reply quote. The quote sits on the bubble's own fill,
+/// The hover wash over a reply quote or link-preview card inside a bubble. It
+/// sits on the bubble's own fill,
 /// so the incoming side uses `sk.hover`, the same 1.6 % white (dark) / 7 % ink
 /// (light) veil every other hoverable surface in the app uses. `mine` sits on
 /// the accent gradient and takes the lighter white wash the app's other accent
@@ -355,5 +356,35 @@ mod tests {
                 if dark { "dark" } else { "light" }
             );
         }
+    }
+
+    #[test]
+    fn no_surface_rescales_the_hover_veil_with_alpha() {
+        // booplet-63a again on link cards and the info panel's rows:
+        // `sk.hover.alpha(x)` sets the veil to x opacity instead of scaling
+        // its 1.6 %/7 %, so every such hover becomes a harsh wash.
+        //
+        // The needle is assembled at runtime so that this test's own source
+        // (which lives under `src/`) is not one of the hits it reports.
+        let needle = concat!("hover", ".alpha(");
+        fn scan(dir: &std::path::Path, needle: &str, hits: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    scan(&path, needle, hits);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let src = std::fs::read_to_string(&path).unwrap();
+                    for (n, line) in src.lines().enumerate() {
+                        let code = line.split("//").next().unwrap_or("");
+                        if code.contains(needle) {
+                            hits.push(format!("{}:{}", path.display(), n + 1));
+                        }
+                    }
+                }
+            }
+        }
+        let mut hits = Vec::new();
+        scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), needle, &mut hits);
+        assert!(hits.is_empty(), "hover veil rescaled with alpha at {hits:?}");
     }
 }

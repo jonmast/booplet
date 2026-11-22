@@ -416,7 +416,7 @@ fn toggle_row(
         .hover(if disabled {
             Color::TRANSPARENT
         } else {
-            sk.hover.alpha(0.8)
+            sk.hover
         })
         .label(format!("{label} — {}", if on { "on" } else { "off" }))
         .role("switch")
@@ -445,7 +445,7 @@ fn action_row(key: &str, icon: El, label: &str, disabled: bool, sk: &Skin, msg: 
         .hover(if disabled {
             Color::TRANSPARENT
         } else {
-            sk.hover.alpha(0.8)
+            sk.hover
         })
         .label(label)
         .role("button")
