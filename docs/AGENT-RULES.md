@@ -1,0 +1,44 @@
+# Standing rules for agents
+
+Durable rules carried over from the 2026-11-15 overnight run (history:
+[archive/2026-11-15-overnight-log.md](archive/2026-11-15-overnight-log.md)). Product
+constraints live in [PLAN.md](../PLAN.md); build/check commands in [AGENTS.md](../AGENTS.md).
+
+## Live account
+
+- Agents never write to the live account: no sends, reactions, receipts, typing, inbox or
+  account-data writes, and never a `live-send` (read-write) build against it. Write paths are
+  tested against mocks; the user verifies them live. Read-only `live` runs are fine.
+- Single-writer store: one live process at a time, ever. Hold `/tmp/blqa/live.lock` via
+  `flock -n` for the whole run (`mkdir -p /tmp/blqa && flock -n /tmp/blqa/live.lock <cmd>`).
+  The installed app's `booplet` launcher (nix/package.nix) takes the same lock, so a run fails
+  fast while the user has the app open.
+
+## Disk
+
+- One shared `CARGO_TARGET_DIR` (`./target`); no per-worktree target dirs.
+- Never `cargo clean` unless the user asks. Delete release artifacts after measuring.
+- Check `df` before big builds and keep at least 6 GB free.
+
+## Branches and commits
+
+- Larger work goes on a branch in a worktree under `/home/jon/beeper-lite-wt/` and merges to
+  `main` only when it builds and passes QA.
+- Commit small and often (provider outages lose uncommitted work).
+
+## "If it compiles, it works"
+
+The user's heaviest-weighted criterion, from the runtime-only GTK crashes that drove the Rune
+port (d55cf10 RefCell re-entrancy, 1cbf00a string-named property lookup). In UI code: no
+`RefCell` borrows held across callbacks, no `unwrap()` on UI paths, no stringly-typed lookups.
+Enforce with clippy lints where possible.
+
+## Coordinating subagents
+
+- At most 5 subagents at once. A coordinator plans, reviews and decides; subagents do the work.
+- Don't resume a subagent that has already done a lot of work (full context) or has been idle a
+  while (cold cache). Start a fresh agent with a self-contained brief and point it at commits and
+  docs for history. Resume only short-lived agents interrupted mid-task (e.g. a 503), or for a
+  one-line instruction while still running.
+- Ask finishing agents to leave state in the repo (report/doc + commits) so a fresh agent can
+  pick up.

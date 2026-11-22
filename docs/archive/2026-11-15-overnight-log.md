@@ -1,5 +1,9 @@
 # Overnight plan (2026-11-15) — coordinator-owned
 
+> **Archived.** This was `docs/OVERNIGHT.md`, kept for history. The rules still in force
+> are in [docs/AGENT-RULES.md](../AGENT-RULES.md); some below are stale (the GTK app and
+> `crates/app` are gone). Don't append to this log.
+
 User brief (signed off for the night): thoroughly evaluate UI toolkit candidates with several review
 rounds and DECIDE the winner (needs "bling" + our performance targets + good animations throughout);
 add macOS support; use subagents for all work; loop QA until polish is really good.
@@ -431,4 +435,14 @@ and stringly-typed lookups; enforce with clippy lints where possible.
   p95 15.6 ms, idle CPU 0.033 %, 0 panics. Voice not exercised (no voice rows). NEW P1: RSS idle
   304.8 (offscreen) / 322.8 (windowed), 354.4 after 14 opens vs 250 budget (round 2 idle was 228.6)
   -> bisect agent on fix/rss (release builds, heaptrack).
-- User build ready: /tmp/blqa/rune-user-livesend-065e5fb (not launched; RSS agent uses the lock)., detached worktree qa-r1, report-only.
+- User build ready: /tmp/blqa/rune-user-livesend-065e5fb (not launched; RSS agent uses the lock).
+- RSS FIXED (fix/rss merged 571935d): culprit = prefetch charged the budget by the REQUESTED 720 px
+  size while servers often return originals (5-10 MiB decoded each) -> "32 MiB" cache held ~150 MB.
+  heaptrack: mip_chain 84 MiB vs 2 MiB. Fix: pin visible keys, reweigh by real decoded size,
+  8 MiB off-screen budget, in-flight estimates counted, no look-ahead on first plan/pagination.
+  Release offscreen: idle 302 -> 207 MiB, 9 opens 437 -> 204 MiB (peak 256). Windowed numbers on
+  this host include ~120 MiB lavapipe (environmental). Gates: 628 tests, all green; goldens strict 0.
+- Pushed main 571935d to GitHub (27 commits); CI run 44092516010 (first run of ui-rune.yml on main).
+- Untracked docs/decisions/app-name.md (ADR 0002 "Booplet" rename, from another session) left
+  alone, not committed.
+- User build: /tmp/blqa/rune-user-livesend-571935d., detached worktree qa-r1, report-only.

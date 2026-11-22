@@ -12,7 +12,10 @@
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
-  outputs = { self, nixpkgs, rust-overlay }:
+  # Builds the app package (nix/package.nix) with dependency caching.
+  inputs.crane.url = "github:ipetkov/crane";
+
+  outputs = { self, nixpkgs, rust-overlay, crane }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs { inherit system; };
@@ -189,6 +192,22 @@
             echo "booplet macos-check — $(${macToolchain}/bin/rustc --version), zig $(${macPkgs.zig}/bin/zig version)"
           '';
         };
+      };
+
+      # The Rune desktop app: `nix run .`, or `nix profile install .` to get
+      # it in the app launcher (booplet.desktop + icon).
+      packages.${system} = rec {
+        booplet = pkgs.callPackage ./nix/package.nix { craneLib = crane.mkLib pkgs; };
+        default = booplet;
+      };
+
+      apps.${system}.default = {
+        type = "app";
+        program = "${self.packages.${system}.booplet}/bin/booplet";
+      };
+
+      overlays.default = final: _prev: {
+        booplet = final.callPackage ./nix/package.nix { craneLib = crane.mkLib final; };
       };
 
       formatter.${system} = pkgs.nixpkgs-fmt;
