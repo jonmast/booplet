@@ -156,14 +156,23 @@ craneLib.buildPackage (commonArgs // {
     # /tmp/blqa/live.lock, the lock QA runs hold (docs/AGENT-RULES.md), so the
     # app never shares the store with an agent's live session. Output goes to
     # ~/.local/state/booplet/run.log.
+    #
+    # With close-to-tray, a running app holds the lock while its window is
+    # hidden, so a second launch is normal: hand it to the running instance
+    # (`--reopen`) without taking the lock. Only when nothing answers does the
+    # lock holder count as another process and the launch fail.
     cat > $out/bin/booplet <<EOF
     #!${runtimeShell}
     mkdir -p /tmp/blqa "\$HOME/.local/state/booplet"
     exec 9>/tmp/blqa/live.lock
     if ! ${util-linux}/bin/flock -n 9; then
+      # 9>&-: the handoff process must not keep the running app's lock open.
+      if $out/bin/booplet-rune --reopen 9>&- >>"\$HOME/.local/state/booplet/run.log" 2>&1; then
+        exit 0
+      fi
       ${libnotify}/bin/notify-send -a Booplet Booplet \
         "Another live Booplet process holds the store (QA agent or another window)." 2>/dev/null
-      echo "booplet: live lock held by another process" >&2
+      echo "booplet: live lock held by another process, and no running Booplet answered" >&2
       exit 1
     fi
     exec $out/bin/booplet-rune "\$@" >>"\$HOME/.local/state/booplet/run.log" 2>&1

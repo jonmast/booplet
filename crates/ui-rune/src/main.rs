@@ -446,6 +446,36 @@ fn scene_table() -> &'static [(&'static str, fn(&mut AppState))] {
     &[]
 }
 
+/// The name Rune's single-instance socket/pipe is bound to. Reverse-DNS, as
+/// the launcher and the desktop entry identify the app.
+const INSTANCE_ID: &str = "org.booplet.Booplet";
+
+/// What this launch is, decided before anything touches the store or a session.
+#[derive(Debug, PartialEq, Eq)]
+enum Launch {
+    /// `--snap`/`--scene`/…: never claims the instance and never opens a store.
+    Headless,
+    /// The one process: run the app.
+    First,
+    /// A later launch the running instance accepted; this process exits 0.
+    Handoff,
+    /// `--reopen` with nothing to hand off to (the lock belongs to a QA run):
+    /// exit 1 without opening the store.
+    ReopenNoInstance,
+}
+
+/// The single-instance half of close-to-tray, pulled out so it has no D-Bus or
+/// window in its test.
+fn launch_decision(headless: bool, reopen: bool, first: bool) -> Launch {
+    match (headless, reopen, first) {
+        (true, _, _) => Launch::Headless,
+        (false, false, true) => Launch::First,
+        (false, false, false) => Launch::Handoff,
+        (false, true, true) => Launch::ReopenNoInstance,
+        (false, true, false) => Launch::Handoff,
+    }
+}
+
 fn main() {
     // Headless tooling is built around mock scenes; a live build must never run
     // one, because it would open the real session instead. Refuse before the
@@ -466,10 +496,34 @@ fn main() {
     let usage_request = std::env::args()
         .skip(1)
         .any(|arg| arg == "-h" || arg == "--help");
-    if !usage_request
-        && !booplet_rune::settings::tooling_run()
-        && let Ok(config) = booplet_core::config::Config::from_env()
-    {
+    let reopen_request = std::env::args().skip(1).any(|arg| arg == "--reopen");
+
+    // One process per app, before anything opens the store or a session: a
+    // second launch hands its arguments to the running instance, which shows
+    // its window (Rune's reopen path) and exits 0 from this process. That is
+    // what makes close-to-tray safe — the launcher's live lock is held by the
+    // running app, so the second launch must never treat it as fatal before
+    // the handoff.
+    let headless = usage_request || booplet_rune::settings::tooling_run();
+    let first = !headless && rune::single_instance(INSTANCE_ID);
+    match launch_decision(headless, reopen_request, first) {
+        Launch::Headless | Launch::First => {}
+        Launch::Handoff => {
+            // The running instance got the launch and re-showed its window.
+            std::process::exit(0);
+        }
+        Launch::ReopenNoInstance => {
+            // No instance answered: the lock is held by something else (a QA
+            // live run, another build) and there is no window to raise.
+            eprintln!(
+                "booplet-rune: another process holds the store, but no running \
+                 Booplet instance answered a reopen"
+            );
+            std::process::exit(1);
+        }
+    }
+
+    if !headless && let Ok(config) = booplet_core::config::Config::from_env() {
         booplet_core::migrate::run_blocking(&config);
     }
     // Wayland `app_id` / X11 `WM_CLASS`: matches `booplet.desktop`, so the
@@ -486,4 +540,31 @@ fn main() {
         min_size: Some((360.0, 480.0)),
         ..AppSpec::new("Booplet · Rune", (1340.0, 900.0), AppState::app, view::view)
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Launch, launch_decision};
+
+    #[test]
+    fn a_headless_run_never_claims_the_instance() {
+        // `--snap` while the app is open must not hand off; it renders its own
+        // frame and exits. The `first` argument is irrelevant there.
+        assert_eq!(launch_decision(true, false, true), Launch::Headless);
+        assert_eq!(launch_decision(true, true, false), Launch::Headless);
+    }
+
+    #[test]
+    fn the_first_launch_runs_and_a_later_one_hands_off() {
+        assert_eq!(launch_decision(false, false, true), Launch::First);
+        assert_eq!(launch_decision(false, false, false), Launch::Handoff);
+    }
+
+    #[test]
+    fn a_reopen_hands_off_or_reports_no_running_instance() {
+        // The running app takes it (the normal close-to-tray second launch).
+        assert_eq!(launch_decision(false, true, false), Launch::Handoff);
+        // The lock is held by a QA run: no instance, so the launcher fails.
+        assert_eq!(launch_decision(false, true, true), Launch::ReopenNoInstance);
+    }
 }
