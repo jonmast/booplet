@@ -488,6 +488,20 @@ pub struct AppState {
     /// only suppresses its notification while this is true: a background window
     /// still tells you about the chat it shows.
     pub window_focused: bool,
+    /// Whether the window is on screen (`AppSpec::on_visibility`); a hidden
+    /// window keeps polling but renders no frames. The tray menu reads this to
+    /// offer Show or Hide.
+    pub window_visible: bool,
+    /// The tray seam (booplet-e16). A real tray exists only while the setting is
+    /// on and a build may open one; fixtures keep [`crate::tray::NoopTray`].
+    pub tray: Box<dyn crate::tray::Tray>,
+    /// Whether `tray` is a real (or test) tray rather than the no-op seam, so
+    /// [`AppState::sync_tray`] creates and drops it only on a setting change.
+    tray_active: bool,
+    /// The last menu state pushed, so `poll` only talks to the tray when the
+    /// Show/Hide row or the unread count actually changed. `None` forces the
+    /// first menu after [`AppState::install_tray`].
+    tray_menu_key: Option<(bool, u32)>,
     /// Rune's handle for the running app, used by a notification click to show,
     /// raise and focus the window (with the portal's activation token where the
     /// compositor needs one). `None` in fixtures, scenes and headless runs.
@@ -649,6 +663,9 @@ impl AppState {
             // the chats this inbox still has, newest first, with the chat the
             // last session ended on at the top.
             state.restore_recent();
+            // A persisted "close to tray" gets its icon before the first frame;
+            // a test, scene or headless run keeps the no-op seam.
+            state.sync_tray();
         }
         if !tooling {
             // The binary may write downloads (a lightbox Save); fixtures and
@@ -876,6 +893,10 @@ impl AppState {
             pending_context: None,
             desktop: Box::new(crate::notify::Noop),
             window_focused: true,
+            window_visible: true,
+            tray: Box::new(crate::tray::NoopTray),
+            tray_active: false,
+            tray_menu_key: None,
             handle: None,
             last_decision: None,
             ui_state: store,
@@ -1521,7 +1542,14 @@ impl AppState {
     fn apply_settings(&mut self, msg: crate::settings::SettingsMsg, tx: &mut Tx) {
         use crate::settings::Effect;
         let was_open = self.settings.open;
+        let tray_before = self.settings.notifications.close_to_tray;
         let effect = self.settings.apply(msg);
+        if self.settings.notifications.close_to_tray != tray_before {
+            // Create the icon the first time the switch goes on, remove it when
+            // it goes off. Deciding at close time, not by rebuilding the app,
+            // keeps a toggle instant either way.
+            self.sync_tray();
+        }
         match effect {
             Effect::None => {}
             Effect::Theme => {
@@ -2202,12 +2230,125 @@ impl AppState {
         save_ui_state_in(path, &self.selected, &self.read_floors);
     }
 
-    /// The window is closing: commit what this visit showed before the process
-    /// goes away. Saving synchronously is Rune's `on_close` contract.
-    pub fn closing(&mut self) {
+    /// The window is closing: commit what this visit showed, then either let
+    /// Rune hide it (close to tray) or quit as a normal close does.
+    ///
+    /// Saving synchronously is Rune's `on_close` contract. A quit that Rune
+    /// already started (macOS ⌘Q, the Dock, session shutdown, the tray's Quit)
+    /// must not be turned back into a hide: [`rune::quitting`] is true there.
+    pub fn closing(&mut self, tx: &mut Tx) {
+        self.save_visit();
+        if !rune::quitting() && self.close_action() == crate::tray::CloseAction::Quit {
+            tx.quit();
+        }
+    }
+
+    /// The app is quitting (`AppSpec::on_quit`): the tray's Quit and a system
+    /// quit close the window without `on_close`, so the visit still has to be
+    /// committed and written here.
+    pub fn saving_for_quit(&mut self) {
+        self.save_visit();
+    }
+
+    /// Persist the open chat's read floor and `ui-state.json`, the one write a
+    /// close or quit makes.
+    fn save_visit(&mut self) {
         let chat_id = self.selected.clone();
         self.commit_read_floor(&chat_id);
         self.save_ui_state();
+    }
+
+    /// What closing the window will do with the current setting and tray. Kept
+    /// public as a value so the tests can assert the policy without a window.
+    pub fn close_action(&self) -> crate::tray::CloseAction {
+        crate::tray::close_action(
+            self.settings.notifications.close_to_tray,
+            self.tray.registered(),
+            self.tray.host(),
+        )
+    }
+
+    /// The settings pane's warning: the switch is on, but closing will still
+    /// quit because there is no tray to get the window back from.
+    pub fn close_to_tray_unavailable(&self) -> bool {
+        self.settings.notifications.close_to_tray
+            && self.close_action() == crate::tray::CloseAction::Quit
+    }
+
+    /// Create or drop the icon when the setting changes. An existing real tray
+    /// is kept while the setting stays on, and an unavailable host falls back to
+    /// quitting rather than to an invisible window (see [`crate::tray`]).
+    pub fn sync_tray(&mut self) {
+        let wanted = self.settings.notifications.close_to_tray;
+        match (wanted, self.tray_active) {
+            (true, false) => self.install_tray(crate::tray::system()),
+            (false, true) => {
+                self.tray = Box::new(crate::tray::NoopTray);
+                self.tray_active = false;
+                self.tray_menu_key = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// Install a tray seam: the binary's real one, or a [`crate::tray::SharedTray`]
+    /// a test drives. Attaches the window's waker so a hidden window still
+    /// drains clicks, and pushes the first menu.
+    pub fn install_tray(&mut self, tray: Box<dyn crate::tray::Tray>) {
+        self.tray = tray;
+        self.tray_active = true;
+        self.tray_menu_key = None;
+        if let Some(waker) = self.waker.clone() {
+            self.tray.attach_wake(waker);
+        }
+        self.push_tray_menu();
+    }
+
+    /// The tray menu. Show/Hide reflects the window, the unread row is the
+    /// count the inbox shows (disabled: it is a status, not a command), and
+    /// Quit is the way out that keeps working when the window is hidden.
+    pub fn tray_menu(&self) -> Vec<rune::TrayItem> {
+        use crate::tray::{MENU_HIDE, MENU_QUIT, MENU_SHOW, MENU_UNREAD};
+        let first = if self.window_visible {
+            rune::TrayItem::action(MENU_HIDE, "Hide Booplet")
+        } else {
+            rune::TrayItem::action(MENU_SHOW, "Show Booplet")
+        };
+        let unread = crate::inbox_chrome::unread_in(self);
+        let count = match unread {
+            0 => "No unread chats".to_string(),
+            1 => "1 unread chat".to_string(),
+            n => format!("{n} unread chats"),
+        };
+        vec![
+            first,
+            rune::TrayItem::action(MENU_UNREAD, count).enabled(false),
+            rune::TrayItem::Separator,
+            rune::TrayItem::action(MENU_QUIT, "Quit Booplet"),
+        ]
+    }
+
+    fn push_tray_menu(&mut self) {
+        if !self.tray_active {
+            return;
+        }
+        let key = (self.window_visible, crate::inbox_chrome::unread_in(self));
+        if self.tray_menu_key == Some(key) {
+            return;
+        }
+        self.tray.set_menu(self.tray_menu());
+        self.tray_menu_key = Some(key);
+    }
+
+    /// The window went off screen or came back (`AppSpec::on_visibility`).
+    /// Hiding must clear focus: an open chat counts as "on screen" for the
+    /// notification policy only while the window is focused.
+    pub fn set_window_visible(&mut self, visible: bool) {
+        self.window_visible = visible;
+        if !visible {
+            self.window_focused = false;
+        }
+        self.push_tray_menu();
     }
 
     fn send(&mut self, tx: &mut Tx) {
@@ -2364,6 +2505,8 @@ impl AppState {
         self.backend.set_waker(waker.clone());
         // A notification click must reach `poll` while the window rests.
         self.desktop.attach_wake(waker.clone());
+        // A tray click must reach `poll` while the window is hidden.
+        self.tray.attach_wake(waker.clone());
         // A deferred live start installs this on the real adapter.
         self.waker = Some(waker);
     }
@@ -3274,6 +3417,41 @@ impl AppState {
             }
             changed = true;
         }
+
+        // A tray click is the same input from outside: Show brings the window
+        // back (with the host's activation token where Wayland needs one), Hide
+        // leaves the process polling, and Quit ends it. This runs while the
+        // window is hidden, which is exactly when the tray is the only input.
+        let tray = self.tray.take_events();
+        if !tray.is_empty() {
+            for action in tray {
+                match action {
+                    crate::tray::TrayAction::Show { token } => {
+                        match (self.handle.as_ref(), token.as_deref()) {
+                            (Some(handle), Some(token)) if !token.is_empty() => {
+                                handle.activate(token);
+                            }
+                            (Some(handle), _) => handle.open(),
+                            (None, _) => {}
+                        }
+                    }
+                    crate::tray::TrayAction::Hide => {
+                        if let Some(handle) = self.handle.as_ref() {
+                            handle.hide();
+                        }
+                    }
+                    crate::tray::TrayAction::Quit => {
+                        if let Some(handle) = self.handle.as_ref() {
+                            handle.quit();
+                        }
+                    }
+                }
+            }
+            changed = true;
+        }
+        // A new message changes the unread row; a hide or show changes the
+        // first row. Both are cheap and only reach the tray thread on a change.
+        self.push_tray_menu();
 
         // A decoded picture reports its real pixel size only after Rune's worker
         // finishes. Re-weigh it against the media budget here, on the frame the

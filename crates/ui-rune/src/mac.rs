@@ -213,22 +213,39 @@ pub fn run(spec: AppSpec<AppState>) {
 /// frame, after the first one has drawn (QA round 2, P2-4).
 fn ready_warm_up(app: rune::App<AppState>) -> rune::App<AppState> {
     let handle = app.handle();
-    app.on_ready(move |_| {
-        let attached = handle.clone();
-        handle.update(move |s: &mut AppState, tx| {
-            // A notification click needs the handle to show and focus the
-            // window it opens a chat in.
-            s.attach_handle(attached);
-            s.warm_start(tx);
+    app
+        // Closing keeps the process, its sync loop and the tray alive; the close
+        // policy in `AppState::closing` asks for a quit instead when close-to-tray
+        // is off or no tray host can bring the window back (booplet-e16). A hidden
+        // window polls but renders no frames, and the GPU is released.
+        .keep_running()
+        .release_gpu_when_closed()
+        .on_ready(move |_| {
+            let attached = handle.clone();
+            handle.update(move |s: &mut AppState, tx| {
+                // A notification click needs the handle to show and focus the
+                // window it opens a chat in.
+                s.attach_handle(attached);
+                s.warm_start(tx);
+            })
         })
-    })
-    // The notification policy treats the open chat as on screen only while the
-    // window really has focus; an open chat behind another application still
-    // notifies (booplet-184).
-    .on_focus(|s: &mut AppState, focused: bool, _tx: &mut rune::Tx| s.set_window_focused(focused))
-    // Flush the local read floors and the open chat while the window still
-    // has state: without receipts the next launch relies on them.
-    .on_close(|s: &mut AppState, _tx: &mut rune::Tx| s.closing())
+        // The notification policy treats the open chat as on screen only while the
+        // window really has focus; an open chat behind another application still
+        // notifies (booplet-184).
+        .on_focus(|s: &mut AppState, focused: bool, _tx: &mut rune::Tx| {
+            s.set_window_focused(focused)
+        })
+        // A hidden window must not leave its chat "on screen" for the notification
+        // policy; covered or minimized also counts as not visible.
+        .on_visibility(|s: &mut AppState, visible: bool, _tx: &mut rune::Tx| {
+            s.set_window_visible(visible)
+        })
+        // Flush the local read floors and the open chat while the window still
+        // has state, then hide (tray) or quit (no tray) per the setting.
+        .on_close(|s: &mut AppState, tx: &mut rune::Tx| s.closing(tx))
+        // The tray's Quit and a system quit close the window without
+        // `on_close`, so the same visit is written from here (booplet-e16).
+        .on_quit(|s: &mut AppState, _tx: &mut rune::Tx| s.saving_for_quit())
 }
 
 #[cfg(test)]

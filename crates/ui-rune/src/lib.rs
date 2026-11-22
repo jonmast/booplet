@@ -79,6 +79,10 @@ pub mod timeline_rows;
 pub mod timeline_scenes;
 pub mod timeline_scroll;
 pub mod timeline_typing;
+/// Close to tray (booplet-e16): the background lifetime, the StatusNotifierItem
+/// icon and the one close policy. The D-Bus half is Linux-only; macOS uses the
+/// Dock as the way back and other platforms keep [`tray::NoopTray`].
+pub mod tray;
 pub mod unread_divider;
 pub mod util;
 pub mod view;

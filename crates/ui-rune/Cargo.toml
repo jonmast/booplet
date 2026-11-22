@@ -63,3 +63,7 @@ cpal = "0.18"
 zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] }
 tokio.workspace = true
 futures-util.workspace = true
+# The tray icon (booplet-e16): decode the shipped AppIcon.png to the RGBA
+# `rune::TrayIcon` wants. Already in Cargo.lock through Rune's `png` feature, so
+# this adds no new package.
+image = { version = "0.25", default-features = false, features = ["png"] }

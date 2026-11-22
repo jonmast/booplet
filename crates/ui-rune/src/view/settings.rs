@@ -671,6 +671,29 @@ fn notifications(s: &AppState, sk: &Skin, inner: f32) -> El {
             density,
             |_| SettingsMsg::Pref(Pref::MentionsOnly),
         ))
+        .child(toggle_row(
+            Pref::CloseToTray.id(),
+            "Run in the background when closed",
+            "Closing the window hides Booplet instead of quitting. Sync and \
+             notifications keep running; the tray icon brings it back.",
+            s.settings.notifications.close_to_tray,
+            true,
+            sk,
+            density,
+            |_| SettingsMsg::Pref(Pref::CloseToTray),
+        ))
+        .children(s.close_to_tray_unavailable().then(|| {
+            text(
+                "No system tray was found on this desktop, so closing still quits \
+                 (a bar with a tray module provides one on Wayland)."
+                    .to_string(),
+            )
+            .font(TextStyle::new(10.5, 500.0))
+            .color(sk.danger)
+            .wrap()
+            .max_w(inner)
+            .mt(2.0)
+        }))
         .child(
             row()
                 .w_full()

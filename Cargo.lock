@@ -808,6 +808,7 @@ dependencies = [
  "chrono",
  "cpal",
  "futures-util",
+ "image",
  "opuscule",
  "rune",
  "serde",
