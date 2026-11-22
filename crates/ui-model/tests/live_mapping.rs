@@ -135,7 +135,9 @@ fn recorded_beeper_events_map_to_rich_rows() {
     assert_eq!(text.sender, "Deploy Bot");
     assert_eq!(text.body, "shipped v1.2\nAll checks green.");
     assert_eq!(
-        text.sender_avatar.as_ref().map(|avatar| avatar.mxc.as_str()),
+        text.sender_avatar
+            .as_ref()
+            .map(|avatar| avatar.mxc.as_str()),
         Some("mxc://beeper.com/bot-avatar")
     );
     let preview = text.link_preview.as_ref().expect("link preview");
@@ -171,7 +173,10 @@ fn recorded_beeper_events_map_to_rich_rows() {
     assert!(photo.edited);
     assert_eq!(photo.body, "31da.jpg");
     assert_eq!(
-        photo.sender_avatar.as_ref().map(|avatar| avatar.mxc.as_str()),
+        photo
+            .sender_avatar
+            .as_ref()
+            .map(|avatar| avatar.mxc.as_str()),
         Some("mxc://beeper.com/avatar-maya")
     );
     let spec = photo.media_spec.as_ref().expect("media spec");

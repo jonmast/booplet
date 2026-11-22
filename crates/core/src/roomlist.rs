@@ -1692,9 +1692,7 @@ async fn room_avatar(room: &Room) -> Option<AvatarPick> {
             };
             let pick = pick_avatar(
                 content.get("url").and_then(|url| url.as_str()),
-                content
-                    .get("avatar_file")
-                    .or_else(|| content.get("file")),
+                content.get("avatar_file").or_else(|| content.get("file")),
             );
             if pick.is_some() {
                 return pick;
@@ -2088,8 +2086,9 @@ mod avatar_tests {
 
     #[test]
     fn an_older_cache_row_without_avatar_file_still_loads() {
-        let mut old = serde_json::to_value(super::preview_retry_tests::row(false, true, None, false))
-            .expect("row json");
+        let mut old =
+            serde_json::to_value(super::preview_retry_tests::row(false, true, None, false))
+                .expect("row json");
         old.as_object_mut()
             .expect("row object")
             .remove("avatar_file");

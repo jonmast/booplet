@@ -292,10 +292,7 @@ impl Avatar {
     /// The wire shape `{"avatar_url": …, "avatar_file": {…}}`: an encrypted
     /// file wins over its sibling URL (the URL is the same blob, and only the
     /// file has the key). A file without a `url` borrows the sibling URL.
-    pub fn from_fields(
-        url: Option<&str>,
-        file: Option<&serde_json::Value>,
-    ) -> Option<Avatar> {
+    pub fn from_fields(url: Option<&str>, file: Option<&serde_json::Value>) -> Option<Avatar> {
         let non_empty = |value: &str| !value.trim().is_empty();
         if let Some(file) = file.filter(|file| file.is_object()) {
             let file_url = file.get("url").and_then(|url| url.as_str());

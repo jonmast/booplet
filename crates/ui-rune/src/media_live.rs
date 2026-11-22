@@ -1503,7 +1503,12 @@ mod tests {
         // A screenful of room avatars arrives. The old count LRU (12) evicted
         // one bubble per avatar; the byte budget has room for all of them.
         let avatars: Vec<(String, Avatar)> = (0..10)
-            .map(|i| (format!("room-{i}"), Avatar::plain(format!("mxc://beeper.com/a{i}"))))
+            .map(|i| {
+                (
+                    format!("room-{i}"),
+                    Avatar::plain(format!("mxc://beeper.com/a{i}")),
+                )
+            })
             .collect();
         let plan = media.plan_inbox_avatars(&avatars, 0..10, 80);
         assert_eq!(plan.start.len(), 10);

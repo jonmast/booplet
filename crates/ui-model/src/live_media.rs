@@ -304,7 +304,8 @@ mod tests {
     }
 
     #[test]
-    fn image_signatures_are_recognised() {        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), "jpeg");
+    fn image_signatures_are_recognised() {
+        assert_eq!(sniff_image(&[0xFF, 0xD8, 0xFF, 0xE0]), "jpeg");
         assert_eq!(sniff_image(b"\x89PNG\r\n\x1a\n"), "png");
         assert_eq!(sniff_image(b"GIF89a"), "gif");
         assert_eq!(
