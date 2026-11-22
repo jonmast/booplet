@@ -782,6 +782,9 @@ async fn run_client(
         RoomListEvent::Diffs(diffs) => {
             publish(&events, chats.clone(), &avatars, diffs);
         }
+        RoomListEvent::Arrived(arrivals) => {
+            events.send(BackendEvent::Arrived(arrivals));
+        }
         RoomListEvent::Accounts(inventory) => {
             events.send(BackendEvent::Accounts(accounts_from_inventory(&inventory)));
         }

@@ -185,6 +185,11 @@ pub enum BackendEvent {
     MediaFailed {
         key: String,
     },
+    /// Genuinely new messages for one live sync batch (booplet-184), emitted
+    /// after the [`BackendEvent::ChatDiffs`] of the same batch so the row each
+    /// one names is already in the UI. The UI turns each into a notification
+    /// decision; only a live backend sends this, and never for catch-up.
+    Arrived(Vec<booplet_core::roomlist::Arrival>),
     /// A non-fatal notice for the status line (sync warnings, decryption gaps).
     Notice(String),
     /// The stored session could not be opened; the UI should show onboarding.

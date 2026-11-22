@@ -4,8 +4,9 @@
 //! `tests/fixtures/roomlist/rows.json` so classification/serialisation changes
 //! are caught.
 
+use booplet_core::classify::ChatType;
 use booplet_core::roomlist::{
-    RoomDiff, RoomListModel, RoomRow, message_preview_from_json, network_counts,
+    RoomDiff, RoomListModel, RoomRow, arrival_from, message_preview_from_json, network_counts,
     per_message_displayname, preview_from_events,
 };
 use serde_json::json;
@@ -454,4 +455,104 @@ fn a_room_without_a_message_sorts_last_not_first() {
     model.upsert([empty]);
     let rows = model.snapshot();
     assert_eq!(rows.last().unwrap().room_id, "!empty:beeper.local");
+}
+
+// ---------------------------------------------------------------------------
+// Arrivals (booplet-184): what earns a desktop notification
+// ---------------------------------------------------------------------------
+
+fn row(id: &str) -> RoomRow {
+    fixture()
+        .into_iter()
+        .find(|row| row.room_id == id)
+        .expect("fixture row")
+}
+
+/// The DM row, a new message 60 s after the fixture's.
+fn moved(row: &RoomRow) -> RoomRow {
+    let mut next = row.clone();
+    next.ts_ms += 60_000;
+    next.preview_ts_ms = Some(next.ts_ms);
+    next.preview = Some("on my way".into());
+    next
+}
+
+#[test]
+fn a_newer_message_is_an_arrival_and_an_unchanged_row_is_not() {
+    let old = row("!plain:beeper.local");
+    let mut next = moved(&old);
+    let arrival = arrival_from(Some(&old), &next).expect("a moved ts_ms is an arrival");
+    assert_eq!(arrival.room_id, old.room_id);
+    assert_eq!(arrival.name, "Alex Doe");
+    assert_eq!(arrival.chat_type, ChatType::Dm);
+    assert_eq!(arrival.network.as_deref(), Some("linkedin"));
+    assert_eq!(arrival.body.as_deref(), Some("on my way"));
+    assert!(!arrival.utd && !arrival.mention && !arrival.muted);
+
+    // The same row again (a receipt, an edit, a reaction): no arrival.
+    assert!(arrival_from(Some(&next), &next).is_none());
+    // An older newest message never moves the row backwards into an arrival.
+    assert!(arrival_from(Some(&next), &old).is_none());
+}
+
+#[test]
+fn our_own_echo_a_redaction_and_a_silent_row_are_not_arrivals() {
+    let old = row("!plain:beeper.local");
+
+    let mut own = moved(&old);
+    own.preview_own = true;
+    assert!(arrival_from(Some(&old), &own).is_none(), "another device's send");
+
+    let mut deleted = moved(&old);
+    deleted.preview_deleted = true;
+    assert!(arrival_from(Some(&old), &deleted).is_none(), "redacted newest");
+
+    let mut hidden = moved(&old);
+    hidden.hidden = true;
+    assert!(arrival_from(Some(&old), &hidden).is_none(), "hidden room");
+
+    let space = row("!space:beeper.com");
+    assert!(arrival_from(None, &space).is_none(), "a space is not a chat");
+
+    let mut empty = old.clone();
+    empty.ts_ms = 0;
+    assert!(arrival_from(None, &empty).is_none(), "no message at all");
+}
+
+#[test]
+fn a_moved_highlight_count_marks_the_arrival_a_mention() {
+    let old = row("!pinned:beeper.local");
+    let mut next = moved(&old);
+    next.highlights = old.highlights + 1;
+    let arrival = arrival_from(Some(&old), &next).expect("arrival");
+    assert!(arrival.mention, "the server's highlight count is the mention");
+    assert!(arrival.chat_type == ChatType::Group);
+
+    // A highlight that did not move is not a mention (an old unread mention).
+    let mut stale = moved(&old);
+    stale.highlights = old.highlights;
+    assert!(!arrival_from(Some(&old), &stale).expect("arrival").mention);
+}
+
+#[test]
+fn a_low_priority_and_a_muted_room_carry_their_flags() {
+    let old = row("!low:beeper.local");
+    let low = arrival_from(Some(&old), &moved(&old)).expect("arrival");
+    assert!(low.low_priority);
+
+    let old = row("!pinned:beeper.local");
+    let mut next = moved(&old);
+    next.muted = true;
+    assert!(arrival_from(Some(&old), &next).expect("arrival").muted);
+}
+
+#[test]
+fn an_undecryptable_newest_message_is_an_arrival_with_no_body() {
+    let old = row("!plain:beeper.local");
+    let mut next = moved(&old);
+    next.preview = None;
+    next.preview_utd = true;
+    let arrival = arrival_from(Some(&old), &next).expect("arrival");
+    assert!(arrival.utd);
+    assert_eq!(arrival.body, None, "never the ciphertext");
 }

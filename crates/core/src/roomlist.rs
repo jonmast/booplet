@@ -62,6 +62,11 @@ const CACHE_VERSION: u32 = 4;
 const SENDER_FALLBACK: &str = "Someone";
 /// How long the server may hold a long-poll `/sync` request.
 const SYNC_TIMEOUT: Duration = Duration::from_secs(30);
+/// An arrival whose message is older than this before the stream went live is
+/// catch-up the server split across several responses (a long backlog, a
+/// reconnect), not a message for the person at the machine. The slack absorbs
+/// ordinary clock skew between this host and the server.
+const ARRIVAL_SLACK_MS: i64 = 60_000;
 
 // ---------------------------------------------------------------------------
 // Pure data
@@ -302,6 +307,83 @@ pub fn preview_line(body: &str, sender: Option<&str>, own: bool, chat_type: Chat
         .filter(|name| is_displayable_name(name))
         .unwrap_or(SENDER_FALLBACK);
     format!("{name}: {body}")
+}
+
+// ---------------------------------------------------------------------------
+// Arrivals (booplet-184)
+// ---------------------------------------------------------------------------
+
+/// One genuinely new message, as the inbox sync saw it.
+///
+/// This is the notification trigger for live builds: a live backend publishes
+/// inbox *diffs*, not timeline appends, so "a message arrived" has to come from
+/// the row that moved. Plain values only: core never builds a `Msg`, and the UI
+/// never needs the room's timeline to decide.
+///
+/// A row's `ts_ms` is the newest *real message* (see [`RoomRow::ts_ms`]), so a
+/// state, receipt, reaction, edit or redaction can never produce one. In
+/// addition the driver drops the first response of every sync-stream generation
+/// (startup, warm start, reconnect), so catch-up and backfill are silent; see
+/// [`ClassicRoomList::run`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrival {
+    pub room_id: String,
+    /// The chat's display name: a DM's sender, a group's name.
+    pub name: String,
+    /// The bridge (Beeper account) the room belongs to, for per-account
+    /// notification overrides.
+    pub network: Option<String>,
+    pub chat_type: ChatType,
+    /// Display name of the sender. `None` for a DM (the chat is the sender) and
+    /// when the preview carried no resolvable name.
+    pub sender: Option<String>,
+    /// The decrypted one-line preview, when there is one.
+    pub body: Option<String>,
+    /// The newest message could not be decrypted: notify with a placeholder,
+    /// never the ciphertext.
+    pub utd: bool,
+    /// The server counted this message as naming us (mentions and replies).
+    pub mention: bool,
+    pub muted: bool,
+    pub low_priority: bool,
+    pub ts_ms: i64,
+}
+
+/// Did `row` bring a genuinely new message, relative to the row it replaces?
+///
+/// Pure on purpose: the policy's tests build rows and assert on values, and the
+/// driver only has to call this before `upsert` (which merges the rows).
+///
+/// Not an arrival:
+/// * a row with no message at all (`ts_ms == 0`);
+/// * a row whose newest message did not move (`old.ts_ms == row.ts_ms`): a
+///   receipt, edit, reaction, redaction or unread-state change;
+/// * our own message from another device (`preview_own`), and a newest message
+///   that was redacted (`preview_deleted`);
+/// * a space (its "messages" are not a conversation) and a hidden room (Beeper
+///   keeps it out of the inbox, so there is nothing to open).
+pub fn arrival_from(old: Option<&RoomRow>, row: &RoomRow) -> Option<Arrival> {
+    if row.is_space || row.hidden || row.preview_deleted || row.preview_own || row.ts_ms <= 0 {
+        return None;
+    }
+    let advanced = old.is_none_or(|old| row.ts_ms > old.ts_ms);
+    if !advanced {
+        return None;
+    }
+    let highlights_before = old.map_or(0, |old| old.highlights);
+    Some(Arrival {
+        room_id: row.room_id.clone(),
+        name: row.name.clone(),
+        network: row.network.clone(),
+        chat_type: row.chat_type,
+        sender: row.preview_sender.clone(),
+        body: row.preview.clone(),
+        utd: row.preview_utd,
+        mention: row.highlights > highlights_before,
+        muted: row.muted,
+        low_priority: row.low_priority,
+        ts_ms: row.ts_ms,
+    })
 }
 
 /// Incremental room-list change. The UI applies these; it never rebuilds the
@@ -788,6 +870,11 @@ impl Default for ClassicOptions {
 #[derive(Debug)]
 pub enum RoomListEvent {
     Diffs(Vec<RoomDiff>),
+    /// Genuinely new messages from a live sync response (booplet-184). Emitted
+    /// *after* the `Diffs` of the same batch, so the row a notification names is
+    /// already in the UI. Never emitted for the first response of a sync-stream
+    /// generation, and never for the cache/store/preview passes.
+    Arrived(Vec<Arrival>),
     /// `com.beeper.bridge_state` changed during sync.
     Accounts(BridgeInventory),
     /// Non-fatal problem (sync retry, malformed data).
@@ -798,6 +885,10 @@ pub enum RoomListEvent {
 #[derive(Debug, Default)]
 pub struct SyncOutcome {
     pub diffs: Vec<RoomDiff>,
+    /// Genuinely new messages in this response, in room order. The sync loop
+    /// clears this for a generation's first response (catch-up) before emitting
+    /// it; a one-shot caller (`sync_once`) gets it as-is and must not notify.
+    pub arrivals: Vec<Arrival>,
     pub inventory: Option<BridgeInventory>,
     /// Account data (bridge list / m.direct) changed: rebuild every row.
     pub needs_reconcile: bool,
@@ -1016,6 +1107,13 @@ impl ClassicRoomList {
                 "sync response rooms"
             );
         }
+        // Compare before the model merges: `upsert` keeps the old row for a room
+        // whose rebuild changed nothing, so an arrival is exactly "the newest
+        // real message moved". The caller decides whether this response is live.
+        outcome.arrivals = rows
+            .iter()
+            .filter_map(|row| arrival_from(self.model.get(&row.room_id), row))
+            .collect();
         outcome.diffs = self.model.upsert(rows);
         if !outcome.diffs.is_empty() {
             debug!(changes = outcome.diffs.len(), "room list diff from sync");
@@ -1226,6 +1324,15 @@ impl ClassicRoomList {
 
         loop {
             let settings = self.settings();
+            // A stream generation starts with catch-up: everything in its first
+            // response was sent while this process was not listening (cold
+            // start, warm start after the app was closed, a reconnect after a
+            // network drop or a server error), so it is not a new message and
+            // must never notify. `arrivals_from` is the local time we went live;
+            // a later response whose arrival is older than that is backlog the
+            // server split across several responses.
+            let mut baseline = true;
+            let mut live_since_ms = 0;
             // Clone the client (Arc) so the stream's borrow does not block the
             // mutable row-list updates inside the loop.
             let client = self.client.clone();
@@ -1250,7 +1357,12 @@ impl ClassicRoomList {
                         Some(Ok(response)) => {
                             progressed = true;
                             backoff = Duration::from_secs(1);
-                            let outcome = self.handle_response(&response).await;
+                            let mut outcome = self.handle_response(&response).await;
+                            if baseline {
+                                baseline = false;
+                                live_since_ms = now_ms();
+                                outcome.arrivals.clear();
+                            }
                             if outcome.needs_reconcile {
                                 let mut diffs = self.reconcile_store().await;
                                 if !diffs.is_empty() {
@@ -1264,6 +1376,17 @@ impl ClassicRoomList {
                             }
                             if let Some(inventory) = outcome.inventory {
                                 emit(RoomListEvent::Accounts(inventory));
+                            }
+                            // Arrivals last: the row each one names is already in
+                            // the UI, so a click has somewhere to go.
+                            let floor = live_since_ms.saturating_sub(ARRIVAL_SLACK_MS);
+                            let arrivals: Vec<Arrival> = outcome
+                                .arrivals
+                                .into_iter()
+                                .filter(|arrival| arrival.ts_ms >= floor)
+                                .collect();
+                            if !arrivals.is_empty() {
+                                emit(RoomListEvent::Arrived(arrivals));
                             }
                             if first_batch {
                                 first_batch = false;
