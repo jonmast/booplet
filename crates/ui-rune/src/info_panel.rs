@@ -20,9 +20,9 @@
 //! single-frame jump in the panel's leading edge.
 //!
 //! Everything in the panel is a local, read-only view of `AppState` except the
-//! three actions, which go through the existing `AppMsg::{Mute, Pin, Archive}` —
-//! the same messages the inbox row's actions use, so the read-only gate (a toast
-//! on a live account) cannot drift between the two surfaces.
+//! actions, which go through the existing `AppMsg::{Mute, Pin, Archive, Leave}` —
+//! the same messages the inbox row's actions use, so the write gate (a toast on
+//! a read-only live build) cannot drift between the two surfaces.
 
 use booplet_ui_model::model::{Chat, Media, Msg};
 use rune::Tx;

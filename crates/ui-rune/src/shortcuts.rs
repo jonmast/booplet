@@ -288,7 +288,7 @@ pub static ROWS: &[Shortcut] = &[
         Group::Lists,
         When::Anywhere,
         "Archive the open chat",
-        "Press again to move it back to the Inbox; read-only accounts refuse with a toast",
+        "Press again to move it back to the Inbox",
     ),
     row(
         Action::ToggleArchiveSpace,

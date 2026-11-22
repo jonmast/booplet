@@ -9,11 +9,11 @@
 //! sent by `submit` as one media row plus the composer's caption. The picker itself is the
 //! [`crate::attachment`] seam — tests and headless scenes get fixtures, never a portal.
 //!
-//! Live is read-only: `AppState::submit` refuses an edit or an attachment when `can_compose()`
-//! is false, exactly as `send` refuses a message. An edit is a local write to the mock timeline
-//! (`edited` is already part of `Msg`), never a matrix-sdk call. On a `live-write` build the
-//! upload path is `ui-model`'s `live_write::send_attachment`, reached through
-//! `ui-rune::write_live`; a default build has no upload call site at all.
+//! The gate is `AppState::can_compose`: a read-only live build refuses an edit or an attachment
+//! exactly as `send` refuses a message, while the `live-write` build hands an edit to
+//! `ui-model::live_write::edit_message` and every staged file to `send_attachment`, through
+//! `ui-rune::write_live`. The mock applies its edit to the local timeline (`edited` is part of
+//! `Msg`). A default build has no write call site at all.
 
 use std::path::PathBuf;
 use std::sync::Arc;

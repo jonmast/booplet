@@ -29,8 +29,8 @@ use crate::app::{AppMsg, AppState};
 use crate::inbox_row::{icon_archive, icon_bell_off, icon_inbox, icon_pin};
 use crate::info_panel::{self, InfoMsg, MEDIA_SHOWN};
 use crate::keys::{
-    InfoArchiveKey, InfoBadgeKey, InfoCloseKey, InfoFindKey, InfoMediaKey, InfoMuteKey,
-    InfoPanelKey, InfoPersonKey, InfoPinKey,
+    InfoArchiveKey, InfoBadgeKey, InfoCloseKey, InfoFindKey, InfoLeaveKey, InfoMediaKey,
+    InfoMuteKey, InfoPanelKey, InfoPersonKey, InfoPinKey,
 };
 use crate::motion;
 use crate::search_state::SearchMsg;
@@ -141,7 +141,7 @@ fn header(s: &AppState, sk: &Skin, docked: bool) -> El {
             .color(sk.text)
             .grow(1.0),
     );
-    if s.backend.is_live() {
+    if s.backend.is_live() && !s.can_write() {
         bar = bar.child(
             el().key(InfoBadgeKey::raw())
                 .h(20.0)
@@ -220,10 +220,10 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
     );
 
     // -- actions ---------------------------------------------------------
-    // The live account is read-only: the rows draw dimmed, and a press is still
-    // routed so the one refusal message explains itself (it is the same message
-    // the inbox row's actions raise).
-    let read_only = s.backend.is_live();
+    // A read-only live build draws the rows dimmed and routes a press so the one
+    // refusal message explains itself (it is the same message the inbox row's
+    // actions raise). The write build leaves them enabled.
+    let read_only = s.backend.is_live() && !s.can_write();
     stack = stack.child(section(sk, "Actions")).child(
         col()
             .w_full()
@@ -269,6 +269,14 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
                 read_only,
                 sk,
                 AppMsg::Archive(chat.id.clone()),
+            ))
+            .child(action_row(
+                InfoLeaveKey::raw().as_str(),
+                text("←").font(TextStyle::new(15.0, 500.0)).color(sk.dim),
+                "Leave chat",
+                read_only,
+                sk,
+                AppMsg::Leave(chat.id.clone()),
             ))
             .child(action_row(
                 InfoFindKey::raw().as_str(),

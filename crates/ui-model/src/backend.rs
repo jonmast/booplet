@@ -314,12 +314,62 @@ pub trait Backend {
         false
     }
 
-    /// Local-only edit/redaction (mock). Live returns false.
+    /// Mark `chat_id` read through `event_id`: the read receipt, the
+    /// `m.fully_read` marker and cleared `m.marked_unread`. Live-write only; a
+    /// backend without a write path refuses so the UI never claims it happened.
+    fn mark_read(&self, _chat_id: &str, _event_id: &str) -> bool {
+        false
+    }
+
+    /// Send (`true`) or stop (`false`) a typing notice for `chat_id`.
+    /// Live-write only; best effort, so a refusal is silent.
+    fn set_typing(&self, _chat_id: &str, _typing: bool) -> bool {
+        false
+    }
+
+    /// Edit one of this account's own messages. The mock edits its local row;
+    /// a live-write backend sends one `m.replace` and lets the timeline echo
+    /// update the row.
     fn edit(&self, _chat_id: &str, _msg_id: &str, _body: &str) -> bool {
         false
     }
 
+    /// Redact one of this account's own messages. The mock forgets it locally;
+    /// a live-write backend sends one redaction.
     fn redact(&self, _chat_id: &str, _msg_id: &str) -> bool {
+        false
+    }
+
+    /// Archive (`true`) or unarchive (`false`) a chat: Beeper's
+    /// `com.beeper.inbox.done` room account data. Live-write only; the mock
+    /// keeps the same state locally.
+    fn set_archived(&self, _chat_id: &str, _archived: bool) -> bool {
+        false
+    }
+
+    /// Pin or unpin a chat (`m.favourite`). Live-write only.
+    fn set_pinned(&self, _chat_id: &str, _pinned: bool) -> bool {
+        false
+    }
+
+    /// Move a chat into or out of the low-priority archive (`m.lowpriority`).
+    /// Live-write only.
+    fn set_low_priority(&self, _chat_id: &str, _low_priority: bool) -> bool {
+        false
+    }
+
+    /// Mute or unmute a chat (`com.beeper.mute`). Live-write only.
+    fn set_muted(&self, _chat_id: &str, _muted: bool) -> bool {
+        false
+    }
+
+    /// Set or clear Beeper's `m.marked_unread` flag. Live-write only.
+    fn set_marked_unread(&self, _chat_id: &str, _unread: bool) -> bool {
+        false
+    }
+
+    /// Leave a room. Live-write only; the next sync removes the row.
+    fn leave_room(&self, _chat_id: &str) -> bool {
         false
     }
 

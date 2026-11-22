@@ -647,6 +647,11 @@ keyed!(
     "info-archive"
 );
 keyed!(
+    /// The info panel's leave-room action.
+    InfoLeaveKey,
+    "info-leave"
+);
+keyed!(
     /// One participant row in the info panel; the id is the person's name.
     InfoPersonKey,
     "info-person-"

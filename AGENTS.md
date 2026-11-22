@@ -1,12 +1,13 @@
 # Agent Instructions
 
 Booplet: Beeper desktop client in Rust (`crates/core`, `crates/cli`,
-`crates/ui-model`, `crates/ui-rune`; Rune is the only UI). The default and `live`
-builds are read-only; the `live-write` build is the full read-write client, and
-agents never run it against the real account. Product constraints live in
-[PLAN.md](PLAN.md); progress in [docs/STATUS.md](docs/STATUS.md). Standing rules
-(one live process via `/tmp/blqa/live.lock`, disk, subagents) are in
-[docs/AGENT-RULES.md](docs/AGENT-RULES.md).
+`crates/ui-model`, `crates/ui-rune`; Rune is the only UI). Read-only by default:
+the default build is mock data and a `live` build reads the real account. The
+`live-write` build is the full read-write client (every account write the UI
+offers), and agents never run it against the real account. Product constraints
+live in [PLAN.md](PLAN.md); progress in [docs/STATUS.md](docs/STATUS.md).
+Standing rules (one live process via `/tmp/blqa/live.lock`, disk, subagents) are
+in [docs/AGENT-RULES.md](docs/AGENT-RULES.md).
 
 ## Build and check
 
@@ -23,11 +24,12 @@ scripts/check-readonly.sh
 also walks the vendored Rune path dependencies under `vendor/`, which keep upstream's
 formatting, and would rewrite them.
 
-`check-readonly.sh` must exit 0. It enforces that every account write (sends,
-reactions, typing, receipts/read markers, edits, redactions, account-data) sits
-in feature-gated `live-write` code, so the default and `live` builds cannot
-write. New writes the UI needs belong in that gated code (see booplet-sr9);
-never add an ungated write to make a test pass.
+`check-readonly.sh` must exit 0. It enforces the shape of the split: every
+mutating Matrix API (sends, reactions, typing, receipts/read markers, edits,
+redactions, account-data/tags, leave, room creation) must sit in the single
+feature-gated `live-write` transport module, and the feature must be off by
+default, so the default and `live` builds cannot write. New writes the UI needs
+belong in that gated module; never add an ungated write to make a test pass.
 
 ## Issue tracking
 

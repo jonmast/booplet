@@ -1,25 +1,35 @@
 #!/usr/bin/env bash
-# Enforces the PLAN.md read-only policy: the live Beeper account must never be
-# mutated by booplet. Login/logout and crypto device verification are the
-# only allowed writes; user-typed text messages/replies/attachments and the
-# user's own reaction toggle exist only in an explicitly requested
-# `live-write` build.
+# Enforces the build split in PLAN.md ("Builds and account writes"):
 #
-# This covers the whole workspace: the live backend must not send messages,
-# reactions, typing, receipts/read markers, edits, redactions or
-# account-data/state writes unless the code lives in the single feature-gated
-# send module. There the only reaction write allowed is the timeline's
-# aggregation toggle (add the account's annotation, or redact exactly its own
-# reaction event); raw `.redact(` remains forbidden everywhere.
+#   * The default build (no features) is provably read-only: it compiles no
+#     mutating Matrix API and opens no session.
+#   * `live` is the read-only live account: login/logout, device verification
+#     and crypto key handling only.
+#   * `live-write` is the full read-write client. Every account write lives in
+#     one feature-gated transport module (`ui-model/src/live_write.rs`); the UI
+#     reaches it only through `ui-rune/src/write_live.rs`, whose hand-offs are
+#     compiled out without the feature.
 #
-# `scripts/check-readonly.sh --self-test` checks these patterns against sample
+# The guard therefore does not whitelist individual writes. It checks the
+# *shape*: a mutating SDK call may appear only inside the write module, and the
+# `live-write` feature must stay off by default in every crate.
+#
+# `scripts/check-readonly.sh --self-test` checks the pattern against sample
 # lines, so a regex regression fails even when today's tree is clean.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+WRITE_MODULE='crates/ui-model/src/live_write.rs'
+WRITE_UI='crates/ui-rune/src/write_live.rs'
+WRITE_TEST='crates/ui-model/tests/live_write.rs'
+
+# A mutating Matrix call, as written against an SDK receiver. Multi-line calls
+# (`timeline\n    .send(...)`) count, which is why every scan is `-U`.
+MUTATION='(room|timeline)\s*\.\s*(send|send_reply|send_attachment|send_gallery|send_state_event|send_single_receipt|send_multiple_receipts|typing_notice|mark_as_read|set_account_data|set_account_data_raw|set_tag|remove_tag|set_unread_flag|redact|edit|leave|toggle_reaction|upload_room_keys)\b|send_queue\(\)\s*\.\s*(send|redact|edit)\b|client\s*\.\s*(create_room|join_room_by_id|upload_room_keys|set_account_data|send_account_data)\b'
+
 # ---------------------------------------------------------------------------
-# Self-test: the reaction rule must keep distinguishing the allowed SDK toggle
-# from a raw redaction and from a send call anywhere else.
+# Self-test: the rule must keep matching real mutating calls (including the
+# split-line form) and must not match ordinary read-only code.
 # ---------------------------------------------------------------------------
 if [[ "${1:-}" == "--self-test" ]]; then
   tmp=$(mktemp -d)
@@ -27,7 +37,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
 
   matches() { # pattern sample
     printf '%s\n' "$2" >"$tmp/sample"
-    rg -q "$1" "$tmp/sample"
+    rg -q -U "$1" "$tmp/sample"
   }
   fails() {
     if matches "$@"; then
@@ -42,85 +52,134 @@ if [[ "${1:-}" == "--self-test" ]]; then
     fi
   }
 
-  passes 'timeline\s*\.\s*toggle_reaction' 'timeline.toggle_reaction(&item_id, "👍")'
-  passes '\.redact\(' 'room.send_queue().redact(event_id, None)'
-  passes 'timeline\s*\.\s*send' 'timeline.send(content.into())'
-  passes 'send_reply' 'timeline.send_reply(content, event_id)'
-  fails 'timeline\s*\.\s*toggle_reaction' 'fn react(&mut self) {}'
-  fails '\.redact\(' 'pub fn redaction_note() {}'
+  passes "$MUTATION" 'room.send_multiple_receipts(receipts).await'
+  passes "$MUTATION" 'room.typing_notice(true).await'
+  passes "$MUTATION" 'room.set_account_data_raw(kind, content).await'
+  passes "$MUTATION" 'room.set_tag(TagName::Favorite, info).await'
+  passes "$MUTATION" 'room.leave().await'
+  passes "$MUTATION" 'timeline.send(content).await'
+  passes "$MUTATION" 'timeline
+        .send_reply(content, id)
+        .await'
+  passes "$MUTATION" 'timeline.toggle_reaction(&target, "👍").await'
+  passes "$MUTATION" 'timeline.redact(&item_id, None).await'
+  passes "$MUTATION" 'send_queue().redact(event_id, None).await'
+  passes "$MUTATION" 'client.create_room(request).await'
+  fails "$MUTATION" 'room.messages(options).await'
+  fails "$MUTATION" 'timeline.items().await'
+  fails "$MUTATION" 'fn redaction_note() {}'
+  fails "$MUTATION" 'client.send(request).await' # plain HTTP, not a room write
 
   echo "check-readonly guard self-test: OK"
   exit 0
 fi
 
-# The UI's one outgoing module (P12), and its UI-side gate. Only these files may
-# name an outgoing Matrix API; the UI file only calls the backend trait, never
-# matrix-sdk.
-RUNE_SEND_MODULE='crates/ui-model/src/live_write.rs'
-RUNE_SEND_UI='crates/ui-rune/src/write_live.rs'
-RUNE_SEND_TEST='crates/ui-model/tests/live_write.rs'
+for f in "$WRITE_MODULE" "$WRITE_UI" "$WRITE_TEST" crates/ui-rune/Cargo.toml crates/ui-model/Cargo.toml crates/core/Cargo.toml; do
+  if [[ ! -f "$f" ]]; then
+    echo "ERROR: the write build is missing $f" >&2
+    exit 1
+  fi
+done
 
-# Forbidden client APIs (messages, reactions, typing, receipts, edits,
-# redactions, account-data / state writes, room mutations). The one exception is
-# `crates/ui-model/src/live_write.rs`, which is only compiled under `live-write`.
-pattern='room\.send|send_read_receipt|send_single_receipt|send_multiple_receipts|typing_notice|mark_as_read|set_account_data|send_state_event|\.redact\(|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|send_gallery'
-
-# The upload path is allowed in exactly one file
-# (`crates/ui-model/src/live_write.rs`), never in the UI half and never in the
-# read-only live adapter (`live.rs` only calls that module's typed function).
-if rg -n --glob '*.rs' --glob "!${RUNE_SEND_MODULE}" "$pattern" crates/; then
+# ---------------------------------------------------------------------------
+# 1. Every account write sits in the feature-gated transport module.
+# ---------------------------------------------------------------------------
+if rg -n -U --glob '*.rs' \
+  --glob "!${WRITE_MODULE}" \
+  --glob "!${WRITE_TEST}" \
+  --glob '!crates/ui-model/tests/**' \
+  --glob "!${WRITE_UI}" \
+  "$MUTATION" crates/; then
   echo
-  echo "ERROR: forbidden mutating API found outside the live-write module; booplet is read-only by default." >&2
-  exit 1
-fi
-# The Matrix upload call itself (`Timeline::send_attachment`,
-# `Room::send_attachment`, `send_queue().send_attachment`) exists only in the
-# typed module; everywhere else may only name the module's function or the
-# backend trait method.
-if rg -n --glob '*.rs' --glob "!${RUNE_SEND_MODULE}" --glob "!${RUNE_SEND_TEST}" \
-  'timeline\s*\.send_attachment|room\(\)\.send_attachment|send_queue\(\)\s*\.send_attachment' crates/; then
-  echo "ERROR: the Matrix upload API belongs only to $RUNE_SEND_MODULE." >&2
-  exit 1
-fi
-if rg -n 'send_gallery' "$RUNE_SEND_UI" "$RUNE_SEND_MODULE"; then
-  echo "ERROR: galleries are not part of the live-write exception (one attachment per send)." >&2
+  echo "ERROR: a mutating Matrix API found outside ${WRITE_MODULE}." >&2
+  echo "       Account writes belong in the live-write transport; the default and live builds must not contain one." >&2
   exit 1
 fi
 
-# Outgoing message APIs are likewise confined to the send module.
-if rg -n --glob '*.rs' --glob "!${RUNE_SEND_MODULE}" \
-  --glob "!${RUNE_SEND_TEST}" \
-  'timeline\.send|send_reply|timeline\.toggle_reaction' crates/; then
-  echo "ERROR: outgoing timeline APIs are only allowed in $RUNE_SEND_MODULE." >&2
+# The UI half never names matrix-sdk: it only calls the Backend trait.
+if rg -n --glob '*.rs' --glob "!${WRITE_MODULE}" \
+  --glob "!${WRITE_TEST}" 'matrix_sdk(::|_ui::)' "${WRITE_UI}" crates/ui-rune/src 2>/dev/null; then
+  echo "ERROR: ${WRITE_UI} must reach the backend trait, never matrix-sdk directly." >&2
   exit 1
 fi
 
-# Edits/redactions live only in the UI's local (mock) action layer and in the
-# backend trait; no live module may call the matrix-sdk equivalents.
-if rg -n '\.edit\(|\.redact\(' crates/core/src crates/ui-model/src; then
-  echo "ERROR: live/core code must not edit or redact messages." >&2
+# ---------------------------------------------------------------------------
+# 2. The feature is off by default and the write module is gated.
+# ---------------------------------------------------------------------------
+for toml in crates/core/Cargo.toml crates/ui-model/Cargo.toml crates/ui-rune/Cargo.toml; do
+  if rg -q '^default\s*=\s*\[[^]]*live' "$toml"; then
+    echo "ERROR: $toml must not enable live/live-write by default." >&2
+    exit 1
+  fi
+  if rg -q '^live-send\s*=' "$toml"; then
+    echo "ERROR: $toml still defines the retired live-send feature." >&2
+    exit 1
+  fi
+done
+
+if ! rg -q '^live-write\s*=\s*\[\s*"live"\s*\]' crates/ui-model/Cargo.toml; then
+  echo "ERROR: crates/ui-model must keep live-write (implying live)." >&2
+  exit 1
+fi
+if ! rg -q '^live-write\s*=\s*\[[^]]*booplet-ui-model/live-write' crates/ui-rune/Cargo.toml; then
+  echo "ERROR: crates/ui-rune must forward live-write to booplet-ui-model." >&2
+  exit 1
+fi
+if ! rg -q '^live-write\s*=\s*\[\s*\]' crates/core/Cargo.toml; then
+  echo "ERROR: crates/core must keep the live-write feature." >&2
+  exit 1
+fi
+if ! rg -q -U '#\[cfg\(feature = "live-write"\)\]\npub mod live_write;' crates/ui-model/src/lib.rs; then
+  echo "ERROR: ${WRITE_MODULE} must be gated by #[cfg(feature = \"live-write\")]." >&2
   exit 1
 fi
 
-# The live adapter must configure receipt tracking explicitly. Tracking only
-# reads receipts; the forbidden-API scan above proves nothing sends them.
-if ! rg -q 'track_read_marker_and_receipts' crates/ui-model/src/live.rs; then
-  echo "ERROR: the live adapter must configure matrix-sdk-ui receipt tracking explicitly." >&2
+# The live adapter delegates every write; its own outgoing impl block is gated.
+if ! rg -q -U '#\[cfg\(feature = "live-write"\)\]\nimpl LiveBackend' crates/ui-model/src/live.rs; then
+  echo "ERROR: crates/ui-model/src/live.rs must compile its write impl only with live-write." >&2
+  exit 1
+fi
+if ! rg -q 'cfg!\(feature = "live-write"\)' crates/ui-rune/src/app.rs; then
+  echo "ERROR: AppState::can_write must check cfg!(feature = \"live-write\")." >&2
+  exit 1
+fi
+if ! rg -q 'pub const ENABLED: bool = cfg!\(feature = "live-write"\);' "$WRITE_UI"; then
+  echo "ERROR: ${WRITE_UI} must expose the compile-time write gate." >&2
   exit 1
 fi
 
-# Room-key handling (allowed, by design; crypto to-device / key backup only):
-#   * automatic room-key forwarding (matrix-sdk feature, enabled in Cargo.toml)
-#     makes the client answer and send m.room_key_request / m.forwarded_room_key
-#     to-device events between the user's OWN verified devices. Requests target
-#     no room and carry no message content; this is the same trust category as
-#     verification. It is what lets an already-verified Fractal session fill the
-#     gaps that Beeper's key backup does not cover.
-#   * `booplet import-keys <file>` imports an Element/Fractal room-key export into
-#     the local crypto store (matrix-sdk then uploads any newly imported keys to
-#     the user's own server-side backup). No room or message write happens.
-# The forbidden-API scan above still applies: no send/receipt/typing/state APIs
-# are used by either path.
+# The typed surface exists in the transport module: text, replies, attachments,
+# reactions, edits, redactions, receipts, typing, inbox writes and leave.
+for fn in send_text send_reply send_attachment react edit_message redact_message \
+  mark_read set_typing set_archived set_pinned set_low_priority set_muted \
+  set_marked_unread leave_room; do
+  if ! rg -q "pub async fn ${fn}\b" "$WRITE_MODULE"; then
+    echo "ERROR: ${WRITE_MODULE} is missing the typed ${fn} write." >&2
+    exit 1
+  fi
+done
+
+# The upload checks the server's size budget before reading/sending bytes.
+if ! rg -q 'load_or_fetch_max_upload_size' "$WRITE_MODULE"; then
+  echo "ERROR: the attachment upload must check the server's media config before uploading." >&2
+  exit 1
+fi
+# Edits and redactions are restricted to the account's own messages.
+if ! rg -q 'only your own messages can be changed' "$WRITE_MODULE"; then
+  echo "ERROR: edits/redactions must refuse another sender's message." >&2
+  exit 1
+fi
+# The reaction toggle stays the SDK aggregation toggle (own reaction only).
+if ! rg -q 'toggle_reaction\(' "$WRITE_MODULE"; then
+  echo "ERROR: the reaction toggle must use Timeline::toggle_reaction." >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# 3. Allowed non-room writes, by design: login/logout, device verification and
+#    crypto key handling. They are to-device/crypto only and never target a
+#    room, so the mutation scan above still applies to them.
+# ---------------------------------------------------------------------------
 if ! rg -q 'automatic-room-key-forwarding' Cargo.toml; then
   echo "ERROR: matrix-sdk's automatic room-key forwarding feature must stay enabled (own-device key requests)." >&2
   exit 1
@@ -129,18 +188,6 @@ if ! rg -q 'import_room_keys' crates/cli/src/main.rs; then
   echo "ERROR: booplet import-keys must import a room-key export." >&2
   exit 1
 fi
-
-# Verification writes (allowed, by design). One interactive device
-# verification inherently needs:#   * m.key.verification.{request,ready,start,accept,key,mac,done,cancel}
-#     to-device events between our own devices,
-#   * an upload of this device's ed25519 signature made by the cross-signing
-#     self-signing key (the thing that makes the session "verified"), and
-#   * m.secret.request / m.secret.send gossip, so the cross-signing private keys
-#     and the m.megolm_backup.v1 key can move from an already-verified device.
-# These live in crates/core/src/verify.rs (driven by `booplet verify`) and are
-# to-device/crypto only: they never target a room and never touch account data,
-# receipts, typing or message content. The forbidden-API scan above still
-# applies to that file.
 if ! rg -q 'request_verification_with_methods' crates/core/src/verify.rs; then
   echo "ERROR: crates/core/src/verify.rs is missing the self-verification request." >&2
   exit 1
@@ -154,99 +201,11 @@ if rg -n --glob '*.rs' \
   exit 1
 fi
 
-# ---------------------------------------------------------------------------
-# The UI (crates/ui-rune + crates/ui-model) keeps the same gate: the default
-# build cannot send, the live adapter has no outgoing call, and the `live-write`
-# feature is opt-in.
-# ---------------------------------------------------------------------------
-for f in crates/ui-rune/Cargo.toml crates/ui-model/Cargo.toml crates/ui-rune/src/app.rs; do
-  if [[ ! -f "$f" ]]; then
-    echo "ERROR: the Rune port is missing $f" >&2
-    exit 1
-  fi
-done
-if ! rg -q 'cfg!\(feature = "live-write"\)' crates/ui-rune/src; then
-  echo "ERROR: crates/ui-rune must gate composing a live message on cfg!(feature = \"live-write\")." >&2
-  exit 1
-fi
-if rg -q '^default\s*=\s*\[.*live' crates/ui-rune/Cargo.toml; then
-  echo "ERROR: the Rune port's live/live-write features must not be enabled by default." >&2
-  exit 1
-fi
-# The live adapter is read-only: no outgoing timeline or room API may appear in
-# it, and no room/media/state write anywhere in the shared model crate.
-if rg -n 'timeline\s*\.\s*send|send_reply|timeline\s*\.\s*toggle_reaction|send_read_receipt|typing_notice' \
-  crates/ui-model/src crates/ui-rune/src --glob '!**/tests/**' \
-  --glob '!**/live_write.rs' 2>/dev/null; then
-  echo "ERROR: the Rune port must not call outgoing Matrix APIs." >&2
+# The live adapter configures receipt tracking to observe read positions; the
+# forbidden-API scan proves it never sends one itself.
+if ! rg -q 'track_read_marker_and_receipts' crates/ui-model/src/live.rs; then
+  echo "ERROR: the live adapter must configure matrix-sdk-ui receipt tracking explicitly." >&2
   exit 1
 fi
 
-# The send module must exist, must be the only source of the outgoing timeline
-# call, and must be gated by `live-write`.
-for f in "$RUNE_SEND_MODULE" "$RUNE_SEND_UI"; do
-  if [[ ! -f "$f" ]]; then
-    echo "ERROR: the Rune port is missing $f" >&2
-    exit 1
-  fi
-done
-if ! rg -q 'timeline\.send|send_reply' "$RUNE_SEND_MODULE"; then
-  echo "ERROR: $RUNE_SEND_MODULE does not contain the text/reply send path." >&2
-  exit 1
-fi
-if ! rg -q -U '#\[cfg\(feature = "live-write"\)\]\n(pub )?mod live_write;' crates/ui-model/src/lib.rs; then
-  echo "ERROR: $RUNE_SEND_MODULE must be gated by #[cfg(feature = \"live-write\")]." >&2
-  exit 1
-fi
-if rg -q '^default\s*=\s*\[.*live' crates/ui-model/Cargo.toml; then
-  echo "ERROR: the Rune port's live/live-write features must not be enabled by default." >&2
-  exit 1
-fi
-if ! rg -q '^live-write\s*=\s*\[.*live' crates/ui-model/Cargo.toml; then
-  echo "ERROR: crates/ui-model must keep the live-write feature (implying live)." >&2
-  exit 1
-fi
-# Even inside the Rune send modules, receipts, typing, edits, raw redactions,
-# galleries and account-data/state writes are forbidden: the user's exception
-# covers text, replies, one attachment per send, and the toggle of the user's
-# own reaction through `Timeline::toggle_reaction` (which adds the annotation
-# or redacts exactly that own reaction event).
-rune_send_forbidden='send_read_receipt|send_single_receipt|send_multiple_receipts|mark_as_read|typing_notice|set_account_data|send_state_event|create_room|leave_room|invite_user|join_room_by_id|set_room_tag|upload_room_keys|send_gallery|\.redact\(|\.edit\('
-if rg -n "$rune_send_forbidden" "$RUNE_SEND_MODULE" "$RUNE_SEND_UI"; then
-  echo "ERROR: $RUNE_SEND_MODULE must only send text, replies, one attachment and the own-reaction toggle; receipts, typing, edits, raw redactions, galleries and state writes are forbidden." >&2
-  exit 1
-fi
-# The reaction half is present, typed, and is the SDK's aggregation toggle: it
-# is the only reaction write in the module and the only way an own reaction is
-# removed. A raw redaction stays forbidden above, so no other event can be
-# redacted from this codebase.
-if ! rg -q 'pub async fn react' "$RUNE_SEND_MODULE"; then
-  echo "ERROR: $RUNE_SEND_MODULE is missing the typed reaction toggle." >&2
-  exit 1
-fi
-if ! rg -q 'toggle_reaction\(' "$RUNE_SEND_MODULE"; then
-  echo "ERROR: the reaction toggle must use Timeline::toggle_reaction (own reaction only)." >&2
-  exit 1
-fi
-if rg -n 'toggle_reaction' "$RUNE_SEND_UI"; then
-  echo "ERROR: $RUNE_SEND_UI must reach the reaction toggle through the backend, not matrix-sdk directly." >&2
-  exit 1
-fi
-# The attachment half is present, typed, and gated on the same live-write module:
-# its size gate asks the homeserver before any byte is uploaded.
-if ! rg -q 'pub async fn send_attachment' "$RUNE_SEND_MODULE"; then
-  echo "ERROR: $RUNE_SEND_MODULE is missing the typed attachment upload." >&2
-  exit 1
-fi
-if ! rg -q 'load_or_fetch_max_upload_size' "$RUNE_SEND_MODULE"; then
-  echo "ERROR: the attachment upload must check the server's media config before uploading." >&2
-  exit 1
-fi
-# The UI half consults the feature itself, so the default build compiles the
-# call out instead of relying on a backend flag.
-if ! rg -q 'cfg!\(feature = "live-write"\)' "$RUNE_SEND_UI"; then
-  echo "ERROR: $RUNE_SEND_UI must gate its call site on cfg!(feature = \"live-write\")." >&2
-  exit 1
-fi
-
-echo "read-only guard: OK (text/reply/one-attachment/own-reaction sending is confined to the live-write module and off by default; no raw redactions, receipts/typing/account-data writes; receipt tracking is observation-only; device verification is to-device/crypto only)"
+echo "read-only guard: OK (default build compiles no writes; live-write off by default; every account write is confined to ${WRITE_MODULE}; device verification is to-device/crypto only)"

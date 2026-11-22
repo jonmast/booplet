@@ -6,9 +6,9 @@
 //! client must offer an action only when the level is `> 0`; an absent entry
 //! means `0` for everything except file types (`-2`).
 //!
-//! This module only exposes what the live-write pass gates: plain text and
-//! replies. It is pure and works on the raw event content, so the inbox cache
-//! and the app can reuse it without a network round-trip.
+//! This module exposes the capabilities the UI gates per room (text, replies,
+//! edits, reactions). It is pure and works on the raw event content, so the
+//! inbox cache and the app can reuse it without a network round-trip.
 
 use matrix_sdk::Room;
 use matrix_sdk::ruma::events::StateEventType;

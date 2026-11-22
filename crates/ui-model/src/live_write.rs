@@ -1,24 +1,28 @@
-//! Outgoing text, replies, attachments and the own-reaction toggle on the live
-//! account (feature `live-write`, off by default).
+//! Every account write the write build offers (feature `live-write`, off by
+//! default): messages, replies, attachments, reactions, edits and redactions of
+//! your own messages, typing notices, read receipts/read markers, the Beeper
+//! inbox writes (archive, pin, mute, mark unread), and leaving a room.
 //!
-//! This is the Rune port's equivalent of the retired GTK app's send module, and
-//! the only module in `ui-model`/`ui-rune` that may call a Matrix outgoing API.
+//! This is the Rune port's equivalent of the retired GTK app's write module, and
+//! the only module in `ui-model`/`ui-rune` that may call a Matrix mutating API.
 //! `scripts/check-readonly.sh` enforces both halves: the forbidden APIs cannot
-//! appear anywhere else, and this file may not contain a receipt, read marker,
-//! typing notification, edit, raw redaction, room or account-data write.
+//! appear anywhere else, and the whole module is compiled only when the
+//! off-by-default `live-write` feature is on.
 //!
-//! The typed surface is deliberately small — [`send_text`], [`send_reply`],
-//! [`send_attachment`], [`react`], [`retry`] and the [`Outbox`] that remembers
-//! the `SendHandle` behind a local echo. There is no code path for anything
-//! else, so "the live account can only send the text/reply/file the user chose,
-//! plus the one reaction they pressed" is a property of the module, not a
-//! runtime check.
+//! The typed surface is [`send_text`], [`send_reply`], [`send_attachment`],
+//! [`react`], [`retry`], [`edit_message`], [`redact_message`], [`mark_read`],
+//! [`set_typing`], the inbox writers ([`set_archived`], [`set_pinned`],
+//! [`set_low_priority`], [`set_muted`], [`set_marked_unread`]), [`leave_room`]
+//! and the [`Outbox`] that remembers the `SendHandle` behind a local echo.
+//! Every write names exactly the event, room or account-data key the user acted
+//! on; nothing here walks the room to mutate other rows.
 //!
-//! The reaction half is Matrix's own aggregation toggle: it finds the account's
-//! reaction by (target event, key, own user id) and either sends one
-//! `m.reaction` annotation or redacts **that reaction event**. Nothing here can
-//! name any other event, so the live account still cannot redact a message or
-//! another person's reaction.
+//! Edits and redactions are restricted to the account's own messages: the
+//! timeline lookup compares the item's sender with the signed-in user id and
+//! refuses anything else before a request is made. The reaction half is
+//! Matrix's own aggregation toggle: it finds the account's reaction by (target
+//! event, key, own user id) and either sends one `m.reaction` annotation or
+//! redacts **that reaction event**.
 //!
 //! The attachment path fetches the homeserver's `m.upload.size` before the
 //! bytes leave the process: an over-budget file is refused locally, with no
@@ -38,14 +42,21 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use matrix_sdk::room::edit::EditedContent;
+use matrix_sdk::room::{Receipts, Room};
 use matrix_sdk::ruma::OwnedEventId;
 use matrix_sdk::ruma::events::room::message::{
     MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
     TextMessageEventContent,
 };
+use matrix_sdk::ruma::events::tag::{TagInfo, TagName};
+use matrix_sdk::ruma::events::{AnyRoomAccountDataEventContent, RoomAccountDataEventType};
+use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::send_queue::SendHandle;
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource, Timeline, TimelineEventItemId};
+use serde_json::json;
 
 /// Matrix's body budget for one `m.room.message` (characters, not bytes). The
 /// composer already refuses past this; the transport refuses too, so a bug in
@@ -264,6 +275,185 @@ fn check_reaction_key(key: &str) -> Result<(), SendError> {
         return Err(SendError::new("the reaction key is over 64 bytes"));
     }
     Ok(())
+}
+
+// -- edits and redactions of your own messages ------------------------------
+
+/// Replace the text of this account's own message `event_id`.
+///
+/// The item must be in the open timeline, be the signed-in user's, and be an
+/// editable message; anything else is refused locally with no request.
+pub async fn edit_message(
+    timeline: &Timeline,
+    event_id: &str,
+    body: &str,
+) -> Result<(), SendError> {
+    check_body(body)?;
+    let event_id = OwnedEventId::try_from(event_id)
+        .map_err(|_| SendError::new("the edit target is not an event id"))?;
+    check_own(timeline, &event_id, true).await?;
+    let content = RoomMessageEventContentWithoutRelation::new(MessageType::Text(
+        TextMessageEventContent::plain(body.to_owned()),
+    ));
+    timeline
+        .edit(
+            &TimelineEventItemId::EventId(event_id),
+            EditedContent::RoomMessage(content),
+        )
+        .await
+        .map_err(|e| SendError::new(format!("edit: {e}")))
+}
+
+/// Redact this account's own message `event_id`.
+///
+/// The same ownership lookup guards the call: a row sent by somebody else is
+/// refused before the send queue sees it.
+pub async fn redact_message(timeline: &Timeline, event_id: &str) -> Result<(), SendError> {
+    let event_id = OwnedEventId::try_from(event_id)
+        .map_err(|_| SendError::new("the redaction target is not an event id"))?;
+    check_own(timeline, &event_id, false).await?;
+    timeline
+        .redact(&TimelineEventItemId::EventId(event_id), None)
+        .await
+        .map_err(|e| SendError::new(format!("redact: {e}")))
+}
+
+/// The shared ownership gate for [`edit_message`] and [`redact_message`].
+async fn check_own(
+    timeline: &Timeline,
+    event_id: &OwnedEventId,
+    require_editable: bool,
+) -> Result<(), SendError> {
+    let items = timeline.items().await;
+    let Some(item) = items.iter().find_map(|item| {
+        let event = item.as_event()?;
+        (event.event_id() == Some(event_id)).then_some(event)
+    }) else {
+        return Err(SendError::new("the message is not in the open timeline"));
+    };
+    if !item.is_own() {
+        return Err(SendError::new("only your own messages can be changed"));
+    }
+    if require_editable && !item.is_editable() {
+        return Err(SendError::new("this message cannot be edited"));
+    }
+    Ok(())
+}
+
+// -- receipts and typing ----------------------------------------------------
+
+/// Mark the room read through `event_id`: the read receipt, the `m.fully_read`
+/// marker and the cleared Beeper mark-unread flag.
+pub async fn mark_read(room: &Room, event_id: &str) -> Result<(), SendError> {
+    let event_id = OwnedEventId::try_from(event_id)
+        .map_err(|_| SendError::new("the read marker is not an event id"))?;
+    room.send_multiple_receipts(
+        Receipts::new()
+            .fully_read_marker(Some(event_id.clone()))
+            .public_read_receipt(Some(event_id)),
+    )
+    .await
+    .map_err(|e| SendError::new(format!("receipt: {e}")))?;
+    // Beeper's mark-unread lives in room account data, which the receipt path
+    // does not touch. Clearing it is part of having read the chat.
+    room.set_unread_flag(false)
+        .await
+        .map_err(|e| SendError::new(format!("clear marked unread: {e}")))
+}
+
+/// Tell the room whether this account is typing.
+pub async fn set_typing(room: &Room, typing: bool) -> Result<(), SendError> {
+    room.typing_notice(typing)
+        .await
+        .map_err(|e| SendError::new(format!("typing: {e}")))
+}
+
+// -- Beeper inbox writes ----------------------------------------------------
+
+/// Archive or unarchive the room (`com.beeper.inbox.done`).
+///
+/// The timestamp is Beeper's archive order input; unarchiving writes the empty
+/// content, which every Beeper client reads as "in the inbox".
+pub async fn set_archived(room: &Room, archived: bool) -> Result<(), SendError> {
+    let content = if archived {
+        json!({ "updated_ts": now_ms(), "at_order": 0 })
+    } else {
+        json!({})
+    };
+    set_room_account_data(room, booplet_core::inbox::INBOX_DONE_EVENT, &content).await
+}
+
+/// Pin or unpin the room (`m.favourite`).
+pub async fn set_pinned(room: &Room, pinned: bool) -> Result<(), SendError> {
+    set_tag(room, TagName::Favorite, pinned).await
+}
+
+/// Move the room into or out of the low-priority archive (`m.lowpriority`).
+pub async fn set_low_priority(room: &Room, low_priority: bool) -> Result<(), SendError> {
+    set_tag(room, TagName::LowPriority, low_priority).await
+}
+
+/// Mute or unmute the room (`com.beeper.mute`).
+///
+/// `muted_until: -1` is Beeper's "forever"; the empty content clears the mute.
+/// Matrix push rules are the server-side notification half of mute; Beeper
+/// clients read this room account data value directly.
+pub async fn set_muted(room: &Room, muted: bool) -> Result<(), SendError> {
+    let content = if muted {
+        json!({ "muted_until": booplet_core::inbox::MUTED_FOREVER })
+    } else {
+        json!({})
+    };
+    set_room_account_data(room, booplet_core::inbox::MUTE_EVENT, &content).await
+}
+
+/// Set or clear Beeper's `m.marked_unread` flag.
+pub async fn set_marked_unread(room: &Room, unread: bool) -> Result<(), SendError> {
+    let content = json!({ "unread": unread, "ts": now_ms() });
+    set_room_account_data(room, booplet_core::inbox::MARKED_UNREAD_EVENT, &content).await
+}
+
+/// Leave the room (the server starts the leave; the next sync removes it).
+pub async fn leave_room(room: &Room) -> Result<(), SendError> {
+    room.leave()
+        .await
+        .map_err(|e| SendError::new(format!("leave: {e}")))
+}
+
+async fn set_tag(room: &Room, tag: TagName, on: bool) -> Result<(), SendError> {
+    if on {
+        room.set_tag(tag, TagInfo::new())
+            .await
+            .map_err(|e| SendError::new(format!("tag: {e}")))?;
+    } else {
+        room.remove_tag(tag)
+            .await
+            .map_err(|e| SendError::new(format!("untag: {e}")))?;
+    }
+    Ok(())
+}
+
+/// Write one room account data event by its raw event type.
+async fn set_room_account_data(
+    room: &Room,
+    event_type: &str,
+    value: &serde_json::Value,
+) -> Result<(), SendError> {
+    let content: Raw<AnyRoomAccountDataEventContent> =
+        Raw::<AnyRoomAccountDataEventContent>::from_json_string(value.to_string())
+            .map_err(|e| SendError::new(format!("account data content: {e}")))?;
+    room.set_account_data_raw(RoomAccountDataEventType::from(event_type), content)
+        .await
+        .map_err(|e| SendError::new(format!("account data: {e}")))?;
+    Ok(())
+}
+
+/// Milliseconds since the Unix epoch, for Beeper's timestamp fields.
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
 }
 
 fn check_body(body: &str) -> Result<(), SendError> {

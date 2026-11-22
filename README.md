@@ -22,8 +22,8 @@ side-window layout — at a fraction of Beeper Desktop's memory.
 
 Every account write lives in feature-gated code, and
 `scripts/check-readonly.sh` greps the source so the default and `live` builds
-cannot write. `live-write` is becoming the full read-write client (renaming the
-feature is tracked in booplet-sr9).
+cannot write: a mutating Matrix API may appear only in the `live-write`
+transport module, and the feature is off by default.
 
 ## Layout
 

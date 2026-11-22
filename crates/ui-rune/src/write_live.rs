@@ -1,19 +1,19 @@
-//! The composer's outgoing path on a live account (P12), gated twice.
+//! The UI's one call site for every live account write, gated twice.
 //!
-//! The account is read-only by policy. A live send needs **both** halves of the
-//! gate: `AppState::can_compose` only answers true when the (off by default)
-//! `live-write` cargo feature is compiled in *and* the backend reports an
-//! outgoing path, and this module is the single call site that reaches the
-//! backend. Without the feature the functions below compile to `false` and the
-//! Matrix send code is not part of the build at all.
+//! A live write needs **both** halves of the gate: `AppState::can_write` only
+//! answers true when the (off by default) `live-write` cargo feature is
+//! compiled in *and* the backend reports a write path, and this module is the
+//! single call site that reaches the backend. Without the feature the functions
+//! below compile to `false` and the Matrix write code is not part of the build
+//! at all.
 //!
-//! The typed surface is text, an optional reply, one staged attachment with its
-//! caption, and the user's own reaction toggle — nothing else. There is no
-//! function here for an edit, a raw redaction, a receipt, a typing notification
-//! or account data, and `scripts/check-readonly.sh` fails the build if a
-//! forbidden API appears anywhere else. The upload path itself is
-//! `ui-model::live_write`'s typed `send_attachment`, and the reaction path is
-//! that module's `react`; this file only hands them plain data and the gate.
+//! The typed surface covers everything the UI offers: text and replies, one
+//! attachment with its caption, the user's own reaction toggle, edits and
+//! redactions of your own messages, read receipts/markers, typing notices, the
+//! Beeper inbox writes (archive, pin, low priority, mute, mark unread) and
+//! leaving a room. Nothing here names a Matrix API: the live-write transport is
+//! `ui-model::live_write`, and `scripts/check-readonly.sh` fails the build if a
+//! mutating SDK call appears outside that module.
 //!
 //! On a live-write build the local echo is matrix-sdk-ui's, not ours: the SDK
 //! appends the pending bubble and moves it `Sending → Sent → Failed`, and the
@@ -140,6 +140,138 @@ pub fn submit_reaction(backend: &dyn Backend, chat_id: &str, msg_id: &str, emoji
     }
 }
 
+/// Mark a chat read through `event_id` (receipt, read marker and clearing
+/// `m.marked_unread`). Only a live-write build has this hand-off.
+pub fn mark_read(backend: &dyn Backend, chat_id: &str, event_id: &str) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.mark_read(chat_id, event_id)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, event_id);
+        false
+    }
+}
+
+/// Send or stop a typing notice. Best effort: a default build has no hand-off
+/// and the UI stays receive-only.
+pub fn set_typing(backend: &dyn Backend, chat_id: &str, typing: bool) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.set_typing(chat_id, typing)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, typing);
+        false
+    }
+}
+
+/// Save `body` as an edit of this account's own message `msg_id`.
+pub fn submit_edit(backend: &dyn Backend, chat_id: &str, msg_id: &str, body: &str) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.edit(chat_id, msg_id, body)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, msg_id, body);
+        false
+    }
+}
+
+/// Redact this account's own message `msg_id`.
+pub fn submit_delete(backend: &dyn Backend, chat_id: &str, msg_id: &str) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.redact(chat_id, msg_id)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, msg_id);
+        false
+    }
+}
+
+/// Archive (`archived = true`) or move back to the Inbox.
+pub fn submit_archive(backend: &dyn Backend, chat_id: &str, archived: bool) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.set_archived(chat_id, archived)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, archived);
+        false
+    }
+}
+
+/// Pin or unpin a chat.
+pub fn submit_pin(backend: &dyn Backend, chat_id: &str, pinned: bool) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.set_pinned(chat_id, pinned)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, pinned);
+        false
+    }
+}
+
+/// Move a chat into or out of low priority.
+pub fn submit_low_priority(backend: &dyn Backend, chat_id: &str, low_priority: bool) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.set_low_priority(chat_id, low_priority)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, low_priority);
+        false
+    }
+}
+
+/// Mute or unmute a chat.
+pub fn submit_mute(backend: &dyn Backend, chat_id: &str, muted: bool) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.set_muted(chat_id, muted)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, muted);
+        false
+    }
+}
+
+/// Mark a chat unread (`m.marked_unread`).
+pub fn submit_mark_unread(backend: &dyn Backend, chat_id: &str, unread: bool) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.set_marked_unread(chat_id, unread)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, unread);
+        false
+    }
+}
+
+/// Leave a room.
+pub fn submit_leave(backend: &dyn Backend, chat_id: &str) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.leave_room(chat_id)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id);
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::rc::Rc;
@@ -161,6 +293,15 @@ mod tests {
         attachments: Arc<Mutex<Vec<AttachmentRequest>>>,
         retried_attachments: Arc<Mutex<Vec<(String, String)>>>,
         reactions: Arc<Mutex<Vec<(String, String, String)>>>,
+        archived: Arc<Mutex<Vec<(String, bool)>>>,
+        pinned: Arc<Mutex<Vec<(String, bool)>>>,
+        muted: Arc<Mutex<Vec<(String, bool)>>>,
+        marked_unread: Arc<Mutex<Vec<(String, bool)>>>,
+        edits: Arc<Mutex<Vec<(String, String, String)>>>,
+        redactions: Arc<Mutex<Vec<(String, String)>>>,
+        reads: Arc<Mutex<Vec<(String, String)>>>,
+        typing: Arc<Mutex<Vec<(String, bool)>>>,
+        leaves: Arc<Mutex<Vec<String>>>,
     }
 
     impl Backend for GateBackend {
@@ -218,6 +359,69 @@ mod tests {
         fn react(&self, chat_id: &str, msg_id: &str, emoji: &str) -> bool {
             if let Ok(mut reactions) = self.reactions.lock() {
                 reactions.push((chat_id.into(), msg_id.into(), emoji.into()));
+            }
+            true
+        }
+
+        fn set_archived(&self, chat_id: &str, archived: bool) -> bool {
+            if let Ok(mut list) = self.archived.lock() {
+                list.push((chat_id.into(), archived));
+            }
+            true
+        }
+
+        fn set_pinned(&self, chat_id: &str, pinned: bool) -> bool {
+            if let Ok(mut list) = self.pinned.lock() {
+                list.push((chat_id.into(), pinned));
+            }
+            true
+        }
+
+        fn set_muted(&self, chat_id: &str, muted: bool) -> bool {
+            if let Ok(mut list) = self.muted.lock() {
+                list.push((chat_id.into(), muted));
+            }
+            true
+        }
+
+        fn set_marked_unread(&self, chat_id: &str, unread: bool) -> bool {
+            if let Ok(mut list) = self.marked_unread.lock() {
+                list.push((chat_id.into(), unread));
+            }
+            true
+        }
+
+        fn edit(&self, chat_id: &str, msg_id: &str, body: &str) -> bool {
+            if let Ok(mut list) = self.edits.lock() {
+                list.push((chat_id.into(), msg_id.into(), body.into()));
+            }
+            true
+        }
+
+        fn redact(&self, chat_id: &str, msg_id: &str) -> bool {
+            if let Ok(mut list) = self.redactions.lock() {
+                list.push((chat_id.into(), msg_id.into()));
+            }
+            true
+        }
+
+        fn mark_read(&self, chat_id: &str, event_id: &str) -> bool {
+            if let Ok(mut list) = self.reads.lock() {
+                list.push((chat_id.into(), event_id.into()));
+            }
+            true
+        }
+
+        fn set_typing(&self, chat_id: &str, typing: bool) -> bool {
+            if let Ok(mut list) = self.typing.lock() {
+                list.push((chat_id.into(), typing));
+            }
+            true
+        }
+
+        fn leave_room(&self, chat_id: &str) -> bool {
+            if let Ok(mut list) = self.leaves.lock() {
+                list.push(chat_id.into());
             }
             true
         }
@@ -582,5 +786,196 @@ mod tests {
             .map(|v| v.clone())
             .unwrap_or_default();
         assert_eq!(retried.len(), usize::from(ENABLED));
+    }
+
+    /// Inbox actions take the same gate as sending: a `live` build without
+    /// `live-write` refuses with one toast, the write build hands the change to
+    /// the backend and updates the row.
+    #[test]
+    fn a_live_inbox_action_takes_the_write_gate() {
+        let backend = GateBackend::default();
+        let archived = backend.archived.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+        let id = state.selected.clone();
+
+        state.update(AppMsg::Archive(id), &mut Tx::default());
+
+        let seen = archived.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(seen.len(), usize::from(ENABLED));
+        assert_eq!(
+            state.chats[0].archived, ENABLED,
+            "the row follows the write only when it went out"
+        );
+        if ENABLED {
+            assert_eq!(seen[0], ("room-a".to_string(), true));
+        } else {
+            assert!(
+                state
+                    .toasts
+                    .iter()
+                    .any(|t| t.text.contains("Read-only account")),
+                "the refusal explains itself"
+            );
+        }
+    }
+
+    /// Opening a chat marks it read through its newest server event: the receipt
+    /// hand-off exists only in the write build.
+    #[test]
+    fn opening_a_live_chat_marks_it_read_only_in_the_write_build() {
+        let backend = GateBackend::default();
+        let reads = backend.reads.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+        let id = state.selected.clone();
+        state.chats[0].unread = 4;
+        state.chats[0].mention = true;
+
+        state.update(
+            AppMsg::Backend(BackendEvent::TimelineReset {
+                chat_id: id,
+                rows: vec![
+                    Msg::new("$m1", "Maya", "one", false, 1),
+                    Msg::new("$m2", "Maya", "two", false, 2),
+                ],
+            }),
+            &mut Tx::default(),
+        );
+
+        let seen = reads.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(seen.len(), usize::from(ENABLED));
+        if ENABLED {
+            assert_eq!(seen[0], ("room-a".to_string(), "$m2".to_string()));
+            assert_eq!(
+                state.chats[0].unread, 0,
+                "the badge agrees with the receipt"
+            );
+            assert!(!state.chats[0].mention);
+        } else {
+            assert_eq!(state.chats[0].unread, 4, "a read-only build sends nothing");
+        }
+    }
+
+    /// Editing your own message is a real write in the write build and a refusal
+    /// everywhere else.
+    #[test]
+    fn a_live_edit_takes_the_write_gate() {
+        let backend = GateBackend::default();
+        let edits = backend.edits.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+        state.timeline = vec![Msg::new("$e1", "You", "frist", true, 0)];
+
+        let mut tx = Tx::default();
+        state.update(AppMsg::EditMessage("$e1".into()), &mut tx);
+        if !ENABLED {
+            assert!(
+                state.toasts.iter().any(|t| t.text.contains("cannot edit")),
+                "a read-only build refuses before the composer"
+            );
+            return;
+        }
+        assert!(state.mode.is_some(), "the composer enters edit mode");
+        state.composer.replace_text("fixed");
+        state.update(AppMsg::Submit, &mut tx);
+
+        let seen = edits.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(seen, vec![("room-a".into(), "$e1".into(), "fixed".into())]);
+    }
+
+    /// Deleting your own message hands a redaction to the backend; the row waits
+    /// for the server's echo instead of pretending locally.
+    #[test]
+    fn a_live_delete_hands_a_redaction_to_the_backend() {
+        let backend = GateBackend::default();
+        let redactions = backend.redactions.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+        state.timeline = vec![Msg::new("$d1", "You", "oops", true, 0)];
+
+        state.update(AppMsg::DeleteLocally("$d1".into()), &mut Tx::default());
+
+        let seen = redactions.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(seen.len(), usize::from(ENABLED));
+        if ENABLED {
+            assert_eq!(seen[0], ("room-a".to_string(), "$d1".to_string()));
+            assert!(!state.timeline[0].redacted, "the server echo owns the row");
+        } else {
+            assert!(!state.timeline[0].redacted);
+            assert!(
+                state
+                    .toasts
+                    .iter()
+                    .any(|t| t.text.contains("Read-only account"))
+            );
+        }
+    }
+
+    /// A typed draft sends a typing notice only in the write build, and at most
+    /// once per refresh window.
+    #[test]
+    fn a_live_draft_sends_typing_only_in_the_write_build() {
+        let backend = GateBackend::default();
+        let typing = backend.typing.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+
+        state.composer.replace_text("hello");
+        state.update(AppMsg::DraftChanged, &mut Tx::default());
+        state.update(AppMsg::DraftChanged, &mut Tx::default());
+
+        let seen = typing.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(
+            seen.len(),
+            usize::from(ENABLED),
+            "one notice per refresh window, none on a read-only build"
+        );
+        if ENABLED {
+            assert_eq!(seen[0], ("room-a".to_string(), true));
+        }
+    }
+
+    /// One Send with several staged files hands every one to the backend; the
+    /// caption rides the first and the rest follow as their own media events.
+    #[test]
+    fn a_single_send_carries_every_staged_attachment() {
+        use std::path::PathBuf;
+
+        use crate::compose_mode::{AttachKind, Staged};
+
+        fn staged(name: &str) -> Staged {
+            Staged {
+                kind: AttachKind::File,
+                name: name.into(),
+                size: 5,
+                path: Some(PathBuf::from(format!("/tmp/{name}"))),
+                bytes: None,
+                photo: None,
+                preview: None,
+            }
+        }
+
+        let backend = GateBackend::default();
+        let attachments = backend.attachments.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+        state.composer.replace_text("two files");
+        state.staged = Some(staged("one.txt"));
+        state.staged_more.push(staged("two.txt"));
+
+        state.update(AppMsg::Submit, &mut Tx::default());
+
+        let requests = attachments.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(requests.len(), 2 * usize::from(ENABLED));
+        if ENABLED {
+            assert_eq!(requests[0].caption.as_deref(), Some("two files"));
+            assert_eq!(requests[0].name, "one.txt");
+            assert_eq!(requests[1].caption, None, "only the first carries it");
+            assert_eq!(requests[1].name, "two.txt");
+            assert_ne!(requests[0].txn, requests[1].txn, "one echo per file");
+            assert!(state.staged.is_none() && state.staged_more.is_empty());
+        } else {
+            assert_eq!(
+                state.staged.as_ref().map(|s| s.name.as_str()),
+                Some("one.txt"),
+                "a read-only build keeps every file staged"
+            );
+            assert_eq!(state.staged_more.len(), 1);
+        }
     }
 }

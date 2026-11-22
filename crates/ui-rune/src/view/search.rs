@@ -394,7 +394,7 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                 )
                 .child(
                     text(if s.backend.is_live() {
-                        "A read-only build searches the chats on this device and the open chat's loaded messages."
+                        "Searches the chats on this device and the open chat's loaded messages."
                     } else {
                         "Chats by name, people and network; messages in this chat and the recent ones."
                     })

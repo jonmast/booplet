@@ -690,7 +690,10 @@ fn a_read_only_backend_refuses_to_delete_an_account() {
     tap(&mut rt, SettingsConfirmKey::new(&id).as_str());
     assert_eq!(rt.state.accounts.len(), 1, "nothing is removed on live");
     assert!(
-        rt.state.toasts.iter().any(|t| t.text.contains("Read-only")),
+        rt.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("unlinked in Beeper")),
         "the refusal is loud: {:?}",
         rt.state.toasts
     );

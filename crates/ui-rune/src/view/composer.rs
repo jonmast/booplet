@@ -509,6 +509,19 @@ fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
                     .font(TextStyle::new(10.0, 400.0))
                     .color(sk.faint)
                     .truncate(),
+                )
+                .child(
+                    text(if s.staged_more.is_empty() {
+                        String::new()
+                    } else {
+                        format!(
+                            "+ {} more attachment{} in this send",
+                            s.staged_more.len(),
+                            if s.staged_more.len() == 1 { "" } else { "s" }
+                        )
+                    })
+                    .font(TextStyle::new(10.0, 500.0))
+                    .color(sk.accent),
                 ),
         )
         .child(
@@ -692,7 +705,7 @@ pub fn input_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx, columns: usize) ->
     }
     // The attached file's own layer: one Escape drops it, before Escape falls
     // through to the window (help, search, compact back…). The draft stays.
-    if e.key == Key::Escape && s.staged.is_some() {
+    if e.key == Key::Escape && (s.staged.is_some() || !s.staged_more.is_empty()) {
         s.update(AppMsg::RemoveAttach, tx);
         return true;
     }

@@ -22,7 +22,8 @@ pub mod live;
 mod live_auth;
 #[cfg(feature = "live")]
 pub mod live_media;
-// The only outgoing path in the port: text and replies, compiled only with the
+// The only account-write module in the port: every message, reaction, edit,
+// redaction, receipt, typing notice and inbox write, compiled only with the
 // off-by-default `live-write` feature.
 #[cfg(feature = "live-write")]
 pub mod live_write;

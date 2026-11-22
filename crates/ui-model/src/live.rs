@@ -1,14 +1,13 @@
-//! The read-only live backend.
+//! The live backend: read-only with `live`, the full client with `live-write`.
 //!
 //! It opens the stored session, paints the inbox from
 //! `booplet_core::roomlist` (warm cache, store reconcile, then classic
 //! `/sync` diffs) and opens one room's matrix-sdk-ui timeline at a time for
-//! reading. It never sends unless the off-by-default `live-write` feature is
-//! compiled in: with it, the only outgoing path is
-//! [`crate::live_write`] (text, replies, one attachment and the user's own
-//! reaction toggle), reached through [`Backend::send_with_reply`],
-//! [`Backend::send_attachment`] and [`Backend::react`]; without it,
-//! `can_send` is false and this file contains no outgoing call at all.
+//! reading. With the off-by-default `live-write` feature every outgoing path is
+//! [`crate::live_write`] (messages, replies, attachments, reactions, edits,
+//! redactions, receipts, typing, inbox writes, leaving), reached through the
+//! [`Backend`] methods; without it `can_send` is false and this file contains no
+//! outgoing call at all.
 //!
 //! The rich mapping (per-message profiles, Beeper delivery reports, edits,
 //! redactions, stickers, link previews, media specs, reactions) lives in
@@ -513,9 +512,148 @@ impl LiveBackend {
         });
         true
     }
+
+    /// The stored client's room for `chat_id`, when the session is open.
+    fn find_room(&self, chat_id: &str) -> Option<matrix_sdk::Room> {
+        let client = self.shared.client.lock().ok().and_then(|c| c.clone())?;
+        let room_id = RoomId::parse(chat_id).ok()?;
+        client.get_room(&room_id)
+    }
+
+    /// Run one room-level write on the live runtime. A failure is a fixed toast;
+    /// the server-side sync is the source of truth either way.
+    fn spawn_room_write<F>(&self, chat_id: &str, failure: &'static str, write: F) -> bool
+    where
+        F: std::future::Future<Output = Result<(), crate::live_write::SendError>> + Send + 'static,
+    {
+        if self.find_room(chat_id).is_none() {
+            return false;
+        }
+        let events = self.shared.events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = write.await {
+                trace(format_args!("write: {failure}: {e}"));
+                events.send(BackendEvent::Notice(failure.into()));
+            }
+        });
+        true
+    }
+
+    fn spawn_mark_read(&self, chat_id: &str, event_id: &str) -> bool {
+        let Some(room) = self.find_room(chat_id) else {
+            return false;
+        };
+        let event_id = event_id.to_owned();
+        self.spawn_room_write(chat_id, "Could not mark the chat read", async move {
+            crate::live_write::mark_read(&room, &event_id).await
+        })
+    }
+
+    fn spawn_typing(&self, chat_id: &str, typing: bool) -> bool {
+        let Some(room) = self.find_room(chat_id) else {
+            return false;
+        };
+        // A typing notice is best-effort: a failure is dropped, not toasted.
+        self.rt.spawn(async move {
+            let _ = crate::live_write::set_typing(&room, typing).await;
+        });
+        true
+    }
+
+    fn spawn_archive(&self, chat_id: &str, archived: bool) -> bool {
+        let Some(room) = self.find_room(chat_id) else {
+            return false;
+        };
+        self.spawn_room_write(chat_id, "Could not archive this chat", async move {
+            crate::live_write::set_archived(&room, archived).await
+        })
+    }
+
+    fn spawn_pin(&self, chat_id: &str, pinned: bool) -> bool {
+        let Some(room) = self.find_room(chat_id) else {
+            return false;
+        };
+        self.spawn_room_write(chat_id, "Could not update the pin", async move {
+            crate::live_write::set_pinned(&room, pinned).await
+        })
+    }
+
+    fn spawn_low_priority(&self, chat_id: &str, low_priority: bool) -> bool {
+        let Some(room) = self.find_room(chat_id) else {
+            return false;
+        };
+        self.spawn_room_write(chat_id, "Could not update low priority", async move {
+            crate::live_write::set_low_priority(&room, low_priority).await
+        })
+    }
+
+    fn spawn_mute(&self, chat_id: &str, muted: bool) -> bool {
+        let Some(room) = self.find_room(chat_id) else {
+            return false;
+        };
+        self.spawn_room_write(chat_id, "Could not update the mute", async move {
+            crate::live_write::set_muted(&room, muted).await
+        })
+    }
+
+    fn spawn_marked_unread(&self, chat_id: &str, unread: bool) -> bool {
+        let Some(room) = self.find_room(chat_id) else {
+            return false;
+        };
+        self.spawn_room_write(chat_id, "Could not mark the chat unread", async move {
+            crate::live_write::set_marked_unread(&room, unread).await
+        })
+    }
+
+    fn spawn_leave(&self, chat_id: &str) -> bool {
+        let Some(room) = self.find_room(chat_id) else {
+            return false;
+        };
+        self.spawn_room_write(chat_id, "Could not leave this chat", async move {
+            crate::live_write::leave_room(&room).await
+        })
+    }
+
+    /// Edit one of this account's own messages on the open timeline.
+    fn spawn_edit(&self, chat_id: &str, msg_id: &str, body: &str) -> bool {
+        let Some((room_id, timeline)) = self.open_room() else {
+            return false;
+        };
+        if room_id != chat_id {
+            return false;
+        }
+        let msg_id = msg_id.to_owned();
+        let body = body.to_owned();
+        let events = self.shared.events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = crate::live_write::edit_message(&timeline, &msg_id, &body).await {
+                trace(format_args!("edit: {e}"));
+                events.send(BackendEvent::Notice("Could not edit the message".into()));
+            }
+        });
+        true
+    }
+
+    /// Redact one of this account's own messages on the open timeline.
+    fn spawn_redact(&self, chat_id: &str, msg_id: &str) -> bool {
+        let Some((room_id, timeline)) = self.open_room() else {
+            return false;
+        };
+        if room_id != chat_id {
+            return false;
+        }
+        let msg_id = msg_id.to_owned();
+        let events = self.shared.events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = crate::live_write::redact_message(&timeline, &msg_id).await {
+                trace(format_args!("redact: {e}"));
+                events.send(BackendEvent::Notice("Could not delete the message".into()));
+            }
+        });
+        true
+    }
 }
 
-/// Load the stored session and run it. A missing record is a plain
 /// [`BackendEvent::NeedsLogin`]; a broken record or store is one too (with the
 /// reason), because signing in is the way to replace it — the backend must not
 /// become unusable just because the local session is.
@@ -900,6 +1038,126 @@ impl Backend for LiveBackend {
         #[cfg(not(feature = "live-write"))]
         {
             let _ = (chat_id, msg_id, emoji);
+            false
+        }
+    }
+
+    fn mark_read(&self, chat_id: &str, event_id: &str) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_mark_read(chat_id, event_id)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, event_id);
+            false
+        }
+    }
+
+    fn set_typing(&self, chat_id: &str, typing: bool) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_typing(chat_id, typing)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, typing);
+            false
+        }
+    }
+
+    fn edit(&self, chat_id: &str, msg_id: &str, body: &str) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_edit(chat_id, msg_id, body)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, msg_id, body);
+            false
+        }
+    }
+
+    fn redact(&self, chat_id: &str, msg_id: &str) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_redact(chat_id, msg_id)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, msg_id);
+            false
+        }
+    }
+
+    fn set_archived(&self, chat_id: &str, archived: bool) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_archive(chat_id, archived)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, archived);
+            false
+        }
+    }
+
+    fn set_pinned(&self, chat_id: &str, pinned: bool) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_pin(chat_id, pinned)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, pinned);
+            false
+        }
+    }
+
+    fn set_low_priority(&self, chat_id: &str, low_priority: bool) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_low_priority(chat_id, low_priority)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, low_priority);
+            false
+        }
+    }
+
+    fn set_muted(&self, chat_id: &str, muted: bool) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_mute(chat_id, muted)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, muted);
+            false
+        }
+    }
+
+    fn set_marked_unread(&self, chat_id: &str, unread: bool) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_marked_unread(chat_id, unread)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, unread);
+            false
+        }
+    }
+
+    fn leave_room(&self, chat_id: &str) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_leave(chat_id)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = chat_id;
             false
         }
     }

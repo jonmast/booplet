@@ -6,6 +6,10 @@ constraints live in [PLAN.md](../PLAN.md); build/check commands in [AGENTS.md](.
 
 ## Live account
 
+- Read-only by default: the default build uses mock data, `live` reads the real account, and
+  `live-write` is the full client (messages, attachments, reactions, edits/redactions, receipts,
+  typing, inbox writes, leave). The write build is the user's; no agent runs it against the real
+  account.
 - Agents never write to the live account: no sends, reactions, receipts, typing, inbox or
   account-data writes, and never a `live-write` (read-write) build against it. Write paths are
   tested against mocks; the user verifies them live. Read-only `live` runs are fine.

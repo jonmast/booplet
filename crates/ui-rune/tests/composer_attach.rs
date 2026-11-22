@@ -151,7 +151,7 @@ fn escape_still_closes_the_menu_before_touching_a_staged_row() {
 }
 
 #[test]
-fn a_dropped_file_stages_and_a_second_drop_replaces_it() {
+fn a_dropped_file_stages_and_a_second_drop_joins_the_same_send() {
     let mut rt = runtime();
     let first = fixture(AttachKind::File);
     let second = fixture(AttachKind::Photo);
@@ -170,10 +170,16 @@ fn a_dropped_file_stages_and_a_second_drop_replaces_it() {
     rt.frame(1.0 / 60.0);
     assert_eq!(
         rt.state.staged.as_ref().map(|s| s.name.as_str()),
-        Some("attach-photo.png")
+        Some("attach-notes.pdf"),
+        "the first file keeps the chip"
     );
     assert_eq!(
-        rt.state.staged.as_ref().map(|s| s.kind),
+        rt.state.staged_more.first().map(|s| s.name.as_str()),
+        Some("attach-photo.png"),
+        "the second file joins the same send"
+    );
+    assert_eq!(
+        rt.state.staged_more.first().map(|s| s.kind),
         Some(AttachKind::Photo)
     );
 }

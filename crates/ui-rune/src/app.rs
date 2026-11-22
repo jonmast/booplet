@@ -59,6 +59,9 @@ pub const FLASH_SECS: f64 = 1.25;
 /// How many chats ⌃⇥ remembers. Enough for a working day of switching, small enough
 /// that a stale entry never crowds the walk.
 pub const RECENT_MAX: usize = 24;
+/// How often a live-write build refreshes its typing notice while the draft is
+/// non-empty. Matrix clients typically refresh around every 8–10 s.
+pub const TYPING_REFRESH_SECS: f64 = 8.0;
 
 #[derive(Clone, Debug)]
 pub struct Toast {
@@ -90,6 +93,8 @@ pub enum AppMsg {
     /// Leave the compact chat page for the inbox list (the header's back button,
     /// Escape and Alt+Left). A no-op at a wide width.
     CompactBack,
+    /// Leave a room by id (write build; the mock drops the row locally).
+    Leave(String),
     /// Pin/unpin a chat by id.
     Pin(String),
     /// Mute/unmute a chat by id.
@@ -336,6 +341,9 @@ pub struct AppState {
     /// composer's caption. Staging is local and works on a read-only account; only Send is
     /// refused (and a `live-write` build uploads it through the one gated module).
     pub staged: Option<Staged>,
+    /// More attachments staged for the same send. The composer shows the first
+    /// with a count; submitting queues every one of them.
+    pub staged_more: Vec<Staged>,
     /// The picker seam. [`attachment::FakePicker`] in tests, fixtures and headless scenes;
     /// [`attachment::SystemPicker`] only in the real binary's constructor.
     pub file_picker: Box<dyn FilePicker>,
@@ -392,9 +400,15 @@ pub struct AppState {
     /// list and source sheet. One value, so Escape's stack and a chat switch
     /// close them together.
     pub menus: crate::timeline_menu::Menus,
-    /// The received typing list under the timeline. Never sent: this client is
-    /// receive-only for typing.
+    /// The received typing list under the timeline. A `live-write` build also
+    /// sends its own notices; a read-only build is receive-only.
     pub typing: crate::timeline_typing::Typing,
+    /// The last typing notice this build sent: `(chat_id, at_secs)`. Bounded to
+    /// one entry because a notice belongs to the open composer.
+    typing_sent: Option<(String, f64)>,
+    /// The last read marker this build handed to the backend: `(chat_id,
+    /// event_id)`, so a tick-only timeline batch does not re-send it.
+    last_read_sent: Option<(String, String)>,
     /// The message a reply jump just landed on; it wears a ring for ~1.2 s.
     pub flash: Option<String>,
     flash_until: f64,
@@ -767,6 +781,7 @@ impl AppState {
             completion: crate::emoji::Completion::default(),
             mode: None,
             staged: None,
+            staged_more: Vec::new(),
             file_picker: Box::new(attachment::FakePicker::default()),
             attach_decoder: None,
             drop_hover: false,
@@ -796,6 +811,8 @@ impl AppState {
             expanded_reactions: std::collections::HashSet::new(),
             menus: crate::timeline_menu::Menus::default(),
             typing: crate::timeline_typing::Typing::default(),
+            typing_sent: None,
+            last_read_sent: None,
             flash: None,
             flash_until: 0.0,
             live_error: None,
@@ -927,15 +944,22 @@ impl AppState {
         scored.into_iter().take(7).map(|(_, i)| i).collect()
     }
 
-    /// The composer may send. The live account is read-only unless the
-    /// `live-write` feature is compiled in *and* the backend has an outgoing
-    /// path; the mock is always writable.
-    pub fn can_compose(&self) -> bool {
+    /// The account accepts every write the UI offers. A live account needs the
+    /// off-by-default `live-write` feature *and* a backend with a write path;
+    /// the mock is always writable. A `live` build without it stays read-only:
+    /// the composer, reactions, inbox actions and edits all refuse through this
+    /// one predicate.
+    pub fn can_write(&self) -> bool {
         if self.backend.is_live() {
             cfg!(feature = "live-write") && self.backend.can_send()
         } else {
             self.backend.can_send()
         }
+    }
+
+    /// The composer may send. Same gate as [`AppState::can_write`].
+    pub fn can_compose(&self) -> bool {
+        self.can_write()
     }
 
     /// The account may add or remove a reaction.
@@ -946,10 +970,74 @@ impl AppState {
     /// reactions read-only, so the UI does not offer the action there; the mock
     /// applies reactions locally and stays writable.
     pub fn can_react(&self) -> bool {
-        if self.backend.is_live() {
-            cfg!(feature = "live-write") && self.backend.can_send()
-        } else {
-            true
+        self.can_write()
+    }
+
+    /// Tell the room the user is typing, or that they stopped.
+    ///
+    /// A live-write build sends at most one notice per [`TYPING_REFRESH_SECS`]
+    /// while the draft is non-empty, and one stop notice when it empties, the
+    /// chat changes or a message is sent. The privacy switch gates it exactly
+    /// like the settings surface promises. Read-only and mock builds do nothing:
+    /// the row under the timeline is a received list only.
+    fn note_typing(&mut self, typing: bool) {
+        if !self.backend.is_live() || !self.can_write() || !self.settings.privacy.typing {
+            return;
+        }
+        let now = crate::util::now_secs().max(0) as f64;
+        match (typing, &self.typing_sent) {
+            (true, Some((chat, at))) => {
+                if chat == &self.selected && now - at < TYPING_REFRESH_SECS {
+                    return;
+                }
+                if chat != &self.selected {
+                    // A leftover notice for the chat we just left: stop it.
+                    let old = chat.clone();
+                    crate::write_live::set_typing(&*self.backend, &old, false);
+                }
+            }
+            (false, None) => return,
+            _ => {}
+        }
+        if self.selected.is_empty() {
+            return;
+        }
+        let chat = self.selected.clone();
+        if crate::write_live::set_typing(&*self.backend, &chat, typing) {
+            self.typing_sent = typing.then_some((chat, now));
+        }
+    }
+
+    /// Mark the open chat read through its newest server event.
+    ///
+    /// The open timeline is pinned to the newest row, so "the user is looking at
+    /// the chat" is the visit itself (booplet-9yd can refine this with window
+    /// focus and scroll state). One marker per newest event: a tick-only batch
+    /// does not write again, and the local row is cleared so the inbox badge
+    /// agrees with the request.
+    fn mark_open_read(&mut self) {
+        if !self.backend.is_live() || !self.can_write() || self.selected.is_empty() {
+            return;
+        }
+        let Some(event_id) = self
+            .timeline
+            .iter()
+            .rev()
+            .find(|m| m.id.starts_with('$'))
+            .map(|m| m.id.clone())
+        else {
+            return;
+        };
+        let key = (self.selected.clone(), event_id.clone());
+        if self.last_read_sent.as_ref() == Some(&key) {
+            return;
+        }
+        if crate::write_live::mark_read(&*self.backend, &self.selected, &event_id) {
+            self.last_read_sent = Some(key);
+            if let Some(chat) = self.chats.iter_mut().find(|c| c.id == self.selected) {
+                chat.unread = 0;
+                chat.mention = false;
+            }
         }
     }
 
@@ -1030,6 +1118,7 @@ impl AppState {
             AppMsg::Pin(id) => self.pin_chat(&id),
             AppMsg::Mute(id) => self.mute_chat(&id),
             AppMsg::MarkUnread(id) => self.mark_unread(&id),
+            AppMsg::Leave(id) => self.leave_chat(&id, tx),
             AppMsg::OpenSwitcher => self.open_switcher(),
             AppMsg::CloseSwitcher => self.close_switcher(),
             AppMsg::SwitcherChanged => self.switcher_active = 0,
@@ -1060,6 +1149,7 @@ impl AppState {
                 } else {
                     self.drafts.remove(&id);
                 }
+                self.note_typing(draft);
             }
             AppMsg::LoadOlder => self.load_older(),
             AppMsg::OpenLightbox(id) => {
@@ -1203,6 +1293,7 @@ impl AppState {
             AppMsg::StageAttach(kind) => self.stage_attach(kind, tx),
             AppMsg::RemoveAttach => {
                 self.staged = None;
+                self.staged_more.clear();
                 self.upload = None;
                 self.focus_composer(tx);
             }
@@ -1321,11 +1412,11 @@ impl AppState {
 
     /// Remove an account (mock only). The live account list comes from the
     /// server's `com.beeper.bridge_state`; a local delete there would be
-    /// overwritten by the next sync, and it is a write the read-only build
-    /// refuses with the same toast as any other local mutation.
+    /// overwritten by the next sync, and unlinking a real network is a bridge
+    /// action Beeper itself owns.
     fn remove_account(&mut self, id: &str) {
         if self.backend.is_live() {
-            self.toast("Read-only account — accounts cannot be removed here".into());
+            self.toast("Accounts are unlinked in Beeper itself".into());
             return;
         }
         #[cfg(feature = "live")]
@@ -1442,6 +1533,7 @@ impl AppState {
             // read.
             let leaving = self.selected.clone();
             self.commit_read_floor(&leaving);
+            self.note_typing(false);
             self.selected = id.to_string();
             self.pages = 0;
             self.loading_older = false;
@@ -1658,13 +1750,13 @@ impl AppState {
         }
     }
 
-    // -- inbox actions (mock only; the live account is read-only) ------------
+    // -- inbox actions -------------------------------------------------------
 
-    /// The one gate for local inbox mutations. On a live backend the row cache
-    /// would be overwritten by the next sync, so the action is refused loudly
-    /// instead of pretending it worked.
+    /// The one gate for inbox mutations. A `live` build without the `live-write`
+    /// feature refuses loudly; a live-write build hands the change to the
+    /// backend and updates the row optimistically (the next sync confirms it).
     fn inbox_writable(&mut self) -> bool {
-        if self.backend.is_live() {
+        if self.backend.is_live() && !self.can_write() {
             self.toast("Read-only account — this action is disabled".into());
             return false;
         }
@@ -1679,6 +1771,12 @@ impl AppState {
             return;
         };
         let archived = !self.chats[pos].archived;
+        if self.backend.is_live()
+            && !crate::write_live::submit_archive(&*self.backend, id, archived)
+        {
+            self.toast("Could not update this chat — try again".into());
+            return;
+        }
         self.chats[pos].archived = archived;
         let name = self.chats[pos].name.clone();
         if archived {
@@ -1711,8 +1809,12 @@ impl AppState {
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else {
             return;
         };
-        chat.pinned = !chat.pinned;
-        let pinned = chat.pinned;
+        let pinned = !chat.pinned;
+        if self.backend.is_live() && !crate::write_live::submit_pin(&*self.backend, id, pinned) {
+            self.toast("Could not update the pin — try again".into());
+            return;
+        }
+        chat.pinned = pinned;
         let name = chat.name.clone();
         // Pins sort first, so the row must move immediately.
         self.chats.sort_by(inbox_order);
@@ -1730,8 +1832,12 @@ impl AppState {
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else {
             return;
         };
-        chat.muted = !chat.muted;
-        let muted = chat.muted;
+        let muted = !chat.muted;
+        if self.backend.is_live() && !crate::write_live::submit_mute(&*self.backend, id, muted) {
+            self.toast("Could not update the mute — try again".into());
+            return;
+        }
+        chat.muted = muted;
         let name = chat.name.clone();
         self.toast(if muted {
             format!("Muted {name}")
@@ -1747,7 +1853,38 @@ impl AppState {
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else {
             return;
         };
+        if self.backend.is_live()
+            && !crate::write_live::submit_mark_unread(&*self.backend, id, true)
+        {
+            self.toast("Could not mark the chat unread — try again".into());
+            return;
+        }
         chat.unread = chat.unread.max(1);
+    }
+
+    /// Leave the room: the server starts the leave and the next sync removes the
+    /// row. A live-write build hands it to the backend; the mock drops the chat
+    /// locally.
+    fn leave_chat(&mut self, id: &str, tx: &mut Tx) {
+        if self.backend.is_live() && !self.can_write() {
+            self.toast("Read-only account — leaving is disabled".into());
+            return;
+        }
+        if self.backend.is_live() && !crate::write_live::submit_leave(&*self.backend, id) {
+            self.toast("Could not leave this chat — try again".into());
+            return;
+        }
+        let name = self
+            .chat(id)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| "the chat".into());
+        self.chats.retain(|c| c.id != id);
+        if self.selected == id {
+            self.selected.clear();
+            self.timeline.clear();
+            self.ensure_visible(tx);
+        }
+        self.toast(format!("Left {name}"));
     }
 
     fn cursor_step(&mut self, step: i32, tx: &mut Tx) {
@@ -1960,6 +2097,7 @@ impl AppState {
         // Sending means the user was in the chat and saw what was there: the
         // visit's "new messages" divider is cleared for good.
         self.clear_divider();
+        self.note_typing(false);
         if self.backend.is_live() {
             self.write_live(chat_id, body, reply, chat_type, tx);
             return;
@@ -2392,12 +2530,19 @@ impl AppState {
         self.flash_until = self.last_frame + FLASH_SECS;
     }
 
-    /// Delete a message locally (the mock's stand-in for a redaction, and the
-    /// only delete this client has): the row keeps its slot, loses its body,
-    /// media, reactions and quote, and shows a placeholder. Read-only on live.
+    /// Delete a message: the mock marks its row locally (its stand-in for a
+    /// redaction); a live-write build sends the redaction and lets the server's
+    /// timeline echo clear the row.
     fn delete_locally(&mut self, msg_id: &str) {
         if self.backend.is_live() {
-            self.toast("Read-only account — deleting is disabled".into());
+            if !self.can_write() {
+                self.toast("Read-only account — deleting is disabled".into());
+                return;
+            }
+            let chat_id = self.selected.clone();
+            if !crate::write_live::submit_delete(&*self.backend, &chat_id, msg_id) {
+                self.toast("Could not delete this message — try again".into());
+            }
             return;
         }
         if let Some(msg) = self.timeline.iter_mut().find(|m| m.id == msg_id) {
@@ -2595,6 +2740,7 @@ impl AppState {
                 // transitions (nothing snaps or fades) and lands every height,
                 // so the pinned viewport is at the newest row on this frame.
                 tx.settle();
+                self.mark_open_read();
             }
             BackendEvent::TimelineChanges { chat_id, changes } => {
                 if chat_id != self.selected {
@@ -2660,6 +2806,7 @@ impl AppState {
                 if page {
                     tx.settle();
                 }
+                self.mark_open_read();
             }
             BackendEvent::Typing { chat_id, names } => {
                 if chat_id == self.selected {
@@ -2689,6 +2836,7 @@ impl AppState {
                 // The notification policy (P11) runs after the row is updated, so
                 // a toast and the badge tell the same story.
                 self.notify_message(&chat_id, &msg, false);
+                self.mark_open_read();
             }
             BackendEvent::TimelinePrepend { chat_id, rows } => {
                 if chat_id == self.selected {
@@ -3204,12 +3352,6 @@ impl AppState {
     }
 
     fn start_edit(&mut self, id: &str) {
-        if self.backend.is_live() {
-            // P12 sends text and replies only; an edit is a server write this
-            // build does not compile.
-            self.toast("Editing is not available on the live account".into());
-            return;
-        }
         if !self.can_compose() {
             self.toast("This build cannot edit".into());
             return;
@@ -3257,13 +3399,16 @@ impl AppState {
             return;
         }
         let Some(mode) = self.mode.take() else {
-            match self.staged.take() {
-                Some(staged) => self.queue_attachment(staged, None, tx),
-                None => self.send(tx),
+            if self.staged.is_some() {
+                self.queue_staged(None, tx);
+            } else {
+                self.send(tx);
             }
             return;
         };
-        if !self.can_compose() || (body.is_empty() && self.staged.is_none()) {
+        if !self.can_compose()
+            || (body.is_empty() && self.staged.is_none() && self.staged_more.is_empty())
+        {
             // Put the mode back; the bar stays and the draft is untouched.
             self.mode = Some(mode);
             if !self.can_compose() {
@@ -3272,12 +3417,6 @@ impl AppState {
             return;
         }
         if mode.is_edit() {
-            if self.backend.is_live() {
-                // Live edits are forbidden (P12 sends text and replies only).
-                self.mode = Some(mode);
-                self.toast("Editing is not available on the live account".into());
-                return;
-            }
             let Some(msg_id) = (match &mode {
                 crate::compose_mode::Mode::Edit { msg_id, .. } => Some(msg_id.clone()),
                 _ => None,
@@ -3285,6 +3424,18 @@ impl AppState {
                 self.mode = Some(mode);
                 return;
             };
+            if self.backend.is_live() {
+                let chat_id = self.selected.clone();
+                if !crate::write_live::submit_edit(&*self.backend, &chat_id, &msg_id, &body) {
+                    self.mode = Some(mode);
+                    self.toast("Could not edit this message — try again".into());
+                    return;
+                }
+                self.composer.clear();
+                self.composer.focused = true;
+                self.toast("Message edited".into());
+                return;
+            }
             if crate::compose_mode::apply_edit(&mut self.timeline, &msg_id, &body) {
                 self.composer.clear();
                 self.composer.focused = true;
@@ -3296,8 +3447,8 @@ impl AppState {
             return;
         }
         let reply = mode.reply_ref();
-        if let Some(staged) = self.staged.take() {
-            self.queue_attachment(staged, reply, tx);
+        if self.staged.is_some() {
+            self.queue_staged(reply, tx);
             return;
         }
         self.send_with_reply(reply, tx);
@@ -3333,20 +3484,22 @@ impl AppState {
     /// Called from the composer's `on_drop_files`; a drop is the OS's own file
     /// handle, so there is no picker and no portal at all.
     pub fn stage_dropped(&mut self, paths: &[std::path::PathBuf], tx: &mut Tx) {
-        let Some(first) = paths.first() else {
+        if paths.is_empty() {
             return;
-        };
+        }
         if self.mode.is_some() {
             self.toast("Finish the edit or reply first".into());
             return;
         }
-        if paths.len() > 1 {
-            self.toast("One attachment per message — using the first".into());
-        }
-        let kind = AttachKind::for_path(first);
-        match PickedFile::at(first.clone()) {
-            Some(picked) => self.stage_picked(picked, kind, tx),
-            None => self.toast(attachment::picker::Refusal::Unreadable.toast()),
+        // A drop carries every file the user dragged: stage them all, and the
+        // next Send queues one media event per file with the caption on the
+        // first (the multi-attachment half of the write build).
+        for path in paths {
+            let kind = AttachKind::for_path(path);
+            match PickedFile::at(path.clone()) {
+                Some(picked) => self.stage_picked(picked, kind, tx),
+                None => self.toast(attachment::picker::Refusal::Unreadable.toast()),
+            }
         }
     }
 
@@ -3372,8 +3525,18 @@ impl AppState {
         {
             staged.photo = Some((self.attach_seq + 2) % self.photos.len().max(1));
         }
-        self.staged = Some(staged);
+        self.stage_slot(staged);
         self.focus_composer(tx);
+    }
+
+    /// Put one prepared attachment in the first free staging slot. A second and
+    /// further file joins the same send instead of replacing the first.
+    fn stage_slot(&mut self, staged: Staged) {
+        if self.staged.is_none() {
+            self.staged = Some(staged);
+        } else {
+            self.staged_more.push(staged);
+        }
     }
 
     /// The one gate every staging path shares: the size budget, the staged row
@@ -3396,7 +3559,7 @@ impl AppState {
                 staged.preview = Some(decoder.file(&picked.path, 44.0, 2.0));
             }
         }
-        self.staged = Some(staged);
+        self.stage_slot(staged);
         self.attach_menu = false;
         self.drop_hover = false;
         self.focus_composer(tx);
@@ -3425,22 +3588,68 @@ impl AppState {
         Some((elapsed / 1.1).clamp(0.06, 0.97) as f32)
     }
 
-    /// Queue the staged attachment plus the caption.
-    ///
-    /// Mock: a local media row with the same delivery tick a text send gets.
-    /// Live-send: one `live_write::send_attachment` through the backend, whose
-    /// timeline makes the local echo; a default build has no call site and
-    /// refuses with the read-only toast.
-    fn queue_attachment(&mut self, staged: Staged, reply: Option<ReplyRef>, tx: &mut Tx) {
-        if !self.can_compose() {
-            self.staged = Some(staged);
-            self.toast("This build cannot send".into());
+    /// Queue every staged attachment: the first carries the composer's caption
+    /// and clears the draft, the rest follow as their own media events. One Send
+    /// with several files is the multi-attachment half of the write build.
+    fn queue_staged(&mut self, reply: Option<ReplyRef>, tx: &mut Tx) {
+        let Some(first) = self.staged.take() else {
+            self.send_with_reply(reply, tx);
+            return;
+        };
+        let more = std::mem::take(&mut self.staged_more);
+        let mut rest = more.into_iter();
+        if !self.queue_attachment(first, reply.clone(), tx, true) {
+            self.staged_more.extend(rest);
             return;
         }
-        let caption = self.composer.text.trim().to_string();
+        while let Some(extra) = rest.next() {
+            if !self.can_compose() {
+                self.staged_more.push(extra);
+                self.staged_more.extend(rest);
+                break;
+            }
+            self.queue_attachment(extra, reply.clone(), tx, false);
+        }
+    }
+
+    /// Queue one staged attachment. `primary` is the first file of the send: it
+    /// owns the caption, the composer clear and the upload ring.
+    ///
+    /// Mock: a local media row with the same delivery tick a text send gets.
+    /// Live-write: one `live_write::send_attachment` through the backend, whose
+    /// timeline makes the local echo; a default build has no call site and
+    /// refuses with the read-only toast.
+    fn queue_attachment(
+        &mut self,
+        staged: Staged,
+        reply: Option<ReplyRef>,
+        tx: &mut Tx,
+        primary: bool,
+    ) -> bool {
+        if !self.can_compose() {
+            if primary {
+                self.staged = Some(staged);
+            } else {
+                self.staged_more.push(staged);
+            }
+            self.toast("This build cannot send".into());
+            return false;
+        }
+        if primary {
+            self.note_typing(false);
+        }
+        let caption = if primary {
+            self.composer.text.trim().to_string()
+        } else {
+            String::new()
+        };
         let Some(chat) = self.selected_chat() else {
-            self.staged = Some(staged);
-            return;
+            if primary {
+                self.staged = Some(staged);
+            } else {
+                self.staged_more.push(staged);
+            }
+            return false;
         };
         let chat_type = chat.chat_type();
         let chat_id = self.selected.clone();
@@ -3460,20 +3669,28 @@ impl AppState {
                 reply_to.as_deref(),
                 &txn,
             ) {
-                self.staged = Some(staged);
+                if primary {
+                    self.staged = Some(staged);
+                } else {
+                    self.staged_more.push(staged);
+                }
                 self.toast("Could not start the upload — the attachment is still staged".into());
-                return;
+                return false;
             }
-            self.upload = Some((txn.clone(), -1.0));
+            if primary {
+                self.upload = Some((txn.clone(), -1.0));
+            }
             self.pending_attach = Some((txn, staged.clone()));
             // The upload is accepted: this visit's divider is cleared for good.
             self.clear_divider();
             self.now = now;
-            self.composer.clear();
-            self.clear_draft(&chat_id);
-            self.focus_composer(tx);
+            if primary {
+                self.composer.clear();
+                self.clear_draft(&chat_id);
+                self.focus_composer(tx);
+            }
             tx.scroll_to_bottom(TimelineKey::raw().as_str());
-            return;
+            return true;
         }
 
         #[cfg(not(feature = "live"))]
@@ -3509,8 +3726,10 @@ impl AppState {
             .or_default()
             .push(msg.clone());
         self.timeline.push(msg);
-        self.tick = Some((txn.clone(), -1.0));
-        self.upload = Some((txn, -1.0));
+        if primary {
+            self.tick = Some((txn.clone(), -1.0));
+            self.upload = Some((txn, -1.0));
+        }
         self.now = now;
         let described = if caption.is_empty() {
             format!("{} (attachment)", staged.kind.label())
@@ -3525,10 +3744,13 @@ impl AppState {
             row.draft = false;
             row.tick = Tick::Sending;
         }
-        self.composer.clear();
-        self.clear_draft(&chat_id);
-        self.focus_composer(tx);
+        if primary {
+            self.composer.clear();
+            self.clear_draft(&chat_id);
+            self.focus_composer(tx);
+        }
         tx.scroll_to_bottom(TimelineKey::raw().as_str());
+        true
     }
 }
 

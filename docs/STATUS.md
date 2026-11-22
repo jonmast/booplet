@@ -21,7 +21,7 @@ The GTK app (`crates/app`) was removed on 2026-11-21.
 |---|---|---|
 | default | none | Mock data. Tests, goldens and headless tooling (`--snap`, `--script`, …) use it. |
 | live | `live` | Real account, read-only. No mock data compiled in; headless tooling refuses to run. |
-| write | `live,live-write` | Becoming the full read-write client (booplet-sr9). Agents never run it against the account. |
+| write | `live,live-write` | The full read-write client: every message, reaction, edit, receipt, typing notice and inbox action the UI offers. Agents never run it against the account. |
 | HEIC | `+heic` | Decodes HEIC stills via libheif. |
 
 Release builds (`.github/workflows/release.yml`) and the Nix package
@@ -164,13 +164,20 @@ write to the account (only login/logout, verification and crypto key handling).
 Every write sits in `live-write`-gated code; `scripts/check-readonly.sh` enforces
 it.
 
-The write build today implements: text messages, replies, one attachment per
-send, and toggling your own reaction (`Timeline::toggle_reaction`). Everything
-else — receipts and read markers (booplet-9yd), typing, edits, deletes,
-galleries, inbox writes (archive, pin, mute, mark unread), leaving rooms,
-settings and per-account actions, and the feature rename — is booplet-sr9.
-Until then those actions show a refusal toast or a read-only label in live
-builds. Agents test write paths against mock servers only.
+The write build (`live-write`) enables every write the UI offers: text messages
+and replies, multi-attachment sends, the own-reaction toggle
+(`Timeline::toggle_reaction`), edits and redactions of your own messages, read
+receipts/read markers, typing notices, the Beeper inbox writes (archive, pin,
+low priority, mute, mark unread), leaving a room, and local settings. The
+read-only labels, dimmed info rows and refusal toasts are compiled out of this
+build.
+
+Known refinements are tracked separately: booplet-9yd owns the mark-read
+*policy* (window focus, scroll position, a private-receipts preference) and the
+Matrix push-rule half of mute; booplet-8af owns favourite ordering (the pin
+write itself is in). Multi-file sends go as one media event per file, not an
+MSC4274 gallery event. Agents test write paths against mock servers only; the
+user verifies them live.
 
 ## E2EE recovery and verification
 

@@ -54,15 +54,14 @@ Work items live in Beads (`bd ready`); this file holds the product requirements 
 - **`live`: the real account, read-only.** It never writes to the account: no messages, reactions,
   typing, receipts/read markers, edits, redactions, room or account-data/tag changes. The only writes
   are login/logout, device verification, and crypto key handling (to-device / key backup).
-- **`live-write`: the full read-write client** (decision 2026-11-22; renaming the feature to make this
-  obvious is part of booplet-sr9). Every write the UI offers is enabled here — messages, replies,
-  attachments, reactions, edits/deletes of your own messages, typing, read receipts and read markers,
-  inbox writes (archive, pin, mute, mark unread), leaving rooms, settings — whenever the user performs
-  the action. No read-only gaps, refusal toasts or "(read-only)" labels in this build. The owner's
-  installed app and the release builds use it.
+- **`live-write`: the full read-write client** (decision 2026-11-22). Every write the UI offers is
+  enabled here — messages, replies, multi-attachment sends, reactions, edits/deletes of your own
+  messages, typing, read receipts and read markers, inbox writes (archive, pin, mute, mark unread),
+  leaving rooms, settings — whenever the user performs the action. No read-only gaps, refusal toasts
+  or "(read-only)" labels in this build. The owner's installed app and the release builds use it.
 - Every write sits in feature-gated code, so the default and `live` builds cannot write;
-  `scripts/check-readonly.sh` enforces that (until booplet-sr9 lands it still encodes the older,
-  narrower send-only exception).
+  `scripts/check-readonly.sh` enforces the shape: a mutating Matrix API may appear only in the one
+  `live-write` transport module, and the feature is off by default in every crate.
 
 ## Constraints for all agents
 - **Agents never write to the live account.** Never run a `live-write` build against the real account,

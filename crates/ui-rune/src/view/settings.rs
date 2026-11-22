@@ -141,7 +141,7 @@ fn version_pill(s: &AppState, sk: &Skin) -> El {
         (
             "LIVE",
             "Live build",
-            "Sends only what you type; the rest of the account stays untouched",
+            "The full client: messages, reactions, edits, receipts and inbox actions",
         )
     } else {
         (
@@ -155,7 +155,7 @@ fn version_pill(s: &AppState, sk: &Skin) -> El {
         (
             "LIVE",
             "Live build",
-            "Sends only what you type; the rest of the account stays untouched",
+            "The full client: messages, reactions, edits, receipts and inbox actions",
         )
     } else {
         (
@@ -768,16 +768,16 @@ fn accounts(s: &AppState, sk: &Skin, inner: f32) -> El {
     }
     #[cfg(feature = "live")]
     let accounts_footnote = if s.backend.can_send() {
-        "This build sends only text and replies that you type. Account and network \
-         changes stay in Beeper itself."
+        "Every write the UI offers is enabled: messages, reactions, edits, receipts \
+         and inbox actions. Account and network changes stay in Beeper itself."
     } else {
         "The live account is read-only: delete and notification switches are disabled."
     };
     #[cfg(not(feature = "live"))]
     let accounts_footnote = if live {
         if s.backend.can_send() {
-            "This build sends only text and replies that you type. Account and network \
-             changes stay in Beeper itself."
+            "Every write the UI offers is enabled: messages, reactions, edits, receipts \
+             and inbox actions. Account and network changes stay in Beeper itself."
         } else {
             "The live account is read-only: delete and notification switches are disabled."
         }
@@ -1059,8 +1059,8 @@ fn privacy(s: &AppState, sk: &Skin, inner: f32) -> El {
     let (badge, detail) = if s.backend.can_send() {
         (
             "LIVE",
-            "This build opened your account and sends only text and replies you type. \
-             Reactions, edits, receipts and account changes stay off.",
+            "This build opened your account with every write enabled: messages, \
+             reactions, edits, receipts and inbox actions.",
         )
     } else {
         (
@@ -1073,8 +1073,8 @@ fn privacy(s: &AppState, sk: &Skin, inner: f32) -> El {
     let (badge, detail) = if live && s.backend.can_send() {
         (
             "LIVE",
-            "This build opened your account and sends only text and replies you type. \
-             Reactions, edits, receipts and account changes stay off.",
+            "This build opened your account with every write enabled: messages, \
+             reactions, edits, receipts and inbox actions.",
         )
     } else if live {
         (
@@ -1167,7 +1167,7 @@ fn privacy(s: &AppState, sk: &Skin, inner: f32) -> El {
         .child(toggle_row(
             Pref::Typing.id(),
             "Typing indicators",
-            "A preference now; this read-only build never sends a receipt.",
+            "Show when you are typing, and send your own typing notices to the chat.",
             s.settings.privacy.typing,
             true,
             sk,

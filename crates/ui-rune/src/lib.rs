@@ -55,7 +55,6 @@ pub mod search_hits;
 #[cfg(not(feature = "live"))]
 pub mod search_scenes;
 pub mod search_state;
-pub mod write_live;
 pub mod settings;
 #[cfg(not(feature = "live"))]
 pub mod settings_scenes;
@@ -88,6 +87,7 @@ pub mod wizard_login;
 pub mod wizard_qr;
 #[cfg(not(feature = "live"))]
 pub mod wizard_scenes;
+pub mod write_live;
 
 pub use app::{AppMsg, AppState};
 pub use view::view;

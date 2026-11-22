@@ -1,9 +1,11 @@
-//! The typing indicator's state and label: receiving only.
+//! The typing indicator's state and label: receiving, plus the write build's
+//! outgoing notice.
 //!
 //! The live adapter maps Matrix's ephemeral `m.typing` lists to [`Typing::show`]
-//! and the mock seeds one unread chat on open, the way the GTK pane did. This
-//! client never sends a typing notice: the parser accepts no outgoing call, and
-//! `scripts/check-readonly.sh` enforces that.
+//! and the mock seeds one unread chat on open, the way the GTK pane did. Sending
+//! lives in `ui-model::live_write::set_typing`, reached through `write_live`; a
+//! default or read-only live build sends nothing, and `scripts/check-readonly.sh`
+//! enforces that.
 //!
 //! Typing is transient: a list expires on the frame clock ([`Typing::poll`]) so
 //! a dropped "stopped typing" event cannot leave the row up forever. The row

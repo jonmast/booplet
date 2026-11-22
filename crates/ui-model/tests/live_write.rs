@@ -20,14 +20,20 @@
 
 use std::time::Duration;
 
-use booplet_ui_model::live_write::{Upload, react, retry, send_attachment, send_reply, send_text};
+use booplet_ui_model::live_write::{
+    Upload, edit_message, leave_room, mark_read, react, redact_message, retry, send_attachment,
+    send_reply, send_text, set_archived, set_marked_unread, set_muted, set_pinned, set_typing,
+};
 use futures_util::StreamExt;
+use matrix_sdk::ruma::events::RoomAccountDataEventType;
 use matrix_sdk::ruma::{event_id, mxc_uri, room_id, user_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{RoomExt, TimelineItem};
 use serde_json::{Value, json};
+use wiremock::matchers::{method, path_regex};
+use wiremock::{Mock, ResponseTemplate};
 
 async fn setup() -> (MatrixMockServer, matrix_sdk::Room) {
     let server = MatrixMockServer::new().await;
@@ -710,4 +716,277 @@ async fn a_failed_upload_retries_the_same_transaction_id() {
         "the retry re-uses the uploaded media"
     );
     assert_no_receipts_or_typing(&server).await;
+}
+
+// ---------------------------------------------------------------------------
+// The rest of the write build: receipts, typing, edits/redactions, inbox
+// writes and leaving. Still the in-process mock homeserver only.
+// ---------------------------------------------------------------------------
+
+/// Mount a successful empty response for one method/path pair.
+async fn mount_ok(server: &MatrixMockServer, verb: &str, path: &str) {
+    Mock::given(method(verb))
+        .and(path_regex(path))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(server)
+        .await;
+}
+
+/// The first recorded request whose path contains `needle`.
+async fn request_with(server: &MatrixMockServer, needle: &str) -> wiremock::Request {
+    for _ in 0..200 {
+        let requests = server.received_requests().await.expect("recorded requests");
+        if let Some(request) = requests.iter().find(|r| r.url.path().contains(needle)) {
+            return request.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("no request path contained {needle}");
+}
+
+#[tokio::test]
+async fn marking_read_posts_one_read_marker_with_both_markers() {
+    let (server, room) = setup().await;
+    server.mock_send_read_markers().ok().expect(1).mount().await;
+
+    mark_read(&room, "$original").await.expect("mark read");
+
+    let request = request_with(&server, "/read_markers").await;
+    let body: Value = serde_json::from_slice(&request.body).expect("JSON read marker");
+    assert_eq!(body["m.read"], json!("$original"), "{body}");
+    assert_eq!(body["m.fully_read"], json!("$original"), "{body}");
+}
+
+#[tokio::test]
+async fn a_typing_notice_is_one_typing_request() {
+    let (server, room) = setup().await;
+    mount_ok(&server, "PUT", r"^/_matrix/client/v3/rooms/.*/typing/.*").await;
+
+    set_typing(&room, true).await.expect("typing on");
+
+    let request = request_with(&server, "/typing/").await;
+    let body: Value = serde_json::from_slice(&request.body).expect("JSON typing body");
+    assert_eq!(body["typing"], json!(true), "{body}");
+}
+
+#[tokio::test]
+async fn archiving_writes_beeper_inbox_done_with_a_timestamp() {
+    let (server, room) = setup().await;
+    let event_type = RoomAccountDataEventType::from("com.beeper.inbox.done");
+    server
+        .mock_set_room_account_data(event_type)
+        .ok()
+        .expect(1)
+        .mount()
+        .await;
+
+    set_archived(&room, true).await.expect("archive");
+
+    let request = request_with(&server, "/account_data/com.beeper.inbox.done").await;
+    assert_eq!(request.method, wiremock::http::Method::PUT);
+    let body: Value = serde_json::from_slice(&request.body).expect("JSON inbox.done");
+    assert!(
+        body["updated_ts"].as_i64().unwrap_or(0) > 0,
+        "archiving names when it happened: {body}"
+    );
+}
+
+#[tokio::test]
+async fn pinning_uses_the_favourite_tag_and_unpinning_deletes_it() {
+    let (server, room) = setup().await;
+    mount_ok(
+        &server,
+        "PUT",
+        r"^/_matrix/client/v3/user/.*/rooms/.*/tags/m\.favourite$",
+    )
+    .await;
+    mount_ok(
+        &server,
+        "DELETE",
+        r"^/_matrix/client/v3/user/.*/rooms/.*/tags/m\.favourite$",
+    )
+    .await;
+
+    set_pinned(&room, true).await.expect("pin");
+    set_pinned(&room, false).await.expect("unpin");
+
+    let requests = server.received_requests().await.expect("recorded requests");
+    let tag: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path().ends_with("/tags/m.favourite"))
+        .collect();
+    assert_eq!(tag.len(), 2, "one add and one remove: {tag:?}");
+    assert!(tag.iter().any(|r| r.method == wiremock::http::Method::PUT));
+    assert!(
+        tag.iter()
+            .any(|r| r.method == wiremock::http::Method::DELETE)
+    );
+}
+
+#[tokio::test]
+async fn muting_writes_beeper_mute_forever_and_unmuting_clears_it() {
+    let (server, room) = setup().await;
+    let event_type = RoomAccountDataEventType::from("com.beeper.mute");
+    server
+        .mock_set_room_account_data(event_type)
+        .ok()
+        .expect(2)
+        .mount()
+        .await;
+
+    set_muted(&room, true).await.expect("mute");
+    set_muted(&room, false).await.expect("unmute");
+
+    let requests = server.received_requests().await.expect("recorded requests");
+    let writes: Vec<Value> = requests
+        .iter()
+        .filter(|r| r.url.path().contains("/account_data/com.beeper.mute"))
+        .map(|r| serde_json::from_slice(&r.body).expect("JSON mute"))
+        .collect();
+    assert_eq!(writes.len(), 2, "one mute and one unmute: {writes:?}");
+    assert_eq!(writes[0]["muted_until"], json!(-1), "mute forever");
+    assert_eq!(writes[1], json!({}), "unmute writes empty content");
+}
+
+#[tokio::test]
+async fn marking_unread_writes_m_marked_unread() {
+    let (server, room) = setup().await;
+    let event_type = RoomAccountDataEventType::from("m.marked_unread");
+    server
+        .mock_set_room_account_data(event_type)
+        .ok()
+        .expect(1)
+        .mount()
+        .await;
+
+    set_marked_unread(&room, true).await.expect("mark unread");
+
+    let request = request_with(&server, "/account_data/m.marked_unread").await;
+    let body: Value = serde_json::from_slice(&request.body).expect("JSON marked unread");
+    assert_eq!(body["unread"], json!(true), "{body}");
+}
+
+#[tokio::test]
+async fn leaving_room_posts_the_leave_endpoint() {
+    let (server, room) = setup().await;
+    server
+        .mock_room_leave()
+        .ok(room.room_id())
+        .expect(1)
+        .mount()
+        .await;
+
+    leave_room(&room).await.expect("leave");
+}
+
+#[tokio::test]
+async fn editing_a_message_from_somebody_else_is_refused_before_any_request() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let _stream = timeline.subscribe().await;
+    let factory = EventFactory::new()
+        .room(room.room_id())
+        .sender(user_id!("@mallory:example.org"));
+    server
+        .sync_room(
+            &room.client(),
+            JoinedRoomBuilder::new(room.room_id()).add_timeline_event(
+                factory
+                    .text_msg("not yours")
+                    .event_id(event_id!("$bobs"))
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    wait_for_item(&timeline, "$bobs").await;
+
+    let refused = edit_message(&timeline, "$bobs", "rewritten").await;
+    assert!(refused.is_err(), "another sender's message is not editable");
+    let refused = redact_message(&timeline, "$bobs").await;
+    assert!(
+        refused.is_err(),
+        "another sender's message is not redactable"
+    );
+    assert!(send_requests(&server).await.is_empty());
+    let requests = server.received_requests().await.expect("recorded requests");
+    assert!(
+        !requests.iter().any(|r| r.url.path().contains("/redact/")),
+        "no redaction reached the server"
+    );
+}
+
+#[tokio::test]
+async fn redacting_your_own_message_posts_one_redaction() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let _stream = timeline.subscribe().await;
+    let own = room.client().user_id().expect("own user").to_owned();
+    let factory = EventFactory::new().room(room.room_id()).sender(&own);
+    server
+        .sync_room(
+            &room.client(),
+            JoinedRoomBuilder::new(room.room_id()).add_timeline_event(
+                factory
+                    .text_msg("delete me")
+                    .event_id(event_id!("$mine"))
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    wait_for_item(&timeline, "$mine").await;
+    server
+        .mock_room_redact()
+        .ok(event_id!("$redaction"))
+        .expect(1)
+        .mount()
+        .await;
+
+    redact_message(&timeline, "$mine").await.expect("redact");
+    request_with(&server, "/redact/").await;
+}
+
+#[tokio::test]
+async fn editing_your_own_message_sends_an_m_replace() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let _stream = timeline.subscribe().await;
+    let own = room.client().user_id().expect("own user").to_owned();
+    let factory = EventFactory::new().room(room.room_id()).sender(&own);
+    server
+        .sync_room(
+            &room.client(),
+            JoinedRoomBuilder::new(room.room_id()).add_timeline_event(
+                factory
+                    .text_msg("frist")
+                    .event_id(event_id!("$editable"))
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    wait_for_item(&timeline, "$editable").await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$edit"))
+        .expect(1)
+        .mount()
+        .await;
+
+    edit_message(&timeline, "$editable", "fixed")
+        .await
+        .expect("edit");
+
+    wait_for_path(&server, "/send/m.room.message/").await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 1, "an edit is one event");
+    let body = &sends[0].1;
+    assert_eq!(
+        body["m.relates_to"],
+        json!({ "rel_type": "m.replace", "event_id": "$editable" }),
+        "an edit names its target: {body}"
+    );
+    assert_eq!(
+        body["m.new_content"]["body"],
+        json!("fixed"),
+        "the replacement carries the new text: {body}"
+    );
 }

@@ -32,7 +32,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `live_map.rs` | the one Matrix/Beeper event → `Msg` mapper |
 | `live_diff.rs` | `TimelineWindow`: matrix-sdk-ui `VectorDiff`s → visible-row `TimelineChange`s |
 | `live_media.rs` | fetching thumbnails, originals and avatars through matrix-sdk's media cache |
-| `live_write.rs` | the only outgoing module (feature `live-write`) |
+| `live_write.rs` | the only account-write module: sends, edits, reactions, receipts, typing, inbox writes, leave (feature `live-write`) |
 
 ### `crates/ui-rune/src`
 
@@ -121,16 +121,17 @@ These are in-process tests on Rune's real `Runtime`. There is one file per area:
   - default: mock data. All tests, goldens and headless tooling use it.
   - `live`: the real account, **read-only**. Its only writes are login/logout, device
     verification and crypto key handling.
-  - `live-write` (`= ["live", "booplet-core/live-write", "booplet-ui-model/live-write"]`): this is
-    becoming the full read-write client (booplet-sr9, which may rename it). Today it can send
-    text, replies and one attachment, and toggle your own reaction. Every other write is still
-    refused with a toast until sr9 lands.
+  - `live-write` (`= ["live", "booplet-core/live-write", "booplet-ui-model/live-write"]`): the full
+    read-write client. It enables every write the UI offers: messages and replies, multi-file
+    sends, reactions, edits/redactions of your own messages, receipts/read markers, typing,
+    Beeper inbox writes (archive, pin, low priority, mute, mark unread) and leaving a room.
   - Every write sits in feature-gated code, so the default and `live` builds cannot write.
-    `scripts/check-readonly.sh` enforces this. **Agents never run `live-write` against the
-    account.**
-  - The UI half of the gate: `AppState::can_compose` is
-    `cfg!(feature = "live-write") && backend.can_send()` on a live backend, and
-    `write_live::submit`/`retry` compile to `false` without the feature.
+    `scripts/check-readonly.sh` enforces the *shape*: a mutating SDK call may appear only in
+    `ui-model/src/live_write.rs`, and the feature is off by default. **Agents never run
+    `live-write` against the account.**
+  - The UI half of the gate: `AppState::can_write` is
+    `cfg!(feature = "live-write") && backend.can_send()` on a live backend, and every hand-off in
+    `ui-rune/src/write_live.rs` compiles to `false` without the feature.
 
 ## 3. Responsive shell
 
@@ -222,10 +223,12 @@ blurhash). It is tested over recorded JSON in `ui-model/tests/live_mapping.rs`.
 - `live_media` fetches a thumbnail with a fallback to the full file. `Fetch::ThumbnailOnly`
   (used by the lightbox filmstrip) never falls back to originals.
 
-**Writes (`live-write`):** `live_write.rs` is the only file that may name the SDK's send APIs. Its
-typed surface is `send_text`, `send_reply`, `send_attachment` (`Upload`: one file or pasted PNG,
-caption, optional reply, the UI's transaction id), `react` (own-reaction toggle via
-`Timeline::toggle_reaction`), and `retry`. `Outbox` maps transaction ids to `SendHandle`s and is
+**Writes (`live-write`):** `live_write.rs` is the only file that may name the SDK's mutating APIs.
+Its typed surface is `send_text`, `send_reply`, `send_attachment` (`Upload`: one file or pasted
+PNG, caption, optional reply, the UI's transaction id), `react` (own-reaction toggle via
+`Timeline::toggle_reaction`), `edit_message`, `redact_message` (own messages only), `mark_read`
+(receipt + `m.fully_read`), `set_typing`, the inbox writers (`set_archived`, `set_pinned`,
+`set_low_priority`, `set_muted`, `set_marked_unread`), `leave_room`, and `retry`. `Outbox` maps transaction ids to `SendHandle`s and is
 bounded at 64. matrix-sdk-ui's timeline owns the local echo, so there is no second UI echo.
 `retry` unwedges the *same* queued event (same transaction id, no second upload). `SendRejected`
 and `AttachmentRejected` return the draft or the staged row when the queue refuses before an echo
