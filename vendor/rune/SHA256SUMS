@@ -662,7 +662,7 @@ aa069d344248ef252765167cb4694d4c5b9bf12e72a8d31feadc5cc2f530550d  ./crates/rune/
 95aaf76219b0cf9475c85b36177c357af0a47fbbe612dcc4761718f08f8369d0  ./crates/rune/src/runtime/paint/bands.rs
 2656e0103b751b3a5128c797e21eae18eb69c583139defc8455243a93f9c3452  ./crates/rune/src/runtime/paint/blend.rs
 73985850683cf2e8e7bc9b993918e5d18f038fffd1f42837f6a7504f04c10ac8  ./crates/rune/src/runtime/paint/border.rs
-e495d7ea4d285f4d9c121de2f1da6c49963de090e42c95e9fd73af56012aee3b  ./crates/rune/src/runtime/paint/build.rs
+fd0864a176b79547bf0dc682cd3530eecc5a10521f857d1dbb0de0c43152eaf6  ./crates/rune/src/runtime/paint/build.rs
 af281aea0f8c1aa7144769c874f627fdb84dee210adf6da531dbcd3575eac55c  ./crates/rune/src/runtime/paint/cache_layer.rs
 dd41cb7be39a8586e52f8fa9fab74a91e7d1557933038ac66020212a71dd7f6a  ./crates/rune/src/runtime/paint/cache_layer_tests.rs
 7558ae67a949b08faaf23e34c2033f9386fabfbeb932a26113d5ddb729ac5f30  ./crates/rune/src/runtime/paint/content.rs
@@ -1225,6 +1225,8 @@ ff388701250bd448ef29fe29cfe91a9f4bccda715bde7d8bc42ae7971667e117  ./crates/rune/
 ece631772b31b421fc51fbecefd72dec9c7e421dd288900056d8b73feef13ccb  ./crates/rune/uber.vs-dual.dxbc
 ece631772b31b421fc51fbecefd72dec9c7e421dd288900056d8b73feef13ccb  ./crates/rune/uber.vs.dxbc
 b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021  ./LICENSE
+2cdd492d7f25e096a54cd19992d1f6f1fc0c1a925e1d239fd3bec9dbc6604f0a  ./local/0001-hover-group-hidden-action-takes-no-press.patch
+b798d4a555715d7b29463eee01dd0995c992dd7c75d392c012e86162f53920ec  ./local/README.md
 eecce8dc0244879d9360a62d1527ffa4c13957ce54027fa17709f31d6a16ac1d  ./README.md
 ac8a2adc05dc33804e0f17a5ba0d4ece20786f648c2557d92bce8746008f6a45  ./REV
 ff6b5efb9e356e621365990c98cd754869f46a812c19505a5962899b8282ac74  ./vendor/accesskit_macos/Cargo.lock

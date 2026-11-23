@@ -14,7 +14,7 @@
 #   - a vendored crate is missing, is not the version `Cargo.lock` resolved, or resolved from
 #     anywhere but its path (the patch would then not be the patched fork), or
 #   - any vendored file differs from `vendor/rune/SHA256SUMS` (i.e. someone edited the fork
-#     instead of patching upstream and bumping), or
+#     instead of recording the change as a patch under `vendor/rune/local/` and re-summing), or
 #   - the default build could send (`live-write`).
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -99,11 +99,13 @@ if grep -q 'source = "git+https://github.com/anomalyco/rune' Cargo.lock; then
   exit 1
 fi
 
-# The vendored tree is untouched: SHA256SUMS covers every file except itself.
+# The vendored tree is the pin: SHA256SUMS covers every file except itself, including the local
+# patches under `local/` that fork it deliberately (see `vendor/rune/local/README.md`).
 if ! ( cd "$VENDOR" && sha256sum --quiet -c SHA256SUMS >/dev/null ); then
   echo "ERROR: $VENDOR differs from SHA256SUMS; do not edit the vendored fork." >&2
   ( cd "$VENDOR" && sha256sum --quiet -c SHA256SUMS 2>&1 | head -20 ) >&2
-  echo "       Bump upstream and re-copy (docs/decisions/ui-toolkit.md, 'Bumping Rune')." >&2
+  echo "       Record the change as a patch under $VENDOR/local/ and re-run the sums" >&2
+  echo "       (docs/decisions/ui-toolkit.md, 'Bumping Rune')." >&2
   exit 1
 fi
 # ... and it covers every file: a dropped-in file is a fork too.
@@ -115,6 +117,15 @@ if [[ -n "$extra" ]]; then
   printf '  %s\n' $extra >&2
   exit 1
 fi
+# ... and every local patch that forks it has a file to re-apply after a bump, with the README
+# that says how (a bump that copies upstream over the tree wipes both).
+[[ -s "$VENDOR/local/README.md" ]] || {
+  echo "ERROR: missing $VENDOR/local/README.md (the local patch record)." >&2; exit 1; }
+for p in "$VENDOR"/local/*.patch; do
+  [[ -s "$p" ]] || { echo "ERROR: missing local patch $p." >&2; exit 1; }
+  grep -qF "$(basename "$p")" "$VENDOR/local/README.md" || {
+    echo "ERROR: $p is not described in $VENDOR/local/README.md." >&2; exit 1; }
+done
 # ... and the six patch files that document how the patched crates differ ship with it.
 for c in "${PATCHED[@]}" tiny-skia-path; do
   [[ -s "$VENDOR/vendor/$c.patch" ]] || {

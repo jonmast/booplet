@@ -288,7 +288,14 @@ impl<S: 'static> Runtime<S> {
             }
             let mark = if n.vis.mark != 0 { n.vis.mark } else { pinh.mark };
             let mut own = p.opacity;
-            let mut hit_own = own * self.group_factor(n, 1.0);
+            // A control a hover group shows (`El::group_opacity(0.0, 1.0)`) takes presses at its
+            // hovered level while its group is hovered — a press in the same frame as the move
+            // that reveals it finds it, as a page's `:hover` applies before the press does — and
+            // only at its *rest* level otherwise. A tap, or a press whose point never arrived as
+            // hover (a scroll carried content under a still pointer, a moved window), must not
+            // land on an action nobody can see.
+            let shown = self.group_factor(n, if pinh.group > 0.001 { 1.0 } else { 0.0 });
+            let mut hit_own = own * shown;
             own *= self.group_factor(n, pinh.group);
             let base_opacity = (own * pinh.opacity).clamp(0.0, 1.0);
             let hover_owner = n.vis.hover().a > 0.0 || n.vis_flags.hover_group();
@@ -1264,7 +1271,8 @@ impl<S: 'static> Runtime<S> {
                 snap: pixel_snap::Inherit { off: snap_off, rigid: snap_rigid, contain: snap_contain, steps, shifted: pinh.snap.shifted || n.vis.offset != [0.0; 2], layer: if cover.is_some() { 0 } else { snap_layer }, parent: snap_rest.filter(|_| cover.is_none() && snap_rigid == pinh.snap.rigid && pixel_snap::frames(&n.vis)) } };
             // Shown only under its group's hover, it takes presses where the pointer hovers the
             // group: a press in the same frame as the move that reveals it finds it, as a page's
-            // `:hover` applies before the press does.
+            // `:hover` applies before the press does. With no hover on the group it takes them
+            // only at its rest level, which is nothing for an action that rests hidden.
             let (hit_opacity, hit_rect) = if effective_opacity > 0.001 { (effective_opacity, rect_pt) } else { (hit_opacity, intersect(rect_pt, pinh.group_rect)) };
             self.register_node_hits(i, pinh.clip, (hit_opacity, visible), hit_rect, (press_k, press_anchor));
             if self.has_sticky {

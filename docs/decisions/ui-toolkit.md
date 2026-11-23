@@ -87,9 +87,11 @@ app and `crates/core`, and Rune is not on crates.io, so `cargo vendor` is all-or
 pull the entire Matrix/GTK tree (≫ 1 GB). P9 therefore vendors the 34 MB **Rune tree only** into
 `vendor/rune` (no `cargo vendor`, no other dependency is touched; the GTK tree sees the patch
 entries but depends on none of the patched crates), verifies it byte-for-byte against
-`vendor/rune/SHA256SUMS`, and keeps the snapshot matrix as the regression gate. None of the five
-patched crates is in `crates/app`'s tree. A bump is a tested event, never a `cargo update`; the
-checklist is the last section of this document.
+`vendor/rune/SHA256SUMS`, and keeps the snapshot matrix as the regression gate. `vendor/rune/local/`
+holds the few deliberate local patches applied on top of the pin, with the README that says what
+each one is and how a bump re-applies it. None of the five patched crates is in `crates/app`'s
+tree. A bump is a tested event, never a `cargo update`; the checklist is the last section of this
+document.
 
 ## Consequences
 
@@ -216,21 +218,32 @@ and `scroll_anchor`, `text` (shaping, selection, IME), `input`/`Keybind`, `rende
 `platform/winit`, `tooling` (`--snap`/`--trace`/`--strip`/`--script`). Write down the API breaks
 and grep the port for each name (`rg 'Spring|presented|virtual_rows|selection_group' crates/`).
 
-**2. Fetch, then copy the tree byte-for-byte** (never edit a vendored line; adapt the app or file
-upstream):
+**2. Fetch, then copy the tree byte-for-byte** (do not edit a vendored line in place: make the
+change a recorded patch under `vendor/rune/local/`, or adapt the app or file upstream):
 
 ```sh
 cargo fetch                        # creates ~/.cargo/git/checkouts/rune-*/<new rev>
 REV=<new rev>; SRC=~/.cargo/git/checkouts/rune-*/$REV
 rsync -a --delete "$SRC/crates/rune" "$SRC/crates/rune-motion" "$SRC/crates/rune-staging" \
-  "$SRC/crates/rune-taffy" "$SRC/crates/procwatch" vendor/rune/crates/
+  "$SRC/crates/rune-taffy" "$SRC/procwatch" vendor/rune/crates/
 rsync -a --delete "$SRC/vendor/accesskit_macos" "$SRC/vendor/accesskit_windows" \
   "$SRC/vendor/parley_engine" "$SRC/vendor/tiny-skia-path" "$SRC/vendor/wgpu-hal" \
   "$SRC/vendor/winit" vendor/rune/vendor/
 cp "$SRC"/vendor/*.patch vendor/rune/vendor/
 printf '%s\n' "$REV" > vendor/rune/REV
+# The copy above deletes vendor/rune/local/ with the rest of the old tree: re-apply every local
+# patch (and read each one again — if upstream fixed it, drop the patch and say so here), then
+# sum the patched tree.
+for p in vendor/rune/local/*.patch; do patch -p1 -d vendor/rune <"$p"; done
 cd vendor/rune && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS
 ```
+
+**Local patches** are the one deliberate fork, each recorded in `vendor/rune/local/` and described
+in its `README.md`, applied on top of the pin: today,
+`0001-hover-group-hidden-action-takes-no-press.patch` (a control a `hover_group` hides takes no
+press while its group is not hovered, so a touch tap cannot land on an invisible action;
+booplet-6ba). `SHA256SUMS` covers the patched tree, so `check-rune-pin.sh` still fails on an edit
+that is not recorded as a patch.
 
 Then update the rev in `Cargo.toml`'s Rune comment and in the Pin paragraph above (the gate fails
 if either is stale), and — only if upstream changed them — the members/exclude lists in
@@ -301,4 +314,11 @@ previous rev is reproducible because the sums pin every file. Never `cargo updat
 | Date | Rev | Change | Gate |
 |---|---|---|---|
 | 2026-11-15 | `2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91` | Initial vendoring (P9); no upstream change, sources copied from the pin the bake-off used | build/tests green, `RUNE_SNAP_STRICT=1` byte-identical, GTK check green |
+
+**Local patch log** (same rev; `vendor/rune/local/`)
+
+| Date | Patch | Change | Gate |
+|---|---|---|---|
+| 2026-11-23 | `0001-hover-group-hidden-action-takes-no-press` | `runtime/paint/build.rs`: a control `El::group_opacity(0.0, 1.0)` hides takes presses at its rest level unless its hover group is hovered (booplet-6ba: an invisible message action must not take a tap) | app tests green, `check-rune-pin.sh` green, timeline selection/copy and inbox hover tests unchanged |
+
 
