@@ -3,8 +3,8 @@
 //! Everything is hand-built: Rune has no widget library for Beeper idioms, and
 //! these are the pieces every package (inbox, timeline, switcher) needs.
 
-use booplet_ui_model::model::{Chat, Network};
-use rune::{Color, El, TextEdit, TextStyle, col, el, row, text, tok};
+use booplet_ui_model::model::{Chat, Member, Network};
+use rune::{Color, El, SurfaceFit, TextEdit, TextStyle, col, el, row, text, tok};
 
 use crate::app::AppState;
 use crate::theme::{Skin, avatar_color, avatar_top, badge_ink, initials};
@@ -73,6 +73,24 @@ pub fn avatar(seed: u64, name: &str, size: f32, net: Network, sk: &Skin) -> El {
     el().size(size, size)
         .child(initials_disc(seed, name, size, sk))
         .child(network_badge(size, net, sk))
+}
+
+/// A person's avatar for the mention picker: the member's own photo once it has
+/// decoded, else the initials disc. No network badge — a person is not a room.
+pub fn member_avatar(s: &AppState, member: &Member, size: f32, sk: &Skin) -> El {
+    if let Some(avatar) = member.avatar.as_ref().filter(|a| !a.is_empty())
+        && let Some(image) = s.avatar_image(&avatar.mxc, size)
+    {
+        return el()
+            .size(size, size)
+            .radius(size / 2.0)
+            .clip_rounded(size / 2.0)
+            .child(
+                el().size(size, size)
+                    .pixels_fit(image.pixels(), SurfaceFit::Fill),
+            );
+    }
+    initials_disc(crate::util::hash64(&member.user_id), &member.name, size, sk)
 }
 
 /// The 2×2 composite avatar Beeper uses for groups.

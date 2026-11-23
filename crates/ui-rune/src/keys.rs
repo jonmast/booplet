@@ -279,6 +279,16 @@ keyed!(
     "emoji-completion-row-"
 );
 keyed!(
+    /// The `@` mention popup, placed above the caret.
+    MentionKey,
+    "mention-completion"
+);
+keyed!(
+    /// One mention row; the id is the row index.
+    MentionRowKey,
+    "mention-completion-row-"
+);
+keyed!(
     /// One inbox row's fetched room photo; the id is the chat id.
     ChatAvatarKey,
     "chat-avatar-"

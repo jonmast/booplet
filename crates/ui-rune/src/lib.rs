@@ -46,6 +46,7 @@ pub mod media_sticker;
 pub mod media_video;
 pub mod media_viewer;
 pub mod media_voice;
+pub mod mention;
 pub mod motion;
 pub mod network_marks;
 pub mod notify;

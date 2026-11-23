@@ -45,18 +45,20 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use matrix_sdk::room::edit::EditedContent;
+use matrix_sdk::room::reply::{EnforceThread, Reply};
 use matrix_sdk::room::{Receipts, Room};
-use matrix_sdk::ruma::OwnedEventId;
 use matrix_sdk::ruma::api::client::push::{delete_pushrule, set_pushrule, set_pushrule_enabled};
 use matrix_sdk::ruma::api::error::ErrorKind;
+use matrix_sdk::ruma::events::Mentions;
 use matrix_sdk::ruma::events::room::message::{
-    MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
+    AddMentions, MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
     TextMessageEventContent,
 };
 use matrix_sdk::ruma::events::tag::{TagInfo, TagName};
 use matrix_sdk::ruma::events::{AnyRoomAccountDataEventContent, RoomAccountDataEventType};
 use matrix_sdk::ruma::push::{NewPushRule, NewSimplePushRule, RuleKind};
 use matrix_sdk::ruma::serde::Raw;
+use matrix_sdk::ruma::{OwnedEventId, OwnedUserId};
 use matrix_sdk::send_queue::SendHandle;
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource, Timeline, TimelineEventItemId};
 use serde_json::json;
@@ -146,6 +148,74 @@ pub async fn send_reply(
         .send_reply(content, event_id)
         .await
         .map_err(|e| SendError::new(format!("reply: {e}")))
+}
+
+/// Send a composed message, with mention pills, as one `m.room.message`.
+///
+/// A mention is the pair bridgev2's connectors read: `formatted_body` with a
+/// `matrix.to` user anchor, and `m.mentions.user_ids` naming the same id. The
+/// room's `com.beeper.room_features` gates the rich shape on
+/// `formatting.user_link`; a bridge that does not advertise it (GMessages/SMS
+/// reads only `body`) gets the plain body with the display names, so the
+/// message still arrives and the mention degrades instead of being refused.
+///
+/// The reply relation, when present, is matrix-sdk's own rich-reply builder so
+/// the spec's fallback quote and
+/// `m.relates_to.m.in_reply_to` are identical to [`send_reply`]'s. Its
+/// `AddMentions::No` keeps the reply's implicit sender mention from
+/// re-triggering a notification a second time; the explicit `m.mentions` above
+/// is ours.
+pub async fn send_outgoing(
+    timeline: &Timeline,
+    outgoing: &crate::backend::Outgoing,
+) -> Result<SendHandle, SendError> {
+    check_body(&outgoing.body)?;
+    let caps = capabilities(timeline).await;
+    if !caps.text {
+        return Err(SendError::new("this chat does not accept text messages"));
+    }
+    let rich = outgoing.has_mentions() && caps.formatting.user_link;
+    let text = if rich {
+        let html = booplet_core::mentions::formatted_body(&outgoing.body, &outgoing.pills);
+        TextMessageEventContent::html(outgoing.body.clone(), html)
+    } else {
+        TextMessageEventContent::plain(outgoing.body.clone())
+    };
+    let mut content = RoomMessageEventContentWithoutRelation::new(MessageType::Text(text));
+    if rich {
+        let ids: Vec<OwnedUserId> = outgoing
+            .user_ids()
+            .iter()
+            .filter_map(|id| OwnedUserId::try_from(id.as_str()).ok())
+            .collect();
+        if !ids.is_empty() {
+            content.mentions = Some(Mentions::with_user_ids(ids));
+        }
+    }
+    let content = match outgoing.reply_to.as_deref() {
+        Some(in_reply_to) => {
+            if !caps.reply {
+                return Err(SendError::new("this chat does not accept replies"));
+            }
+            let event_id = OwnedEventId::try_from(in_reply_to)
+                .map_err(|_| SendError::new("the reply target is not an event id"))?;
+            let reply = Reply {
+                event_id,
+                enforce_thread: EnforceThread::MaybeThreaded,
+                add_mentions: AddMentions::No,
+            };
+            timeline
+                .room()
+                .make_reply_event(content, reply)
+                .await
+                .map_err(|e| SendError::new(format!("reply: {e}")))?
+        }
+        None => RoomMessageEventContent::from(content),
+    };
+    timeline
+        .send(content.into())
+        .await
+        .map_err(|e| SendError::new(format!("send: {e}")))
 }
 
 /// One file the user picked, dropped or pasted, ready for the queue.

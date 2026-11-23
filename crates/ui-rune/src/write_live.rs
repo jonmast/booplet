@@ -51,6 +51,29 @@ pub fn submit(backend: &dyn Backend, chat_id: &str, body: &str, reply_to: Option
     }
 }
 
+/// Hand a composed message (with any `@` mention pills) to the backend.
+///
+/// The pills travel as byte ranges on the body, so the live transport can build
+/// the same `formatted_body`/`m.mentions` pair every bridge expects, and the
+/// mock, a read-only build or a backend without a rich path still receives the
+/// plain body with the display names. Returns false when there is no outgoing
+/// path, and the caller keeps the draft.
+pub fn submit_outgoing(
+    backend: &dyn Backend,
+    chat_id: &str,
+    outgoing: &booplet_ui_model::Outgoing,
+) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.send_outgoing(chat_id, outgoing)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, outgoing);
+        false
+    }
+}
+
 /// Retry the failed local echo `txn_id` in place (same transaction id).
 /// `body`/`reply_to` are the row's content, for the fallback that re-queues
 /// when the SDK cannot unwedge the parked event.

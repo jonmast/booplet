@@ -20,8 +20,8 @@
 //! before the editor does — without ever becoming focusable itself.
 
 use rune::{
-    Align, Color, Cx, El, Key, KeyEvent, ScrollSpec, Side, SurfaceFit, TextStyle, Tx, auto_grow,
-    col, el, row, text,
+    Align, Color, Cx, El, Key, KeyEvent, PillStyle, ScrollSpec, Side, SurfaceFit, TextStyle, Tx,
+    auto_grow, col, el, row, text,
 };
 
 use crate::app::{AppMsg, AppState};
@@ -30,8 +30,8 @@ use crate::emoji::{self, GROUPS, TONES};
 use crate::keys::{
     AttachButtonKey, AttachMenuKey, AttachOptionKey, AttachScrimKey, CompletionKey,
     CompletionRowKey, ComposerBoxKey, ComposerCountKey, ComposerDropHintKey, ComposerKey,
-    EmojiButtonKey, ModeBarKey, PickerCellKey, PickerKey, PickerRingKey, PickerScrimKey,
-    PickerTabKey, PickerToneKey, StagedChipKey, StagedSizeKey, StagedThumbKey,
+    EmojiButtonKey, MentionKey, MentionRowKey, ModeBarKey, PickerCellKey, PickerKey, PickerRingKey,
+    PickerScrimKey, PickerTabKey, PickerToneKey, StagedChipKey, StagedSizeKey, StagedThumbKey,
 };
 use crate::motion;
 use crate::theme::Skin;
@@ -44,6 +44,10 @@ const GAP: f32 = 4.0;
 const GRID_ROWS: f32 = 6.0;
 /// Home/End step: more cells than the grid ever holds, so the clamp lands on the end.
 const JUMP: i32 = 1_000;
+
+/// A mention row's avatar, in points. `AppState::plan_member_avatars` asks the
+/// backend for the same size, so the request key and the paint key agree.
+pub const MENTION_AVATAR_PT: f32 = 22.0;
 
 /// The composer's width, which the picker matches. The sidebar and its hairline
 /// divider are fixed, so the chat column is what is left of the window. (There is
@@ -92,6 +96,18 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         )
         .caret(sk.accent, sk.accent.alpha(0.22))
         .selection_color(sk.accent.alpha(0.28))
+        // A mention is a `Mark::Pill` carrying the user id: the chip marks it
+        // as one token, and Rune's editor deletes it whole with one Backspace.
+        .pill_style({
+            let accent = sk.accent;
+            move |id| {
+                if id.starts_with('@') {
+                    PillStyle::default().bg(accent.alpha(0.20)).fg(accent)
+                } else {
+                    PillStyle::default()
+                }
+            }
+        })
         .on_edit(|s: &mut AppState| &mut s.composer)
         .on_input_key(move |s: &mut AppState, e: &KeyEvent, tx: &mut Tx| {
             input_key(s, e, tx, columns)
@@ -698,6 +714,31 @@ pub fn input_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx, columns: usize) ->
             _ => false,
         };
     }
+    if s.mention.open {
+        return match e.key {
+            Key::Up => {
+                s.update(AppMsg::MentionMove(-1), tx);
+                true
+            }
+            Key::Down => {
+                s.update(AppMsg::MentionMove(1), tx);
+                true
+            }
+            Key::Enter if !e.mods.shift => {
+                s.update(AppMsg::MentionAccept, tx);
+                true
+            }
+            Key::Tab => {
+                s.update(AppMsg::MentionAccept, tx);
+                true
+            }
+            Key::Escape => {
+                s.update(AppMsg::MentionClose, tx);
+                true
+            }
+            _ => false,
+        };
+    }
     if s.completion.open {
         return match e.key {
             Key::Up => {
@@ -774,8 +815,12 @@ pub fn overlays(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) 
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::ToggleAttach, tx)),
         );
         out.push(attach_menu(s, sk));
-    } else if s.completion.open
-        && let Some(popup) = completion(s, sk, cx, w, h)
+    } else if s.completion.open {
+        if let Some(popup) = completion(s, sk, cx, w, h) {
+            out.push(popup);
+        }
+    } else if s.mention.open
+        && let Some(popup) = mention_popup(s, sk, cx, w, h)
     {
         out.push(popup);
     }
@@ -1012,39 +1057,7 @@ fn completion(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) ->
     }
     const ROW_H: f32 = 26.0;
     const VPAD: f32 = 4.0;
-    const HUG_MIN: f32 = 120.0;
-    // QA round 1 (P3-2): a fixed 300 pt popup clamped to the window opened far
-    // to the left of a caret near the right edge at 400-500 pt. Size it to the
-    // composer instead and keep one edge on the caret: to its right normally,
-    // flipping to its left when that side has more room, so the popup hugs the
-    // caret and never leaves the composer (or the window).
-    let composer = cx.layout_with(ComposerBoxKey::raw().as_str(), |r| [r[0], r[2]]);
-    let [left, cw] = composer.unwrap_or([8.0, (w - 16.0).max(200.0)]);
-    let right = left + cw;
-    let caret = cx.caret(ComposerKey::raw().as_str());
-    let caret_x = caret.map_or(left + 8.0, |c| c[0]);
-    let inset = 6.0;
-    let room_right = (right - inset - caret_x).max(0.0);
-    let room_left = (caret_x - left - inset).max(0.0);
-    let cap = 300.0_f32.min((cw - inset * 2.0).max(80.0));
-    let (popup_w, x) = if room_right >= HUG_MIN || room_right >= room_left {
-        (cap.min(room_right).max(80.0), caret_x)
-    } else {
-        let pw = cap.min(room_left).max(80.0);
-        (pw, caret_x - pw)
-    };
-    let x = x.clamp(left, (right - popup_w).max(left));
-    let popup_h = s.completion.results.len() as f32 * ROW_H + VPAD * 2.0;
-    // Hug the caret from above, but never over the input: the popup's bottom edge stops at
-    // the composer's top edge (6 pt clear) even when the caret is on the first line.
-    let composer_top = cx
-        .layout_with(ComposerBoxKey::raw().as_str(), |r| r[1])
-        .unwrap_or(h - 60.0);
-    let ceiling = (composer_top - 6.0 - popup_h).max(8.0);
-    let y = match caret {
-        Some([_, cy, _, _]) => (cy - popup_h - 6.0).max(8.0).min(ceiling),
-        None => ceiling,
-    };
+    let (x, y, popup_w) = caret_popup(cx, w, h, s.completion.results.len(), ROW_H, VPAD);
 
     let mut list = col().w_full().gap(1.0);
     for (i, e) in s.completion.results.iter().enumerate() {
@@ -1096,6 +1109,120 @@ fn completion(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) ->
     Some(
         col()
             .key(CompletionKey::raw())
+            .absolute(x, y)
+            .w(popup_w)
+            .py(VPAD)
+            .px(VPAD)
+            .radius(12.0)
+            .fill(sk.card)
+            .border(1.0, sk.border)
+            .shadow(12.0, 30.0, Color::BLACK.alpha(0.45))
+            .transition(motion::pop_in(0.96))
+            .child(list),
+    )
+}
+
+/// Where a caret popup goes: one edge on the caret, fitted to the composer,
+/// hugging the caret from above.
+///
+/// QA round 1 (P3-2): a fixed 300 pt popup clamped to the window opened far to
+/// the left of a caret near the right edge at 400-500 pt. Size it to the
+/// composer instead and keep one edge on the caret: to its right normally,
+/// flipping to its left when that side has more room, so the popup hugs the
+/// caret and never leaves the composer (or the window). The bottom edge stops
+/// at the composer's top edge, so a first-line caret never gets a popup over
+/// the field.
+fn caret_popup(
+    cx: &mut Cx<AppState>,
+    w: f32,
+    h: f32,
+    rows: usize,
+    row_h: f32,
+    vpad: f32,
+) -> (f32, f32, f32) {
+    const HUG_MIN: f32 = 120.0;
+    let composer = cx.layout_with(ComposerBoxKey::raw().as_str(), |r| [r[0], r[2]]);
+    let [left, cw] = composer.unwrap_or([8.0, (w - 16.0).max(200.0)]);
+    let right = left + cw;
+    let caret = cx.caret(ComposerKey::raw().as_str());
+    let caret_x = caret.map_or(left + 8.0, |c| c[0]);
+    let inset = 6.0;
+    let room_right = (right - inset - caret_x).max(0.0);
+    let room_left = (caret_x - left - inset).max(0.0);
+    let cap = 300.0_f32.min((cw - inset * 2.0).max(80.0));
+    let (popup_w, x) = if room_right >= HUG_MIN || room_right >= room_left {
+        (cap.min(room_right).max(80.0), caret_x)
+    } else {
+        let pw = cap.min(room_left).max(80.0);
+        (pw, caret_x - pw)
+    };
+    let x = x.clamp(left, (right - popup_w).max(left));
+    let popup_h = rows as f32 * row_h + vpad * 2.0;
+    let composer_top = cx
+        .layout_with(ComposerBoxKey::raw().as_str(), |r| r[1])
+        .unwrap_or(h - 60.0);
+    let ceiling = (composer_top - 6.0 - popup_h).max(8.0);
+    let y = match caret {
+        Some([_, cy, _, _]) => (cy - popup_h - 6.0).max(8.0).min(ceiling),
+        None => ceiling,
+    };
+    (x, y, popup_w)
+}
+
+/// The `@` mention list, above the caret: avatar, display name and localpart.
+/// A click picks the row, like the emoji completion's rows.
+fn mention_popup(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32, h: f32) -> Option<El> {
+    if s.mention.results.is_empty() {
+        return None;
+    }
+    const ROW_H: f32 = 34.0;
+    const VPAD: f32 = 4.0;
+    let (x, y, popup_w) = caret_popup(cx, w, h, s.mention.results.len(), ROW_H, VPAD);
+
+    let mut list = col().w_full().gap(1.0);
+    for (i, member) in s.mention.results.iter().enumerate() {
+        let active = i == s.mention.active;
+        let index = i;
+        list = list.child(
+            row()
+                .key(MentionRowKey::new(i.to_string()))
+                .w_full()
+                .h(ROW_H)
+                .px(6.0)
+                .gap(8.0)
+                .items_center()
+                .radius(6.0)
+                .fill(if active {
+                    sk.accent.alpha(0.22)
+                } else {
+                    Color::TRANSPARENT
+                })
+                .child(widgets::member_avatar(s, member, MENTION_AVATAR_PT, sk))
+                .child(
+                    col().gap(0.0).grow(1.0).min_w(0.0).child(
+                        text(member.name.clone())
+                            .font(TextStyle::new(12.0, 550.0))
+                            .color(sk.text)
+                            .truncate(),
+                    ),
+                )
+                .child(
+                    text(format!("@{}", member.localpart()))
+                        .font(TextStyle::new(10.0, 400.0))
+                        .color(sk.faint)
+                        .truncate()
+                        .max_w(popup_w * 0.36),
+                )
+                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                    s.mention.active = index;
+                    s.update(AppMsg::MentionAccept, tx)
+                }),
+        );
+    }
+
+    Some(
+        col()
+            .key(MentionKey::raw())
             .absolute(x, y)
             .w(popup_w)
             .py(VPAD)

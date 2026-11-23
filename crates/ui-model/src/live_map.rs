@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use crate::model::{
-    Avatar, EncryptedFile, LinkPreview, Media, MediaSpec, MediaThumb, Msg, Network, Reaction,
-    ReplyRef, Tick,
+    Avatar, EncryptedFile, LinkPreview, Media, MediaSpec, MediaThumb, Mention, Msg, Network,
+    Reaction, ReplyRef, Tick,
 };
 
 // ---------------------------------------------------------------------------
@@ -232,9 +232,21 @@ pub fn map_event(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String
             if has_fallback {
                 body = strip_profile_fallback(&body, &msg.sender);
             }
+            // Mentions are matrix.to user pills in `formatted_body`; the bridge
+            // also writes the display name into `body`, which is where the span
+            // is placed. Recover them before the emote prefix shifts the text.
+            let mut mentions = content
+                .get("formatted_body")
+                .and_then(Value::as_str)
+                .map(|html| mentions_in(&body, html, &ctx.me))
+                .unwrap_or_default();
             let (media, duration) = media_kind(content);
             if content.get("msgtype").and_then(Value::as_str) == Some("m.emote") {
                 body = format!("* {body}");
+                for mention in &mut mentions {
+                    mention.start += 2;
+                    mention.end += 2;
+                }
             }
             msg.media = media;
             msg.media_spec = media_spec(content, media);
@@ -242,6 +254,7 @@ pub fn map_event(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String
                 spec.duration_ms = duration;
             }
             msg.body = body;
+            msg.mentions = mentions;
             msg.edited = *edited;
             msg.reactions = reactions(input, ctx);
             msg.reply = reply_ref(input.reply.as_ref());
@@ -253,6 +266,19 @@ pub fn map_event(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String
             }
         }
     }
+}
+
+/// Mention ranges on a message body, with `mine` set for this account.
+fn mentions_in(body: &str, formatted_body: &str, me: &str) -> Vec<Mention> {
+    booplet_core::mentions::user_pills(body, formatted_body)
+        .into_iter()
+        .map(|pill| Mention {
+            start: pill.start,
+            end: pill.end,
+            mine: pill.user_id == me,
+            user_id: pill.user_id,
+        })
+        .collect()
 }
 
 fn notice(id: &str, body: &str, ts: i64) -> Msg {

@@ -20,9 +20,11 @@
 
 use std::time::Duration;
 
+use booplet_ui_model::Outgoing;
 use booplet_ui_model::live_write::{
     Upload, edit_message, leave_room, mark_read, react, redact_message, retry, send_attachment,
-    send_reply, send_text, set_archived, set_marked_unread, set_muted, set_pinned, set_typing,
+    send_outgoing, send_reply, send_text, set_archived, set_marked_unread, set_muted, set_pinned,
+    set_typing,
 };
 use futures_util::StreamExt;
 use matrix_sdk::ruma::events::AnySyncStateEvent;
@@ -303,6 +305,83 @@ async fn plain_text_send_queues_one_event_and_its_echo_carries_the_txn_id() {
         "a plain message carries no relation: {body}"
     );
     assert_no_receipts_or_typing(&server).await;
+}
+
+#[tokio::test]
+async fn a_mention_send_carries_the_pill_and_m_mentions() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let _stream = timeline.subscribe().await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$mentioned"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let outgoing = Outgoing::with_mentions(
+        "Hi Alice, ping",
+        vec![booplet_core::mentions::range(3, 8, "@alice:example.org")],
+        None,
+    );
+    send_outgoing(&timeline, &outgoing).await.expect("queue");
+
+    wait_for_sends(&server, 1).await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 1);
+    let body = &sends[0].1;
+    assert_eq!(body["msgtype"], json!("m.text"));
+    assert_eq!(body["body"], json!("Hi Alice, ping"));
+    assert_eq!(body["format"], json!("org.matrix.custom.html"));
+    assert_eq!(
+        body["formatted_body"],
+        json!("Hi <a href=\"https://matrix.to/#/@alice:example.org\">Alice</a>, ping"),
+        "the mention is a matrix.to pill: {body}"
+    );
+    assert_eq!(
+        body["m.mentions"]["user_ids"],
+        json!(["@alice:example.org"]),
+        "bridgev2's connectors gate the pill on m.mentions: {body}"
+    );
+    assert!(
+        body.get("m.relates_to").is_none(),
+        "a mention send is still a plain message: {body}"
+    );
+    assert_no_receipts_or_typing(&server).await;
+}
+
+#[tokio::test]
+async fn a_room_without_user_link_capability_gets_the_plain_body() {
+    // GMessages/RCS advertises no formatting map; a mention there is only the
+    // display name in `body`, which is the shape the bridge reads.
+    let (server, room) =
+        setup_with_features(Some(json!({"reply": 2, "formatting": {"bold": 2}}))).await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let _stream = timeline.subscribe().await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$plain"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let outgoing = Outgoing::with_mentions(
+        "Hi Alice, ping",
+        vec![booplet_core::mentions::range(3, 8, "@alice:example.org")],
+        None,
+    );
+    send_outgoing(&timeline, &outgoing).await.expect("queue");
+    wait_for_sends(&server, 1).await;
+    let body = &send_requests(&server).await[0].1;
+    assert_eq!(body["body"], json!("Hi Alice, ping"));
+    assert!(
+        body.get("formatted_body").is_none(),
+        "an unsupported user pill must not be sent: {body}"
+    );
+    assert!(
+        body.get("m.mentions").is_none(),
+        "no formatting map means no mention: {body}"
+    );
 }
 
 #[tokio::test]

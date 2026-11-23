@@ -54,7 +54,9 @@ use crate::live_map::{
     self, EventInput, Kind, MapContext, Membership, ReactionInput, ReplyInput, SendState,
 };
 use crate::live_media::{self, Fetch};
-use crate::model::{Account, AccountState, Avatar, Chat, Media, Msg, Network, Tick, inbox_order};
+use crate::model::{
+    Account, AccountState, Avatar, Chat, Media, Member, Msg, Network, Tick, inbox_order,
+};
 
 /// How many visible rows an opened chat should have before the initial
 /// pagination loop stops. A tall window shows roughly 20–30 bubbles.
@@ -115,6 +117,9 @@ pub(crate) struct SessionShared {
     /// Media fetches in flight, by texture-cache key. Aborted when the row that
     /// asked scrolls out of view or the chat is left.
     pub(crate) media: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    /// The last room's joined members, for the composer's `@` picker. One slot:
+    /// the picker only ever names the room the composer is in.
+    pub(crate) members: Arc<Mutex<(String, Vec<Member>)>>,
     /// In-flight full-history searches, by the UI's request id. A new walk on the
     /// same id (never happens; ids are monotonic) or a cancel flips the flag, and
     /// the task stops at its next page boundary.
@@ -156,6 +161,7 @@ impl SessionShared {
             generation: Arc::new(AtomicU64::new(0)),
             build_task: Arc::new(Mutex::new(None)),
             media: Arc::new(Mutex::new(HashMap::new())),
+            members: Arc::new(Mutex::new((String::new(), Vec::new()))),
             searches: Arc::new(Mutex::new(HashMap::new())),
             avatars: Arc::new(Mutex::new(HashMap::new())),
             session_task: Arc::new(Mutex::new(None)),
@@ -320,6 +326,7 @@ impl LiveBackend {
             generation: Arc::new(AtomicU64::new(0)),
             build_task: Arc::new(Mutex::new(None)),
             media: Arc::new(Mutex::new(HashMap::new())),
+            members: Arc::new(Mutex::new((String::new(), Vec::new()))),
             searches: Arc::new(Mutex::new(HashMap::new())),
             avatars: Arc::new(Mutex::new(HashMap::new())),
             session_task: Arc::new(Mutex::new(None)),
@@ -401,6 +408,31 @@ impl LiveBackend {
                 events.send(BackendEvent::SendRejected {
                     chat_id: chat_id.clone(),
                     body,
+                });
+            }
+        });
+        true
+    }
+
+    /// Queue a composed message (with any mention pills) on the open room's
+    /// timeline. The local echo is the timeline's, exactly as for `send_text`;
+    /// `live_write::send_outgoing` builds `formatted_body` and `m.mentions`.
+    fn spawn_outgoing(&self, chat_id: &str, outgoing: &crate::backend::Outgoing) -> bool {
+        let Some((room_id, timeline)) = self.open_room() else {
+            return false;
+        };
+        if room_id != chat_id {
+            return false;
+        }
+        let outgoing = outgoing.clone();
+        let chat_id = chat_id.to_owned();
+        let events = self.shared.events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = crate::live_write::send_outgoing(&timeline, &outgoing).await {
+                trace(format_args!("send: could not queue: {e}"));
+                events.send(BackendEvent::SendRejected {
+                    chat_id,
+                    body: outgoing.body,
                 });
             }
         });
@@ -1024,6 +1056,7 @@ impl LiveBackend {
         let generation = self.shared.generation.clone();
         let build_task = self.shared.build_task.clone();
         let media = self.shared.media.clone();
+        let members = self.shared.members.clone();
         let me = self.shared.me.lock().map(|m| m.clone()).unwrap_or_default();
         let room_id = chat_id.to_string();
         let network = self
@@ -1079,6 +1112,7 @@ impl LiveBackend {
                 ctx,
                 events.clone(),
                 open_slot,
+                members,
                 BuildTicket { generation, build },
                 focus,
             )
@@ -1142,6 +1176,66 @@ impl Backend for LiveBackend {
             let _ = (chat_id, body, reply_to);
             false
         }
+    }
+
+    fn send_outgoing(&self, chat_id: &str, outgoing: &crate::backend::Outgoing) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_outgoing(chat_id, outgoing)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, outgoing);
+            false
+        }
+    }
+
+    fn members(&self, chat_id: &str) -> Vec<Member> {
+        self.shared
+            .members
+            .lock()
+            .ok()
+            .and_then(|slot| (slot.0.as_str() == chat_id).then(|| slot.1.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Ask the room's joined-member store for the composer's picker. One slot:
+    /// the answer is only useful for the open chat, and a later room replaces
+    /// it. `members_no_sync` reads the local store; an empty store falls back to
+    /// the SDK's read-only `/members` fetch.
+    fn request_members(&self, chat_id: &str) {
+        let Ok(room_id) = OwnedRoomId::try_from(chat_id) else {
+            return;
+        };
+        let Some(client) = self
+            .shared
+            .client
+            .lock()
+            .ok()
+            .and_then(|client| client.clone())
+        else {
+            return;
+        };
+        let Some(room) = client.get_room(&room_id) else {
+            return;
+        };
+        let me = self
+            .shared
+            .me
+            .lock()
+            .map(|me| me.clone())
+            .unwrap_or_default();
+        let chat_id = chat_id.to_owned();
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            let members = room_member_list(&room, &me).await;
+            if let Ok(mut slot) = shared.members.lock() {
+                *slot = (chat_id.clone(), members.clone());
+            }
+            shared
+                .events
+                .send(BackendEvent::Members { chat_id, members });
+        });
     }
 
     fn retry_send(&self, chat_id: &str, txn_id: &str, body: &str, reply_to: Option<&str>) -> bool {
@@ -1721,6 +1815,7 @@ async fn run_timeline(
     mut ctx: MapContext,
     events: Events,
     open_slot: Arc<Mutex<Option<OpenTimeline>>>,
+    members_slot: Arc<Mutex<(String, Vec<Member>)>>,
     ticket: BuildTicket,
     focus: Option<String>,
 ) -> Result<()> {
@@ -1746,6 +1841,16 @@ async fn run_timeline(
     // alive for as long as this room's loop runs.
     let (_typing_guard, mut typing_rx) = room.subscribe_to_typing_notifications();
     let member_names = member_names(&room).await;
+    // The composer's `@` picker can open as soon as the chat does; publish the
+    // same member store it would ask for (the fetch is local, no request).
+    let members = room_member_list(&room, &ctx.me).await;
+    if let Ok(mut slot) = members_slot.lock() {
+        *slot = (room_id.clone(), members.clone());
+    }
+    events.send(BackendEvent::Members {
+        chat_id: room_id.clone(),
+        members,
+    });
     // Reaction senders are user ids; the same member store names them for the
     // "who reacted" list. Unknown ids fall back to their localpart in the mapper.
     ctx.names = member_names.clone();
@@ -2162,6 +2267,48 @@ pub(crate) async fn member_names(room: &matrix_sdk::Room) -> HashMap<String, Str
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// The room's joined members, for the composer's `@` picker.
+///
+/// Read-only: the local member store first, then the SDK's `/members` fetch when
+/// the store is still empty (a freshly joined room). This account itself is
+/// left out: you cannot mention yourself, and the picker is about other people.
+pub(crate) async fn room_member_list(room: &matrix_sdk::Room, me: &str) -> Vec<Member> {
+    let mut members = room
+        .members_no_sync(RoomMemberships::JOIN)
+        .await
+        .unwrap_or_default();
+    if members.is_empty() {
+        members = room
+            .members(RoomMemberships::JOIN)
+            .await
+            .unwrap_or_default();
+    }
+    let mut out: Vec<Member> = members
+        .into_iter()
+        .filter(|member| member.user_id().as_str() != me)
+        .map(|member| {
+            let name = member
+                .display_name()
+                .map(str::to_owned)
+                .unwrap_or_else(|| member.user_id().localpart().to_owned());
+            Member {
+                user_id: member.user_id().to_string(),
+                name,
+                avatar: member
+                    .avatar_url()
+                    .map(|mxc| Avatar::plain(mxc.to_string())),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.user_id.cmp(&b.user_id))
+    });
+    out
 }
 
 /// Map one `/messages` event to a row for the history walk.

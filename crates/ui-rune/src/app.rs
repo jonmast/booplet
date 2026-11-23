@@ -21,7 +21,7 @@ use booplet_ui_model::live_diff::TimelineChange;
 #[cfg(not(feature = "live"))]
 use booplet_ui_model::mock::{self, MockBackend};
 use booplet_ui_model::model::{
-    Account, Chat, InboxFilter, LinkPreview, MediaSpec, Msg, ReplyRef, Tick, inbox_order,
+    Account, Chat, InboxFilter, LinkPreview, MediaSpec, Member, Msg, ReplyRef, Tick, inbox_order,
 };
 #[cfg(not(feature = "live"))]
 use rune::Pixels;
@@ -169,6 +169,11 @@ pub enum AppMsg {
     CompletionMove(i32),
     CompletionAccept,
     CompletionClose,
+    /// Arrow movement over the `@` mention popup.
+    MentionMove(i32),
+    /// Replace the `@token` with the highlighted member's pill.
+    MentionAccept,
+    MentionClose,
     /// Start a reply from the timeline (P2's gesture calls this).
     ReplyTo {
         sender: String,
@@ -337,6 +342,12 @@ pub struct AppState {
     pub picker: crate::emoji::Picker,
     /// The `:shortcode:` completion popup, which follows the caret.
     pub completion: crate::emoji::Completion,
+    /// The `@` mention picker, which follows the caret like the completion.
+    pub mention: crate::mention::Picker,
+    /// The open room's joined members, for that picker, and the room they
+    /// belong to (a late list for a chat the reader left is dropped).
+    pub members: Vec<Member>,
+    pub members_chat: String,
     /// Reply/edit mode. P2 owns the timeline gestures that start it; the bar and Submit are
     /// the composer half.
     pub mode: Option<crate::compose_mode::Mode>,
@@ -843,6 +854,9 @@ impl AppState {
             media_save_dir: None,
             picker: crate::emoji::Picker::default(),
             completion: crate::emoji::Completion::default(),
+            mention: crate::mention::Picker::default(),
+            members: Vec::new(),
+            members_chat: String::new(),
             mode: None,
             staged: None,
             staged_more: Vec::new(),
@@ -1521,6 +1535,9 @@ impl AppState {
             AppMsg::CompletionMove(step) => self.completion.move_by(step),
             AppMsg::CompletionAccept => self.accept_completion(tx),
             AppMsg::CompletionClose => self.completion.close(),
+            AppMsg::MentionMove(step) => self.mention.move_by(step),
+            AppMsg::MentionAccept => self.accept_mention(tx),
+            AppMsg::MentionClose => self.mention.close(),
             AppMsg::ReplyTo {
                 sender,
                 excerpt,
@@ -1793,6 +1810,15 @@ impl AppState {
             self.selected = id.to_string();
             self.pages = 0;
             self.loading_older = false;
+            // The `@` picker belongs to the chat it was opened in. The members
+            // come from the row fixtures at once (mock) or from the open room's
+            // member store (live); a live answer arrives as
+            // `BackendEvent::Members` and keeps the same chat check.
+            self.mention.close();
+            self.members_chat = id.to_string();
+            self.members = self.backend.members(id);
+            self.plan_member_avatars();
+            self.backend.request_members(id);
             // Popovers belong to the chat they were opened in.
             self.menus.close();
             self.typing.clear();
@@ -2454,7 +2480,9 @@ impl AppState {
     /// Failed`. The mock has no timeline thread, so it appends the echo here and
     /// walks the same tick states on its frame clock.
     fn send_with_reply(&mut self, reply: Option<ReplyRef>, tx: &mut Tx) {
-        let body = self.composer.text.trim().to_string();
+        let reply_to = reply.as_ref().and_then(|r| r.event_id.clone());
+        let outgoing = self.outgoing(reply_to);
+        let body = outgoing.body.clone();
         if body.is_empty() {
             return;
         }
@@ -2481,7 +2509,7 @@ impl AppState {
         self.clear_divider();
         self.note_typing(false);
         if self.backend.is_live() {
-            self.write_live(chat_id, body, reply, chat_type, tx);
+            self.write_live(chat_id, outgoing, chat_type, tx);
             return;
         }
         let now = crate::util::now_secs();
@@ -2554,13 +2582,12 @@ impl AppState {
     fn write_live(
         &mut self,
         chat_id: String,
-        body: String,
-        reply: Option<ReplyRef>,
+        outgoing: booplet_ui_model::Outgoing,
         chat_type: booplet_core::classify::ChatType,
         tx: &mut Tx,
     ) {
-        let reply_to = reply.as_ref().and_then(|r| r.event_id.as_deref());
-        if !crate::write_live::submit(&*self.backend, &chat_id, &body, reply_to) {
+        let body = outgoing.body.clone();
+        if !crate::write_live::submit_outgoing(&*self.backend, &chat_id, &outgoing) {
             self.toast("This build cannot send".into());
             return;
         }
@@ -2739,6 +2766,33 @@ impl AppState {
             self.backend.cancel_media(&key);
         }
         for request in plan.start {
+            self.backend.request_media(request);
+        }
+    }
+
+    /// Fetch the `@` picker's avatars at the size its rows draw them. The live
+    /// backend de-duplicates by cache key, so a redraw cannot start a second
+    /// request; a member with no profile picture keeps the initials disc.
+    fn plan_member_avatars(&mut self) {
+        if !self.backend.is_live() || self.members.is_empty() {
+            return;
+        }
+        let px = crate::media_live::avatar_px(
+            crate::view::composer::MENTION_AVATAR_PT,
+            crate::media_live::REQUEST_SCALE,
+        );
+        let mut requests = Vec::new();
+        for member in &self.members {
+            let Some(avatar) = member.avatar.as_ref().filter(|avatar| !avatar.is_empty()) else {
+                continue;
+            };
+            let spec = avatar.spec();
+            let key = spec.cache_key(px);
+            if self.media.image(&key).is_none() {
+                requests.push(booplet_ui_model::MediaRequest { key, spec, px });
+            }
+        }
+        for request in requests {
             self.backend.request_media(request);
         }
     }
@@ -3259,6 +3313,18 @@ impl AppState {
                     tx.settle();
                 }
                 self.note_read(tx);
+            }
+            BackendEvent::Members { chat_id, members } => {
+                if chat_id == self.selected {
+                    self.members = members;
+                    self.members_chat = chat_id;
+                    self.plan_member_avatars();
+                    if self.mention.open {
+                        let (_, cursor) = self.composer.range();
+                        self.mention
+                            .sync(&self.composer.text, cursor, &self.members);
+                    }
+                }
             }
             BackendEvent::Typing { chat_id, names } => {
                 if chat_id == self.selected {
@@ -3805,6 +3871,7 @@ impl AppState {
         self.picker.active = 0;
         self.picker.query.clear();
         self.completion.close();
+        self.mention.close();
         self.focus_composer(tx);
     }
 
@@ -3850,6 +3917,7 @@ impl AppState {
         self.update(AppMsg::DraftChanged, tx);
         if self.picker.open {
             // Typing went to the picker's query, not the draft; nothing to complete.
+            self.mention.close();
             return;
         }
         let (start, end) = self.composer.range();
@@ -3866,11 +3934,69 @@ impl AppState {
             self.composer.set_selection(open, close);
             self.composer.insert(&text);
             self.completion.close();
+            self.mention.close();
             return;
         }
         let cursor = end;
         let recents = self.picker.recents.clone();
         self.completion.sync(&self.composer.text, cursor, &recents);
+        if self.completion.open {
+            // One caret popup at a time; `:` wins while it has a hit.
+            self.mention.close();
+        } else {
+            self.mention
+                .sync(&self.composer.text, cursor, &self.members);
+        }
+    }
+
+    /// Insert the highlighted member as one pill at the caret. The id travels
+    /// in the pill, so the send path never re-parses a display name.
+    fn accept_mention(&mut self, tx: &mut Tx) {
+        let Some(member) = self.mention.current().cloned() else {
+            return;
+        };
+        let (_, cursor) = self.composer.range();
+        let Some(trigger) = crate::mention::active_query(&self.composer.text, cursor) else {
+            self.mention.close();
+            return;
+        };
+        self.composer.replace_with_pill(
+            trigger.start..cursor,
+            member.user_id.clone(),
+            &member.name,
+        );
+        // One space so the next word is not glued to the pill. It is outside
+        // the pill, so a second Backspace deletes it before the token.
+        self.composer.insert(" ");
+        self.mention.close();
+        self.focus_composer(tx);
+    }
+
+    /// The composer's draft as one outgoing message, mention pills included.
+    ///
+    /// `body` is trimmed, so every pill range moves by the trimmed prefix; a
+    /// range the body can no longer hold (a bug, or a pill at a trimmed edge)
+    /// is dropped rather than sent as a broken anchor.
+    fn outgoing(&self, reply_to: Option<String>) -> booplet_ui_model::Outgoing {
+        let text = &self.composer.text;
+        let body = text.trim().to_string();
+        let lead = text.len() - text.trim_start().len();
+        let mut pills = Vec::new();
+        for (range, user_id) in self.composer.pills() {
+            if !user_id.starts_with('@') {
+                continue;
+            }
+            let start = range.start.saturating_sub(lead);
+            let end = range.end.saturating_sub(lead).min(body.len());
+            if let Some(pill) = booplet_core::mentions::pill_at(&body, start..end, user_id) {
+                pills.push(pill);
+            }
+        }
+        booplet_ui_model::Outgoing::with_mentions(
+            body,
+            booplet_core::mentions::sorted(pills),
+            reply_to,
+        )
     }
 
     fn accept_completion(&mut self, tx: &mut Tx) {
@@ -3901,6 +4027,7 @@ impl AppState {
         }
         self.mode = Some(crate::compose_mode::Mode::reply(sender, excerpt, msg_id));
         self.completion.close();
+        self.mention.close();
         self.picker.open = false;
         self.composer.focused = true;
     }
@@ -3928,6 +4055,7 @@ impl AppState {
         self.composer.set_caret(self.composer.text.len());
         self.composer.focused = true;
         self.completion.close();
+        self.mention.close();
         self.picker.open = false;
     }
 

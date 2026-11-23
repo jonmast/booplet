@@ -443,6 +443,46 @@ impl Reaction {
     }
 }
 
+/// One mention inside a message body: the byte range of the display name and
+/// the Matrix user it points at. `mine` is true when the range names this
+/// account, which the timeline draws as a highlight.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Mention {
+    pub start: usize,
+    pub end: usize,
+    pub user_id: String,
+    pub mine: bool,
+}
+
+/// A room participant the composer's `@` picker can name.
+///
+/// The id is the Matrix user id (`@localpart:server`); the picker also matches
+/// the localpart. `avatar` is the member's own profile picture when the backend
+/// knows one.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Member {
+    pub user_id: String,
+    pub name: String,
+    pub avatar: Option<Avatar>,
+}
+
+impl Member {
+    pub fn new(user_id: impl Into<String>, name: impl Into<String>) -> Member {
+        Member {
+            user_id: user_id.into(),
+            name: name.into(),
+            avatar: None,
+        }
+    }
+
+    /// The part before the server (`alice` in `@alice:example.org`), for
+    /// matching what the user typed.
+    pub fn localpart(&self) -> &str {
+        let id = self.user_id.strip_prefix('@').unwrap_or(&self.user_id);
+        id.split(':').next().unwrap_or(id)
+    }
+}
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Msg {
     pub id: String,
@@ -466,6 +506,9 @@ pub struct Msg {
     pub media_spec: Option<MediaSpec>,
     pub reply: Option<ReplyRef>,
     pub reactions: Vec<Reaction>,
+    /// User mentions recovered from `formatted_body` (`matrix.to` pills). The
+    /// timeline draws each range as a pill and `mine` ones highlighted.
+    pub mentions: Vec<Mention>,
     /// The bridge's bundled preview (`com.beeper.linkpreviews`).
     pub link_preview: Option<LinkPreview>,
     pub tick: Tick,
@@ -502,6 +545,7 @@ impl Msg {
             media_spec: None,
             reply: None,
             reactions: Vec::new(),
+            mentions: Vec::new(),
             link_preview: None,
             tick: Tick::None,
             fresh: false,

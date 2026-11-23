@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use crate::live_diff::TimelineChange;
-use crate::model::{Account, Avatar, Chat, MediaSpec, Msg};
+use crate::model::{Account, Avatar, Chat, MediaSpec, Member, Msg};
 
 /// The UI's wake handle: a background thread calls it when it has queued work
 /// for `AppSpec::poll` to drain. Rune hands one out in `AppSpec::setup`; the
@@ -50,6 +50,63 @@ pub struct AttachmentRequest {
     pub reply_to: Option<String>,
     /// The UI's transaction id, so the local echo and a retry name one attempt.
     pub txn: String,
+}
+
+/// A composed message ready for a backend's outgoing path.
+///
+/// `body` is the plain-text fallback, with each mention's display name in
+/// place. `pills` names the byte ranges that are mentions, so the live write
+/// path can build `formatted_body` (`matrix.to` anchors) and
+/// `m.mentions.user_ids` from the same ranges the composer drew. A backend
+/// without a rich path only reads `body`, which is why the display name is
+/// there in the first place.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Outgoing {
+    pub body: String,
+    pub pills: Vec<booplet_core::mentions::PillRange>,
+    pub reply_to: Option<String>,
+}
+
+impl Outgoing {
+    /// A message with no mentions.
+    pub fn plain(body: impl Into<String>, reply_to: Option<String>) -> Outgoing {
+        Outgoing {
+            body: body.into(),
+            pills: Vec::new(),
+            reply_to,
+        }
+    }
+
+    /// A message with mention ranges on `body`.
+    pub fn with_mentions(
+        body: impl Into<String>,
+        pills: Vec<booplet_core::mentions::PillRange>,
+        reply_to: Option<String>,
+    ) -> Outgoing {
+        let body = body.into();
+        let pills = booplet_core::mentions::clamp_pills(&body, &pills);
+        Outgoing {
+            body,
+            pills,
+            reply_to,
+        }
+    }
+
+    /// Whether the event should carry the rich shape at all.
+    pub fn has_mentions(&self) -> bool {
+        !self.pills.is_empty()
+    }
+
+    /// `m.mentions.user_ids`, de-duplicated in body order.
+    pub fn user_ids(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for pill in &self.pills {
+            if !out.contains(&pill.user_id) {
+                out.push(pill.user_id.clone());
+            }
+        }
+        out
+    }
 }
 
 /// One step of the Beeper sign-in, handed from the sign-in sheet to a live
@@ -142,6 +199,13 @@ pub enum BackendEvent {
     TimelineAppend {
         chat_id: String,
         msg: Msg,
+    },
+    /// The room's joined members, for the composer's `@` picker. Answers a
+    /// [`Backend::request_members`]; a backend that can list them synchronously
+    /// ([`Backend::members`]) need not send this.
+    Members {
+        chat_id: String,
+        members: Vec<Member>,
     },
     /// Who is typing in a room, from Matrix's ephemeral `m.typing` list, mapped
     /// to display names. An empty list clears the row. Receiving only: this
@@ -335,6 +399,28 @@ pub trait Backend {
     /// this method through `ui-rune::write_live` (the one gated call site).
     fn send_with_reply(&self, chat_id: &str, body: &str, _reply_to: Option<&str>) -> bool {
         self.send(chat_id, body)
+    }
+
+    /// The room's joined members when the backend can answer without a round
+    /// trip (`Chat::member_names` fixtures on the mock, the open room's cached
+    /// member list on a live backend). Empty means "ask with
+    /// [`Backend::request_members`]".
+    fn members(&self, _chat_id: &str) -> Vec<Member> {
+        Vec::new()
+    }
+
+    /// Ask a backend that cannot answer synchronously for `chat_id`'s members.
+    /// The answer arrives as [`BackendEvent::Members`]; the UI keeps the last
+    /// list it was given and drops one for a chat it has left.
+    fn request_members(&self, _chat_id: &str) {}
+
+    /// Send a composed message, including its mention pills.
+    ///
+    /// Every backend that can send text can send this: the default forwards
+    /// `body` to [`Backend::send`], and only the live-write transport builds the
+    /// rich event (`formatted_body` plus `m.mentions`) locally.
+    fn send_outgoing(&self, chat_id: &str, outgoing: &Outgoing) -> bool {
+        self.send(chat_id, &outgoing.body)
     }
 
     /// Retry the failed local echo identified by `txn_id` in place (same

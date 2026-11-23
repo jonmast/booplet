@@ -35,5 +35,7 @@ pub mod live_index;
 #[cfg(feature = "live-write")]
 pub mod live_write;
 
-pub use backend::{AuthEvent, AuthRequest, Backend, BackendEvent, ChatDiff, MediaRequest, WakeFn};
+pub use backend::{
+    AuthEvent, AuthRequest, Backend, BackendEvent, ChatDiff, MediaRequest, Outgoing, WakeFn,
+};
 pub use model::*;

@@ -13,7 +13,7 @@
 //! redacted placeholder, an undecryptable placeholder and a failed send.
 
 use booplet_ui_model::model::{Media, Msg, Tick};
-use rune::{Color, El, Link, Span, TextStyle, col, el, row, text};
+use rune::{Color, El, Link, PillStyle, Span, TextStyle, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
 use crate::keys::{
@@ -104,6 +104,28 @@ fn body_text(msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El {
                 .underline(link.alpha(0.55))
         })
         .collect();
+    // A mention is a chip around the display name. The range is the bridge's
+    // pill label placed by `live_map`; `mine` makes a mention of this account
+    // stand out, which is the one thing a reader scans a group for.
+    let pills: Vec<(std::ops::Range<usize>, PillStyle)> = msg
+        .mentions
+        .iter()
+        .filter(|mention| {
+            mention.start < mention.end
+                && mention.end <= msg.body.len()
+                && msg.body.is_char_boundary(mention.start)
+                && msg.body.is_char_boundary(mention.end)
+        })
+        .map(|mention| {
+            let bg = if mine {
+                Color::WHITE.alpha(if mention.mine { 0.34 } else { 0.18 })
+            } else {
+                sk.accent.alpha(if mention.mine { 0.30 } else { 0.16 })
+            };
+            let ink = if mine { Color::WHITE } else { sk.accent };
+            (mention.start..mention.end, PillStyle::new().bg(bg).fg(ink))
+        })
+        .collect();
     let mut t = text(msg.body.clone())
         .key(MessageBodyKey::new(&msg.id))
         .font(body_style())
@@ -112,6 +134,9 @@ fn body_text(msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El {
         .max_w(max_w)
         .selectable(true)
         .selection_color(sk.accent.alpha(0.35));
+    if !pills.is_empty() {
+        t = t.pills(pills);
+    }
     if !spans.is_empty() {
         t = t.spans(spans);
         for (range, url) in hits {

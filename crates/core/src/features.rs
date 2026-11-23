@@ -195,6 +195,10 @@ pub struct FormattingCapabilities {
     pub code_block: bool,
     pub blockquote: bool,
     pub inline_link: bool,
+    /// `user_link`: a `matrix.to` user pill in `formatted_body`. This is the
+    /// mention capability: a bridge that does not list it (GMessages/SMS) reads
+    /// only `body`, so a mention degrades to its display name there.
+    pub user_link: bool,
     pub lists: bool,
     pub spoiler: bool,
 }
@@ -210,6 +214,7 @@ impl Default for FormattingCapabilities {
             code_block: true,
             blockquote: true,
             inline_link: true,
+            user_link: true,
             lists: true,
             spoiler: true,
         }
@@ -229,6 +234,7 @@ impl FormattingCapabilities {
                 code_block: false,
                 blockquote: false,
                 inline_link: false,
+                user_link: false,
                 lists: false,
                 spoiler: false,
             };
@@ -243,6 +249,7 @@ impl FormattingCapabilities {
             code_block: listed("code_block"),
             blockquote: listed("blockquote"),
             inline_link: listed("inline_link"),
+            user_link: listed("user_link"),
             // The two list features travel separately; a composer needs both.
             lists: listed("unordered_list") && listed("ordered_list"),
             spoiler: listed("spoiler"),
@@ -260,6 +267,7 @@ impl FormattingCapabilities {
             || self.code_block
             || self.blockquote
             || self.inline_link
+            || self.user_link
             || self.lists
             || self.spoiler
     }

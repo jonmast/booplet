@@ -17,6 +17,7 @@ pub mod eventcache;
 pub mod features;
 pub mod inbox;
 pub mod matrix;
+pub mod mentions;
 pub mod migrate;
 pub mod provision;
 pub mod report;

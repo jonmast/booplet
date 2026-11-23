@@ -14,7 +14,9 @@ use booplet_core::roomlist::preview_line;
 use booplet_core::util::preview_body;
 
 use crate::backend::Backend;
-use crate::model::{Account, Chat, Media, Msg, Network, Reaction, ReplyRef, Tick, inbox_order};
+use crate::model::{
+    Account, Chat, Media, Member, Msg, Network, Reaction, ReplyRef, Tick, inbox_order,
+};
 use crate::seed::hash64;
 
 // ---------------------------------------------------------------------------
@@ -375,6 +377,37 @@ fn group_members(chat_id: &str, count: u32) -> Vec<String> {
         }
     }
     names
+}
+
+/// The Matrix id the mock gives one fixture participant: `@first.last:mock.local`.
+fn member_id(name: &str) -> String {
+    let mut local = String::new();
+    for c in name.chars() {
+        if c.is_alphanumeric() {
+            local.extend(c.to_lowercase());
+        } else if !local.is_empty() && !local.ends_with('.') {
+            local.push('.');
+        }
+    }
+    let local = local.trim_matches('.').to_string();
+    let local = if local.is_empty() {
+        "member".to_string()
+    } else {
+        local
+    };
+    format!("@{local}:mock.local")
+}
+
+/// Fixture members for the composer's `@` picker. A group offers the names the
+/// timeline fixtures use; a DM offers its one counterpart.
+fn members_of(chat: &Chat) -> Vec<Member> {
+    if chat.is_dm {
+        return vec![Member::new(member_id(&chat.name), chat.name.clone())];
+    }
+    chat.member_names
+        .iter()
+        .map(|name| Member::new(member_id(name), name.clone()))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -990,6 +1023,10 @@ impl Backend for MockBackend {
 
     fn send(&self, _chat_id: &str, _body: &str) -> bool {
         true
+    }
+
+    fn members(&self, chat_id: &str) -> Vec<Member> {
+        self.chat(chat_id).map(members_of).unwrap_or_default()
     }
 
     fn react(&self, _chat_id: &str, _msg_id: &str, _emoji: &str) -> bool {

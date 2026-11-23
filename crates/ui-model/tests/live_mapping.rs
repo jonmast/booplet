@@ -304,3 +304,49 @@ fn apply_changes(rows: &mut Vec<Msg>, changes: &[TimelineChange]) {
         }
     }
 }
+
+#[test]
+fn a_mention_is_a_pill_range_on_the_body_and_mine_when_it_names_me() {
+    let content = serde_json::json!({
+        "msgtype": "m.text",
+        "body": "Hi Alice, ping Me",
+        "format": "org.matrix.custom.html",
+        "formatted_body": "Hi <a href=\"https://matrix.to/#/@alice:example.org\">Alice</a>, \
+                           ping <a href=\"https://matrix.to/#/@me:example.org\">Me</a>",
+        "m.mentions": {"user_ids": ["@alice:example.org", "@me:example.org"]}
+    });
+    let mut input = EventInput::message("$mention", content);
+    input.sender_id = "@alice:example.org".to_owned();
+    let ctx = MapContext::new("@me:example.org", Network::WhatsApp);
+    let row = map_event(&input, &ctx, &Default::default())
+        .row
+        .expect("a message row");
+    assert_eq!(row.body, "Hi Alice, ping Me");
+    assert_eq!(row.mentions.len(), 2);
+    assert_eq!(&row.body[3..8], "Alice");
+    assert_eq!(row.mentions[0].user_id, "@alice:example.org");
+    assert!(!row.mentions[0].mine);
+    assert!(
+        row.mentions[1].mine,
+        "a pill naming this account is the highlight"
+    );
+    assert_eq!(&row.body[15..17], "Me");
+}
+
+#[test]
+fn an_emote_prefix_shifts_mention_ranges_with_the_text() {
+    let content = serde_json::json!({
+        "msgtype": "m.emote",
+        "body": "waves at Alice",
+        "format": "org.matrix.custom.html",
+        "formatted_body": "waves at <a href=\"https://matrix.to/#/@alice:example.org\">Alice</a>"
+    });
+    let input = EventInput::message("$emote", content);
+    let ctx = MapContext::new("@me:example.org", Network::Signal);
+    let row = map_event(&input, &ctx, &Default::default())
+        .row
+        .expect("a message row");
+    assert_eq!(row.body, "* waves at Alice");
+    assert_eq!(row.mentions.len(), 1);
+    assert_eq!(&row.body[11..16], "Alice");
+}

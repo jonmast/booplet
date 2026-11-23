@@ -533,6 +533,8 @@ pub enum Layer {
     ComposerMode,
     /// The `:shortcode:` completion popup.
     Completion,
+    /// The `@` mention popup.
+    Mention,
     /// The attachments menu.
     AttachMenu,
     /// The emoji picker.
@@ -570,6 +572,7 @@ impl Layer {
             Layer::CompactChat => "compact chat",
             Layer::ComposerMode => "reply/edit",
             Layer::Completion => "shortcode completion",
+            Layer::Mention => "mention picker",
             Layer::AttachMenu => "attachments menu",
             Layer::Picker => "emoji picker",
             Layer::MessageMenu => "message menu",
@@ -602,6 +605,9 @@ pub fn layers(s: &AppState) -> Vec<Layer> {
     }
     if s.completion.open {
         open.push(Layer::Completion);
+    }
+    if s.mention.open {
+        open.push(Layer::Mention);
     }
     if s.attach_menu {
         open.push(Layer::AttachMenu);
@@ -883,6 +889,10 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
         }
         Some(Layer::Completion) => {
             s.update(AppMsg::CompletionClose, tx);
+            true
+        }
+        Some(Layer::Mention) => {
+            s.update(AppMsg::MentionClose, tx);
             true
         }
         Some(Layer::AttachMenu) => {
