@@ -19,6 +19,7 @@ use crate::keys::{
 use crate::motion;
 use crate::theme::Skin;
 use crate::timeline_menu::{self, Menus};
+use crate::tooltip::Tip;
 
 const MENU_W: f32 = 238.0;
 const PICKER_W: f32 = 272.0;
@@ -128,7 +129,7 @@ pub fn source_sheet(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                         .center()
                         .hover(sk.hover)
                         .press_scale(0.9)
-                        .label("Close message source")
+                        .tip("Close message source")
                         .child(
                             text("✕")
                                 .font(TextStyle::new(11.0, 600.0))
@@ -199,7 +200,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
                     .center()
                     .hover(sk.hover)
                     .press_scale(0.86)
-                    .label(format!("React with {emoji}"))
+                    .tip(format!("React with {emoji}"))
                     .child(
                         text(emoji.to_string())
                             .font(TextStyle::new(16.0, 400.0))
@@ -396,12 +397,9 @@ fn item(
             Color::TRANSPARENT
         })
         .press_scale(if enabled { 0.985 } else { 1.0 })
-        // The label is the item's accessible name; a disabled item carries the
-        // reason so a screen reader (or a future tooltip) says why it is grey.
-        .label(match disabled {
-            Some(reason) => format!("{label} — {reason}"),
-            None => label.to_string(),
-        })
+        // The label is the item's accessible name and its tooltip; a disabled
+        // item carries the reason so hovering explains why it is grey.
+        .tip_blocked(label, disabled)
         .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
             if enabled {
                 f(s, tx);
@@ -496,7 +494,7 @@ fn picker_cell(_s: &AppState, msg: &Msg, emoji: &str, w: f32, h: f32, font: f32,
         .center()
         .hover(sk.hover)
         .press_scale(0.84)
-        .label(format!("React with {emoji}"))
+        .tip(format!("React with {emoji}"))
         .child(
             text(emoji.to_string())
                 .font(TextStyle::new(font, 400.0))

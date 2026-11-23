@@ -18,6 +18,7 @@ use crate::motion;
 use crate::theme::Skin;
 use crate::timeline_bubble;
 use crate::timeline_scroll;
+use crate::tooltip::Tip;
 use crate::view::widgets::{chat_avatar_for_keyed, icon_back, icon_search};
 
 fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
@@ -41,7 +42,7 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
                 .center()
                 .hover(sk.hover)
                 .press_scale(0.92)
-                .label("Back to chats")
+                .tip("Back to chats")
                 .child(icon_back(sk.dim))
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                     s.update(crate::app::AppMsg::CompactBack, tx)
@@ -105,7 +106,7 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
             .center()
             .hover(sk.hover)
             .press_scale(0.92)
-            .label("Search chats")
+            .tip("Search chats")
             .child(icon_search(sk.dim))
             .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                 s.update(crate::app::AppMsg::OpenSwitcher, tx)

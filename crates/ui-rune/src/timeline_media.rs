@@ -16,6 +16,7 @@ use rune::{Color, El, SurfaceFit, TextStyle, col, el, row, text};
 use crate::app::{AppMsg, AppState};
 use crate::keys::{MatchedPhotoKey, MediaKey};
 use crate::theme::{Skin, avatar_color};
+use crate::tooltip::Tip;
 
 /// The widest a single image draws, even in a very wide window.
 const MAX_IMAGE_W: f32 = 360.0;
@@ -310,7 +311,7 @@ fn tile(
         .clip_rounded(radius)
         .press_scale(0.985)
         .fill(Color::TRANSPARENT)
-        .label(if video { "Video" } else { "Photo" })
+        .tip(if video { "Open video" } else { "Open photo" })
         .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
             s.update(AppMsg::OpenLightbox(open_id.clone()), tx)
         })
@@ -500,7 +501,7 @@ pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
                 .center()
                 .hover(sk.hover)
                 .press_scale(0.92)
-                .label("Save file")
+                .tip("Save file")
                 .on_press_tx(download)
                 .child(
                     text("↓")

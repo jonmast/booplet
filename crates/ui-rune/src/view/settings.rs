@@ -33,6 +33,7 @@ use crate::settings::{
     ACCENTS, AccountSwitch, Appearance, Density, Notice, Pref, Section, SettingsMsg, accent_name,
 };
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 use crate::view::accounts::{
     accent_button, dot, icon_button, icon_close, network_label, quiet_button, row_id, tone,
 };
@@ -175,8 +176,7 @@ fn version_pill(s: &AppState, sk: &Skin) -> El {
                 .color(sk.faint)
                 .a11y_hidden(),
         )
-        .label(name)
-        .help(help)
+        .tip_with(name, help)
 }
 
 fn body(s: &AppState, sk: &Skin, cw: f32) -> El {
@@ -512,7 +512,7 @@ fn accent_row(s: &AppState, sk: &Skin, density: Density, _inner: f32) -> El {
                 .border(1.5, if active { sk.text } else { Color::TRANSPARENT })
                 .press_scale(0.9)
                 .role("button")
-                .label(format!("{} accent", accent_name(slot)))
+                .tip(format!("{} accent", accent_name(slot)))
                 .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
                     s.update(AppMsg::Settings(SettingsMsg::Accent(slot)), tx)
                 })

@@ -52,6 +52,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `anim.rs` | spring/fade/slide/presence/matched math; pure and unit-tested |
 | `motion.rs` | named transitions used by call sites |
 | `theme.rs` | palette, accents and type scale |
+| `tooltip.rs` | the one tooltip for icon-only actions: Rune's `El::help` delayed by 0.5 s, themed, with the accessible name and tooltip text from one string (booplet-rog) |
 | `util.rs` | clock/day/preview formatting, pure in `(ts, now)` |
 | `photos.rs` | procedural mock photos (real `Pixels` through the GPU path) |
 | `network_marks.rs` | network brand marks for badges and chips |

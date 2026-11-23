@@ -34,6 +34,7 @@ use crate::motion;
 use crate::search_hits::Hit;
 use crate::search_state::{IndexState, Row, Scope, SearchMsg};
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 use crate::view::widgets::{self, chat_avatar, icon_search};
 
 /// The find card's widest form. Narrower chats get the chat's width minus the
@@ -258,7 +259,7 @@ fn chip_button(key: &str, glyph: &str, label: &str, sk: &Skin, msg: SearchMsg) -
         .fill(Color::TRANSPARENT)
         .hover(sk.hover)
         .press_scale(0.9)
-        .label(label)
+        .tip(label)
         .role("button")
         .child(
             text(glyph.to_string())
@@ -363,7 +364,7 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                 .center()
                 .hover(sk.hover)
                 .press_scale(0.88)
-                .label("Close search")
+                .tip("Close search")
                 .role("button")
                 .child(
                     text("✕")

@@ -35,6 +35,7 @@ use crate::keys::{
 };
 use crate::motion;
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 use crate::view::widgets;
 
 const PAD: f32 = 10.0;
@@ -132,7 +133,7 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         )
         .center()
         .press_scale(0.9)
-        .label("Send")
+        .tip("Send")
         .child(
             text("↑")
                 .font(TextStyle::new(14.0, 700.0))
@@ -156,7 +157,7 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         })
         .hover(sk.hover)
         .press_scale(0.9)
-        .label(if open {
+        .tip(if open {
             "Close emoji picker"
         } else {
             "Emoji picker"
@@ -316,7 +317,7 @@ fn mode_bar(mode: &Mode, sk: &Skin) -> El {
                 .center()
                 .hover(sk.hover)
                 .press_scale(0.88)
-                .label("Cancel reply or edit")
+                .tip("Cancel reply or edit")
                 .child(
                     text("✕")
                         .font(TextStyle::new(11.0, 600.0))
@@ -345,7 +346,7 @@ fn attach_button(s: &AppState, sk: &Skin) -> El {
         .hover(if can { sk.hover } else { Color::TRANSPARENT })
         .press_scale(if can { 0.9 } else { 1.0 })
         // A greyed button still names why it cannot be used.
-        .label(match (open, blocked) {
+        .tip(match (open, blocked) {
             (true, _) => "Close attachments".to_string(),
             (false, Some(reason)) => format!("Attach a file — {reason}"),
             (false, None) => "Attach a file".to_string(),
@@ -392,10 +393,7 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
                     Color::TRANSPARENT
                 })
                 .press_scale(if blocked.is_none() { 0.98 } else { 1.0 })
-                .label(match blocked {
-                    Some(reason) => format!("{} — {reason}", kind.label()),
-                    None => kind.label().to_string(),
-                })
+                .tip_blocked(kind.label(), blocked)
                 .child(
                     el().size(26.0, 26.0)
                         .radius(7.0)
@@ -563,7 +561,7 @@ fn staged_chip(s: &AppState, staged: &compose_mode::Staged, sk: &Skin) -> El {
                 .center()
                 .hover(sk.hover)
                 .press_scale(0.88)
-                .label("Remove attachment")
+                .tip("Remove attachment")
                 .child(
                     text("✕")
                         .font(TextStyle::new(11.0, 600.0))
@@ -818,7 +816,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
             })
             .hover(sk.hover)
             .press_scale(0.86)
-            .label(e.name())
+            .tip(e.name())
             .child(
                 text(s.picker.glyph(e).to_string())
                     .font(TextStyle::new(17.0, 400.0))
@@ -887,7 +885,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
             })
             .hover(sk.hover)
             .press_scale(0.9)
-            .label("Recent and popular")
+            .tip("Recent and popular")
             .child(text("🕘").font(TextStyle::new(12.0, 400.0)).a11y_hidden())
             .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                 s.update(AppMsg::PickerCategory(None), tx)
@@ -907,7 +905,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
                 })
                 .hover(sk.hover)
                 .press_scale(0.9)
-                .label(booplet_core::emoji::group_label(*group))
+                .tip(booplet_core::emoji::group_label(*group))
                 .child(
                     text(booplet_core::emoji::group_glyph(*group).to_string())
                         .font(TextStyle::new(12.0, 400.0))
@@ -942,7 +940,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
                     })
                     .hover(sk.hover)
                     .press_scale(0.85)
-                    .label("Skin tone")
+                    .tip("Skin tone")
                     .child(
                         text(swatch.as_str().to_string())
                             .font(TextStyle::new(11.0, 400.0))

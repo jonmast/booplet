@@ -13,6 +13,7 @@ use crate::app::{AppMsg, AppState};
 use crate::keys::{ReactionMoreKey, ReactionPillKey};
 use crate::motion;
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 
 /// Beeper's timeline shows four pills and folds the rest into `+N`.
 pub const VISIBLE: usize = 4;
@@ -123,7 +124,7 @@ pub fn row_for(s: &AppState, msg: &Msg, sk: &Skin, _mine: bool) -> El {
         out = out.child(
             pill(false, sk)
                 .key(ReactionMoreKey::new(&msg.id).as_str())
-                .label(format!("{hidden} more reactions — press to show"))
+                .tip(format!("{hidden} more reactions — press to show"))
                 .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
                     s.update(AppMsg::ExpandReactions(id.clone()), tx);
                 })
@@ -139,7 +140,7 @@ pub fn row_for(s: &AppState, msg: &Msg, sk: &Skin, _mine: bool) -> El {
         out = out.child(
             pill(false, sk)
                 .key(ReactionMoreKey::new(&msg.id).as_str())
-                .label("Show fewer reactions")
+                .tip("Show fewer reactions")
                 .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
                     s.update(AppMsg::ExpandReactions(id.clone()), tx);
                 })

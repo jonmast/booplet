@@ -30,6 +30,7 @@ use crate::media_video::{self};
 use crate::media_viewer::{Item, MediaMsg};
 use crate::motion;
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 
 /// The gap the picture keeps from the window's edges (header and filmstrip).
 const STAGE_INSET_X: f32 = 88.0;
@@ -149,7 +150,7 @@ fn header(s: &AppState, item: &Item, index: usize, total: usize) -> El {
                     .hover(Color::WHITE.alpha(0.12))
                     .center()
                     .press_scale(0.96)
-                    .label("Zoom to fit")
+                    .tip("Zoom to fit")
                     .on_press_tx(|s: &mut AppState, tx: &mut rune::Tx| send(s, tx, MediaMsg::Fit))
                     .child(
                         text(if s.viewer.zoom <= 1.001 {
@@ -202,7 +203,7 @@ fn round_button(
         .hover(Color::WHITE.alpha(0.18))
         .center()
         .press_scale(0.92)
-        .label(label)
+        .tip(label)
         .on_press_tx(on_press)
         .child(
             text(glyph.to_string())
@@ -495,7 +496,7 @@ fn filmstrip(s: &AppState, total: usize, window_w: f32) -> El {
                 },
             )
             .press_scale(0.95)
-            .label(format!("{} {}", item.label(), index + 1))
+            .tip(format!("{} {}", item.label(), index + 1))
             .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
                 send(s, tx, MediaMsg::Thumb(index))
             });
@@ -558,7 +559,7 @@ fn more_thumbs(count: usize) -> El {
         .radius(7.0)
         .fill(Color::WHITE.alpha(0.08))
         .center()
-        .label(format!("{count} more"))
+        .tip(format!("{count} more"))
         .child(
             text(format!("+{count}"))
                 .font(TextStyle::new(10.5, 600.0))

@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 use booplet_ui_model::model::Media;
 use rune::{Color, El, TextStyle, col, el, row, text};
 
+use crate::tooltip::Tip;
+
 use crate::app::{AppMsg, AppState};
 use crate::keys::{MediaOpenKey, MediaPanelSaveKey, MediaSeekKey, MediaVideoPlayKey};
 use crate::media_viewer::{Item, MediaMsg};
@@ -62,7 +64,7 @@ pub fn transport(s: &AppState, item: &Item, sk: &Skin) -> El {
                 .fill(Color::WHITE.alpha(0.16))
                 .center()
                 .press_scale(0.92)
-                .label(if playing { "Pause clip" } else { "Play clip" })
+                .tip(if playing { "Pause clip" } else { "Play clip" })
                 .on_press_tx(|s: &mut AppState, tx: &mut rune::Tx| {
                     s.update(AppMsg::Media(MediaMsg::VideoToggle), tx)
                 })

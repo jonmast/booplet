@@ -32,6 +32,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // frame, so a change crossfades instead of snapping.
     let dark = s.settings.dark(cx.system_dark());
     let sk = Skin::themed(dark, s.settings.accent);
+    crate::tooltip::install(cx, &sk);
     let [w, h] = cx
         .layout_size(RootKey::raw().as_str())
         .unwrap_or([s.width, s.height]);

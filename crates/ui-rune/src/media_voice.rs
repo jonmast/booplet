@@ -21,6 +21,7 @@ use rune::{Color, El, TextStyle, col, el, row, text};
 use crate::app::{AppMsg, AppState};
 use crate::keys::{VoicePlayKey, VoiceTimeKey, VoiceWaveKey};
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 
 /// Bars in a voice note's waveform.
 pub const BARS: usize = 25;
@@ -224,7 +225,7 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
         })
         .center()
         .press_scale(0.9)
-        .label(if playing {
+        .tip(if playing {
             "Pause voice message"
         } else {
             "Play voice message"

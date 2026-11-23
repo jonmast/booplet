@@ -327,7 +327,8 @@ Open, tracked:
   results only. Filters by network/DM/group/time are a follow-up (booplet-cup); scanning and
   backfill tuning is booplet-8id.
 - New chat from the + button: booplet-k6o.
-- Tooltips for icon-only buttons: booplet-rog.
+- Tooltips for icon-only buttons (booplet-rog) are implemented on every action control and
+  need the user's hover check.
 - No in-app video playback: booplet-28h.
 - Legacy passphrase stores still open on the slow KDF (~4.6 s): booplet-kz1.
 - Chat Info in live shows at most 5 member names and media only from loaded

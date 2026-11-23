@@ -23,6 +23,7 @@ use crate::keys::{
 };
 use crate::motion;
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 use crate::view::widgets::{
     avatar, badge_text, chat_avatar_for, filter_chip, icon_gear, icon_plus, icon_search,
 };
@@ -144,12 +145,12 @@ pub fn header(s: &AppState, sk: &Skin) -> El {
         )
         .child(
             icon_button(InboxSearchKey::raw().as_str(), icon_search(sk.dim), sk)
-                .label("Search chats")
+                .tip("Search chats")
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::OpenSwitcher, tx)),
         )
         .child(
             icon_button(InboxNewChatKey::raw().as_str(), icon_plus(sk.dim), sk)
-                .label("New chat")
+                .tip("New chat")
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                     s.update(AppMsg::Toast("New chat is not in this port yet".into()), tx)
                 }),
@@ -158,7 +159,7 @@ pub fn header(s: &AppState, sk: &Skin) -> El {
             // The rail's gear came here when the rail went: it opens the same
             // surface as Ctrl/⌘+, so the pointer and the chord cannot drift.
             icon_button(InboxSettingsKey::raw().as_str(), icon_gear(sk.dim), sk)
-                .label("Settings")
+                .tip("Settings")
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                     s.update(AppMsg::Settings(crate::settings::SettingsMsg::Open), tx)
                 }),

@@ -27,6 +27,7 @@ use crate::keys::{
 };
 use crate::motion;
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 use crate::view::widgets::{avatar, icon_gear};
 use crate::wizard::WizardMsg;
 
@@ -753,7 +754,7 @@ pub(crate) fn icon_button(icon: El, label: &str, sk: &Skin) -> El {
         .center()
         .hover(sk.hover)
         .press_scale(0.9)
-        .label(label)
+        .tip(label)
         .role("button")
         .child(icon)
 }

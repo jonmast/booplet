@@ -35,6 +35,7 @@ use crate::keys::{
 use crate::motion;
 use crate::search_state::SearchMsg;
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 use crate::view::widgets::{chat_avatar, icon_back, icon_search};
 
 /// The surface's header height.
@@ -69,7 +70,7 @@ pub fn toggle_button(s: &AppState, sk: &Skin, w: f32) -> El {
         .shadow(2.0, 10.0, Color::BLACK.alpha(0.28))
         .hover(sk.hover)
         .press_scale(0.9)
-        .label("Chat info")
+        .tip("Chat info")
         .role("button")
         .child(
             el().size(14.0, 14.0)
@@ -127,7 +128,7 @@ fn header(s: &AppState, sk: &Skin, docked: bool) -> El {
                 .center()
                 .hover(sk.hover)
                 .press_scale(0.9)
-                .label("Back to the conversation")
+                .tip("Back to the conversation")
                 .role("button")
                 .child(icon_back(sk.dim))
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
@@ -165,7 +166,7 @@ fn header(s: &AppState, sk: &Skin, docked: bool) -> El {
             .center()
             .hover(sk.hover)
             .press_scale(0.88)
-            .label("Close chat info")
+            .tip("Close chat info")
             .role("button")
             .child(
                 text("✕")
@@ -518,12 +519,12 @@ fn tile_of(s: &AppState, sk: &Skin, item: &info_panel::MediaTile, size: f32) -> 
         .clip_rounded(10.0)
         .hover(sk.hover)
         .press_scale(0.97)
-        .label(match item.media {
-            Media::Video => "Video",
-            Media::Voice => "Voice note",
-            Media::Sticker => "Sticker",
-            Media::File => "File",
-            _ => "Photo",
+        .tip(match item.media {
+            Media::Video => "Open video",
+            Media::Voice => "Open voice note",
+            Media::Sticker => "Open sticker",
+            Media::File => "Open file",
+            _ => "Open photo",
         });
     tile = match (live, mock_photo) {
         (Some(image), _) => tile.pixels_fit(image.pixels(), SurfaceFit::Fill),

@@ -22,6 +22,7 @@ use crate::app::{AppMsg, AppState};
 use crate::keys::{ChatRowKey, RowActionKey, UnreadCountKey};
 use crate::motion;
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 use crate::util::short_time;
 use crate::view::widgets::chat_avatar_for;
 
@@ -352,17 +353,53 @@ fn tick_glyph(chat: &Chat, sk: &Skin) -> Option<El> {
     )
 }
 
+/// The four hover actions a row offers. Its label is state-aware (Pin/Unpin,
+/// Mute/Unmute, Archive/Move to Inbox), and the same string is the tooltip and
+/// the accessible name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowAction {
+    Archive,
+    Pin,
+    Mute,
+    MarkUnread,
+}
+
+impl RowAction {
+    pub const ALL: [RowAction; 4] = [
+        RowAction::Archive,
+        RowAction::Pin,
+        RowAction::Mute,
+        RowAction::MarkUnread,
+    ];
+
+    /// The suffix [`RowActionKey`] uses, so tests and the view agree.
+    pub fn key_suffix(self) -> &'static str {
+        match self {
+            RowAction::Archive => "archive",
+            RowAction::Pin => "pin",
+            RowAction::Mute => "mute",
+            RowAction::MarkUnread => "unread",
+        }
+    }
+
+    /// What the action does to `chat` next, in the row's words.
+    pub fn label(self, chat: &Chat) -> &'static str {
+        match self {
+            RowAction::Archive if chat.archived => "Move to Inbox",
+            RowAction::Archive => "Archive",
+            RowAction::Pin if chat.pinned => "Unpin",
+            RowAction::Pin => "Pin",
+            RowAction::Mute if chat.muted => "Unmute",
+            RowAction::Mute => "Mute",
+            RowAction::MarkUnread => "Mark unread",
+        }
+    }
+}
+
 /// The hover actions Beeper reveals at a row's trailing edge. They sit above
 /// the timestamp in a small pill, so the row's text never reflows.
 fn actions(chat: &Chat, sk: &Skin) -> El {
     let id = chat.id.clone();
-    let archive_label = if chat.archived {
-        "Move to Inbox"
-    } else {
-        "Archive"
-    };
-    let pin_label = if chat.pinned { "Unpin" } else { "Pin" };
-    let mute_label = if chat.muted { "Unmute" } else { "Mute" };
     let archive_icon = if chat.archived {
         icon_inbox(sk.dim)
     } else {
@@ -372,9 +409,9 @@ fn actions(chat: &Chat, sk: &Skin) -> El {
     let archive = {
         let id = id.clone();
         action_button(
-            RowActionKey::new(format!("{id}-archive")),
+            RowActionKey::new(format!("{id}-{}", RowAction::Archive.key_suffix())),
             archive_icon,
-            archive_label,
+            RowAction::Archive.label(chat),
             sk,
             move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Archive(id.clone()), tx),
         )
@@ -382,9 +419,9 @@ fn actions(chat: &Chat, sk: &Skin) -> El {
     let pin = {
         let id = id.clone();
         action_button(
-            RowActionKey::new(format!("{id}-pin")),
+            RowActionKey::new(format!("{id}-{}", RowAction::Pin.key_suffix())),
             icon_pin(sk.dim),
-            pin_label,
+            RowAction::Pin.label(chat),
             sk,
             move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Pin(id.clone()), tx),
         )
@@ -392,9 +429,9 @@ fn actions(chat: &Chat, sk: &Skin) -> El {
     let mute = {
         let id = id.clone();
         action_button(
-            RowActionKey::new(format!("{id}-mute")),
+            RowActionKey::new(format!("{id}-{}", RowAction::Mute.key_suffix())),
             icon_bell_off(sk.dim),
-            mute_label,
+            RowAction::Mute.label(chat),
             sk,
             move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Mute(id.clone()), tx),
         )
@@ -402,9 +439,9 @@ fn actions(chat: &Chat, sk: &Skin) -> El {
     let mark = {
         let id = id.clone();
         action_button(
-            RowActionKey::new(format!("{id}-unread")),
+            RowActionKey::new(format!("{id}-{}", RowAction::MarkUnread.key_suffix())),
             icon_unread(sk.dim),
-            "Mark unread",
+            RowAction::MarkUnread.label(chat),
             sk,
             move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::MarkUnread(id.clone()), tx),
         )
@@ -440,7 +477,7 @@ fn action_button(
         .center()
         .hover(sk.hover)
         .press_scale(0.88)
-        .label(label)
+        .tip(label)
         .child(icon)
         .on_press_tx(f)
 }

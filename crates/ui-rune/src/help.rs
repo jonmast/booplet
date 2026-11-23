@@ -17,6 +17,7 @@ use crate::keys::{HelpCloseKey, HelpKey, HelpRowKey};
 use crate::motion;
 use crate::shortcuts::{self, Group};
 use crate::theme::Skin;
+use crate::tooltip::Tip;
 
 const CARD_MAX_W: f32 = 760.0;
 const ROW_H: f32 = 32.0;
@@ -159,7 +160,7 @@ fn header(sk: &Skin, platform: rune::KeyPlatform) -> El {
                 .center()
                 .hover(sk.hover)
                 .press_scale(0.88)
-                .label("Close keyboard shortcuts")
+                .tip("Close keyboard shortcuts")
                 .role("button")
                 .child(
                     text("✕")

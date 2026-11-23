@@ -24,6 +24,7 @@ use crate::theme::{Skin, avatar_color, sender_color};
 use crate::timeline_media;
 use crate::timeline_reactions;
 use crate::timeline_rows::{RowKind, RowPlan};
+use crate::tooltip::Tip;
 
 /// The bubble's radius; a run's tail corner is pulled in to 5.
 const RADIUS: f32 = 15.0;
@@ -585,12 +586,9 @@ fn action(
             Color::TRANSPARENT
         })
         .press_scale(if enabled { 0.9 } else { 1.0 })
-        // The label carries the reason a greyed control is unavailable, so the
-        // disabled state is explained rather than silent.
-        .label(match disabled {
-            Some(reason) => format!("{label} — {reason}"),
-            None => label.to_string(),
-        })
+        // The tooltip and the accessible name carry the reason a greyed
+        // control is unavailable, so the disabled state is explained.
+        .tip_blocked(label, disabled)
         .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
             if enabled {
                 f(s, tx);
