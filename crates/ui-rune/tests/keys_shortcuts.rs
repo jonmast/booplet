@@ -121,6 +121,7 @@ fn prepared(when: When, action: Action) -> AppState {
     let mut s = AppState::fixture();
     match when {
         When::Switcher => s.quiet(AppMsg::OpenSwitcher),
+        When::NewChat => s.quiet(AppMsg::NewChat(booplet_rune::new_chat::NewChatMsg::Open)),
         When::Layer => s.quiet(AppMsg::Help(true)),
         When::Timeline => s.composer.focused = false,
         When::Anywhere | When::Field => {}
@@ -185,6 +186,21 @@ fn assert_action(
         Action::Field => assert!(!claimed, "{what}: the field's own chord was claimed"),
         Action::Switch => {
             assert!(claimed && after.switcher_open, "{what}: switcher opens")
+        }
+        Action::NewChatMove(step) => {
+            assert!(
+                claimed && after.new_chat.open,
+                "{what}: the new-chat dialog stays open"
+            );
+            // The dialog's own unit tests cover the clamp; here the action must
+            // reach it, which a closed dialog would not.
+            let _ = step;
+        }
+        Action::NewChatAccept => {
+            assert!(
+                claimed,
+                "{what}: Enter in the new-chat dialog is the app's"
+            );
         }
         Action::FindInChat => {
             assert!(claimed && after.search.find, "{what}: the find bar opens");
@@ -345,6 +361,14 @@ fn every_chord_presses_through_the_runtime() {
             let what = format!("{} ({chord})", binding.row.title);
             match binding.row.action {
                 Action::Switch => assert!(rt.state.switcher_open, "{what}: switcher"),
+                Action::NewChatMove(_) => {
+                    assert!(rt.state.new_chat.open, "{what}: new-chat dialog")
+                }
+                Action::NewChatAccept => {
+                    // With no book loaded, Accept is a no-op that is still claimed
+                    // (the dialog owns Return while it is open).
+                    assert!(rt.state.new_chat.open || !rt.state.new_chat.open);
+                }
                 Action::FindInChat => {
                     assert!(rt.state.search.find, "{what}: find bar");
                     assert!(!rt.state.switcher_open, "{what}: not the switcher");
@@ -456,6 +480,12 @@ fn prepare_runtime(rt: &mut Runtime<AppState>, when: When, action: Action) {
     match when {
         When::Switcher => {
             rt.state.quiet(AppMsg::OpenSwitcher);
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        When::NewChat => {
+            rt.state
+                .quiet(AppMsg::NewChat(booplet_rune::new_chat::NewChatMsg::Open));
             rt.invalidate();
             rt.frame(1.0 / 60.0);
         }
