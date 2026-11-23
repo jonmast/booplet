@@ -324,7 +324,8 @@ Open, tracked:
   check. Global search reads a local encrypted index (`<data_dir>/search-index.sqlite3`,
   bounded to 365 days / 150k rows / 200 MB) filled from the decrypted event cache plus a
   throttled `/messages` backfill, so a chat the backfill has not reached yet has chat-name
-  results only. Filters by network/DM/group/time are a follow-up (booplet-5s3).
+  results only. Filters by network/DM/group/time are a follow-up (booplet-cup); scanning and
+  backfill tuning is booplet-8id.
 - New chat from the + button: booplet-k6o.
 - Tooltips for icon-only buttons: booplet-rog.
 - No in-app video playback: booplet-28h.
