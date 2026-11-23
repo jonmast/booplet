@@ -31,6 +31,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `search_hits.rs` | hit shapes, the mock global index and hit merging by id; the matcher itself is re-exported from `booplet_core::search_text` |
 | `new_chat.rs` | the new-chat dialog's data: `Contact`/`ContactBook`/caps, matching, the backend's contact/resolve/start seam |
 | `forward.rs` | forwarding (booplet-njt): the sanitized content copy, reply-fallback stripping and the target room's capability gate |
+| `favourite_order.rs` | `m.favourite` tag order arithmetic (booplet-8af): the sort key, the midpoint plan and renormalisation |
 | `search_history.rs` | the cancellable, incremental full-history `Walk` shared by the find bar's backfill and the open chat |
 | `global_search.rs` | the global message-search request/batch across the backend boundary (generation, needle, continuation cursor) |
 | `live_index.rs` | the live global-search indexer: event-cache mapping to index rows, startup pass, incremental updates and the throttled `/messages` backfill |
@@ -63,6 +64,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `inbox_chrome.rs` | inbox header, filter/network chips, favourites grid, empty states |
 | `new_chat.rs` | the New chat dialog's state and its `AppMsg` handling (network chips, contact rows, resolve, accept) |
 | `forward.rs` | the forward picker's state, recent-first target list, name filter and capability reasons |
+| `favourites.rs` | the favourites strip's drag state, keyboard reorder and the gated `m.favourite` order writes (booplet-8af) |
 | `inbox_row.rs` | one inbox row: avatar, name, preview, time, badges, hover actions |
 | `timeline_rows.rs` | row planning: sender runs, gaps, day dividers, galleries, reply targets |
 | `timeline_bubble.rs` | one bubble: quote, body/links, media variant, link card, meta, reactions, action bar |
@@ -186,7 +188,11 @@ layout mode, and the wide/compact decision is still re-derived every frame. The 
   list under the pointer (`an_archive_removal_does_not_snap_the_rows_below`). Network counts sit
   in a fixed-width slot. `tests/layout.rs` asserts that no `rail` node exists at any width.
 - **Favourites** are pins (the model has no separate flag). `inbox_chrome::favourites` draws up
-  to nine pins in a wrap grid, and its column count follows the pane width.
+  to nine pins in a wrap grid, and its column count follows the pane width. Their order is the
+  `m.favourite` tag's `order` (an unordered pin last, recency as the tie-break); dragging a chip
+  writes the midpoint of its new neighbours, or renormalises every pin when a gap is too small,
+  and Alt+arrow on a focused chip is the keyboard path (booplet-8af,
+  [`research/8af-favourites-order.md`](research/8af-favourites-order.md)).
 - **Chat info** (`info_panel.rs`): `INFO_WIDE_AT = WIDE_AT + INFO_W`. Above that width the panel
   is a 300 pt dock that the shell reserves, so the chat narrows. Below it the panel is a sheet.
   Both are one element, and `poll` moves its target one frame after a resize (`drawn_width`), so
@@ -326,7 +332,8 @@ mention pills), `send_attachment` (`Upload`: one file or pasted
 PNG, caption, optional reply, the UI's transaction id), `react` (own-reaction toggle via
 `Timeline::toggle_reaction`), `edit_message`, `redact_message` (own messages only), `mark_read`
 (receipt + `m.fully_read`), `set_typing`, the inbox writers (`set_archived`, `set_pinned`,
-`set_low_priority`, `set_muted`, `set_marked_unread`), `leave_room`, and `retry`. `Outbox` maps transaction ids to `SendHandle`s and is
+`set_favourite_order`, `set_low_priority`, `set_muted`, `set_marked_unread`), `leave_room`, and
+`retry`. `Outbox` maps transaction ids to `SendHandle`s and is
 bounded at 64. matrix-sdk-ui's timeline owns the local echo, so there is no second UI echo.
 `retry` unwedges the *same* queued event (same transaction id, no second upload).
 A mention send carries `formatted_body` (`<a href="https://matrix.to/#/@…">Name</a>`)

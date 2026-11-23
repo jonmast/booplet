@@ -766,13 +766,13 @@ fn middle_click_archives_the_row_under_the_pointer() {
 }
 
 #[test]
-fn favourites_are_the_unarchived_pins_in_inbox_order() {
+fn favourites_are_the_unarchived_pins_in_tag_order_then_recency() {
     let mut s = AppState::with_mock(40);
     let mut tx = Tx::default();
-    // Pins are favourites, and the newest pins come first.
+    // Pins are favourites; with no tag orders yet, the newest wins.
     let pinned: Vec<&str> = favourite_chats(&s).iter().map(|c| c.id.as_str()).collect();
     let mut expected: Vec<&Chat> = s.chats.iter().filter(|c| c.pinned && !c.archived).collect();
-    expected.sort_by(|a, b| inbox_order(a, b));
+    expected.sort_by(|a, b| booplet_rune::favourites::compare(a, b));
     let want: Vec<&str> = expected.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(pinned, want);
     assert_eq!(pinned.len(), 3, "the fixture pins three chats");
@@ -784,6 +784,23 @@ fn favourites_are_the_unarchived_pins_in_inbox_order() {
     assert!(
         !favourite_chats(&s).iter().any(|c| c.id == gone),
         "an archived chat is not a favourite"
+    );
+
+    // A tag order beats recency: the oldest pin can lead the strip.
+    let oldest = s
+        .chats
+        .iter()
+        .filter(|c| c.pinned && !c.archived)
+        .min_by_key(|c| c.ts)
+        .map(|c| c.id.clone())
+        .expect("a pin");
+    if let Some(chat) = s.chats.iter_mut().find(|c| c.id == oldest) {
+        chat.favourite_order = Some(0.01);
+    }
+    assert_eq!(
+        favourite_chats(&s).first().map(|c| c.id.as_str()),
+        Some(oldest.as_str()),
+        "the tag's order sorts the strip, not the newest message"
     );
 
     // Pinning adds one, and the cap is nine (GTK's `truncate(9)`).
@@ -1521,4 +1538,115 @@ fn ctrl_zero_focuses_the_inbox_list_from_anywhere() {
         "the list owns the keyboard: ↑/↓ now walk chats"
     );
     assert!(!rt.state.composer.focused, "the composer gave up the caret");
+}
+
+#[test]
+fn dragging_a_favourite_reorders_the_strip_and_writes_orders() {
+    let state = AppState::with_mock(40);
+    let before: Vec<String> = favourite_chats(&state)
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert!(before.len() >= 3, "the fixture pins three chats");
+    let mut rt = runtime(state);
+    settle(&mut rt, 20);
+
+    let first = rt
+        .presented(FavKey::new(&before[0]).as_str())
+        .expect("the first favourite is on screen")
+        .0;
+    let second_before = rt
+        .presented(FavKey::new(&before[1]).as_str())
+        .expect("the second favourite is on screen")
+        .0;
+    let last = rt
+        .presented(FavKey::new(&before[2]).as_str())
+        .expect("the third favourite is on screen")
+        .0;
+    let (ax, ay) = (first[0] + first[2] / 2.0, first[1] + first[3] / 2.0);
+    let (cx, cy) = (last[0] + last[2] / 2.0, last[1] + last[3] / 2.0);
+    let selected_before = rt.state.selected.clone();
+    rt.pointer_move(ax, ay);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_down(ax, ay);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_move(cx, cy);
+    rt.frame(1.0 / 60.0);
+    settle(&mut rt, 20);
+    // The preview: the held chip follows the pointer and the chip it passes
+    // has sprung aside, so a drop commits what the eye already sees.
+    let dragged = rt
+        .presented(FavKey::new(&before[0]).as_str())
+        .expect("the held chip")
+        .0;
+    assert!(
+        dragged[0] > first[0] + 40.0,
+        "the dragged chip follows the pointer: {first:?} -> {dragged:?}"
+    );
+    let second_during = rt
+        .presented(FavKey::new(&before[1]).as_str())
+        .expect("the passed chip")
+        .0;
+    assert!(
+        second_during[0] < second_before[0] - 20.0,
+        "the chip it passes springs aside: {second_before:?} -> {second_during:?}"
+    );
+    rt.pointer_up(cx, cy);
+    settle(&mut rt, 12);
+
+    let after: Vec<String> = favourite_chats(&rt.state)
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert_eq!(
+        after,
+        vec![before[1].clone(), before[2].clone(), before[0].clone()],
+        "the dragged favourite lands in the third slot"
+    );
+    let orders: Vec<Option<f64>> = favourite_chats(&rt.state)
+        .iter()
+        .map(|c| c.favourite_order)
+        .collect();
+    assert!(
+        orders.iter().all(Option::is_some),
+        "a first drag with no orders renormalises every visible row: {orders:?}"
+    );
+    assert!(
+        orders.windows(2).all(|pair| pair[0] < pair[1]),
+        "the tag orders increase with the strip: {orders:?}"
+    );
+    assert_eq!(
+        rt.state.selected, selected_before,
+        "a drag that moved does not also open the chip it was dropped on"
+    );
+}
+
+#[test]
+fn alt_right_on_a_focused_favourite_moves_it_one_slot() {
+    let state = AppState::with_mock(40);
+    let before: Vec<String> = favourite_chats(&state)
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    let mut rt = runtime(state);
+    settle(&mut rt, 20);
+    click_key(&mut rt, FavKey::new(&before[1]).as_str());
+    settle(&mut rt, 6);
+    rt.key(KeyEvent {
+        key: Key::Right,
+        mods: Mods {
+            alt: true,
+            ..Mods::default()
+        },
+    });
+    settle(&mut rt, 12);
+    let after: Vec<String> = favourite_chats(&rt.state)
+        .iter()
+        .map(|c| c.id.clone())
+        .collect();
+    assert_eq!(
+        after,
+        vec![before[0].clone(), before[2].clone(), before[1].clone()],
+        "Alt+Right moves the focused favourite one slot later"
+    );
 }

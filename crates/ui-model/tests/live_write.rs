@@ -26,7 +26,7 @@ use booplet_ui_model::forward::ForwardContent;
 use booplet_ui_model::live_write::{
     Upload, edit_message, forward, leave_room, mark_read, react, redact_message,
     resume_pending_sends, retry, send_attachment, send_outgoing, send_reply, send_text,
-    set_archived, set_marked_unread, set_muted, set_pinned, set_typing,
+    set_archived, set_favourite_order, set_marked_unread, set_muted, set_pinned, set_typing,
 };
 use futures_util::StreamExt;
 use matrix_sdk::config::StoreConfig;
@@ -1693,5 +1693,47 @@ async fn a_target_without_the_media_type_refuses_and_sends_nothing() {
         send_requests(&server).await.len(),
         0,
         "a refused forward posts nothing"
+    );
+}
+
+/// A favourite reorder is one `m.favourite` tag write whose body is the new
+/// `order`; Beeper Desktop and mobile read the same field.
+#[tokio::test]
+async fn reordering_a_favourite_writes_the_tag_order() {
+    let (server, room) = setup().await;
+    mount_ok(
+        &server,
+        "PUT",
+        r"^/_matrix/client/v3/user/.*/rooms/.*/tags/m\.favourite$",
+    )
+    .await;
+
+    set_favourite_order(&room, 0.75).await.expect("order");
+
+    let request = request_with(&server, "/tags/m.favourite").await;
+    assert_eq!(request.method, wiremock::http::Method::PUT);
+    let body: Value = serde_json::from_slice(&request.body).expect("JSON tag");
+    assert_eq!(
+        body,
+        json!({"order": 0.75}),
+        "the tag carries the midpoint/renormalised order: {body}"
+    );
+}
+
+#[tokio::test]
+async fn a_favourite_order_outside_the_unit_interval_is_refused_locally() {
+    let (server, room) = setup().await;
+    for order in [-0.1, 1.5, f64::NAN] {
+        assert!(
+            set_favourite_order(&room, order).await.is_err(),
+            "{order} is not a Matrix tag order"
+        );
+    }
+    let requests = server.received_requests().await.expect("recorded requests");
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.url.path().contains("/tags/")),
+        "a refused order posts nothing"
     );
 }

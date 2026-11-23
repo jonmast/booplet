@@ -122,7 +122,7 @@ impl Network {
 // Inbox row
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Chat {
     pub id: String,
     pub name: String,
@@ -138,6 +138,11 @@ pub struct Chat {
     pub mention: bool,
     pub muted: bool,
     pub pinned: bool,
+    /// The `m.favourite` tag's `order` (0..1), or `None` for a pin without one.
+    /// The favourites strip sorts by this; the spec puts an unordered pin after
+    /// every ordered one, so `None` compares as `1.0` (Beeper's clients do the
+    /// same when they sort pins).
+    pub favourite_order: Option<f64>,
     pub archived: bool,
     pub draft: bool,
     /// Already formatted for the row (`You: …`, `Sheila: …`, DM without prefix).
@@ -189,6 +194,7 @@ impl Chat {
             mention: false,
             muted: false,
             pinned: false,
+            favourite_order: None,
             archived: false,
             draft: false,
             preview: String::new(),

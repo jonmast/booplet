@@ -563,6 +563,7 @@ pub fn chats(count: usize) -> Vec<Chat> {
             mention,
             muted,
             pinned: ii < 3,
+            favourite_order: None,
             archived: false,
             draft,
             preview: preview_body(&preview, 120),
@@ -1080,6 +1081,10 @@ impl Backend for MockBackend {
     }
 
     fn forward(&self, _chat_id: &str, _content: &crate::forward::ForwardContent) -> bool {
+        true
+    }
+
+    fn set_favourite_order(&self, _chat_id: &str, _order: f64) -> bool {
         true
     }
 

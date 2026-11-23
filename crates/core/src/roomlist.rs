@@ -153,6 +153,10 @@ pub struct RoomRow {
     pub marked_unread: bool,
     #[serde(default)]
     pub pinned: bool,
+    /// `m.favourite` tag `order` (0..1). `None` means pinned without an order,
+    /// which the spec (and Beeper's clients) sort after every ordered pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_order: Option<f64>,
     #[serde(default)]
     pub muted: bool,
     #[serde(default)]
@@ -1706,6 +1710,7 @@ impl ClassicRoomList {
             highlights: class.inbox.highlights.min(u32::MAX as u64) as u32,
             marked_unread: class.inbox.marked_unread,
             pinned: class.inbox.pinned,
+            pin_order: class.inbox.pin_order,
             muted: class.inbox.muted,
             archived: class.inbox.archived,
             low_priority: class.inbox.low_priority,
@@ -1950,6 +1955,7 @@ mod preview_retry_tests {
             highlights: 0,
             marked_unread: false,
             pinned: false,
+            pin_order: None,
             muted: false,
             archived: false,
             low_priority: false,

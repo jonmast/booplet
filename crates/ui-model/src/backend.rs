@@ -525,6 +525,12 @@ pub trait Backend {
         false
     }
 
+    /// Set a pinned chat's `m.favourite` tag `order` (0..1) for the favourites
+    /// strip's drag order. Live-write only; the mock keeps the order locally.
+    fn set_favourite_order(&self, _chat_id: &str, _order: f64) -> bool {
+        false
+    }
+
     /// Move a chat into or out of the low-priority archive (`m.lowpriority`).
     /// Live-write only.
     fn set_low_priority(&self, _chat_id: &str, _low_priority: bool) -> bool {

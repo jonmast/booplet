@@ -91,6 +91,7 @@ snap "scene-switcher.png" --size 1000x800 --scale 2 --at 0.4 --scene switcher
 snap "scene-new-chat.png" --size 1000x800 --scale 2 --at 0.4 --scene new-chat
 snap "scene-new-chat-lookup.png" --size 1000x800 --scale 2 --at 0.4 --scene new-chat-lookup
 snap "scene-forward.png" --size 1000x800 --scale 2 --at 0.4 --scene forward
+snap "scene-favourites-drag.png" --size 1000x800 --scale 2 --at 0.4 --scene favourites-drag
 snap "scene-history.png" --size 1000x800 --scale 1.5 --at 0.2 --scene history
 snap "scene-typing.png" --size 400x800 --scale 1.5 --at 0.2 --scene typing
 snap "scene-lightbox.png" --size 1200x800 --scale 1.5 --at 0.6 --scene lightbox

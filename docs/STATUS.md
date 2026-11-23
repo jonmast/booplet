@@ -191,10 +191,32 @@ homeserver de-duplicates a send that actually arrived). A send that failed
 reopens as a failed local echo in its chat; `note_echoes` re-registers its
 handle and the bubble's retry unwedges it in place.
 
-Known refinements are tracked separately: booplet-8af owns favourite ordering
-(the pin write itself is in). Multi-file sends go as one media event per file,
-not an MSC4274 gallery event. Agents test write paths against mock servers only;
-the user verifies them live.
+Known refinements are tracked separately: booplet-njt.1 adds multi-target
+forwarding. Multi-file sends go as one media event per file, not an MSC4274
+gallery event. Agents test write paths against mock servers only; the user
+verifies them live.
+
+## Forwarding and favourite order
+
+**Forward (booplet-njt).** The message menu offers Forward, which opens a
+recent-first chat picker filtered by name. The copy is the source event's
+content with `m.relates_to`, `m.new_content` and the legacy reply fallback
+removed; the media `url`/`file` and `info` are kept, so a picture or file is not
+downloaded or re-uploaded (the target bridge fetches the same blob). Each target
+row carries its room's `com.beeper.room_features` reason when it cannot accept
+the msgtype or a caption at `-2`; the transport re-reads the target event and
+posts one `send_raw` message. A read-only build greys Forward; the mock keeps a
+local copy. Details and citations: [research/njt-forward.md](research/njt-forward.md).
+
+**Favourite order (booplet-8af).** The favourites strip is ordered by the
+`m.favourite` tag's `order` (an unordered pin last, recency as the tie-break).
+Dragging a chip writes the midpoint of its new neighbours; a missing order, an
+inverted pair or a gap under `1e-4` renormalises every pin to evenly spaced
+values in `(0, 1)`. Alt+Left/Right and Alt+Up/Down on a focused chip move it one
+slot. The write build sends one tag write per changed row, so Beeper Desktop and
+mobile read the same order; the mock applies the plan locally. Details and
+citations: [research/8af-favourites-order.md](research/8af-favourites-order.md).
+
 
 ## Mentions (`@` autocomplete)
 

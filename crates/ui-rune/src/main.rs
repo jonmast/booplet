@@ -56,6 +56,25 @@ mod scenes {
         }
     }
 
+    /// The favourites strip mid-drag (booplet-8af): the first chip is held over
+    /// the third slot and the two it passes have sprung aside.
+    pub(super) fn scene_favourites_drag(s: &mut AppState) {
+        let ids: Vec<String> = booplet_rune::favourites::ordered_favourites(s)
+            .iter()
+            .map(|chat| chat.id.clone())
+            .collect();
+        if let Some(id) = ids.first() {
+            s.fav_drag = Some(booplet_rune::favourites::FavDrag {
+                id: id.clone(),
+                from: 0,
+                to: 2,
+                dx: 118.0,
+                dy: 1.0,
+                moved: true,
+            });
+        }
+    }
+
     pub(super) fn scene_history(s: &mut AppState) {
         for _ in 0..3 {
             s.quiet(AppMsg::LoadOlder);
@@ -330,6 +349,7 @@ fn scene_table() -> &'static [(&'static str, fn(&mut AppState))] {
         ("new-chat", scene_new_chat),
         ("new-chat-lookup", scene_new_chat_lookup),
         ("forward", scene_forward),
+        ("favourites-drag", scene_favourites_drag),
         ("history", scene_history),
         ("typing", scene_typing),
         ("stream", scene_stream),

@@ -112,6 +112,8 @@ pub enum AppMsg {
     /// The forward picker (booplet-njt): open for a message, filter, step,
     /// accept, close.
     Forward(crate::forward::ForwardMsg),
+    /// Favourite drag and keyboard reorder (booplet-8af).
+    Favourite(crate::favourites::FavMsg),
     Send,
     DraftChanged,
     LoadOlder,
@@ -298,6 +300,11 @@ pub struct AppState {
     /// The forward picker's state (booplet-njt). Closed by default; the message
     /// menu and the picker's own keys drive it through `AppMsg::Forward`.
     pub forward: crate::forward::ForwardPicker,
+    /// The favourite grid's drag in progress (booplet-8af). `None` at rest.
+    pub fav_drag: Option<crate::favourites::FavDrag>,
+    /// A drag that moved just released over its chip; the press that follows
+    /// must not also open the chat.
+    pub(crate) fav_swallow_press: bool,
     pub filter: InboxFilter,
     /// In the compact layout the inbox is the root page and a chat covers it.
     /// True once the reader goes back to the list, so the page survives a resize
@@ -857,6 +864,8 @@ impl AppState {
             switcher_active: 0,
             new_chat: NewChat::default(),
             forward: crate::forward::ForwardPicker::default(),
+            fav_drag: None,
+            fav_swallow_press: false,
             filter: InboxFilter::All,
             compact_list_viewed: false,
             cursor: None,
@@ -1420,6 +1429,7 @@ impl AppState {
             }
             AppMsg::NewChat(msg) => self.new_chat_msg(msg, tx),
             AppMsg::Forward(msg) => self.forward_msg(msg, tx),
+            AppMsg::Favourite(msg) => self.favourite_msg(msg, tx),
             AppMsg::Send => self.send(tx),
             AppMsg::DraftChanged => {
                 let draft = !self.composer.text.trim().is_empty();
@@ -1847,6 +1857,7 @@ impl AppState {
             // Popovers belong to the chat they were opened in.
             self.menus.close();
             self.forward.close();
+            self.fav_drag = None;
             self.typing.clear();
             // The lightbox belongs to the conversation it was opened in, and a
             // voice note from it stops when its chat goes away.
@@ -2132,6 +2143,9 @@ impl AppState {
             return;
         }
         chat.pinned = pinned;
+        // A pin starts without an order and sorts after the ordered strip; an
+        // unpin drops the old order so a later pin cannot resurrect it.
+        chat.favourite_order = None;
         let name = chat.name.clone();
         // Pins sort first, so the row must move immediately.
         self.chats.sort_by(inbox_order);

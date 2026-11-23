@@ -564,6 +564,24 @@ pub async fn set_pinned(room: &Room, pinned: bool) -> Result<(), SendError> {
     set_tag(room, TagName::Favorite, pinned).await
 }
 
+/// Set a pinned room's `m.favourite` tag `order` (0..1).
+///
+/// The favourites strip's drag writes the midpoint between the moved row's new
+/// neighbours (or a renormalised value) here. Beeper Desktop and mobile read the
+/// same field; `matrix-sdk`'s `set_tag` is one tag write and leaves every other
+/// tag (low priority, custom labels) untouched.
+pub async fn set_favourite_order(room: &Room, order: f64) -> Result<(), SendError> {
+    if !order.is_finite() || !(0.0..=1.0).contains(&order) {
+        return Err(SendError::new("the favourite order is not between 0 and 1"));
+    }
+    let mut info = TagInfo::new();
+    info.order = Some(order);
+    room.set_tag(TagName::Favorite, info)
+        .await
+        .map(|_| ())
+        .map_err(|e| SendError::new(format!("tag order: {e}")))
+}
+
 /// Move the room into or out of the low-priority archive (`m.lowpriority`).
 pub async fn set_low_priority(room: &Room, low_priority: bool) -> Result<(), SendError> {
     set_tag(room, TagName::LowPriority, low_priority).await

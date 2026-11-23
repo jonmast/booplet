@@ -181,7 +181,7 @@ fi
 # reactions, edits, redactions, receipts, typing, inbox writes and leave.
 for fn in send_text send_reply send_attachment react edit_message redact_message \
   mark_read set_typing set_archived set_pinned set_low_priority set_muted \
-  set_marked_unread leave_room forward; do
+  set_marked_unread leave_room forward set_favourite_order; do
   if ! rg -q "pub async fn ${fn}\b" "$WRITE_MODULE"; then
     echo "ERROR: ${WRITE_MODULE} is missing the typed ${fn} write." >&2
     exit 1

@@ -12,9 +12,7 @@
 //! breakdown of the space count rather than an additional badge (ux-spec §2),
 //! so the numbers can never add up to more than the inbox total.
 
-use booplet_ui_model::model::{
-    AccountState, Chat, InboxFilter, Network, inbox_order, visible_networks,
-};
+use booplet_ui_model::model::{AccountState, Chat, InboxFilter, Network, visible_networks};
 use rune::{Color, El, GrowthSpec, Key, KeyEvent, TextStyle, Tx, col, el, row, text, tok};
 
 use crate::app::{AppMsg, AppState};
@@ -450,11 +448,11 @@ impl FavRowKey {
     }
 }
 
-/// The favourites in the order the strip shows them: unarchived pins, inbox
-/// order (newest real message first, the same rule the list uses), max nine.
+/// The favourites in the order the strip shows them: unarchived pins, the
+/// `m.favourite` tag `order` (an unordered pin after the ordered ones, as the
+/// spec and Beeper's clients do), recency as the tie-break, max nine.
 pub fn favourite_chats(s: &AppState) -> Vec<&Chat> {
-    let mut favs: Vec<&Chat> = s.chats.iter().filter(|c| c.pinned && !c.archived).collect();
-    favs.sort_by(|a, b| inbox_order(a, b));
+    let mut favs = crate::favourites::ordered_favourites(s);
     favs.truncate(FAV_MAX);
     favs
 }
@@ -506,7 +504,7 @@ pub fn favourites(s: &AppState, sk: &Skin) -> El {
             .animate_layout();
         for (i, id) in chunk.iter().enumerate() {
             if let Some(chat) = s.chat(id) {
-                cells = cells.child(fav_chip(s, chat, line * cols + i, &ids, cell_w, sk));
+                cells = cells.child(fav_chip(s, chat, line * cols + i, &ids, cell_w, cols, sk));
             }
         }
         grid = grid.child(cells);
@@ -542,10 +540,45 @@ fn fav_chip(
     index: usize,
     ids: &std::rc::Rc<Vec<String>>,
     cell_w: f32,
+    cols: usize,
     sk: &Skin,
 ) -> El {
     let selected = s.selected == chat.id;
     let unread = chat.unread > 0 && !(chat.muted && !chat.mention);
+    // The drag preview: the held chip follows the pointer and paints above its
+    // neighbours; the chips it passes shift by one slot so a gap opens under
+    // it. `d.moved` keeps a plain click from looking like a drag.
+    let dragging = s
+        .fav_drag
+        .as_ref()
+        .is_some_and(|drag| drag.moved && drag.id == chat.id);
+    let mut shift = (0.0, 0.0);
+    if let Some(drag) = s.fav_drag.as_ref().filter(|drag| drag.moved) {
+        if drag.id == chat.id {
+            shift = (drag.dx, drag.dy);
+        } else if drag.to != drag.from {
+            let passes = if drag.from < drag.to {
+                index > drag.from && index <= drag.to
+            } else {
+                index >= drag.to && index < drag.from
+            };
+            if passes {
+                let dest = if drag.from < drag.to {
+                    index.saturating_sub(1)
+                } else {
+                    index + 1
+                };
+                let step_x = cell_w + FAV_GAP;
+                let step_y = FAV_H + FAV_GAP;
+                let (from_col, from_row) = (index % cols.max(1), index / cols.max(1));
+                let (to_col, to_row) = (dest % cols.max(1), dest / cols.max(1));
+                shift = (
+                    (to_col as f32 - from_col as f32) * step_x,
+                    (to_row as f32 - from_row as f32) * step_y,
+                );
+            }
+        }
+    }
 
     let mut ring = el()
         .size(38.0, 38.0)
@@ -592,7 +625,9 @@ fn fav_chip(
         .gap(2.0)
         .items_center()
         .justify_center()
-        .fill(if selected {
+        .fill(if dragging {
+            sk.card
+        } else if selected {
             sk.text.alpha(0.07)
         } else {
             Color::TRANSPARENT
@@ -612,7 +647,24 @@ fn fav_chip(
         .press_scale(0.94)
         .motion(tok::motion::SETTLE)
         .focusable(true)
-        .label(label)
+        .label(label);
+    if shift != (0.0, 0.0) {
+        let motion: rune::Anim = if dragging {
+            rune::Anim::INSTANT
+        } else {
+            tok::motion::SNAP.into()
+        };
+        chip = chip.offset_motion(motion);
+        chip = chip.offset(shift.0, shift.1);
+    }
+    if dragging {
+        chip = chip.raise().scale(1.06).shadow(
+            14.0,
+            34.0,
+            Color::BLACK.alpha(if sk.dark { 0.5 } else { 0.25 }),
+        );
+    }
+    let mut chip = chip
         .child(ring)
         .child(
             text(first_word(&chat.name))
@@ -625,9 +677,53 @@ fn fav_chip(
         .on_press_tx({
             let id = chat.id.clone();
             move |s: &mut AppState, tx: &mut Tx| {
+                if s.favourite_press_is_drag() {
+                    // The press ended a drag; selecting would open the chat the
+                    // user just reordered over.
+                    return;
+                }
                 s.update(AppMsg::Select(id.clone()), tx);
                 s.composer.focused = false;
                 tx.focus(FavKey::new(&id).as_str(), false);
+            }
+        })
+        .on_drag({
+            let id = chat.id.clone();
+            let ids = ids.clone();
+            move |s: &mut AppState, d: &mut rune::Drag, tx: &mut Tx| match d.phase {
+                rune::Phase::Down => s.update(
+                    AppMsg::Favourite(crate::favourites::FavMsg::Start {
+                        id: id.clone(),
+                        from: index,
+                    }),
+                    tx,
+                ),
+                rune::Phase::Move => {
+                    let cols = cols.max(1);
+                    let step_x = cell_w + FAV_GAP;
+                    let step_y = FAV_H + FAV_GAP;
+                    let dcol = (d.dx / step_x).round() as i32;
+                    let drow = (d.dy / step_y).round() as i32;
+                    let col = (index % cols) as i32;
+                    let row = (index / cols) as i32;
+                    let linear = (row + drow) * cols as i32 + col + dcol;
+                    let last = ids.len().saturating_sub(1) as i32;
+                    let to = linear.clamp(0, last) as usize;
+                    s.update(
+                        AppMsg::Favourite(crate::favourites::FavMsg::Move {
+                            dx: d.dx,
+                            dy: d.dy,
+                            to,
+                        }),
+                        tx,
+                    )
+                }
+                rune::Phase::Up => s.update(
+                    AppMsg::Favourite(crate::favourites::FavMsg::Drop {
+                        cancelled: d.cancelled(),
+                    }),
+                    tx,
+                ),
             }
         });
     // An arriving favourite gets the same entrance a pinned row does; this is
@@ -658,6 +754,13 @@ fn fav_key(
                 false
             }
         }
+        // Alt+arrow reorders the focused favourite (booplet-8af). It runs before
+        // the app's Alt+↑/↓ unread walk because a focused chip owns its keys;
+        // the visible table only lists the unread rows.
+        Key::Left if e.mods.alt => move_fav(s, tx, ids, index, -1),
+        Key::Right if e.mods.alt => move_fav(s, tx, ids, index, 1),
+        Key::Up if e.mods.alt => move_fav(s, tx, ids, index, -1),
+        Key::Down if e.mods.alt => move_fav(s, tx, ids, index, 1),
         Key::Left => {
             if let Some(id) = index.checked_sub(1).and_then(|n| ids.get(n)) {
                 tx.focus(FavKey::new(id).as_str(), false);
@@ -680,6 +783,27 @@ fn fav_key(
         }
         _ => crate::inbox_row::list_key(s, e, tx),
     }
+}
+
+/// Alt+arrow on a focused favourite: move it one slot and keep focus on it.
+fn move_fav(
+    s: &mut AppState,
+    tx: &mut Tx,
+    ids: &std::rc::Rc<Vec<String>>,
+    index: usize,
+    step: i32,
+) -> bool {
+    let Some(id) = ids.get(index) else {
+        return false;
+    };
+    s.update(
+        AppMsg::Favourite(crate::favourites::FavMsg::MoveBy {
+            id: id.clone(),
+            step,
+        }),
+        tx,
+    );
+    true
 }
 
 // ---------------------------------------------------------------------------

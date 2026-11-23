@@ -667,6 +667,15 @@ impl LiveBackend {
         })
     }
 
+    fn spawn_favourite_order(&self, chat_id: &str, order: f64) -> bool {
+        let Some(room) = self.find_room(chat_id) else {
+            return false;
+        };
+        self.spawn_room_write(chat_id, "Could not save the favourites order", async move {
+            crate::live_write::set_favourite_order(&room, order).await
+        })
+    }
+
     fn spawn_low_priority(&self, chat_id: &str, low_priority: bool) -> bool {
         let Some(room) = self.find_room(chat_id) else {
             return false;
@@ -1006,6 +1015,7 @@ fn chat_from_row(row: &RoomRow) -> Chat {
     chat.mention = row.highlights > 0;
     chat.muted = row.muted;
     chat.pinned = row.pinned;
+    chat.favourite_order = row.pin_order;
     chat.archived = row.archived;
     chat.preview = row.preview_line();
     chat.caps = row.caps;
@@ -1416,6 +1426,18 @@ impl Backend for LiveBackend {
         #[cfg(not(feature = "live-write"))]
         {
             let _ = (chat_id, pinned);
+            false
+        }
+    }
+
+    fn set_favourite_order(&self, chat_id: &str, order: f64) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_favourite_order(chat_id, order)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, order);
             false
         }
     }

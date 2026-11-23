@@ -267,6 +267,19 @@ pub fn submit_pin(backend: &dyn Backend, chat_id: &str, pinned: bool) -> bool {
     }
 }
 
+/// Set one favourite's `m.favourite` tag order (booplet-8af).
+pub fn submit_favourite_order(backend: &dyn Backend, chat_id: &str, order: f64) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.set_favourite_order(chat_id, order)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, order);
+        false
+    }
+}
+
 /// Move a chat into or out of low priority.
 pub fn submit_low_priority(backend: &dyn Backend, chat_id: &str, low_priority: bool) -> bool {
     #[cfg(feature = "live-write")]
