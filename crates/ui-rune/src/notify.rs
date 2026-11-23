@@ -236,7 +236,13 @@ pub fn note(policy: &Policy, incoming: &Incoming) -> Note {
 /// note instead of stacking them. The portal uses it as the notification id; the
 /// daemon maps the chat to the `replaces_id` it remembered.
 pub fn notify_tag(note: &Note) -> String {
-    format!("chat:{}", note.chat_id)
+    notify_tag_for(&note.chat_id)
+}
+
+/// The notification id a chat's note lives under, without a note in hand. The
+/// withdraw path (a chat that has just been read) has only the chat id.
+pub fn notify_tag_for(chat_id: &str) -> String {
+    format!("chat:{chat_id}")
 }
 
 fn sender_label(incoming: &Incoming) -> String {
@@ -267,6 +273,12 @@ pub trait Desktop {
     /// Give the notifier a way to wake the app when a click arrives, so a window
     /// at rest (or a hidden one) still routes it.
     fn attach_wake(&mut self, _wake: rune::Waker) {}
+
+    /// Take back the note this chat posted, if it is still there (booplet-48e):
+    /// a chat that has just been read here is read, and a note that still asks
+    /// for attention is stale. Best effort: a note the user already dismissed,
+    /// or a notifier that cannot withdraw, is not an error.
+    fn withdraw(&mut self, _chat_id: &str) {}
 }
 
 /// The default: nothing leaves the process.
@@ -285,6 +297,7 @@ impl Desktop for Noop {
 #[derive(Clone, Debug, Default)]
 pub struct Recording {
     pub posted: Vec<Note>,
+    pub withdrawn: Vec<String>,
     pub clicks: VecDeque<Click>,
 }
 
@@ -304,6 +317,10 @@ impl Desktop for Recording {
         true
     }
 
+    fn withdraw(&mut self, chat_id: &str) {
+        self.withdrawn.push(chat_id.to_string());
+    }
+
     fn take_clicks(&mut self) -> Vec<Click> {
         self.clicks.drain(..).collect()
     }
@@ -315,6 +332,7 @@ impl Desktop for Recording {
 #[derive(Clone, Debug, Default)]
 pub struct SharedRecorder {
     notes: Arc<Mutex<Vec<Note>>>,
+    withdrawn: Arc<Mutex<Vec<String>>>,
     clicks: Arc<Mutex<VecDeque<Click>>>,
 }
 
@@ -335,6 +353,14 @@ impl SharedRecorder {
             .unwrap_or_default()
     }
 
+    /// The chats whose note this session withdrew, oldest first.
+    pub fn withdrawn(&self) -> Vec<String> {
+        self.withdrawn
+            .lock()
+            .map(|chats| chats.clone())
+            .unwrap_or_default()
+    }
+
     /// Forget the notes recorded so far, so a test can assert on the next one.
     pub fn clear(&self) {
         if let Ok(mut notes) = self.notes.lock() {
@@ -349,6 +375,12 @@ impl Desktop for SharedRecorder {
             notes.push(note.clone());
         }
         true
+    }
+
+    fn withdraw(&mut self, chat_id: &str) {
+        if let Ok(mut withdrawn) = self.withdrawn.lock() {
+            withdrawn.push(chat_id.to_string());
+        }
     }
 
     fn take_clicks(&mut self) -> Vec<Click> {

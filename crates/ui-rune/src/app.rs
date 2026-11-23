@@ -1256,10 +1256,13 @@ impl AppState {
         let private = !self.settings.privacy.read_receipts;
         if crate::write_live::mark_read(&*self.backend, &self.selected, &event_id, private) {
             self.read_sent.record(&self.selected, &event_id, ts);
-            if let Some(chat) = self.chats.iter_mut().find(|c| c.id == self.selected) {
+            let chat_id = self.selected.clone();
+            if let Some(chat) = self.chats.iter_mut().find(|c| c.id == chat_id) {
                 chat.unread = 0;
                 chat.mention = false;
             }
+            // Read here: the note that asked for attention is stale (booplet-48e).
+            self.desktop.withdraw(&chat_id);
         }
     }
 

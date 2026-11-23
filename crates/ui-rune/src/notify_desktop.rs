@@ -62,9 +62,12 @@ const CATEGORY: &str = "im.received";
 /// The freedesktop sound-naming-spec event a message uses.
 const SOUND_NAME: &str = "message-new-instant";
 
-/// A note to post, in the seam's plain shape (the channel must be `Send`).
+/// A note to post or take back, in the seam's plain shape (the channel must be
+/// `Send`).
 enum Command {
     Show(Note),
+    /// The chat was read here: remove its note if it is still up (booplet-48e).
+    Withdraw(String),
 }
 
 /// The binary's notifier.
@@ -127,6 +130,13 @@ impl Desktop for SystemDesktop {
         self.commands.send(Command::Show(note.clone())).is_ok()
     }
 
+    fn withdraw(&mut self, chat_id: &str) {
+        if self.unavailable.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = self.commands.send(Command::Withdraw(chat_id.to_string()));
+    }
+
     fn take_clicks(&mut self) -> Vec<Click> {
         match self.clicks.lock() {
             Ok(mut clicks) => clicks.drain(..).collect(),
@@ -184,6 +194,11 @@ async fn run(
                 Command::Show(note) => {
                     if let Err(error) = transport.show(&note, &mut ids, &by_id).await {
                         debug!(%error, "could not post a desktop notification");
+                    }
+                }
+                Command::Withdraw(chat_id) => {
+                    if let Err(error) = transport.withdraw(&chat_id, &mut ids, &by_id).await {
+                        debug!(%error, "could not withdraw a desktop notification");
                     }
                 }
             }
@@ -245,6 +260,30 @@ enum Transport {
 }
 
 impl Transport {
+    /// Take back one chat's note. The portal is addressed by the app-side id it
+    /// was posted under; the daemon needs the numeric id `Notify` returned, so
+    /// the `replaces_id` map is also the withdraw index. A note that is not up
+    /// (already replaced, dismissed or expired) has no id and nothing is sent.
+    async fn withdraw(
+        &mut self,
+        chat_id: &str,
+        ids: &mut HashMap<String, u32>,
+        by_id: &ById,
+    ) -> zbus::Result<()> {
+        match self {
+            Transport::Portal(portal) => portal.withdraw(chat_id).await,
+            Transport::Daemon(daemon) => {
+                let Some(id) = ids.remove(chat_id) else {
+                    return Ok(());
+                };
+                if let Ok(mut map) = by_id.lock() {
+                    map.remove(&id);
+                }
+                daemon.withdraw(id).await
+            }
+        }
+    }
+
     async fn show(
         &mut self,
         note: &Note,
@@ -295,6 +334,18 @@ impl Portal {
             Err(_) => Err(zbus::Error::Failure("AddNotification timed out".into())),
         }
     }
+
+    /// `RemoveNotification(id)`; the portal ignores an id it does not know.
+    async fn withdraw(&self, chat_id: &str) -> zbus::Result<()> {
+        let body = (crate::notify::notify_tag_for(chat_id),);
+        let call = self
+            .proxy
+            .call::<_, _, ()>("RemoveNotification", &body);
+        match tokio::time::timeout(RPC_TIMEOUT, call).await {
+            Ok(result) => result,
+            Err(_) => Err(zbus::Error::Failure("RemoveNotification timed out".into())),
+        }
+    }
 }
 
 struct Daemon {
@@ -325,6 +376,16 @@ impl Daemon {
         match tokio::time::timeout(RPC_TIMEOUT, call).await {
             Ok(result) => result,
             Err(_) => Err(zbus::Error::Failure("Notify timed out".into())),
+        }
+    }
+
+    /// `CloseNotification(id)` for the id `Notify` returned.
+    async fn withdraw(&self, id: u32) -> zbus::Result<()> {
+        let body = (id,);
+        let call = self.proxy.call::<_, _, ()>("CloseNotification", &body);
+        match tokio::time::timeout(RPC_TIMEOUT, call).await {
+            Ok(result) => result,
+            Err(_) => Err(zbus::Error::Failure("CloseNotification timed out".into())),
         }
     }
 }

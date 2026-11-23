@@ -1006,6 +1006,29 @@ mod tests {
         assert_eq!(seen_reads(&reads).len(), first.len());
     }
 
+    /// A chat that is read here no longer needs its desktop note (48e): the
+    /// receipt and the withdraw are one act.
+    #[test]
+    fn marking_a_chat_read_withdraws_its_desktop_note() {
+        use crate::notify::SharedRecorder;
+
+        let (mut state, reads) = opened(page());
+        let recorder = SharedRecorder::default();
+        state.desktop = Box::new(recorder.clone());
+        let mut tx = Tx::default();
+        state.poll(READ_AFTER_DEBOUNCE, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 2.0, &mut tx);
+        assert_eq!(seen_reads(&reads).len(), usize::from(ENABLED));
+        assert_eq!(
+            recorder.withdrawn().len(),
+            usize::from(ENABLED),
+            "a read chat takes its note back; a read-only build has no note of ours"
+        );
+        if ENABLED {
+            assert_eq!(recorder.withdrawn()[0], "room-a");
+        }
+    }
+
     #[test]
     fn the_receipts_toggle_sends_a_private_marker() {
         let (mut state, reads) = opened(page());
