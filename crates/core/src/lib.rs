@@ -21,6 +21,8 @@ pub mod migrate;
 pub mod provision;
 pub mod report;
 pub mod roomlist;
+pub mod search_index;
+pub mod search_text;
 pub mod secrets;
 pub mod session;
 pub mod util;

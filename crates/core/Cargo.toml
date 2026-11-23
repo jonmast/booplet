@@ -26,6 +26,18 @@ matrix-sdk-base.workspace = true
 reqwest.workspace = true
 directories.workspace = true
 getrandom.workspace = true
+# Global search's local index (booplet-2th). rusqlite is already compiled by
+# matrix-sdk-sqlite against the system SQLite, so the same version/features add
+# no package and no bundled C build; the AEAD/KDF crates are already in the lock
+# through matrix-sdk-crypto and secret-service.
+rusqlite = { version = "0.40", default-features = false, features = [
+    "limits",
+    "fallible_uint",
+    "cache",
+] }
+chacha20poly1305 = "0.11"
+hkdf = "0.13"
+sha2 = "0.11"
 # Emoji metadata + gemoji/Slack shortcodes for the picker and `:name:`
 # completion. UI-agnostic so every frontend shares one dataset/ranking.
 emojis = "0.9"

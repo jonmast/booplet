@@ -109,6 +109,13 @@ impl Config {
         self.data_dir.join("store-key-v1")
     }
 
+    /// Global search's local message index (booplet-2th). It lives beside the
+    /// Matrix store, is removed with it on sign-out, and is a rebuildable cache:
+    /// losing it costs a re-index, never a message.
+    pub fn search_index_db(&self) -> PathBuf {
+        self.data_dir.join(crate::search_index::INDEX_FILE)
+    }
+
     pub fn ensure_dirs(&self) -> Result<()> {
         std::fs::create_dir_all(&self.data_dir)
             .with_context(|| format!("creating {}", self.data_dir.display()))?;
@@ -123,9 +130,17 @@ impl Config {
     /// matrix-sdk 0.19's SQLite store path is a *directory* containing
     /// `matrix-sdk-state.sqlite3` and `matrix-sdk-crypto.sqlite3`, so plain
     /// `remove_file` is not enough.
+    ///
+    /// The search index goes too (booplet-2th): it holds decrypted message text
+    /// under the same key, and a logged-out account must leave no readable cache
+    /// of its conversations behind.
     pub fn remove_stores(&self) -> Result<()> {
         let _ = remove_path(&self.store_key_marker());
-        for path in [self.state_db(), self.cache_db()] {
+        for path in [
+            self.state_db(),
+            self.cache_db(),
+            self.search_index_db(),
+        ] {
             remove_path(&path)?;
             for suffix in ["-wal", "-shm"] {
                 let p = PathBuf::from(format!("{}{suffix}", path.display()));
@@ -284,11 +299,17 @@ mod tests {
         std::fs::write(config.state_db().join("matrix-sdk-crypto.sqlite3"), b"x").unwrap();
         std::fs::create_dir_all(config.cache_db()).unwrap();
         std::fs::write(config.store_key_marker(), b"").unwrap();
+        std::fs::write(config.search_index_db(), b"index").unwrap();
+        std::fs::write(format!("{}-wal", config.search_index_db().display()), b"w").unwrap();
 
         config.remove_stores().unwrap();
         assert!(!config.state_db().exists());
         assert!(!config.cache_db().exists());
         assert!(!config.store_key_marker().exists());
+        assert!(!config.search_index_db().exists());
+        assert!(
+            !PathBuf::from(format!("{}-wal", config.search_index_db().display())).exists()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
