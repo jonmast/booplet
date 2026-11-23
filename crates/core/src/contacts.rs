@@ -9,7 +9,7 @@
 //! GET  /_matrix/provision/v3/capabilities
 //! GET  /_matrix/provision/v3/contacts
 //! GET  /_matrix/provision/v3/resolve_identifier/{identifier}
-//! POST /_matrix/provision/v3/create_dm/{identifier}      <- a write, not here
+//! POST /_matrix/provision/v3/{create_dm,create_group}   <- writes, not here
 //! ```
 //!
 //! Everything in this module is read-only: capabilities, the contact list and

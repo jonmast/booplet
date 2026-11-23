@@ -27,6 +27,13 @@ WRITE_TEST='crates/ui-model/tests/live_write.rs'
 # (`timeline\n    .send(...)`) count, which is why every scan is `-U`.
 MUTATION='(room|timeline)\s*\.\s*(send|send_reply|send_attachment|send_gallery|send_state_event|send_single_receipt|send_multiple_receipts|typing_notice|mark_as_read|set_account_data|set_account_data_raw|set_tag|remove_tag|set_unread_flag|redact|edit|leave|toggle_reaction|upload_room_keys)\b|send_queue\(\)\s*\.\s*(send|redact|edit)\b|client\s*\.\s*(create_room|join_room_by_id|upload_room_keys|set_account_data|send_account_data)\b'
 
+# A bridge-provisioning **create**: the new-chat dialog's `create_dm` (and the
+# legacy iMessage `/v1/start_chat`) create a Matrix room and can send a message
+# request on the remote network. They are account writes like any other, so the
+# wire spellings may appear only in the write transport. Reading a contact's
+# `dm_room_mxid` or calling the read client is not matched.
+PROVISION_CREATE='v3/create_(dm|group)/|/v1/start_chat'
+
 # ---------------------------------------------------------------------------
 # Self-test: the rule must keep matching real mutating calls (including the
 # split-line form) and must not match ordinary read-only code.
@@ -65,6 +72,10 @@ if [[ "${1:-}" == "--self-test" ]]; then
   passes "$MUTATION" 'timeline.redact(&item_id, None).await'
   passes "$MUTATION" 'send_queue().redact(event_id, None).await'
   passes "$MUTATION" 'client.create_room(request).await'
+  passes "$PROVISION_CREATE" 'let path = format!("v3/create_dm/{}", id);'
+  passes "$PROVISION_CREATE" 'r.HandleFunc("/v1/start_chat", prov.StartChat)'
+  fails "$PROVISION_CREATE" 'let room = contact.dm_room_mxid.clone();'
+  fails "$PROVISION_CREATE" 'let rows = s.new_chat.rows();'
   fails "$MUTATION" 'room.messages(options).await'
   fails "$MUTATION" 'timeline.items().await'
   fails "$MUTATION" 'fn redaction_note() {}'
@@ -93,6 +104,23 @@ if rg -n -U --glob '*.rs' \
   echo
   echo "ERROR: a mutating Matrix API found outside ${WRITE_MODULE}." >&2
   echo "       Account writes belong in the live-write transport; the default and live builds must not contain one." >&2
+  exit 1
+fi
+
+# The provisioning create lives in the same write transport. A read client may
+# name `/v3/contacts` and `/v3/resolve_identifier`; the create spelling may not.
+if rg -n --glob '*.rs' \
+  --glob "!${WRITE_MODULE}" \
+  --glob "!${WRITE_TEST}" \
+  --glob '!crates/ui-model/tests/**' \
+  "$PROVISION_CREATE" crates/; then
+  echo
+  echo "ERROR: a bridge-provisioning create call found outside ${WRITE_MODULE}." >&2
+  echo "       Starting a DM writes to the account; only the live-write transport may do it." >&2
+  exit 1
+fi
+if ! rg -q 'pub async fn create_dm\b' "$WRITE_MODULE"; then
+  echo "ERROR: ${WRITE_MODULE} is missing the typed create_dm write." >&2
   exit 1
 fi
 
