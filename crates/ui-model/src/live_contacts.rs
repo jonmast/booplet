@@ -87,7 +87,7 @@ pub(crate) async fn load_book(client: &ContactsClient, account: &Account) -> Con
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::AccountState;
+    use crate::model::{AccountState, Network};
 
     fn account(bridge: &str, login: Option<&str>, network: Network) -> Account {
         Account {

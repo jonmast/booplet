@@ -242,6 +242,9 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
                         ),
                 )
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                    // The lookup row is last; make it the highlighted one so the
+                    // click runs the resolve and not the contact above it.
+                    s.new_chat.active = s.new_chat.rows().len().saturating_sub(1);
                     s.update(AppMsg::NewChat(crate::new_chat::NewChatMsg::Accept), tx)
                 })
             }

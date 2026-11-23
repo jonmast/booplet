@@ -16,7 +16,6 @@
 use booplet_ui_model::model::{Account, Network};
 use booplet_ui_model::new_chat::{
     Contact, ContactBook, ContactSource, Lookup, NO_WRITE_REASON, StartOutcome, digits,
-    looks_like_phone,
 };
 use rune::TextEdit;
 
@@ -41,7 +40,8 @@ pub enum NewChatMsg {
     /// Enter: open the highlighted contact, or resolve the highlighted query.
     Accept,
     /// A backend answered (the live path); the mock answers synchronously.
-    Event(booplet_ui_model::new_chat::NewChatEvent),
+    /// Boxed because the payload (a contact book) dwarfs the key messages.
+    Event(Box<booplet_ui_model::new_chat::NewChatEvent>),
 }
 
 /// One row the dialog can draw and Enter can act on.
@@ -442,7 +442,7 @@ impl AppState {
                     }
                 }
             },
-            Event(event) => self.new_chat_event(event, tx),
+            Event(event) => self.new_chat_event(*event, tx),
         }
     }
 
@@ -516,7 +516,9 @@ impl AppState {
     }
 }
 
-#[cfg(test)]
+// The dialog's tests drive the mock's contact books, so they exist only where
+// the mock does (the `live` build has no fixtures and no `with_mock`).
+#[cfg(all(test, not(feature = "live")))]
 mod tests {
     use super::*;
     use crate::app::AppMsg;
@@ -673,7 +675,7 @@ mod tests {
         let mut state = state_with_contacts();
         let mut tx = Tx::default();
         state.update(
-            AppMsg::NewChat(NewChatMsg::Event(
+            AppMsg::NewChat(NewChatMsg::Event(Box::new(
                 booplet_ui_model::new_chat::NewChatEvent::Contacts(ContactBook {
                     account_id: state.new_chat.account_id.clone().unwrap_or_default(),
                     network: Network::WhatsApp,
@@ -681,7 +683,7 @@ mod tests {
                     caps: ContactCaps::default(),
                     note: Some("No bridge contact API for WhatsApp".into()),
                 }),
-            )),
+            ))),
             &mut tx,
         );
         assert_eq!(

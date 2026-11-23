@@ -95,7 +95,7 @@ impl From<booplet_core::contacts::ProvisionedContact> for Contact {
 }
 
 /// What one bridge login can do, from `/v3/capabilities`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactCaps {
     pub contact_list: bool,
     /// A phone/email/username can be resolved into a contact.
@@ -105,18 +105,6 @@ pub struct ContactCaps {
     pub search: bool,
     /// The bridge can create the DM (the read-only build still refuses).
     pub create_dm: bool,
-}
-
-impl Default for ContactCaps {
-    fn default() -> Self {
-        ContactCaps {
-            contact_list: false,
-            resolve: false,
-            any_phone: false,
-            search: false,
-            create_dm: false,
-        }
-    }
 }
 
 impl From<booplet_core::contacts::Caps> for ContactCaps {

@@ -1471,9 +1471,9 @@ impl Backend for LiveBackend {
         let events = self.shared.events.clone();
         self.rt.spawn(async move {
             let book = crate::live_contacts::load_book(&client, &account).await;
-            events.send(BackendEvent::NewChat(
+            events.send(BackendEvent::NewChat(Box::new(
                 crate::new_chat::NewChatEvent::Contacts(book),
-            ));
+            )));
         });
         ContactSource::Loading
     }
@@ -1514,14 +1514,14 @@ impl Backend for LiveBackend {
                 Ok(None) => (None, Some("No one on this network matches that".to_owned())),
                 Err(error) => (None, Some(error.reason())),
             };
-            events.send(BackendEvent::NewChat(
+            events.send(BackendEvent::NewChat(Box::new(
                 crate::new_chat::NewChatEvent::Resolved {
                     account_id,
                     query,
                     contact,
                     error,
                 },
-            ));
+            )));
         });
         Lookup::Pending
     }
@@ -3201,19 +3201,19 @@ impl LiveBackend {
         self.rt.spawn(async move {
             let reply = crate::live_write::create_dm(&target, &token, &contact.id).await;
             match reply {
-                Ok(room_id) => events.send(BackendEvent::NewChat(
+                Ok(room_id) => events.send(BackendEvent::NewChat(Box::new(
                     crate::new_chat::NewChatEvent::Started {
                         chat_id: room_id,
                         contact,
                         created: true,
                     },
-                )),
-                Err(error) => events.send(BackendEvent::NewChat(
+                ))),
+                Err(error) => events.send(BackendEvent::NewChat(Box::new(
                     crate::new_chat::NewChatEvent::Failed {
                         account_id: contact.account_id.clone(),
                         message: error.to_string(),
                     },
-                )),
+                ))),
             }
         });
         Some(crate::new_chat::StartOutcome::Pending)

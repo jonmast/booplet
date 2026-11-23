@@ -289,7 +289,7 @@ pub enum BackendEvent {
     /// One step of the new-chat dialog (booplet-k6o): a contact book arrived, a
     /// typed identifier resolved, or a DM was created. Only a live backend can
     /// emit this; the mock answers synchronously through the trait.
-    NewChat(crate::new_chat::NewChatEvent),
+    NewChat(Box<crate::new_chat::NewChatEvent>),
 }
 
 pub trait Backend {
