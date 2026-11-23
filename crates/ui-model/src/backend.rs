@@ -368,9 +368,11 @@ pub trait Backend {
     }
 
     /// Mark `chat_id` read through `event_id`: the read receipt, the
-    /// `m.fully_read` marker and cleared `m.marked_unread`. Live-write only; a
-    /// backend without a write path refuses so the UI never claims it happened.
-    fn mark_read(&self, _chat_id: &str, _event_id: &str) -> bool {
+    /// `m.fully_read` marker and cleared `m.marked_unread`. `private` sends
+    /// `m.read.private` (this account's own devices only) instead of `m.read`.
+    /// Live-write only; a backend without a write path refuses so the UI never
+    /// claims it happened.
+    fn mark_read(&self, _chat_id: &str, _event_id: &str, _private: bool) -> bool {
         false
     }
 

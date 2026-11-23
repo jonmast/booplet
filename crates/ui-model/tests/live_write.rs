@@ -996,12 +996,39 @@ async fn marking_read_posts_one_read_marker_with_both_markers() {
     let (server, room) = setup().await;
     server.mock_send_read_markers().ok().expect(1).mount().await;
 
-    mark_read(&room, "$original").await.expect("mark read");
+    mark_read(&room, "$original", false)
+        .await
+        .expect("mark read");
 
     let request = request_with(&server, "/read_markers").await;
     let body: Value = serde_json::from_slice(&request.body).expect("JSON read marker");
     assert_eq!(body["m.read"], json!("$original"), "{body}");
     assert_eq!(body["m.fully_read"], json!("$original"), "{body}");
+    assert!(
+        body.get("m.read.private").is_none(),
+        "a public receipt must not also send the private one: {body}"
+    );
+}
+
+/// "Send read receipts" off: the position still syncs to this account's own
+/// devices, but the other side is never told.
+#[tokio::test]
+async fn a_private_read_marker_omits_the_public_receipt() {
+    let (server, room) = setup().await;
+    server.mock_send_read_markers().ok().expect(1).mount().await;
+
+    mark_read(&room, "$original", true)
+        .await
+        .expect("mark read privately");
+
+    let request = request_with(&server, "/read_markers").await;
+    let body: Value = serde_json::from_slice(&request.body).expect("JSON read marker");
+    assert_eq!(body["m.read.private"], json!("$original"), "{body}");
+    assert_eq!(body["m.fully_read"], json!("$original"), "{body}");
+    assert!(
+        body.get("m.read").is_none(),
+        "the public receipt is what the other side sees: {body}"
+    );
 }
 
 #[tokio::test]
@@ -1070,8 +1097,11 @@ async fn pinning_uses_the_favourite_tag_and_unpinning_deletes_it() {
     );
 }
 
+/// Mute is two halves: Beeper's account data for the Beeper UI, and the
+/// room-scoped push rule (`global`/`room`/`{roomId}`, no actions) that makes
+/// the homeserver stop pushing to clients that ignore `com.beeper.mute`.
 #[tokio::test]
-async fn muting_writes_beeper_mute_forever_and_unmuting_clears_it() {
+async fn muting_writes_beeper_mute_and_its_room_push_rule() {
     let (server, room) = setup().await;
     let event_type = RoomAccountDataEventType::from("com.beeper.mute");
     server
@@ -1080,6 +1110,24 @@ async fn muting_writes_beeper_mute_forever_and_unmuting_clears_it() {
         .expect(2)
         .mount()
         .await;
+    mount_ok(
+        &server,
+        "PUT",
+        r"^/_matrix/client/v3/pushrules/global/room/[^/]+$",
+    )
+    .await;
+    mount_ok(
+        &server,
+        "PUT",
+        r"^/_matrix/client/v3/pushrules/global/room/[^/]+/enabled$",
+    )
+    .await;
+    mount_ok(
+        &server,
+        "DELETE",
+        r"^/_matrix/client/v3/pushrules/global/room/[^/]+$",
+    )
+    .await;
 
     set_muted(&room, true).await.expect("mute");
     set_muted(&room, false).await.expect("unmute");
@@ -1093,6 +1141,63 @@ async fn muting_writes_beeper_mute_forever_and_unmuting_clears_it() {
     assert_eq!(writes.len(), 2, "one mute and one unmute: {writes:?}");
     assert_eq!(writes[0]["muted_until"], json!(-1), "mute forever");
     assert_eq!(writes[1], json!({}), "unmute writes empty content");
+
+    // The rule half: create with "do nothing" actions, enable it (a rule
+    // re-created over a disabled one stays disabled), delete it on unmute.
+    let rules: Vec<_> = requests
+        .iter()
+        .filter(|r| r.url.path().contains("/pushrules/global/room/"))
+        .collect();
+    assert_eq!(rules.len(), 3, "create, enable, delete: {rules:?}");
+    let create = rules
+        .iter()
+        .find(|r| r.method == wiremock::http::Method::PUT && !r.url.path().ends_with("/enabled"))
+        .expect("the rule creation");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&create.body).expect("JSON push rule"),
+        json!({ "actions": [] }),
+        "an empty action list is 'match this room, notify nobody'"
+    );
+    let enable = rules
+        .iter()
+        .find(|r| r.url.path().ends_with("/enabled"))
+        .expect("the enable call");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&enable.body).expect("JSON enabled"),
+        json!({ "enabled": true })
+    );
+    assert!(
+        rules
+            .iter()
+            .any(|r| r.method == wiremock::http::Method::DELETE),
+        "unmute deletes the rule"
+    );
+}
+
+/// A room that was never muted here (or whose rule another client already
+/// removed) is unmuted, not an error: `M_NOT_FOUND` on the delete is success.
+#[tokio::test]
+async fn unmuting_a_room_without_a_push_rule_is_not_an_error() {
+    let (server, room) = setup().await;
+    let event_type = RoomAccountDataEventType::from("com.beeper.mute");
+    server
+        .mock_set_room_account_data(event_type)
+        .ok()
+        .expect(1)
+        .mount()
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path_regex(
+            r"^/_matrix/client/v3/pushrules/global/room/[^/]+$",
+        ))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "errcode": "M_NOT_FOUND",
+            "error": "No such rule",
+        })))
+        .mount(&server)
+        .await;
+
+    set_muted(&room, false).await.expect("already unmuted");
 }
 
 #[tokio::test]

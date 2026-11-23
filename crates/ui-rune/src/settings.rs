@@ -209,14 +209,18 @@ impl Default for Notifications {
     }
 }
 
-/// Privacy switches. `read_only_badge` is presentation; the other two are the
+/// Privacy switches. `read_only_badge` is presentation; the others are the
 /// policy the read-only build can honour without writing (it never sends a
 /// typing receipt today, so the switch is honest about being a preference).
+/// `read_receipts` only has an effect in the write build: off means
+/// `m.read.private`, which syncs to this account's own devices but tells nobody
+/// else in the chat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Privacy {
     pub read_only_badge: bool,
     pub link_previews: bool,
     pub typing: bool,
+    pub read_receipts: bool,
 }
 
 impl Default for Privacy {
@@ -225,6 +229,9 @@ impl Default for Privacy {
             read_only_badge: true,
             link_previews: true,
             typing: true,
+            // Beeper's default. Off is the "incognito" choice and is persisted,
+            // so it cannot silently turn back on at the next launch.
+            read_receipts: true,
         }
     }
 }
@@ -256,6 +263,7 @@ pub enum Pref {
     ReadOnlyBadge,
     LinkPreviews,
     Typing,
+    ReadReceipts,
 }
 
 impl Pref {
@@ -269,6 +277,7 @@ impl Pref {
             Pref::ReadOnlyBadge => "privacy-badge",
             Pref::LinkPreviews => "privacy-previews",
             Pref::Typing => "privacy-typing",
+            Pref::ReadReceipts => "privacy-read-receipts",
         }
     }
 }
@@ -500,6 +509,7 @@ impl Settings {
             Pref::ReadOnlyBadge => self.privacy.read_only_badge,
             Pref::LinkPreviews => self.privacy.link_previews,
             Pref::Typing => self.privacy.typing,
+            Pref::ReadReceipts => self.privacy.read_receipts,
         }
     }
 
@@ -513,6 +523,7 @@ impl Settings {
             Pref::ReadOnlyBadge => self.privacy.read_only_badge = on,
             Pref::LinkPreviews => self.privacy.link_previews = on,
             Pref::Typing => self.privacy.typing = on,
+            Pref::ReadReceipts => self.privacy.read_receipts = on,
         }
     }
 
@@ -651,6 +662,9 @@ impl Settings {
                 mentions_only: self.notifications.mentions_only,
                 close_to_tray: self.notifications.close_to_tray,
             },
+            privacy: StoredPrivacy {
+                read_receipts: self.privacy.read_receipts,
+            },
             accounts: self
                 .accounts
                 .iter()
@@ -725,6 +739,7 @@ impl Settings {
             mentions_only: stored.notifications.mentions_only,
             close_to_tray: stored.notifications.close_to_tray,
         };
+        self.privacy.read_receipts = stored.privacy.read_receipts;
         self.accounts = stored
             .accounts
             .into_iter()
@@ -882,6 +897,12 @@ struct Stored {
     density: String,
     #[serde(default)]
     notifications: StoredNotifications,
+    /// Added after v3; a file written before it has no object and keeps the
+    /// defaults (read receipts on). `read_receipts` itself defaults to `true`,
+    /// so a hand-written file that omits it cannot silently turn receipts off.
+    /// No `STORE_VERSION` bump is needed for either direction.
+    #[serde(default)]
+    privacy: StoredPrivacy,
     #[serde(default)]
     accounts: BTreeMap<String, StoredAccount>,
     /// P7's switcher history. `default` reads a v2 file made before it existed.
@@ -920,7 +941,26 @@ struct StoredAccount {
     preview: bool,
 }
 
-#[cfg(test)]
+/// The persisted privacy switches. Only the ones the write build acts on are
+/// stored; the presentation switches stay session state.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct StoredPrivacy {
+    #[serde(default = "yes")]
+    read_receipts: bool,
+}
+
+impl Default for StoredPrivacy {
+    fn default() -> Self {
+        StoredPrivacy {
+            read_receipts: Privacy::default().read_receipts,
+        }
+    }
+}
+
+/// serde's default for a missing bool must be Beeper's "on", not `false`.
+fn yes() -> bool {
+    true
+}#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -933,6 +973,47 @@ mod tests {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         ))
+    }
+
+    #[test]
+    fn read_receipts_default_on_and_only_off_when_written_off() {
+        // A store from before the field existed means "receipts on": the default
+        // must never silently turn a privacy preference on or off.
+        let dir = temp_dir("receipts");
+        let path = dir.join(STORE_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"version":3,"appearance":"system","accent":"blue",
+                "density":"comfortable","notifications":{},"accounts":{},"recent":[]}"#,
+        )
+        .unwrap();
+        let settings = Settings::load_from(&path);
+        assert!(settings.privacy.read_receipts, "an older file keeps receipts on");
+
+        let mut settings = Settings::memory();
+        settings.attach_store(&path);
+        settings.privacy.read_receipts = false;
+        settings.save();
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default())
+                .unwrap_or_default();
+        assert_eq!(value["privacy"]["read_receipts"], serde_json::json!(false));
+        let reloaded = Settings::load_from(&path);
+        assert!(
+            !reloaded.privacy.read_receipts,
+            "off survives a restart: a privacy choice cannot turn itself back on"
+        );
+        // A file whose privacy object exists but omits the key is still on.
+        std::fs::write(
+            &path,
+            r#"{"version":3,"appearance":"system","accent":"blue",
+                "density":"comfortable","notifications":{},"privacy":{},
+                "accounts":{},"recent":[]}"#,
+        )
+        .unwrap();
+        assert!(Settings::load_from(&path).privacy.read_receipts);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -979,6 +1060,7 @@ mod tests {
                 "appearance",
                 "density",
                 "notifications",
+                "privacy",
                 "recent",
                 "version"
             ],

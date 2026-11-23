@@ -55,6 +55,9 @@ pub mod notify;
 pub mod notify_desktop;
 #[cfg(not(feature = "live"))]
 pub mod photos;
+/// When a chat counts as read (booplet-9yd): focus, visibility, the scroll
+/// position, the debounce and the per-chat marker bookkeeping.
+pub mod read_policy;
 pub mod search_hits;
 #[cfg(not(feature = "live"))]
 pub mod search_scenes;

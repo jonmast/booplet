@@ -232,13 +232,14 @@ fn ready_warm_up(app: rune::App<AppState>) -> rune::App<AppState> {
         // The notification policy treats the open chat as on screen only while the
         // window really has focus; an open chat behind another application still
         // notifies (booplet-184).
-        .on_focus(|s: &mut AppState, focused: bool, _tx: &mut rune::Tx| {
-            s.set_window_focused(focused)
+        .on_focus(|s: &mut AppState, focused: bool, tx: &mut rune::Tx| {
+            s.set_window_focused(focused, tx)
         })
         // A hidden window must not leave its chat "on screen" for the notification
-        // policy; covered or minimized also counts as not visible.
-        .on_visibility(|s: &mut AppState, visible: bool, _tx: &mut rune::Tx| {
-            s.set_window_visible(visible)
+        // policy; covered or minimized also counts as not visible. A hidden chat
+        // is not read either (booplet-9yd).
+        .on_visibility(|s: &mut AppState, visible: bool, tx: &mut rune::Tx| {
+            s.set_window_visible(visible, tx)
         })
         // Flush the local read floors and the open chat while the window still
         // has state, then hide (tray) or quit (no tray) per the setting.

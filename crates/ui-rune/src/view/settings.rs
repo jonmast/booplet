@@ -1189,6 +1189,17 @@ fn privacy(s: &AppState, sk: &Skin, inner: f32) -> El {
             |_| SettingsMsg::Pref(Pref::LinkPreviews),
         ))
         .child(toggle_row(
+            Pref::ReadReceipts.id(),
+            "Send read receipts",
+            "Let chats know when you have read them. Off sends a private receipt \
+             instead: it syncs to your own devices but the other side never sees it.",
+            s.settings.privacy.read_receipts,
+            true,
+            sk,
+            density,
+            |_| SettingsMsg::Pref(Pref::ReadReceipts),
+        ))
+        .child(toggle_row(
             Pref::Typing.id(),
             "Typing indicators",
             "Show when you are typing, and send your own typing notices to the chat.",

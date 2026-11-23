@@ -406,12 +406,22 @@ pub struct AppState {
     /// The received typing list under the timeline. A `live-write` build also
     /// sends its own notices; a read-only build is receive-only.
     pub typing: crate::timeline_typing::Typing,
-    /// The last typing notice this build sent: `(chat_id, at_secs)`. Bounded to
+    /// The typing notice this build last sent: `(chat_id, at_secs)`. Bounded to
     /// one entry because a notice belongs to the open composer.
     typing_sent: Option<(String, f64)>,
-    /// The last read marker this build handed to the backend: `(chat_id,
-    /// event_id)`, so a tick-only timeline batch does not re-send it.
-    last_read_sent: Option<(String, String)>,
+    /// The newest event each chat has already been marked read through, so a
+    /// receipt never repeats and never moves backwards (booplet-9yd).
+    read_sent: crate::read_policy::Markers,
+    /// The debounced read marker's deadline on the frame clock, while the
+    /// reader stays at the newest event. Crate-visible: the focus callback in
+    /// `notify` starts and cancels it.
+    pub(crate) read_due: Option<f64>,
+    /// Whether the open timeline is scrolled to its newest row (the last frame's
+    /// viewport numbers, alongside `at_top`).
+    at_bottom: bool,
+    /// The open timeline's last reported visible rows, exclusive end. Used to
+    /// name only rows that were on screen when the reader is scrolled up.
+    read_visible_end: Option<usize>,
     /// The message a reply jump just landed on; it wears a ring for ~1.2 s.
     pub flash: Option<String>,
     flash_until: f64,
@@ -866,7 +876,10 @@ impl AppState {
             menus: crate::timeline_menu::Menus::default(),
             typing: crate::timeline_typing::Typing::default(),
             typing_sent: None,
-            last_read_sent: None,
+            read_sent: crate::read_policy::Markers::default(),
+            read_due: None,
+            at_bottom: false,
+            read_visible_end: None,
             flash: None,
             flash_until: 0.0,
             live_error: None,
@@ -1171,40 +1184,98 @@ impl AppState {
         }
     }
 
-    /// Mark the open chat read through its newest server event.
-    ///
-    /// The open timeline is pinned to the newest row, so "the user is looking at
-    /// the chat" is the visit itself (booplet-9yd can refine this with window
-    /// focus and scroll state). One marker per newest event: a tick-only batch
-    /// does not write again, and the local row is cleared so the inbox badge
-    /// agrees with the request.
-    fn mark_open_read(&mut self) {
-        if !self.backend.is_live()
-            || !self.can_write()
-            || self.selected.is_empty()
-            || self.context_hit.is_some()
-        {
+    /// The read policy's facts about the window and the open chat right now.
+    fn read_conditions(&self) -> crate::read_policy::Conditions {
+        crate::read_policy::Conditions {
+            focused: self.window_focused,
+            visible: self.window_visible,
+            // The narrow layout can be showing the inbox *over* the chat; a
+            // receipt is for the page the reader is on.
+            showing_chat: self.wide() || self.compact_showing_chat(),
+            at_bottom: self.at_bottom,
+            context: self.context_hit.is_some(),
+        }
+    }
+
+    /// Start the debounced read marker for the open chat, if the reader is at
+    /// its newest event. `tx` schedules the wake that fires it; a pending
+    /// marker is kept as-is, because the deadline belongs to the latest event
+    /// the reader is looking at.
+    pub(crate) fn note_read(&mut self, tx: &mut Tx) {
+        if self.read_due.is_some() {
             return;
         }
-        let Some(event_id) = self
-            .timeline
-            .iter()
-            .rev()
-            .find(|m| m.id.starts_with('$'))
-            .map(|m| m.id.clone())
-        else {
+        if !self.backend.is_live() || !self.can_write() || !self.read_conditions().eligible() {
+            return;
+        }
+        let Some(index) = crate::read_policy::target(
+            &self.timeline,
+            self.read_visible_end,
+            self.at_bottom,
+        ) else {
             return;
         };
-        let key = (self.selected.clone(), event_id.clone());
-        if self.last_read_sent.as_ref() == Some(&key) {
+        if !self.read_sent.advances(&self.selected, &self.timeline, index) {
             return;
         }
-        if crate::write_live::mark_read(&*self.backend, &self.selected, &event_id) {
-            self.last_read_sent = Some(key);
+        // The debounce runs on the frame clock (`last_frame`, this frame's `t`
+        // while poll runs); the wake is the same clock from the runtime's side.
+        let due = self.last_frame + crate::read_policy::DEBOUNCE_SECS;
+        self.read_due = Some(due);
+        tx.wake_at(due);
+    }
+
+    /// Send the read marker for the newest event the reader has seen.
+    ///
+    /// Called from `poll` when the debounce expires. Everything is re-checked
+    /// here, because the reader may have scrolled away, lost focus or switched
+    /// chats in the meantime. One marker per newest event: the index is compared
+    /// against what this chat already reported, so a tick-only batch, a repaired
+    /// page or a chat switched away and back cannot repeat it.
+    fn send_read(&mut self) {
+        if !self.backend.is_live() || !self.can_write() || !self.read_conditions().eligible() {
+            return;
+        }
+        let Some(index) = crate::read_policy::target(
+            &self.timeline,
+            self.read_visible_end,
+            self.at_bottom,
+        ) else {
+            return;
+        };
+        let Some(row) = self.timeline.get(index) else {
+            return;
+        };
+        let (event_id, ts) = (row.id.clone(), row.ts);
+        if !self.read_sent.advances(&self.selected, &self.timeline, index) {
+            return;
+        }
+        // The privacy switch chooses `m.read.private`: it still syncs the
+        // position to this account's own devices, but the other side is never
+        // told. Default is on, as Beeper ships it.
+        let private = !self.settings.privacy.read_receipts;
+        if crate::write_live::mark_read(&*self.backend, &self.selected, &event_id, private) {
+            self.read_sent.record(&self.selected, &event_id, ts);
             if let Some(chat) = self.chats.iter_mut().find(|c| c.id == self.selected) {
                 chat.unread = 0;
                 chat.mention = false;
             }
+        }
+    }
+
+    /// The read policy's clock: one wake while the debounce runs, cancel it the
+    /// moment the reader stops looking at the newest event, and fire it when due.
+    fn read_tick(&mut self, t: f64, tx: &mut Tx) {
+        if self.read_due.is_some() && !self.read_conditions().eligible() {
+            self.read_due = None;
+        }
+        match self.read_due {
+            Some(due) if t >= due => {
+                self.read_due = None;
+                self.send_read();
+            }
+            Some(due) => tx.wake_at(due),
+            None => self.note_read(tx),
         }
     }
 
@@ -1731,6 +1802,12 @@ impl AppState {
             self.audio.stop();
             self.at_top = false;
             self.show_latest = false;
+            // The read marker belongs to the chat it was scheduled in: a switch
+            // cancels it rather than marking the new chat read on the old
+            // deadline. The visible-row bound is the outgoing viewport's.
+            self.at_bottom = false;
+            self.read_due = None;
+            self.read_visible_end = None;
             // The outgoing chat's media is no longer visible: abort its fetches
             // (the LRU keeps what already decoded).
             for key in self.media.leave() {
@@ -2343,10 +2420,17 @@ impl AppState {
     /// The window went off screen or came back (`AppSpec::on_visibility`).
     /// Hiding must clear focus: an open chat counts as "on screen" for the
     /// notification policy only while the window is focused.
-    pub fn set_window_visible(&mut self, visible: bool) {
+    /// The window went off screen or came back (`AppSpec::on_visibility`).
+    /// Hiding must clear focus: an open chat counts as "on screen" for the
+    /// notification policy only while the window is focused, and it must not be
+    /// marked read while hidden to the tray.
+    pub fn set_window_visible(&mut self, visible: bool, tx: &mut Tx) {
         self.window_visible = visible;
         if !visible {
             self.window_focused = false;
+            self.read_due = None;
+        } else {
+            self.note_read(tx);
         }
         self.push_tray_menu();
     }
@@ -2523,6 +2607,11 @@ impl AppState {
     /// `on_visible_rows`, which ignores the return value: a request changes no
     /// visible state, the bytes arrive later as [`AppMsg::MediaLoaded`].
     pub fn media_window(&mut self, visible: std::ops::Range<usize>, max_w: f32) -> bool {
+        // The read policy's "what has been seen" bound (booplet-9yd): the last
+        // row the viewport reported on screen. Kept even for a mock backend,
+        // because the same bookkeeping decides the boundary once the build has a
+        // write path.
+        self.read_visible_end = Some(visible.end);
         if !self.backend.is_live() {
             return false;
         }
@@ -3096,7 +3185,7 @@ impl AppState {
                 // transitions (nothing snaps or fades) and lands every height,
                 // so the pinned viewport is at the newest row on this frame.
                 tx.settle();
-                self.mark_open_read();
+                self.note_read(tx);
             }
             BackendEvent::TimelineChanges { chat_id, changes } => {
                 if chat_id != self.selected {
@@ -3162,7 +3251,7 @@ impl AppState {
                 if page {
                     tx.settle();
                 }
-                self.mark_open_read();
+                self.note_read(tx);
             }
             BackendEvent::Typing { chat_id, names } => {
                 if chat_id == self.selected {
@@ -3192,7 +3281,7 @@ impl AppState {
                 // The notification policy (P11) runs after the row is updated, so
                 // a toast and the badge tell the same story.
                 self.notify_message(&chat_id, &msg, false);
-                self.mark_open_read();
+                self.note_read(tx);
             }
             BackendEvent::TimelinePrepend { chat_id, rows } => {
                 if chat_id == self.selected {
@@ -3645,6 +3734,12 @@ impl AppState {
             self.at_top = at_top;
             changed = true;
         }
+        // The read policy's half of the same numbers (booplet-9yd): a receipt is
+        // for a reader who is at the newest event, and this is where that is
+        // decided. The tick also schedules its own wake, so an idle chat still
+        // sends the marker once.
+        self.at_bottom = crate::read_policy::at_bottom([offset, max]);
+        self.read_tick(t, tx);
         // Back-pagination: reaching the top loads one page. The viewport's
         // `scroll_anchor()` keeps the reader's row in place across the prepend.
         if at_top && !self.loading_older && self.pages < MAX_PAGES && t - self.last_prepend > 1.5 {

@@ -555,13 +555,13 @@ impl LiveBackend {
         true
     }
 
-    fn spawn_mark_read(&self, chat_id: &str, event_id: &str) -> bool {
+    fn spawn_mark_read(&self, chat_id: &str, event_id: &str, private: bool) -> bool {
         let Some(room) = self.find_room(chat_id) else {
             return false;
         };
         let event_id = event_id.to_owned();
         self.spawn_room_write(chat_id, "Could not mark the chat read", async move {
-            crate::live_write::mark_read(&room, &event_id).await
+            crate::live_write::mark_read(&room, &event_id, private).await
         })
     }
 
@@ -1161,14 +1161,14 @@ impl Backend for LiveBackend {
         }
     }
 
-    fn mark_read(&self, chat_id: &str, event_id: &str) -> bool {
+    fn mark_read(&self, chat_id: &str, event_id: &str, private: bool) -> bool {
         #[cfg(feature = "live-write")]
         {
-            self.spawn_mark_read(chat_id, event_id)
+            self.spawn_mark_read(chat_id, event_id, private)
         }
         #[cfg(not(feature = "live-write"))]
         {
-            let _ = (chat_id, event_id);
+            let _ = (chat_id, event_id, private);
             false
         }
     }

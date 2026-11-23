@@ -461,6 +461,7 @@ fn the_store_never_writes_the_window_size_or_a_layout_mode() {
             "appearance",
             "density",
             "notifications",
+            "privacy",
             "recent",
             "version"
         ],

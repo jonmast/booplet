@@ -175,7 +175,7 @@ fn the_menu_offers_show_hide_unread_and_quit() {
 
     // Hidden: the first row offers the way back.
     let mut state = state;
-    state.set_window_visible(false);
+    state.set_window_visible(false, &mut Tx::default());
     let menu = items(&tray.menu());
     assert_eq!(menu[0].0, tray::MENU_SHOW);
     assert_eq!(menu[0].1, "Show Booplet");
@@ -216,7 +216,7 @@ fn a_hidden_window_still_notifies_and_routes_a_click() {
 
     // The window is hidden: poll still runs (Rune's hidden window path), so a
     // notification click both selects its chat and asks for the window back.
-    state.set_window_visible(false);
+    state.set_window_visible(false, &mut Tx::default());
     assert!(!state.window_focused);
     let Some(target) = a_chat_that_is_not_open(&state, true) else {
         return;
@@ -246,7 +246,7 @@ fn tray_actions_are_drained_by_poll_while_hidden() {
     let tray = SharedTray::working();
     let mut state = with_tray(tray.clone());
     enable(&mut state);
-    state.set_window_visible(false);
+    state.set_window_visible(false, &mut Tx::default());
 
     tray.push(TrayAction::Hide);
     tray.push(TrayAction::Show {

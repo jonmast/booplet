@@ -372,11 +372,20 @@ impl crate::app::AppState {
         self.policy_for(None)
     }
 
-    /// Whether the window has keyboard focus. A chat is only "on screen" for the
-    /// policy when it is open *and* the window is focused; an open chat behind
-    /// another application still notifies.
-    pub fn set_window_focused(&mut self, focused: bool) {
+    /// The window's keyboard focus. A chat is only "on screen" for the
+    /// notification policy when it is open *and* the window is focused; an open
+    /// chat behind another application still notifies.
+    ///
+    /// Focus is also half of the read policy (booplet-9yd): gaining it starts
+    /// the read marker's debounce, and losing it cancels a pending marker,
+    /// because a chat behind another window has not been read.
+    pub fn set_window_focused(&mut self, focused: bool, tx: &mut rune::Tx) {
         self.window_focused = focused;
+        if focused {
+            self.note_read(tx);
+        } else {
+            self.read_due = None;
+        }
     }
 
     /// Decide and deliver one message that the mock stream produced. The row's

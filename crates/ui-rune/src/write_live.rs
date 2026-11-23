@@ -141,15 +141,16 @@ pub fn submit_reaction(backend: &dyn Backend, chat_id: &str, msg_id: &str, emoji
 }
 
 /// Mark a chat read through `event_id` (receipt, read marker and clearing
-/// `m.marked_unread`). Only a live-write build has this hand-off.
-pub fn mark_read(backend: &dyn Backend, chat_id: &str, event_id: &str) -> bool {
+/// `m.marked_unread`). `private` sends `m.read.private`, the receipt that only
+/// this account's own devices see. Only a live-write build has this hand-off.
+pub fn mark_read(backend: &dyn Backend, chat_id: &str, event_id: &str, private: bool) -> bool {
     #[cfg(feature = "live-write")]
     {
-        backend.mark_read(chat_id, event_id)
+        backend.mark_read(chat_id, event_id, private)
     }
     #[cfg(not(feature = "live-write"))]
     {
-        let _ = (backend, chat_id, event_id);
+        let _ = (backend, chat_id, event_id, private);
         false
     }
 }
@@ -299,7 +300,7 @@ mod tests {
         marked_unread: Arc<Mutex<Vec<(String, bool)>>>,
         edits: Arc<Mutex<Vec<(String, String, String)>>>,
         redactions: Arc<Mutex<Vec<(String, String)>>>,
-        reads: Arc<Mutex<Vec<(String, String)>>>,
+        reads: Arc<Mutex<Vec<(String, String, bool)>>>,
         typing: Arc<Mutex<Vec<(String, bool)>>>,
         leaves: Arc<Mutex<Vec<String>>>,
     }
@@ -405,9 +406,9 @@ mod tests {
             true
         }
 
-        fn mark_read(&self, chat_id: &str, event_id: &str) -> bool {
+        fn mark_read(&self, chat_id: &str, event_id: &str, private: bool) -> bool {
             if let Ok(mut list) = self.reads.lock() {
-                list.push((chat_id.into(), event_id.into()));
+                list.push((chat_id.into(), event_id.into(), private));
             }
             true
         }
@@ -819,8 +820,9 @@ mod tests {
         }
     }
 
-    /// Opening a chat marks it read through its newest server event: the receipt
-    /// hand-off exists only in the write build.
+    /// Opening a chat marks it read through its newest server event once the
+    /// reader has stayed there for the debounce: the receipt hand-off exists only
+    /// in the write build, and only while the window is focused and at the end.
     #[test]
     fn opening_a_live_chat_marks_it_read_only_in_the_write_build() {
         let backend = GateBackend::default();
@@ -830,6 +832,7 @@ mod tests {
         state.chats[0].unread = 4;
         state.chats[0].mention = true;
 
+        let mut tx = Tx::default();
         state.update(
             AppMsg::Backend(BackendEvent::TimelineReset {
                 chat_id: id,
@@ -838,13 +841,23 @@ mod tests {
                     Msg::new("$m2", "Maya", "two", false, 2),
                 ],
             }),
-            &mut Tx::default(),
+            &mut tx,
         );
+        assert!(
+            seen_reads(&reads).is_empty(),
+            "the debounce holds every receipt"
+        );
+        state.poll(READ_AFTER_DEBOUNCE, &mut tx);
+        assert!(
+            seen_reads(&reads).is_empty(),
+            "one frame is not the debounce"
+        );
+        state.poll(READ_AFTER_DEBOUNCE * 2.0, &mut tx);
 
-        let seen = reads.lock().map(|v| v.clone()).unwrap_or_default();
+        let seen = seen_reads(&reads);
         assert_eq!(seen.len(), usize::from(ENABLED));
         if ENABLED {
-            assert_eq!(seen[0], ("room-a".to_string(), "$m2".to_string()));
+            assert_eq!(seen[0], ("room-a".to_string(), "$m2".to_string(), false));
             assert_eq!(
                 state.chats[0].unread, 0,
                 "the badge agrees with the receipt"
@@ -852,6 +865,161 @@ mod tests {
             assert!(!state.chats[0].mention);
         } else {
             assert_eq!(state.chats[0].unread, 4, "a read-only build sends nothing");
+        }
+    }
+
+    /// When a receipt settles: past the debounce deadline.
+    const READ_AFTER_DEBOUNCE: f64 = 1.0;
+
+    /// The receipts `GateBackend` was handed: `(chat, event, private)`.
+    fn seen_reads(reads: &Arc<Mutex<Vec<(String, String, bool)>>>) -> Vec<(String, String, bool)> {
+        reads.lock().map(|v| v.clone()).unwrap_or_default()
+    }
+
+    /// A state with one live chat open and its page loaded, focused at the end.
+    fn opened(rows: Vec<Msg>) -> (AppState, Arc<Mutex<Vec<(String, String, bool)>>>) {
+        let backend = GateBackend::default();
+        let reads = backend.reads.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+        let id = state.selected.clone();
+        state.chats[0].unread = 3;
+        state.update(
+            AppMsg::Backend(BackendEvent::TimelineReset {
+                chat_id: id,
+                rows,
+            }),
+            &mut Tx::default(),
+        );
+        (state, reads)
+    }
+
+    fn page() -> Vec<Msg> {
+        (1..=6)
+            .map(|i| Msg::new(&format!("$m{i}"), "Maya", "hello", false, i))
+            .collect()
+    }
+
+    #[test]
+    fn no_receipt_while_the_window_is_unfocused_or_hidden() {
+        // The window is unfocused (another application is in front).
+        let (mut state, reads) = opened(page());
+        let mut tx = Tx::default();
+        state.set_window_focused(false, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 2.0, &mut tx);
+        assert!(
+            seen_reads(&reads).is_empty(),
+            "an open chat behind another window has not been read"
+        );
+
+        // Focus comes back: now the marker goes out.
+        state.set_window_focused(true, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 3.0, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 4.0, &mut tx);
+        assert_eq!(seen_reads(&reads).len(), usize::from(ENABLED));
+
+        // Hidden to the tray (the close-to-tray policy) is not read either.
+        let (mut state, reads) = opened(page());
+        state.set_window_visible(false, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 2.0, &mut tx);
+        assert!(
+            seen_reads(&reads).is_empty(),
+            "a hidden window must not mark chats read"
+        );
+    }
+
+    #[test]
+    fn losing_focus_during_the_debounce_cancels_the_receipt() {
+        let (mut state, reads) = opened(page());
+        let mut tx = Tx::default();
+        // The page arrival scheduled the marker; focus drops before it is due.
+        state.set_window_focused(false, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE, &mut tx);
+        state.set_window_focused(true, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 2.0, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 3.0, &mut tx);
+        assert_eq!(
+            seen_reads(&reads).len(),
+            usize::from(ENABLED),
+            "exactly the one marker after focus came back"
+        );
+    }
+
+    #[test]
+    fn a_scrolled_up_timeline_is_not_marked_read_until_the_reader_returns() {
+        let (mut state, reads) = opened(page());
+        // 300 points above the end: the reader is reading history.
+        state.scroll_at.set([100.0, 400.0]);
+        let mut tx = Tx::default();
+        state.poll(READ_AFTER_DEBOUNCE, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 2.0, &mut tx);
+        assert!(
+            seen_reads(&reads).is_empty(),
+            "the newest message is below the fold"
+        );
+
+        // Reaching the bottom (the "Latest" pill, End, or a new message while
+        // pinned) starts the debounce again.
+        state.scroll_at.set([400.0, 400.0]);
+        state.poll(READ_AFTER_DEBOUNCE * 3.0, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 4.0, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 5.0, &mut tx);
+        assert_eq!(seen_reads(&reads).len(), usize::from(ENABLED));
+    }
+
+    #[test]
+    fn a_marker_never_repeats_or_moves_backwards() {
+        let (mut state, reads) = opened(page());
+        let mut tx = Tx::default();
+        state.poll(READ_AFTER_DEBOUNCE, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 2.0, &mut tx);
+        let first = seen_reads(&reads);
+        assert_eq!(first.len(), usize::from(ENABLED));
+
+        // A tick-only batch and a cache-repair page name the same newest event.
+        state.update(
+            AppMsg::Backend(BackendEvent::TimelineChanges {
+                chat_id: "room-a".into(),
+                changes: vec![booplet_ui_model::live_diff::TimelineChange::Replace(page())],
+            }),
+            &mut tx,
+        );
+        state.poll(READ_AFTER_DEBOUNCE * 3.0, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 4.0, &mut tx);
+        assert_eq!(
+            seen_reads(&reads).len(),
+            first.len(),
+            "the same newest event is never reported twice"
+        );
+
+        // An older page prepended above does not move the marker back.
+        state.update(
+            AppMsg::Backend(BackendEvent::TimelinePrepend {
+                chat_id: "room-a".into(),
+                rows: vec![Msg::new("$old", "Maya", "older", false, 0)],
+            }),
+            &mut tx,
+        );
+        state.poll(READ_AFTER_DEBOUNCE * 5.0, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 6.0, &mut tx);
+        assert_eq!(seen_reads(&reads).len(), first.len());
+    }
+
+    #[test]
+    fn the_receipts_toggle_sends_a_private_marker() {
+        let (mut state, reads) = opened(page());
+        state.settings.privacy.read_receipts = false;
+        let mut tx = Tx::default();
+        state.poll(READ_AFTER_DEBOUNCE, &mut tx);
+        state.poll(READ_AFTER_DEBOUNCE * 2.0, &mut tx);
+        let seen = seen_reads(&reads);
+        assert_eq!(seen.len(), usize::from(ENABLED));
+        if ENABLED {
+            assert!(
+                seen[0].2,
+                "receipts off must send m.read.private, not m.read"
+            );
         }
     }
 

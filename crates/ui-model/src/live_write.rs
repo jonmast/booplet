@@ -47,12 +47,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use matrix_sdk::room::edit::EditedContent;
 use matrix_sdk::room::{Receipts, Room};
 use matrix_sdk::ruma::OwnedEventId;
+use matrix_sdk::ruma::api::client::push::{
+    delete_pushrule, set_pushrule, set_pushrule_enabled,
+};
+use matrix_sdk::ruma::api::error::ErrorKind;
 use matrix_sdk::ruma::events::room::message::{
     MessageType, RoomMessageEventContent, RoomMessageEventContentWithoutRelation,
     TextMessageEventContent,
 };
 use matrix_sdk::ruma::events::tag::{TagInfo, TagName};
 use matrix_sdk::ruma::events::{AnyRoomAccountDataEventContent, RoomAccountDataEventType};
+use matrix_sdk::ruma::push::{NewPushRule, NewSimplePushRule, RuleKind};
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::send_queue::SendHandle;
 use matrix_sdk_ui::timeline::{AttachmentConfig, AttachmentSource, Timeline, TimelineEventItemId};
@@ -399,16 +404,27 @@ async fn check_own(
 
 /// Mark the room read through `event_id`: the read receipt, the `m.fully_read`
 /// marker and the cleared Beeper mark-unread flag.
-pub async fn mark_read(room: &Room, event_id: &str) -> Result<(), SendError> {
+///
+/// `private_receipt` swaps `m.read` for `m.read.private`, Matrix's receipt that
+/// syncs to this account's own devices but is never forwarded to other people
+/// (the "don't send read receipts" preference). `m.fully_read` is account data
+/// and is written either way, so this client's position stays in step.
+pub async fn mark_read(
+    room: &Room,
+    event_id: &str,
+    private_receipt: bool,
+) -> Result<(), SendError> {
     let event_id = OwnedEventId::try_from(event_id)
         .map_err(|_| SendError::new("the read marker is not an event id"))?;
-    room.send_multiple_receipts(
-        Receipts::new()
-            .fully_read_marker(Some(event_id.clone()))
-            .public_read_receipt(Some(event_id)),
-    )
-    .await
-    .map_err(|e| SendError::new(format!("receipt: {e}")))?;
+    let mut receipts = Receipts::new().fully_read_marker(Some(event_id.clone()));
+    receipts = if private_receipt {
+        receipts.private_read_receipt(Some(event_id))
+    } else {
+        receipts.public_read_receipt(Some(event_id))
+    };
+    room.send_multiple_receipts(receipts)
+        .await
+        .map_err(|e| SendError::new(format!("receipt: {e}")))?;
     // Beeper's mark-unread lives in room account data, which the receipt path
     // does not touch. Clearing it is part of having read the chat.
     room.set_unread_flag(false)
@@ -448,18 +464,61 @@ pub async fn set_low_priority(room: &Room, low_priority: bool) -> Result<(), Sen
     set_tag(room, TagName::LowPriority, low_priority).await
 }
 
-/// Mute or unmute the room (`com.beeper.mute`).
+/// Mute or unmute the room (`com.beeper.mute` plus the room push rule).
 ///
 /// `muted_until: -1` is Beeper's "forever"; the empty content clears the mute.
-/// Matrix push rules are the server-side notification half of mute; Beeper
-/// clients read this room account data value directly.
+/// Mute has two halves because Beeper clients and homeserver push look at
+/// different state: the account data drives the Beeper UI, and a room-scoped
+/// push rule (`global`/`room`/`{roomId}`, no actions) is what stops the
+/// homeserver pushing for clients that ignore `com.beeper.mute`
+/// (`docs/research/02-beeper-protocol.md` §3.4). Beeper's own client writes both
+/// together and deletes the rule on unmute, treating a missing rule as already
+/// unmuted.
 pub async fn set_muted(room: &Room, muted: bool) -> Result<(), SendError> {
     let content = if muted {
         json!({ "muted_until": booplet_core::inbox::MUTED_FOREVER })
     } else {
         json!({})
     };
-    set_room_account_data(room, booplet_core::inbox::MUTE_EVENT, &content).await
+    set_room_account_data(room, booplet_core::inbox::MUTE_EVENT, &content).await?;
+    set_room_mute_rule(room, muted).await
+}
+
+/// The push-rule half of mute: `PUT /pushrules/global/room/{roomId}` with no
+/// actions, then enable the rule; `DELETE` the same rule on unmute.
+///
+/// The empty action list is "match this room, do nothing" (no `notify`), which
+/// is how a room rule silences one room without touching any other rule. A rule
+/// that is re-created over a disabled one stays disabled, so the enable call is
+/// part of the write, exactly as Beeper's client does it. Deleting a rule that
+/// is not there (`M_NOT_FOUND`) is success: the room is already unmuted.
+async fn set_room_mute_rule(room: &Room, muted: bool) -> Result<(), SendError> {
+    let client = room.client();
+    let room_id = room.room_id();
+    if muted {
+        let rule = NewPushRule::Room(NewSimplePushRule::new(room_id.to_owned(), Vec::new()));
+        client
+            .send(set_pushrule::v3::Request::new(rule))
+            .await
+            .map_err(|e| SendError::new(format!("mute rule: {e}")))?;
+        let enable = set_pushrule_enabled::v3::Request::new(
+            RuleKind::Room,
+            room_id.to_string(),
+            true,
+        );
+        client
+            .send(enable)
+            .await
+            .map_err(|e| SendError::new(format!("mute rule enable: {e}")))?;
+        return Ok(());
+    }
+    let request =
+        delete_pushrule::v3::Request::new(RuleKind::Room, room_id.to_string());
+    match client.send(request).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.client_api_error_kind() == Some(&ErrorKind::NotFound) => Ok(()),
+        Err(e) => Err(SendError::new(format!("unmute rule: {e}"))),
+    }
 }
 
 /// Set or clear Beeper's `m.marked_unread` flag.

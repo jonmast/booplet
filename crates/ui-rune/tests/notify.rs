@@ -19,7 +19,7 @@ use booplet_rune::settings::AccountNotify;
 use booplet_rune::view;
 use booplet_ui_model::backend::{Backend, BackendEvent};
 use booplet_ui_model::model::{Chat, Msg, Network};
-use rune::{Env, Runtime};
+use rune::{Env, Runtime, Tx};
 
 fn runtime(state: AppState) -> Runtime<AppState> {
     let mut rt = Runtime::new(state, view, (1200.0, 900.0), Env::new(true, 1.0));
@@ -263,7 +263,7 @@ fn a_live_arrival_notifies_a_dm_unless_the_open_chat_has_focus() {
 
         // The same chat with the window in the background: a note, because the
         // message is not on screen any more.
-        state.set_window_focused(false);
+        state.set_window_focused(false, &mut Tx::default());
         state.notify_arrival(&arrival(&open, "you are looking at this"));
         assert_eq!(recorder.notes().len(), 1, "an unfocused window notifies");
     }
@@ -417,7 +417,7 @@ fn a_backend_arrival_event_reaches_the_policy_through_the_channel() {
     let mut state = AppState::with_backend_for_test(Rc::new(backend), Some(rx));
     let recorder = with_recorder(&mut state);
     // The open chat is this one, so make it the *unfocused* case.
-    state.set_window_focused(false);
+    state.set_window_focused(false, &mut Tx::default());
     let mut rt = Runtime::new(state, view, (1000.0, 800.0), Env::new(true, 1.0));
     rt.on_key = Some(booplet_rune::input::on_key);
     rt.poll = Some(booplet_rune::input::poll);
