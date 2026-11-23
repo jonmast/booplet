@@ -18,7 +18,7 @@ if pgrep -af 'target/(debug|release)/booplet$|target/debug/booplet ' | grep -vq 
     exit 2
 fi
 
-BOOPLET_BIN=${BOOPLET_BIN:-./target/debug/booplet}
+BOOPLET_BIN=${BOOPLET_BIN:-${CARGO_TARGET_DIR:-./target}/debug/booplet}
 if [[ ! -x $BOOPLET_BIN ]]; then
     echo "check-sync-retention: $BOOPLET_BIN is missing; build with 'cargo build -p booplet-cli'" >&2
     exit 2

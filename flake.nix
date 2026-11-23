@@ -62,7 +62,26 @@
       zigAr = macPkgs.writeShellScriptBin "zig-ar-darwin" ''
         exec ${macPkgs.zig}/bin/zig ar "$@"
       '';
-    in {
+      # Shared by both shells (PLAN.md / docs/AGENT-RULES.md disk rule): one
+      # target dir for every crate *and worktree*, never one per checkout. A
+      # linked worktree under /home/jon/beeper-lite-wt/* has its own $PWD, so
+      # defaulting to `$PWD/target` would give each worktree a fresh ~6 GB
+      # target dir. Ask git for the main checkout's .git instead. Outside a
+      # git checkout (source tarball, `nix build` of this flake, an export)
+      # `git rev-parse` fails and we fall back to $PWD.
+      cargoTargetDirHook = ''
+        if [[ -z "''${CARGO_TARGET_DIR:-}" ]]; then
+          common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || common=""
+          case "$common" in
+            *.git) CARGO_TARGET_DIR="$(dirname "$common")/target" ;;
+            *) CARGO_TARGET_DIR="$PWD/target" ;;
+          esac
+          unset common
+        fi
+        export CARGO_TARGET_DIR
+      '';
+    in
+    {
       devShells.${system} = {
         default = pkgs.mkShell {
           packages = with pkgs; [
@@ -71,7 +90,7 @@
             cargo
             clippy
             rustfmt
-  
+
             # Build-time dependencies.
             pkg-config
             cmake
@@ -79,7 +98,7 @@
             openssl
             sqlite
             dbus
-  
+
             # Rune's GUI stack. winit/wayland link these directly; fontique and
             # wgpu also dlopen fontconfig/vulkan at runtime. Keeping them in the
             # shell puts their lib dirs in NIX_LDFLAGS for `cargo test` and the app.
@@ -93,7 +112,7 @@
             # cpal's ALSA host. The devshell needs alsa.pc to build alsa-sys;
             # runtime ALSA is PipeWire's plugin on this host.
             alsa-lib
-  
+
             git
 
             # Issue tracking (AGENTS.md): `nix develop -c bd ...`. bd runs the
@@ -105,10 +124,9 @@
             beads
             dolt
           ];
-  
+
           # A single shared target dir for every crate/worktree (PLAN.md disk rule).
-          shellHook = ''
-            export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-$PWD/target}"
+          shellHook = cargoTargetDirHook + ''
             export PATH="$CARGO_TARGET_DIR/debug:$PATH"
             # Incremental compilation multiplies target/ size; rebuilds are
             # cheap without it (PLAN.md disk rule).
@@ -155,18 +173,18 @@
             echo "booplet devshell — $(rustc --version), cargo $(cargo --version)"
             echo "CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
           '';
-      };
+        };
 
-      # Cross-check core and the Rune UI for macOS without a Mac. Provides an
-      # official rust toolchain (host + aarch64-apple-darwin std, ~1.4 GB
-      # closure) and Zig as the Darwin C compiler for aws-lc-sys/blake3:
-      #   nix develop .#macos-check -c \
-      #     cargo check -p booplet-core --target aarch64-apple-darwin
-      #   nix develop .#macos-check -c \
-      #     cargo check -p booplet-rune --features live --target aarch64-apple-darwin
-      # `cargo check` does not link, so no macOS SDK is needed. Building or
-      # running the binary still requires a real Mac (or osxcross), and the
-      # .app bundle is scripts/mac-app; see docs/port/macos.md (P10).
+        # Cross-check core and the Rune UI for macOS without a Mac. Provides an
+        # official rust toolchain (host + aarch64-apple-darwin std, ~1.4 GB
+        # closure) and Zig as the Darwin C compiler for aws-lc-sys/blake3:
+        #   nix develop .#macos-check -c \
+        #     cargo check -p booplet-core --target aarch64-apple-darwin
+        #   nix develop .#macos-check -c \
+        #     cargo check -p booplet-rune --features live --target aarch64-apple-darwin
+        # `cargo check` does not link, so no macOS SDK is needed. Building or
+        # running the binary still requires a real Mac (or osxcross), and the
+        # .app bundle is scripts/mac-app; see docs/port/macos.md (P10).
         macos-check = macPkgs.mkShell {
           packages = [
             macToolchain
@@ -180,9 +198,8 @@
             macPkgs.beads
             macPkgs.dolt
           ];
-  
-          shellHook = ''
-            export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-$PWD/target}"
+
+          shellHook = cargoTargetDirHook + ''
             export CARGO_INCREMENTAL=0
             export RUST_BACKTRACE="''${RUST_BACKTRACE:-1}"
             export CC_aarch64_apple_darwin=${zigCc}/bin/zig-cc-darwin

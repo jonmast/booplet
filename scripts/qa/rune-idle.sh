@@ -18,7 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 SECONDS_IDLE=${1:-60}
-BIN=${2:-target/debug/booplet-rune}
+BIN=${2:-${CARGO_TARGET_DIR:-target}/debug/booplet-rune}
 [ -x "$BIN" ] || { echo "rune-idle: $BIN is not executable" >&2; exit 1; }
 
 . scripts/qa/lib.sh

@@ -20,7 +20,10 @@ constraints live in [PLAN.md](../PLAN.md); build/check commands in [AGENTS.md](.
 
 ## Disk
 
-- One shared `CARGO_TARGET_DIR` (`./target`); no per-worktree target dirs.
+- One shared `CARGO_TARGET_DIR` (`./target` of the main checkout); no per-worktree target
+  dirs. The devshells derive it from `git rev-parse --git-common-dir`, so a worktree under
+  `/home/jon/beeper-lite-wt/*` shares `/home/jon/beeper-lite/target` automatically (an explicit
+  `CARGO_TARGET_DIR` still wins, and a non-git tree falls back to `$PWD/target`).
 - Never `cargo clean` unless the user asks. Delete release artifacts after measuring.
   Standing approval (Jon, 2026-11-22): the coordinator may `cargo clean` the shared target and
   run `kache gc` between tasks, when no build is running and free disk is under 8 GB.

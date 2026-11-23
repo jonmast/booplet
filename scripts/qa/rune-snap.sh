@@ -22,9 +22,10 @@ cd "$(dirname "$0")/../.."
 # there once, so callers do not have to remember `nix develop -c`.
 if [[ "${RUNE_SNAP_IN_SHELL:-0}" != "1" ]]; then
   # A pinned copy (RUNE_BIN=/tmp/…/rune-bin-<sha>) survives the re-exec; the
-  # default is this worktree's debug build.
+  # default is resolved inside the shell, where CARGO_TARGET_DIR points at the
+  # shared (main-checkout) target dir even from a worktree.
   exec nix develop -c env RUNE_SNAP_IN_SHELL=1 \
-    RUNE_BIN="${RUNE_BIN:-$PWD/target/debug/booplet-rune}" "$0" "$@"
+    RUNE_BIN="${RUNE_BIN:-}" "$0" "$@"
 fi
 
 # Freeze the mock clock: inbox relative times and day dividers otherwise change
@@ -33,7 +34,7 @@ export BOOPLET_NOW=${BOOPLET_NOW:-1763251200}
 
 OUT=${RUNE_SNAP_OUT:-docs/qa/rune}
 THEME=${RUNE_SNAP_THEME:-dark}
-BIN=${RUNE_BIN:-target/debug/booplet-rune}
+BIN=${RUNE_BIN:-${CARGO_TARGET_DIR:-target}/debug/booplet-rune}
 mkdir -p "$OUT"
 
 if [[ "${RUNE_SNAP_NO_BUILD:-0}" != "1" ]]; then
