@@ -1112,18 +1112,14 @@ mod tests {
         index
             .index(&room(), &[message("$a", 1_000, "the radiator")])
             .expect("index");
-        index
-            .set_backfill(&room(), Some("t1"), false)
-            .expect("set");
+        index.set_backfill(&room(), Some("t1"), false).expect("set");
         let progress = index
             .progress(&room().room_id)
             .expect("progress")
             .expect("some");
         assert_eq!(progress.token.as_deref(), Some("t1"));
         assert!(!progress.done);
-        index
-            .set_backfill(&room(), None, true)
-            .expect("done");
+        index.set_backfill(&room(), None, true).expect("done");
         let progress = index
             .progress(&room().room_id)
             .expect("progress")
