@@ -11,6 +11,7 @@ pub mod api;
 pub mod bridges;
 pub mod classify;
 pub mod config;
+pub mod contacts;
 pub mod diagnose;
 pub mod emoji;
 pub mod eventcache;
