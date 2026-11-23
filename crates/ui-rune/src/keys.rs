@@ -235,6 +235,17 @@ keyed!(
     "inbox-chip-"
 );
 keyed!(
+    /// The inbox row's context menu (Menu / Shift+F10 on a row or the list).
+    RowMenuKey,
+    "row-menu"
+);
+keyed!(
+    /// One item of the inbox row's context menu; the id is
+    /// `<chat-id>-<item>` (`open`, `archive`, `pin`, `mute`, `unread`).
+    RowMenuItemKey,
+    "row-menu-item-"
+);
+keyed!(
     /// The inbox header's search row (the keyboard and pointer path into the
     /// quick switcher, beside the header's three icon buttons).
     SearchOrJumpKey,

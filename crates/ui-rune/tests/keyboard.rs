@@ -143,6 +143,183 @@ fn tab_walks_the_controls_in_layout_order() {
 }
 
 #[test]
+fn the_menu_key_opens_the_chat_menu_and_return_archives() {
+    let mut rt = runtime(1000.0, 800.0);
+    press(
+        &mut rt,
+        Key::Command('0'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rt.state.cursor.is_some(), "Ctrl+0 puts the cursor on a row");
+    let id = rt.state.cursor.clone().unwrap_or_default();
+    assert!(!rt.state.row_menu.is_some());
+
+    // The Menu key on the focused list opens the row's menu (Rune's secondary
+    // gesture), and the first item takes focus: no pointer event.
+    press(&mut rt, Key::ContextMenu, Mods::default());
+    assert_eq!(rt.state.row_menu.as_deref(), Some(id.as_str()));
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some(format!("row-menu-item-{id}-open").as_str()),
+        "the menu focuses its first item"
+    );
+
+    // One step down: Archive. Return presses it.
+    press(&mut rt, Key::Down, Mods::default());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(rt.state.row_menu.is_none(), "acting closes the menu");
+    let chat = rt.state.chats.iter().find(|c| c.id == id);
+    assert!(
+        chat.is_some_and(|c| c.archived),
+        "the focused row moved to the Archive"
+    );
+    // The archived row left the filter; the list keeps the keyboard on the
+    // cursor row it moved to, never the composer.
+    assert!(
+        focused_key(&rt)
+            .as_deref()
+            .is_some_and(|k| k.starts_with("chat-row-")),
+        "focus stays in the list"
+    );
+}
+
+#[test]
+fn escape_closes_the_chat_menu_and_returns_focus() {
+    let mut rt = runtime(1000.0, 800.0);
+    press(
+        &mut rt,
+        Key::Command('0'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    let id = rt.state.cursor.clone().unwrap_or_default();
+    press(&mut rt, Key::ContextMenu, Mods::default());
+    assert!(rt.state.row_menu.is_some());
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.row_menu.is_none(), "Escape closes one layer");
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some(format!("chat-row-{id}").as_str())
+    );
+}
+
+#[test]
+fn ctrl_u_opens_an_unread_chat() {
+    let mut rt = runtime(1000.0, 800.0);
+    press(
+        &mut rt,
+        Key::Command('u'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    let unread = rt
+        .state
+        .chats
+        .iter()
+        .find(|c| c.id == rt.state.selected)
+        .map(|c| c.unread)
+        .unwrap_or(0);
+    assert!(unread > 0, "Ctrl+U lands on an unread chat");
+}
+
+#[test]
+fn ctrl_shift_u_marks_the_open_chat_unread() {
+    let mut rt = runtime(1000.0, 800.0);
+    if let Some(chat) = rt
+        .state
+        .chats
+        .iter_mut()
+        .find(|c| c.id == rt.state.selected)
+    {
+        chat.unread = 0;
+    }
+    press(
+        &mut rt,
+        Key::Command('U'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    let unread = rt
+        .state
+        .chats
+        .iter()
+        .find(|c| c.id == rt.state.selected)
+        .map(|c| c.unread)
+        .unwrap_or(0);
+    assert!(unread > 0, "the open chat is unread again");
+}
+
+#[test]
+fn ctrl_shift_e_archives_every_read_chat_but_pins() {
+    let mut rt = runtime(1000.0, 800.0);
+    // A known mix: the first three are read, one of them pinned; the rest keep
+    // their unread counts. The open chat stays open only if it was read.
+    let ids: Vec<String> = rt
+        .state
+        .chats
+        .iter()
+        .take(3)
+        .map(|c| c.id.clone())
+        .collect();
+    for (i, chat) in rt.state.chats.iter_mut().enumerate() {
+        chat.unread = if i < 3 { 0 } else { 1 };
+        chat.pinned = i == 1;
+        chat.archived = false;
+    }
+    rt.state.chats.sort_by(booplet_ui_model::model::inbox_order);
+    press(
+        &mut rt,
+        Key::Command('E'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            shift: true,
+            ..Mods::default()
+        },
+    );
+    let archived: Vec<&str> = rt
+        .state
+        .chats
+        .iter()
+        .filter(|c| ids.contains(&c.id) && c.archived)
+        .map(|c| c.id.as_str())
+        .collect();
+    assert!(
+        archived.contains(&ids[0].as_str()),
+        "the first read chat archived"
+    );
+    assert!(
+        archived.contains(&ids[2].as_str()),
+        "the third read chat archived"
+    );
+    assert!(
+        !archived.contains(&ids[1].as_str()),
+        "a pinned chat is kept"
+    );
+    assert!(
+        rt.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("Archived 2")),
+        "one toast reports the batch"
+    );
+}
+
+#[test]
 fn shift_tab_walks_backwards_and_wraps() {
     let mut rt = runtime(1000.0, 800.0);
     blur(&mut rt);

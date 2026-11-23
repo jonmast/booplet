@@ -44,7 +44,38 @@ pub fn preview_line(s: &AppState, chat: &Chat) -> String {
 /// Keys a focused inbox row (or the list viewport) handles. ↑/↓ move the
 /// keyboard cursor, Enter opens it, Home/End jump to the ends, and a printable
 /// run goes to the composer so clicking the list never makes typing feel dead.
+///
+/// Menu / Shift+F10 open the row's own menu here rather than in the shortcut
+/// table: Rune routes a focused control's `on_key` before the window's, so the
+/// list wins the key over the table's message-menu row (booplet-x0u).
 pub fn list_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
+    if matches!(e.key, Key::ContextMenu)
+        && !e.mods.cmd
+        && !e.mods.ctrl
+        && !e.mods.alt
+        && !e.mods.logo
+    {
+        let id = s
+            .cursor
+            .clone()
+            .or_else(|| (!s.selected.is_empty()).then(|| s.selected.clone()));
+        if let Some(id) = id {
+            s.update(AppMsg::RowMenu(Some(id)), tx);
+            return true;
+        }
+        return false;
+    }
+    if e.key == Key::Function(10) && e.mods.shift && !e.mods.cmd && !e.mods.ctrl && !e.mods.alt {
+        let id = s
+            .cursor
+            .clone()
+            .or_else(|| (!s.selected.is_empty()).then(|| s.selected.clone()));
+        if let Some(id) = id {
+            s.update(AppMsg::RowMenu(Some(id)), tx);
+            return true;
+        }
+        return false;
+    }
     match e.key {
         Key::Down => {
             s.update(AppMsg::Cursor(1), tx);
@@ -237,6 +268,15 @@ pub fn chat_row(s: &AppState, chat: &Chat, sk: &Skin) -> El {
         .on_middle_press({
             let id = id.clone();
             move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Archive(id.clone()), tx)
+        })
+        // The Menu key / Shift+F10 and a right-click on a focused row open the
+        // row's own menu. Rune's secondary gesture resolves the focused row, so
+        // this is also the keyboard path that needs no focus bookkeeping here.
+        .on_secondary_press({
+            let id = id.clone();
+            move |s: &mut AppState, _p: rune::PointerPress, tx: &mut Tx| {
+                s.update(AppMsg::RowMenu(Some(id.clone())), tx)
+            }
         })
         .on_press_tx({
             let id = id.clone();

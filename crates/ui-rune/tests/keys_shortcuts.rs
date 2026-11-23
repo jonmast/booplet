@@ -317,6 +317,31 @@ fn assert_action(
                 "{what}: a message menu opened"
             );
         }
+        Action::JumpUnread => {
+            assert!(claimed, "{what}: jump-to-unread is claimed");
+            let unread = after
+                .chats
+                .iter()
+                .find(|c| c.id == after.selected)
+                .map(|c| c.unread)
+                .unwrap_or(0);
+            assert!(unread > 0, "{what}: an unread chat opened");
+        }
+        Action::ArchiveAllRead => {
+            // The fixture may have no read chat; the dedicated test in
+            // `keyboard.rs` sets a known mix and asserts the archive.
+            assert!(claimed, "{what}: the broom is claimed");
+        }
+        Action::MarkUnreadCurrent => {
+            assert!(claimed, "{what}: mark-unread is claimed");
+            let unread = after
+                .chats
+                .iter()
+                .find(|c| c.id == after.selected)
+                .map(|c| c.unread)
+                .unwrap_or(0);
+            assert!(unread > 0, "{what}: the open chat is unread");
+        }
         Action::SwitcherMove(step) => {
             assert!(claimed, "{what}: the switcher owns the arrows");
             if step > 0 {
@@ -444,6 +469,34 @@ fn every_chord_presses_through_the_runtime() {
                         rt.state.menus.message.is_some(),
                         "{what}: the message menu opened"
                     );
+                }
+                Action::JumpUnread => {
+                    let unread = rt
+                        .state
+                        .chats
+                        .iter()
+                        .find(|c| c.id == rt.state.selected)
+                        .map(|c| c.unread)
+                        .unwrap_or(0);
+                    // The open chat can itself be the newest unread: the chord
+                    // still ran, and an unread chat is open.
+                    assert!(unread > 0, "{what}: an unread chat is open");
+                }
+                Action::ArchiveAllRead => {
+                    assert!(
+                        rt.state.toasts.iter().any(|t| t.text.contains("chat")),
+                        "{what}: a toast"
+                    );
+                }
+                Action::MarkUnreadCurrent => {
+                    let unread = rt
+                        .state
+                        .chats
+                        .iter()
+                        .find(|c| c.id == rt.state.selected)
+                        .map(|c| c.unread)
+                        .unwrap_or(0);
+                    assert!(unread > 0, "{what}: the open chat is unread");
                 }
                 Action::SwitcherMove(step) => {
                     if step > 0 {

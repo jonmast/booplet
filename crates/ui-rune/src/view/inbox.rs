@@ -19,9 +19,9 @@ use std::borrow::Cow;
 use std::rc::Rc;
 
 use booplet_ui_model::model::{Chat, inbox_order};
-use rune::{El, GrowthSpec, ScrollSpec, col, el};
+use rune::{El, GrowthSpec, ScrollSpec, Tx, col, el};
 
-use crate::app::AppState;
+use crate::app::{AppMsg, AppState};
 use crate::inbox_row::{ROW_H, chat_row, list_key};
 use crate::keys::{ChatListKey, ChatRowKey, ChatRowsKey, SidebarKey};
 use crate::motion;
@@ -71,6 +71,17 @@ pub fn sidebar(s: &AppState, sk: &Skin, full: bool) -> El {
         .focusable(true)
         .no_focus_ring()
         .on_key(list_key)
+        // Menu / Shift+F10 with the viewport focused opens the cursor row's
+        // menu, so the key works before any row has focus.
+        .on_secondary_press(|s: &mut AppState, _p: rune::PointerPress, tx: &mut Tx| {
+            let id = s
+                .cursor
+                .clone()
+                .or_else(|| (!s.selected.is_empty()).then(|| s.selected.clone()));
+            if let Some(id) = id {
+                s.update(AppMsg::RowMenu(Some(id)), tx);
+            }
+        })
         .child(
             col()
                 .key(ChatRowsKey::raw())

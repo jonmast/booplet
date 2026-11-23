@@ -70,6 +70,12 @@ pub enum Action {
     ChatAt(usize),
     /// Archive/unarchive the open chat (⌘E / Ctrl+E).
     ArchiveCurrent,
+    /// Archive every read chat in the Inbox (⌘⇧E / Ctrl+Shift+E), write-gated.
+    ArchiveAllRead,
+    /// Open the most recent unread chat (⌘U / Ctrl+U).
+    JumpUnread,
+    /// Mark the open chat unread (⌘⇧U / Ctrl+Shift+U).
+    MarkUnreadCurrent,
     /// Show the Archive space, or return to the Inbox (⌘; / Ctrl+;).
     ToggleArchiveSpace,
     /// Focus the inbox list from anywhere (⌘0 / Ctrl+0).
@@ -250,8 +256,8 @@ pub static ROWS: &[Shortcut] = &[
         "contextmenu, shift+f10",
         Group::Lists,
         When::Timeline,
-        "Message actions",
-        "The newest message, or the one whose action bar is open; right-click any bubble",
+        "Message and chat actions",
+        "Right-click, the Menu key or Shift+F10: a message's menu; on an inbox row or the list it opens the chat's Archive/Pin/Mute/Mark-unread menu",
     ),
     // -- navigation ------------------------------------------------------------
     row(
@@ -357,6 +363,30 @@ pub static ROWS: &[Shortcut] = &[
         When::Anywhere,
         "Archive space",
         "Show the Archive, or return to the Inbox",
+    ),
+    row(
+        Action::JumpUnread,
+        "mod+u",
+        Group::Navigate,
+        When::Anywhere,
+        "Jump to unread",
+        "The most recent unread chat in this view",
+    ),
+    row(
+        Action::ArchiveAllRead,
+        "mod+shift+e",
+        Group::Lists,
+        When::Anywhere,
+        "Archive all read chats",
+        "Pinned chats stay; only the write build sends the change",
+    ),
+    row(
+        Action::MarkUnreadCurrent,
+        "mod+shift+u",
+        Group::Lists,
+        When::Anywhere,
+        "Mark the open chat unread",
+        "It returns to the top of the unread list",
     ),
     row(
         Action::CompactBack,
@@ -601,6 +631,8 @@ pub enum Layer {
     Picker,
     /// A message's context menu.
     MessageMenu,
+    /// An inbox row's context menu (booplet-x0u).
+    RowMenu,
     /// The reaction picker above a bubble.
     ReactionPicker,
     /// The "who reacted" list above a chip.
@@ -640,6 +672,7 @@ impl Layer {
             Layer::AttachMenu => "attachments menu",
             Layer::Picker => "emoji picker",
             Layer::MessageMenu => "message menu",
+            Layer::RowMenu => "chat menu",
             Layer::ReactionPicker => "reaction picker",
             Layer::Reactors => "who reacted",
             Layer::Find => "find bar",
@@ -683,6 +716,14 @@ pub fn layers(s: &AppState) -> Vec<Layer> {
     }
     if s.menus.message.is_some() {
         open.push(Layer::MessageMenu);
+    }
+    // A menu whose row left the list is not a layer: Escape must not stop on
+    // something the view cannot mount.
+    if s.row_menu
+        .as_deref()
+        .is_some_and(|id| s.chats.iter().any(|c| c.id == id))
+    {
+        open.push(Layer::RowMenu);
     }
     if s.menus.picker.is_some() {
         open.push(Layer::ReactionPicker);
@@ -774,6 +815,9 @@ pub fn action_for_on(e: &KeyEvent, s: &AppState, platform: KeyPlatform) -> Optio
                     | Action::Unread(_)
                     | Action::ChatAt(_)
                     | Action::ArchiveCurrent
+                    | Action::ArchiveAllRead
+                    | Action::JumpUnread
+                    | Action::MarkUnreadCurrent
                     | Action::ToggleArchiveSpace
                     | Action::FocusInbox
                     | Action::CompactBack
@@ -872,6 +916,21 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
                 return false;
             }
             s.update(AppMsg::ArchiveCurrent, tx);
+            true
+        }
+        Action::ArchiveAllRead => {
+            s.update(AppMsg::ArchiveAllRead, tx);
+            true
+        }
+        Action::JumpUnread => {
+            s.update(AppMsg::JumpUnread, tx);
+            true
+        }
+        Action::MarkUnreadCurrent => {
+            if s.selected_chat().is_none() {
+                return false;
+            }
+            s.update(AppMsg::MarkUnreadCurrent, tx);
             true
         }
         Action::ToggleArchiveSpace => {
@@ -996,6 +1055,10 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
         }
         Some(Layer::MessageMenu) => {
             s.update(AppMsg::MessageMenu(None), tx);
+            true
+        }
+        Some(Layer::RowMenu) => {
+            s.update(AppMsg::RowMenu(None), tx);
             true
         }
         Some(Layer::ReactionPicker) => {

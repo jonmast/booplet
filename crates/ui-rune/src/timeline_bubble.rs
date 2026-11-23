@@ -903,10 +903,10 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             "Show message actions"
         })
         .press_scale(0.997)
-        // One Tab stop per message would make Tab unusable: a message is
-        // selected with Ctrl+Shift+↑/↓ and acted on from its bar or the Menu
-        // key (booplet-x0u). The press still pins the bar for the pointer.
-        .focusable(false)
+        // One Tab stop per message would make Tab unusable: only the selected
+        // message (its bar is shown) can take focus, so the Menu key resolves
+        // against it and Ctrl+Shift+↑/↓ + Tab reaches its actions (booplet-x0u).
+        .focusable(showing)
         .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
             let next = if s.actions_msg.as_deref() == Some(actions_id.as_str()) {
                 None

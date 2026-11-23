@@ -11,6 +11,7 @@ pub mod inbox;
 pub mod info;
 pub mod lightbox;
 pub mod new_chat;
+pub mod row_menu;
 pub mod search;
 pub mod settings;
 pub mod switcher;
@@ -140,6 +141,9 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // anchored to keyed timeline rows/chips but mounted here, for the same
     // clipping reason; they sit above the composer layers and below modals.
     root = root.children(timeline_menu::overlays(s, &sk));
+    // The inbox row's context menu (booplet-x0u) is the keyboard path to the
+    // hover action pill; it sits with the message popovers, above the shell.
+    root = root.children(row_menu::overlays(s, &sk));
 
     // P11's two layers: the find bar hangs under the chat header (above the
     // timeline, below every modal), and the chat info surface is a dock or a

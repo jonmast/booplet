@@ -107,6 +107,15 @@ pub enum AppMsg {
     SwitcherChanged,
     SwitcherMove(i32),
     SwitcherAccept,
+    /// The inbox row's keyboard context menu: open it for a chat, or close it
+    /// (`None`). Menu / Shift+F10 on a focused row or the list opens it.
+    RowMenu(Option<String>),
+    /// Ctrl+U: open the most recent unread chat in the current filter.
+    JumpUnread,
+    /// Ctrl+Shift+E: archive every read chat (the ux-spec's broom), write-gated.
+    ArchiveAllRead,
+    /// Ctrl+Shift+U: mark the open chat unread.
+    MarkUnreadCurrent,
     /// The new-chat dialog (booplet-k6o): open, filter, step, accept, close.
     NewChat(NewChatMsg),
     /// The forward picker (booplet-njt): open for a message, filter, step,
@@ -421,6 +430,9 @@ pub struct AppState {
     /// The message whose action bar is open (P2's react/reply/edit/delete
     /// affordances). One at a time; a click toggles it.
     pub actions_msg: Option<String>,
+    /// The inbox row whose keyboard context menu is open (booplet-x0u). The
+    /// Menu key and Shift+F10 open it on the focused row or the cursor.
+    pub row_menu: Option<String>,
     /// Messages newer than this instant enter with presence motion. Opening a
     /// chat (or receiving a whole page) sets it to *now*, so a freshly mounted
     /// page arrives still — the live smoke's 277 rows × 1.3 s of row springs
@@ -916,6 +928,7 @@ impl AppState {
             toasts: Vec::new(),
             now,
             actions_msg: None,
+            row_menu: None,
             fresh_after: i64::MAX,
             expanded_reactions: std::collections::HashSet::new(),
             menus: crate::timeline_menu::Menus::default(),
@@ -1397,6 +1410,11 @@ impl AppState {
                 if !self.wide() {
                     self.compact_list_viewed = true;
                 }
+                // The cursor starts on the open chat, so Enter reopens it and
+                // Menu opens that row's menu before an arrow has moved it.
+                if self.cursor.is_none() && !self.selected.is_empty() {
+                    self.cursor = Some(self.selected.clone());
+                }
                 self.composer.focused = false;
                 tx.focus_when_shown(crate::keys::ChatListKey::raw().as_str(), false);
             }
@@ -1405,6 +1423,45 @@ impl AppState {
                     self.compact_list_viewed = true;
                     self.composer.focused = false;
                     tx.focus_when_shown(crate::keys::ChatListKey::raw().as_str(), false);
+                }
+            }
+            AppMsg::RowMenu(Some(id)) => {
+                self.row_menu = Some(id.clone());
+                // The menu's first item takes focus, so arrows and Return walk
+                // it without a pointer. `when_shown`: it mounts this commit.
+                tx.focus_when_shown(
+                    crate::keys::RowMenuItemKey::new(format!("{id}-open")).as_str(),
+                    true,
+                );
+            }
+            AppMsg::RowMenu(None) => {
+                if let Some(id) = self.row_menu.take() {
+                    // Focus goes back where the menu came from: the row, or the
+                    // list when the action removed it from this filter.
+                    let visible = self.visible_ids().iter().any(|v| v == &id);
+                    let key = if visible {
+                        crate::keys::ChatRowKey::new(&id).to_string()
+                    } else {
+                        // The action removed the row from this filter: focus the
+                        // cursor row it left behind (the list's next selection).
+                        // A chat switch in the same change focused the composer
+                        // through its model, which would win, so clear that too.
+                        self.composer.focused = false;
+                        self.cursor.clone().map_or_else(
+                            || crate::keys::ChatListKey::raw().to_string(),
+                            |cursor| crate::keys::ChatRowKey::new(&cursor).to_string(),
+                        )
+                    };
+                    tx.focus_when_shown(key, true);
+                }
+            }
+            AppMsg::JumpUnread => self.jump_unread(tx),
+            AppMsg::ArchiveAllRead => self.archive_all_read(tx),
+            AppMsg::MarkUnreadCurrent => {
+                let id = self.selected.clone();
+                if !id.is_empty() {
+                    self.mark_unread(&id);
+                    self.toast("Marked unread".into());
                 }
             }
             AppMsg::Pin(id) => self.pin_chat(&id),
@@ -1858,6 +1915,7 @@ impl AppState {
             self.menus.close();
             self.forward.close();
             self.fav_drag = None;
+            self.row_menu = None;
             self.typing.clear();
             // The lightbox belongs to the conversation it was opened in, and a
             // voice note from it stops when its chat goes away.
@@ -2031,6 +2089,67 @@ impl AppState {
         if let Some(id) = unread.get(next).cloned() {
             self.select(&id, tx);
         }
+    }
+
+    /// Ctrl+U: open the newest unread chat of the current filter (Beeper's
+    /// "jump to unread"). Inbox order is pinned-first then newest, and an unread
+    /// row is what the reader means. With nothing unread the key says so.
+    fn jump_unread(&mut self, tx: &mut Tx) {
+        let id = self.visible_ids().into_iter().find(|id| {
+            self.chats
+                .iter()
+                .any(|c| &c.id == id && c.unread > 0 && !c.archived)
+        });
+        match id {
+            Some(id) => self.select(&id, tx),
+            None => self.toast("No unread chats".into()),
+        }
+    }
+
+    /// Ctrl+Shift+E: archive every read chat in the Inbox (ux-spec §10's broom),
+    /// through the one inbox gate. Pinned chats stay: a pin is a deliberate
+    /// keep. The open chat stays selected if it survived; otherwise the list
+    /// moves to the next visible row.
+    fn archive_all_read(&mut self, tx: &mut Tx) {
+        if !self.inbox_writable() {
+            return;
+        }
+        let ids: std::collections::HashSet<String> = self
+            .chats
+            .iter()
+            .filter(|c| !c.archived && !c.pinned && c.unread == 0)
+            .map(|c| c.id.clone())
+            .collect();
+        if ids.is_empty() {
+            self.toast("No read chats to archive".into());
+            return;
+        }
+        let mut archived = 0usize;
+        for chat in &mut self.chats {
+            if !ids.contains(&chat.id) {
+                continue;
+            }
+            if self.backend.is_live()
+                && !crate::write_live::submit_archive(&*self.backend, &chat.id, true)
+            {
+                continue;
+            }
+            chat.archived = true;
+            chat.draft = false;
+            self.drafts.remove(&chat.id);
+            archived += 1;
+        }
+        if archived == 0 {
+            self.toast("Could not update these chats — try again".into());
+            return;
+        }
+        if ids.contains(&self.selected) {
+            self.composer.clear();
+        }
+        self.chats.sort_by(inbox_order);
+        // The open chat may have just left the filter.
+        self.ensure_visible(tx);
+        self.toast(format!("Archived {archived} read chats"));
     }
 
     /// Open or close the keyboard shortcut sheet. Focus follows the layer: the
