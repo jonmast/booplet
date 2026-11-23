@@ -754,6 +754,32 @@ impl Account {
             .to_ascii_lowercase()
             .starts_with("local-")
     }
+
+    /// The id the new-chat backend takes for this login. It is a UI-side key
+    /// (bridge + login), not a Beeper wire id: one bridge can have several
+    /// logins (Slack workspaces), and the provisioning API takes `login_id`.
+    pub fn account_id(&self) -> String {
+        match self
+            .login_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|login| !login.is_empty())
+        {
+            Some(login) => format!("{}/{}", self.bridge_id, login),
+            None => self.bridge_id.clone(),
+        }
+    }
+}
+
+impl Account {
+    /// Split [`Account::account_id`] back into the bridge and login a live
+    /// backend needs for provisioning.
+    pub fn split_account_id(account_id: &str) -> (&str, Option<&str>) {
+        match account_id.split_once('/') {
+            Some((bridge, login)) => (bridge, Some(login)),
+            None => (account_id, None),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

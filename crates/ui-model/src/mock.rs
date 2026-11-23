@@ -980,6 +980,46 @@ impl MockBackend {
     pub fn chat(&self, chat_id: &str) -> Option<&Chat> {
         self.chats.iter().find(|c| c.id == chat_id)
     }
+
+    /// The dialog's contact book for one mock account.
+    ///
+    /// Half of it is real: every DM this account already has on the network
+    /// becomes a contact that carries its chat id, so "open the existing DM"
+    /// is exercised against the fixture rather than a stub. The rest are people
+    /// with no chat yet, so both branches of the start action are reachable
+    /// (booplet-k6o).
+    pub fn contact_book(&self, account_id: &str) -> Option<crate::new_chat::ContactBook> {
+        let account = self
+            .accounts
+            .iter()
+            .find(|a| a.account_id() == account_id)?;
+        let mut book = crate::new_chat::ContactBook::new(account_id, account.network);
+        book.caps = crate::new_chat::ContactCaps {
+            contact_list: true,
+            resolve: true,
+            any_phone: false,
+            search: true,
+            create_dm: true,
+        };
+        let mut known: Vec<crate::new_chat::Contact> = self
+            .chats
+            .iter()
+            .filter(|c| c.is_dm && c.network == account.network)
+            .take(4)
+            .map(|c| {
+                crate::new_chat::Contact::new(
+                    format!("{}-{}", account.bridge_id, c.id),
+                    c.name.clone(),
+                    account_id,
+                    account.network,
+                )
+                .with_dm(c.id.clone())
+            })
+            .collect();
+        known.extend(new_people(account_id, account.network));
+        book.contacts = known;
+        Some(book)
+    }
 }
 
 impl Backend for MockBackend {
@@ -1044,6 +1084,90 @@ impl Backend for MockBackend {
     fn take_events(&self) -> Option<Receiver<crate::backend::BackendEvent>> {
         None
     }
+
+    // -- new chat (booplet-k6o) --------------------------------------------
+
+    fn contacts(&self, account_id: &str) -> crate::new_chat::ContactSource {
+        match self.contact_book(account_id) {
+            Some(book) => crate::new_chat::ContactSource::Ready(book),
+            None => crate::new_chat::ContactSource::Unavailable(format!(
+                "no mock account {account_id}"
+            )),
+        }
+    }
+
+    fn resolve_contact(&self, account_id: &str, query: &str) -> crate::new_chat::Lookup {
+        let Some(book) = self.contact_book(account_id) else {
+            return crate::new_chat::Lookup::Unavailable(format!("no mock account {account_id}"));
+        };
+        if let Some(found) = crate::new_chat::filter(&book.contacts, query).first() {
+            return crate::new_chat::Lookup::Found((*found).clone());
+        }
+        // A phone number on a network that DMs any number: the fixture must be
+        // able to start a chat with someone who is not in the address book.
+        if crate::new_chat::looks_like_phone(query) {
+            let id = crate::new_chat::digits(query);
+            let mut contact = crate::new_chat::Contact::new(
+                id.clone(),
+                format!("+{}", &id[id.len().saturating_sub(10)..]),
+                account_id,
+                book.network,
+            );
+            contact.identifiers = vec![query.trim().to_owned()];
+            return crate::new_chat::Lookup::Found(contact);
+        }
+        crate::new_chat::Lookup::NotFound(format!("No one on {} matches that", book.network.label()))
+    }
+
+    fn start_chat(&self, contact: &crate::new_chat::Contact) -> Option<crate::new_chat::StartOutcome> {
+        if let Some(chat_id) = contact.existing_dm() {
+            return Some(crate::new_chat::StartOutcome::Opened {
+                chat_id: chat_id.to_owned(),
+                created: false,
+            });
+        }
+        // A mock DM has no server row; the UI adds the local row from the
+        // contact, exactly as a live sync would add the real room later.
+        Some(crate::new_chat::StartOutcome::Opened {
+            chat_id: format!("dm-{}", crate::new_chat::digits(&contact.id)),
+            created: true,
+        })
+    }
+
+    fn can_start_chat(&self) -> bool {
+        true
+    }
+}
+
+/// Mock people who are not in the account yet: one per first-class network, so
+/// the dialog's "start a new DM" branch is always reachable.
+pub fn new_people(account_id: &str, network: Network) -> Vec<crate::new_chat::Contact> {
+    let (names, identifiers): (&[&str], &[&str]) = match network {
+        Network::WhatsApp => (
+            &["Priya Raman", "Tomás Oliveira"],
+            &["+1 415 555 0147", "+351 912 345 678"],
+        ),
+        Network::Sms => (&["Alex Chen", "(415) 555-0188"], &["+14155550188", "+14155550189"]),
+        Network::Signal => (&["Ruth Okafor"], &["+44 7700 900123"]),
+        Network::Telegram => (&["Nikolai Petrov", "@nikolai"], &["@nikolai", "+7 916 555 0101"]),
+        Network::Discord => (&["Sam#8812"], &["sam.8812"]),
+        Network::IMessage => (&["Grace Lin"], &["grace@example.com"]),
+        Network::Other => (&["Jamie Fox"], &["@jamie"]),
+    };
+    names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let identifier = identifiers.get(i).copied().unwrap_or_default();
+            crate::new_chat::Contact::new(
+                format!("{}-new-{i}", network.id()),
+                *name,
+                account_id,
+                network,
+            )
+            .with_identifiers(&[identifier])
+        })
+        .collect()
 }
 
 /// The accounts rail's fixtures, one per first-class network.

@@ -286,6 +286,10 @@ pub enum BackendEvent {
         msg_id: String,
         emoji: String,
     },
+    /// One step of the new-chat dialog (booplet-k6o): a contact book arrived, a
+    /// typed identifier resolved, or a DM was created. Only a live backend can
+    /// emit this; the mock answers synchronously through the trait.
+    NewChat(crate::new_chat::NewChatEvent),
 }
 
 pub trait Backend {
@@ -527,6 +531,42 @@ pub trait Backend {
 
     /// Leave a room. Live-write only; the next sync removes the row.
     fn leave_room(&self, _chat_id: &str) -> bool {
+        false
+    }
+
+    // -- new chat (booplet-k6o) --------------------------------------------
+    //
+    // Three questions, because starting a DM is a bridge operation and the
+    // bridge may not be reachable from this build at all: what contacts does
+    // this account have, what does typed text resolve to, and (write builds)
+    // open the DM. The wire protocol and per-network capabilities are in
+    // docs/research/k6o-new-chat.md.
+
+    /// One account's contacts. `Ready` for the mock's fixtures, `Loading` when
+    /// a live backend has started a fetch (the answer arrives as
+    /// [`BackendEvent::NewChat`]), `Unavailable` when there is no bridge
+    /// contact API for that account.
+    fn contacts(&self, _account_id: &str) -> crate::new_chat::ContactSource {
+        crate::new_chat::ContactSource::Unavailable(
+            crate::new_chat::NO_BRIDGE_REASON.to_owned(),
+        )
+    }
+
+    /// Turn a typed phone number/username into a contact on `account_id`.
+    fn resolve_contact(&self, _account_id: &str, _query: &str) -> crate::new_chat::Lookup {
+        crate::new_chat::Lookup::Unavailable(crate::new_chat::NO_BRIDGE_REASON.to_owned())
+    }
+
+    /// Open the DM for a contact: an existing room, or — in a build that may
+    /// write — a new one through the bridge. `None` refuses without a reason
+    /// to show (the UI's own gate already explained why).
+    fn start_chat(&self, _contact: &crate::new_chat::Contact) -> Option<crate::new_chat::StartOutcome> {
+        None
+    }
+
+    /// Whether this build may create a DM at all (the mock and `live-write`;
+    /// never the read-only live build).
+    fn can_start_chat(&self) -> bool {
         false
     }
 
