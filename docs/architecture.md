@@ -38,7 +38,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `live_map.rs` | the one Matrix/Beeper event → `Msg` mapper |
 | `live_diff.rs` | `TimelineWindow`: matrix-sdk-ui `VectorDiff`s → visible-row `TimelineChange`s |
 | `live_media.rs` | fetching thumbnails, originals and avatars through matrix-sdk's media cache |
-| `live_write.rs` | the only account-write module: sends, edits, reactions, receipts, typing, inbox writes, leave, `create_dm` (feature `live-write`) |
+| `live_write.rs` | the only account-write module: sends, the startup send-queue resume, edits, reactions, receipts, typing, inbox writes, leave, `create_dm` (feature `live-write`) |
 
 ### `crates/ui-rune/src`
 

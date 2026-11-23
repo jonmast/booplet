@@ -18,20 +18,24 @@
 // `ui-model`'s lib uses.
 #![recursion_limit = "512"]
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use booplet_ui_model::Outgoing;
 use booplet_ui_model::live_write::{
-    Upload, edit_message, leave_room, mark_read, react, redact_message, retry, send_attachment,
-    send_outgoing, send_reply, send_text, set_archived, set_marked_unread, set_muted, set_pinned,
-    set_typing,
+    Upload, edit_message, leave_room, mark_read, react, redact_message, resume_pending_sends,
+    retry, send_attachment, send_outgoing, send_reply, send_text, set_archived, set_marked_unread,
+    set_muted, set_pinned, set_typing,
 };
 use futures_util::StreamExt;
+use matrix_sdk::config::StoreConfig;
+use matrix_sdk::cross_process_lock::CrossProcessLockConfig;
 use matrix_sdk::ruma::events::AnySyncStateEvent;
 use matrix_sdk::ruma::events::RoomAccountDataEventType;
 use matrix_sdk::ruma::serde::Raw;
 use matrix_sdk::ruma::{event_id, mxc_uri, room_id, user_id};
 use matrix_sdk::test_utils::mocks::MatrixMockServer;
+use matrix_sdk::{Client, MemoryStore};
 use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
 use matrix_sdk_ui::eyeball_im::VectorDiff;
 use matrix_sdk_ui::timeline::{RoomExt, TimelineItem};
@@ -832,6 +836,190 @@ async fn a_failed_upload_retries_the_same_transaction_id() {
         "the retry re-uses the uploaded media"
     );
     assert_no_receipts_or_typing(&server).await;
+}
+
+// ---------------------------------------------------------------------------
+// booplet-kns: the SDK's persisted send queue across a restart
+// ---------------------------------------------------------------------------
+
+/// A client whose state store outlives it: handing the same `MemoryStore` to a
+/// second client is the restart in these tests (matrix-sdk's own send-queue
+/// reload test does the same).
+async fn client_with_store(server: &MatrixMockServer, store: &Arc<MemoryStore>) -> Client {
+    let store = store.clone();
+    server
+        .client_builder()
+        .on_builder(move |builder| {
+            builder.store_config(
+                StoreConfig::new(CrossProcessLockConfig::SingleProcess).state_store(store),
+            )
+        })
+        .build()
+        .await
+}
+
+/// Wait until the store lists a local echo for `txn` in `room_id`.
+async fn wait_for_stored_echo(client: &Client, room_id: &matrix_sdk::ruma::RoomId, txn: &str) {
+    for _ in 0..200 {
+        if let Ok(echoes) = client.send_queue().local_echoes().await
+            && echoes
+                .get(room_id)
+                .is_some_and(|rows| rows.iter().any(|echo| echo.transaction_id.as_str() == txn))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("the queued send was never persisted for {txn}");
+}
+
+#[tokio::test]
+async fn a_send_queued_before_the_restart_is_delivered_at_startup() {
+    let store = Arc::new(MemoryStore::new());
+    let server = MatrixMockServer::new().await;
+    server.mock_room_state_encryption().plain().mount().await;
+    let room_id = room_id!("!outbox-resume:example.org");
+    let client = client_with_store(&server, &store).await;
+    let room = server
+        .sync_room(&client, JoinedRoomBuilder::new(room_id))
+        .await;
+
+    // A queue that is off persists the request but never sends it: the state a
+    // crash between "queued" and "delivered" leaves behind.
+    client.send_queue().set_enabled(false).await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let (_items, mut stream) = timeline.subscribe().await;
+    send_text(&timeline, "queued before the restart")
+        .await
+        .expect("queue the message");
+    let (txn, _) = first_local_echo(&mut stream).await;
+    wait_for_stored_echo(&client, room_id, &txn).await;
+    assert!(
+        send_requests(&server).await.is_empty(),
+        "the disabled queue must not have sent anything"
+    );
+
+    // The restart: drop every handle, then open a new client on the same store.
+    drop(stream);
+    drop(timeline);
+    drop(room);
+    drop(client);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    server
+        .mock_room_send()
+        .ok(event_id!("$after-restart"))
+        .up_to_n_times(1)
+        .mount()
+        .await;
+    let restarted = client_with_store(&server, &store).await;
+    resume_pending_sends(&restarted).await;
+    wait_for_sends(&server, 1).await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 1, "the persisted send resumed by itself");
+    assert_eq!(
+        sends[0].0, txn,
+        "a resumed send keeps its transaction id, so the server de-duplicates"
+    );
+    assert_eq!(sends[0].1["body"], json!("queued before the restart"));
+}
+
+#[tokio::test]
+async fn a_failed_send_from_a_previous_run_is_visible_and_retryable() {
+    let store = Arc::new(MemoryStore::new());
+    let server = MatrixMockServer::new().await;
+    server.mock_room_state_encryption().plain().mount().await;
+    let room_id = room_id!("!outbox-failed:example.org");
+    let client = client_with_store(&server, &store).await;
+    let room = server
+        .sync_room(&client, JoinedRoomBuilder::new(room_id))
+        .await;
+
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let (_items, mut stream) = timeline.subscribe().await;
+    server
+        .mock_room_send()
+        .error_too_large()
+        .up_to_n_times(1)
+        .mount()
+        .await;
+    send_text(&timeline, "still failed afterwards")
+        .await
+        .expect("queue the message");
+    let (txn, _) = first_local_echo(&mut stream).await;
+    wait_for_sends(&server, 1).await;
+    // The failed status is written to the store with the echo; wait for the
+    // timeline to show it before pulling the plug.
+    for _ in 0..200 {
+        let failed = timeline.items().await.iter().any(|item| {
+            item.as_event().is_some_and(|event| {
+                event.transaction_id().is_some_and(|id| id.as_str() == txn)
+                    && matches!(
+                        event.send_state(),
+                        Some(matrix_sdk_ui::timeline::EventSendState::SendingFailed { .. })
+                    )
+            })
+        });
+        if failed {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    drop(stream);
+    drop(timeline);
+    drop(room);
+    drop(client);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    // Reopening the chat after the restart shows the pending row, with its send
+    // handle, without any extra journal: the timeline reloads the echo.
+    let restarted = client_with_store(&server, &store).await;
+    let room = restarted
+        .get_room(room_id)
+        .expect("the store restored the room");
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let echo = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(event) = timeline.items().await.iter().find_map(|item| {
+                let event = item.as_event()?;
+                event
+                    .transaction_id()
+                    .is_some_and(|id| id.as_str() == txn)
+                    .then(|| event.clone())
+            }) {
+                return event;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the restored echo timeout");
+    let handle = echo
+        .local_echo_send_handle()
+        .expect("a restored echo still exposes its retry handle");
+    assert_eq!(
+        send_requests(&server).await.len(),
+        1,
+        "a wedged send is not retried silently at startup"
+    );
+
+    server
+        .mock_room_send()
+        .ok(event_id!("$retried-after-restart"))
+        .up_to_n_times(1)
+        .mount()
+        .await;
+    retry(&timeline, &handle).await.expect("unwedge");
+    wait_for_sends(&server, 2).await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 2, "one failed attempt and one retry");
+    assert_eq!(
+        sends[0].0, sends[1].0,
+        "the retry reuses the transaction id"
+    );
+    assert_eq!(sends[1].1["body"], json!("still failed afterwards"));
 }
 
 // ---------------------------------------------------------------------------

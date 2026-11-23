@@ -181,6 +181,16 @@ state. A caption on a media type whose `caption` level is not supported (for
 example gmessages RCS) is sent as a following `m.text` instead of an MSC2530
 caption; the bridge then has nothing to reject.
 
+**The send outbox is the SDK's, and it survives restarts** (booplet-kns).
+matrix-sdk persists each queued request — text, reply relation and a pending
+upload's bytes — in the SQLite state store, so nothing is journaled twice. At
+session start the gated transport calls
+`SendQueue::respawn_tasks_for_rooms_with_unsent_requests()`, which delivers
+what an earlier run queued, in order and with the same transaction ids (the
+homeserver de-duplicates a send that actually arrived). A send that failed
+reopens as a failed local echo in its chat; `note_echoes` re-registers its
+handle and the bubble's retry unwedges it in place.
+
 Known refinements are tracked separately: booplet-8af owns favourite ordering
 (the pin write itself is in). Multi-file sends go as one media event per file,
 not an MSC4274 gallery event. Agents test write paths against mock servers only;

@@ -773,6 +773,20 @@ async fn run_client(
     if let Ok(mut slot) = shared.client.lock() {
         *slot = Some(client.clone());
     }
+    // Resume the sends a previous run persisted (booplet-kns). The SDK store
+    // keeps queued/failed requests and the bytes of a pending upload; without
+    // this call they only resume when their chat's queue is first opened. The
+    // gated transport owns the call, because resuming a send is an account
+    // write; the read-only builds cannot compile it.
+    #[cfg(feature = "live-write")]
+    {
+        let resumed = std::time::Instant::now();
+        crate::live_write::resume_pending_sends(&client).await;
+        trace(format_args!(
+            "outbox: resumed persisted sends in {:?}",
+            resumed.elapsed()
+        ));
+    }
     let name = account_label(&record.user_id);
     if let Ok(mut n) = shared.account_name.lock() {
         *n = name.clone();

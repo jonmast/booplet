@@ -13,8 +13,9 @@
 //! [`react`], [`retry`], [`edit_message`], [`redact_message`], [`mark_read`],
 //! [`set_typing`], the inbox writers ([`set_archived`], [`set_pinned`],
 //! [`set_low_priority`], [`set_muted`], [`set_marked_unread`]), [`leave_room`],
-//! [`create_dm`] (the new-chat dialog's bridge call) and the [`Outbox`] that
-//! remembers the `SendHandle` behind a local echo.
+//! [`create_dm`] (the new-chat dialog's bridge call), [`resume_pending_sends`]
+//! (the startup re-activation of the SDK's persisted queue) and the [`Outbox`]
+//! that remembers the `SendHandle` behind a local echo.
 //! Every write names exactly the event, room or account-data key the user acted
 //! on; nothing here walks the room to mutate other rows.
 //!
@@ -36,6 +37,14 @@
 //! shows `Sending → Sent → Failed` without a second copy of the message. The
 //! attachment is queued the same way (`use_send_queue`), so it has one local
 //! echo and one `SendHandle` to retry.
+//!
+//! The queue is the SDK's, and it is durable: the SQLite state store keeps
+//! every queued/failed request (and a pending upload's bytes in the media
+//! cache), so [`resume_pending_sends`] at session start delivers what a
+//! previous run queued, in order and with the same transaction ids. A failed
+//! send reopens as a failed local echo in its chat; `note_echoes` registers its
+//! handle and [`retry`] unwedges it in place. Nothing here writes a second
+//! journal that could disagree with the SDK's after a crash.
 //!
 //! Nothing here talks to a homeserver by itself; the tests use matrix-sdk's
 //! in-process mock homeserver (`MatrixMockServer`, wiremock), never an account.
@@ -708,6 +717,27 @@ fn check_body(body: &str) -> Result<(), SendError> {
         ));
     }
     Ok(())
+}
+
+/// Resume the sends the SDK persisted from an earlier run.
+///
+/// matrix-sdk already persists every queued request (text, reply relation and
+/// the bytes of a pending media upload) in the SQLite state store, including
+/// whether it failed. Without this call the store's unsent requests only resume
+/// when their room's send queue is opened for the first time — i.e. when the
+/// user reopens that chat. Calling it once at session start re-spawns the queue
+/// for every room with unsent work, so a message queued before a crash or power
+/// loss is delivered on the next launch with its original transaction id (the
+/// homeserver de-duplicates a send that actually arrived).
+///
+/// This lives in the gated write transport because it resumes account writes;
+/// the read-only builds never compile it. It is a no-op when the queue is
+/// disabled, and a no-op when nothing is pending.
+pub async fn resume_pending_sends(client: &matrix_sdk::Client) {
+    client
+        .send_queue()
+        .respawn_tasks_for_rooms_with_unsent_requests()
+        .await;
 }
 
 /// Retry a failed local echo in place.
