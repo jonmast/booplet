@@ -1197,6 +1197,12 @@ impl AppState {
         }
     }
 
+    /// The newest event the reader has seen: the last visible row, or the
+    /// newest row while the pinned viewport is at the end.
+    fn read_target(&self) -> Option<usize> {
+        crate::read_policy::target(&self.timeline, self.read_visible_end, self.at_bottom)
+    }
+
     /// Start the debounced read marker for the open chat, if the reader is at
     /// its newest event. `tx` schedules the wake that fires it; a pending
     /// marker is kept as-is, because the deadline belongs to the latest event
@@ -1208,14 +1214,13 @@ impl AppState {
         if !self.backend.is_live() || !self.can_write() || !self.read_conditions().eligible() {
             return;
         }
-        let Some(index) = crate::read_policy::target(
-            &self.timeline,
-            self.read_visible_end,
-            self.at_bottom,
-        ) else {
+        let Some(index) = self.read_target() else {
             return;
         };
-        if !self.read_sent.advances(&self.selected, &self.timeline, index) {
+        if !self
+            .read_sent
+            .advances(&self.selected, &self.timeline, index)
+        {
             return;
         }
         // The debounce runs on the frame clock (`last_frame`, this frame's `t`
@@ -1236,18 +1241,17 @@ impl AppState {
         if !self.backend.is_live() || !self.can_write() || !self.read_conditions().eligible() {
             return;
         }
-        let Some(index) = crate::read_policy::target(
-            &self.timeline,
-            self.read_visible_end,
-            self.at_bottom,
-        ) else {
+        let Some(index) = self.read_target() else {
             return;
         };
         let Some(row) = self.timeline.get(index) else {
             return;
         };
         let (event_id, ts) = (row.id.clone(), row.ts);
-        if !self.read_sent.advances(&self.selected, &self.timeline, index) {
+        if !self
+            .read_sent
+            .advances(&self.selected, &self.timeline, index)
+        {
             return;
         }
         // The privacy switch chooses `m.read.private`: it still syncs the

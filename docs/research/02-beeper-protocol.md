@@ -600,8 +600,12 @@ Semantics that are easy to get wrong:
   keeps the timestamp so it doesn't resurrect the archive.
 - **Pin == favourite.** Same tag, shared with other Matrix clients. Multiple pins sort by
   `order`.
-- **Mute also sets a homeserver push rule** (`global`/`room`/`{roomId}`) so notifications
-  stop even for clients that ignore `com.beeper.mute`.
+- **Mute also sets a homeserver push rule** (`global`/`room`/`{roomId}`, actions `[]`, then
+  `…/enabled {"enabled": true}`) so notifications stop even for clients that ignore
+  `com.beeper.mute`. Unmute deletes that rule; `M_NOT_FOUND` means already unmuted. Source: the
+  reference client's `setRoomMuteRule`/`muteChat` in
+  [`SwiftBeeper/Matrix/internal/dispatch/mute.go`](https://github.com/SilverMarcs/SwiftBeeper/blob/main/Matrix/internal/dispatch/mute.go).
+  Booplet writes exactly this pair (`ui-model/src/live_write.rs::set_muted`).
 - Hungryserv additionally offers a one-shot endpoint that updates all of it atomically:
   ```http
   PUT /_matrix/client/unstable/com.beeper.inbox/user/{userId}/rooms/{roomId}/inbox_state

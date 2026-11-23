@@ -338,9 +338,7 @@ impl Portal {
     /// `RemoveNotification(id)`; the portal ignores an id it does not know.
     async fn withdraw(&self, chat_id: &str) -> zbus::Result<()> {
         let body = (crate::notify::notify_tag_for(chat_id),);
-        let call = self
-            .proxy
-            .call::<_, _, ()>("RemoveNotification", &body);
+        let call = self.proxy.call::<_, _, ()>("RemoveNotification", &body);
         match tokio::time::timeout(RPC_TIMEOUT, call).await {
             Ok(result) => result,
             Err(_) => Err(zbus::Error::Failure("RemoveNotification timed out".into())),

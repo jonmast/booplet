@@ -80,10 +80,11 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `media_save.rs` | Save to Downloads and the PNG encoder |
 | `info_panel.rs` | chat-info breakpoint, people and shared-media lists |
 | `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state (the matcher itself is re-exported from `ui-model`) |
-| `notify.rs` | notification policy and the `Desktop` seam |
+| `notify.rs` | notification policy, the `Desktop` seam and withdrawal |
+| `read_policy.rs` | when a chat counts as read: focus/visibility/scroll conditions, the debounce, the monotonic per-chat marker |
 | `notify_desktop.rs` | the real notifier: XDG portal / `org.freedesktop.Notifications` over D-Bus (Linux; booplet-184) |
 | `tray.rs` | close to tray: Rune's StatusNotifierItem, the tray-host probe and the one close policy (booplet-e16) |
-| `settings.rs` | the settings model and the versioned store |
+| `settings.rs` | the settings model and the versioned store (incl. "Send read receipts") |
 | `wizard.rs`, `wizard_flows.rs`, `wizard_fields.rs`, `wizard_login.rs`, `wizard_qr.rs` | accounts surface, sign-in, add-account flows (mock-only), field validation, the QR picture |
 | `mac.rs` | macOS seams: menu bar, titlebar inset |
 | `*_scenes.rs`, `timeline_fixtures.rs` | headless `--scene` entry points and their fixtures |
@@ -143,6 +144,11 @@ and `reactions_live_write`. Fixtures are in `tests/fixtures/`.
   - The UI half of the gate: `AppState::can_write` is
     `cfg!(feature = "live-write") && backend.can_send()` on a live backend, and every hand-off in
     `ui-rune/src/write_live.rs` compiles to `false` without the feature.
+  - **Read markers** (`read_policy.rs`, booplet-9yd) are sent only while the reader is focused on
+    the newest event of the chat on screen: a 0.75 s debounce after focus, visibility and the
+    scroll position agree, a per-chat monotonic marker, and `m.read.private` when the Privacy
+    page's "Send read receipts" is off. Mute writes the Beeper account data *and* the room push
+    rule, so it also silences other clients.
 
 ## 3. Responsive shell
 

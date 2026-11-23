@@ -960,7 +960,8 @@ impl Default for StoredPrivacy {
 /// serde's default for a missing bool must be Beeper's "on", not `false`.
 fn yes() -> bool {
     true
-}#[cfg(test)]
+}
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -989,7 +990,10 @@ mod tests {
         )
         .unwrap();
         let settings = Settings::load_from(&path);
-        assert!(settings.privacy.read_receipts, "an older file keeps receipts on");
+        assert!(
+            settings.privacy.read_receipts,
+            "an older file keeps receipts on"
+        );
 
         let mut settings = Settings::memory();
         settings.attach_store(&path);

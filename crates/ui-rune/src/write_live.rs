@@ -884,10 +884,7 @@ mod tests {
         let id = state.selected.clone();
         state.chats[0].unread = 3;
         state.update(
-            AppMsg::Backend(BackendEvent::TimelineReset {
-                chat_id: id,
-                rows,
-            }),
+            AppMsg::Backend(BackendEvent::TimelineReset { chat_id: id, rows }),
             &mut Tx::default(),
         );
         (state, reads)

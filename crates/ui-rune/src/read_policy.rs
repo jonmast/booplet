@@ -241,11 +241,7 @@ mod tests {
             Some(0),
             "a single visible row names its own event"
         );
-        assert_eq!(
-            target(&rows, None, false),
-            None,
-            "nothing is on screen yet"
-        );
+        assert_eq!(target(&rows, None, false), None, "nothing is on screen yet");
         // At the bottom the pinned viewport decides, and a local echo after the
         // newest event is never named.
         assert_eq!(target(&rows, None, true), Some(2));
@@ -289,7 +285,10 @@ mod tests {
         assert_eq!(markers.len(), MAX_CHATS);
         assert!(markers.get("room-0").is_none(), "the oldest fell out");
         markers.record("room-5", "$newer", 1000);
-        assert_eq!(markers.get("room-5").map(|m| m.event_id.as_str()), Some("$newer"));
+        assert_eq!(
+            markers.get("room-5").map(|m| m.event_id.as_str()),
+            Some("$newer")
+        );
         assert_eq!(markers.len(), MAX_CHATS, "one entry per chat");
     }
 

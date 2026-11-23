@@ -181,12 +181,43 @@ state. A caption on a media type whose `caption` level is not supported (for
 example gmessages RCS) is sent as a following `m.text` instead of an MSC2530
 caption; the bridge then has nothing to reject.
 
-Known refinements are tracked separately: booplet-9yd owns the mark-read
-*policy* (window focus, scroll position, a private-receipts preference) and the
-Matrix push-rule half of mute; booplet-8af owns favourite ordering (the pin
-write itself is in). Multi-file sends go as one media event per file, not an
-MSC4274 gallery event. Agents test write paths against mock servers only; the
-user verifies them live.
+Known refinements are tracked separately: booplet-8af owns favourite ordering
+(the pin write itself is in). Multi-file sends go as one media event per file,
+not an MSC4274 gallery event. Agents test write paths against mock servers only;
+the user verifies them live.
+
+## Read state, privacy and mute
+
+- **A chat is marked read only while it is being read** (`booplet-9yd`,
+  `crates/ui-rune/src/read_policy.rs`). The receipt waits 0.75 s of the reader
+  staying on the newest event, with the window focused, on screen (not hidden to
+  the tray) and the timeline at its end; the narrow layout's inbox page does not
+  count as the chat. Scrolling up sends nothing new, and the newest event already
+  reported is remembered per chat, so a tick-only batch, a repaired page or a
+  chat switched away and back never repeats or rewinds the marker. The write
+  itself is one `POST /rooms/{id}/read_markers` (`m.read` + `m.fully_read`) plus
+  clearing `m.marked_unread`.
+- **"Send read receipts"** (Privacy, on by default, persisted) switches the
+  receipt to `m.read.private`: it still syncs the position to this account's own
+  devices, but the other side is never told. `m.fully_read` is written either way.
+- **Mute has both halves** now: `com.beeper.mute` (the Beeper UI) and the
+  room-scoped push rule `global`/`room`/`{roomId}` with no actions, enabled
+  (deleted on unmute), which is what makes the homeserver stop pushing to
+  clients that ignore the Beeper account data. Shape per
+  [research/02-beeper-protocol.md](research/02-beeper-protocol.md) §3.4 and the
+  reference client's `setRoomMuteRule`.
+- **A read chat's desktop note is withdrawn** (`booplet-48e`'s read path): the
+  portal gets `RemoveNotification(chat:…)`, the daemon `CloseNotification(id)`.
+
+**The user's live check (write build, never run by an agent):** open a chat with
+unread messages and leave it focused at the bottom → it reads on the phone and in
+another Beeper client after ~1 s; leave it unfocused or hidden to the tray, or
+scroll up → it stays unread; turn "Send read receipts" off and read a chat → the
+position syncs to your other devices but the contact does not see "read"; mute a
+chat → the phone stops notifying for it, unmute → notifications return. Note
+that bridged networks forward read state unevenly (Google Messages DMs do,
+WhatsApp groups may not); a chat whose note was still on screen should disappear
+when it is marked read.
 
 ## Desktop notifications
 
@@ -280,10 +311,14 @@ to-device events only; nothing is posted to a room.
 
 Open, tracked:
 
-- Write build incomplete (see above): booplet-sr9, booplet-9yd.
+- Write build incomplete (see above): booplet-sr9. Read state, private receipts
+  and the mute push rule are implemented (booplet-9yd) and need the user's live
+  check.
 - Desktop notifications (booplet-184) and close to tray (booplet-e16) wait on the user's live
   check; macOS/Windows notification delivery is still a follow-up.
-- A notification is not withdrawn when its chat is read or the window comes forward.
+- A notification is withdrawn when its chat is *read* here (booplet-48e's read
+  path); the "window came forward" and "another client read it" paths are still
+  open.
 - Search: in-chat over full history (booplet-qcv) is implemented and mock-tested; it still
   needs the user's read-only live check. Global message search is booplet-2th.
 - New chat from the + button: booplet-k6o.
