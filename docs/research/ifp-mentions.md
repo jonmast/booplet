@@ -101,9 +101,9 @@ with the display name and emits
 
 ### Signal — `pkg/msgconv/matrixfmt/`
 
-`matrixfmt/convert.go:26-40` again returns `content.Body` unless
+`matrixfmt/convert.go:27-45` again returns `content.Body` unless
 `Format == event.FormatHTML`, passing `content.Mentions` as `AllowedMentions`.
-`matrixfmt/html.go:353-378` (`linkToString`) accepts an anchor whose parsed sigil
+`matrixfmt/html.go:354-384` (`linkToString`) accepts an anchor whose parsed sigil
 is `@`, returns the anchor text when the id is not in `AllowedMentions`, and
 otherwise emits a Signal `BodyRange` mention (the body carries U+FFFC there;
 inbound Signal converts it back to the name, `signalfmt/convert_test.go:77-90`).
@@ -113,7 +113,7 @@ Again **pill + m.mentions**; the body display name is the fallback.
 
 `parseMatrixHTML` requires `Format == HTML && len(FormattedBody) > 0`, passes
 `content.Mentions.UserIDs` as the allowed list, and collects
-`discordgo.MessageAllowedMentions.Users` (`formatter.go:242-258`). `pillConverter`
+`discordgo.MessageAllowedMentions.Users` (`formatter.go:242-259`). `pillConverter`
 returns the display name for an id missing from the allowed list and otherwise
 `<@discord_id>` plus an allowed-mention entry (`formatter.go:140-160`). Same
 requirement: **pill + m.mentions**. Inbound Discord mentions become
