@@ -48,6 +48,14 @@ fn shift_tab(rt: &mut Runtime<AppState>) {
     );
 }
 
+fn type_text(rt: &mut Runtime<AppState>, text: &str) {
+    rt.key(KeyEvent {
+        key: Key::Text(text.into()),
+        mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+}
+
 fn cmd_shift() -> Mods {
     Mods {
         cmd: true,
@@ -317,6 +325,134 @@ fn ctrl_shift_e_archives_every_read_chat_but_pins() {
             .any(|t| t.text.contains("Archived 2")),
         "one toast reports the batch"
     );
+}
+
+/// The newest message the keyboard selection starts on.
+fn newest(s: &AppState) -> String {
+    s.timeline
+        .iter()
+        .rev()
+        .find(|m| !m.notice && !m.redacted)
+        .map(|m| m.id.clone())
+        .expect("the fixture has messages")
+}
+
+#[test]
+fn ctrl_shift_arrows_select_messages_and_step_through_them() {
+    let mut rt = runtime(1000.0, 800.0);
+    let last = newest(&rt.state);
+    press(&mut rt, Key::Down, cmd_shift());
+    assert_eq!(rt.state.actions_msg.as_deref(), Some(last.as_str()));
+    let before = rt
+        .state
+        .timeline
+        .iter()
+        .position(|m| m.id == last)
+        .unwrap_or(0);
+    press(&mut rt, Key::Up, cmd_shift());
+    let selected = rt.state.actions_msg.clone().unwrap_or_default();
+    let at = rt
+        .state
+        .timeline
+        .iter()
+        .position(|m| m.id == selected)
+        .unwrap_or(before);
+    assert_eq!(at + 1, before, "Up selects the message above");
+}
+
+#[test]
+fn ctrl_shift_m_opens_the_message_menu_and_return_reacts() {
+    let mut rt = runtime(1000.0, 800.0);
+    let last = newest(&rt.state);
+    press(&mut rt, Key::Command('M'), cmd_shift());
+    assert_eq!(
+        rt.state.menus.message.as_deref(),
+        Some(last.as_str()),
+        "the selected message's menu opens"
+    );
+    assert_eq!(
+        focused_key(&rt),
+        Some(format!(
+            "message-menu-item-{}",
+            booplet_rune::timeline_menu::first_item_key(rt.state.can_react(), &last)
+        )),
+        "the menu focuses its first item (the first quick reaction)"
+    );
+    // Return on the focused quick reaction adds it to the message: react with
+    // no pointer, no picker.
+    press(&mut rt, Key::Enter, Mods::default());
+    let reacted = rt
+        .state
+        .timeline
+        .iter()
+        .find(|m| m.id == last)
+        .is_some_and(|m| m.reactions.iter().any(|r| r.mine));
+    assert!(reacted, "the reaction landed on the selected message");
+}
+
+#[test]
+fn ctrl_shift_r_replies_to_the_selected_message_and_sends() {
+    let mut rt = runtime(1000.0, 800.0);
+    press(&mut rt, Key::Command('R'), cmd_shift());
+    assert!(rt.state.mode.is_some(), "reply mode started");
+    assert!(rt.state.composer.focused, "the composer takes the reply");
+    type_text(&mut rt, "on my way");
+    press(&mut rt, Key::Enter, Mods::default());
+    let sent = rt
+        .state
+        .timeline
+        .iter()
+        .find(|m| m.id.ends_with("-local-0"))
+        .expect("the reply was sent");
+    assert_eq!(sent.body, "on my way");
+    assert!(sent.reply.is_some(), "the sent message carries its quote");
+}
+
+#[test]
+fn ctrl_shift_c_copies_the_selected_message() {
+    let mut rt = runtime(1000.0, 800.0);
+    let clipboard = rune::clipboard::memory();
+    rt.use_clipboard(&clipboard);
+    // Pick a message with text so the copy has something to put down.
+    let target = rt
+        .state
+        .timeline
+        .iter()
+        .rev()
+        .find(|m| !m.body.is_empty() && !m.notice)
+        .map(|m| (m.id.clone(), m.body.clone()))
+        .expect("a text message");
+    rt.state.actions_msg = Some(target.0.clone());
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, Key::Command('C'), cmd_shift());
+    assert_eq!(
+        clipboard.text().as_deref().map(String::as_str),
+        Some(target.1.as_str()),
+        "the message's own text, not the draft"
+    );
+}
+
+#[test]
+fn ctrl_shift_o_opens_the_selected_message_media() {
+    let mut rt = runtime(1000.0, 800.0);
+    let last = newest(&rt.state);
+    press(&mut rt, Key::Down, cmd_shift());
+    press(&mut rt, Key::Command('O'), cmd_shift());
+    assert_eq!(
+        rt.state.lightbox.as_deref(),
+        Some(last.as_str()),
+        "the newest message is the image the fixture ends on"
+    );
+}
+
+#[test]
+fn escape_closes_the_message_menu_one_layer_at_a_time() {
+    let mut rt = runtime(1000.0, 800.0);
+    press(&mut rt, Key::Command('M'), cmd_shift());
+    assert!(rt.state.menus.message.is_some());
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.menus.message.is_none(), "one layer per Escape");
 }
 
 #[test]

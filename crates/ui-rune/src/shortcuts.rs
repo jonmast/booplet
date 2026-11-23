@@ -98,6 +98,18 @@ pub enum Action {
     CloseLayer,
     /// The message menu from the keyboard (Menu key / Shift+F10).
     MessageMenu,
+    /// Step the message selection by ±1 (⌘⇧↑/↓).
+    SelectMessage(i32),
+    /// Open the selected message's menu (⌘⇧M).
+    MessageActions,
+    /// Reply to the selected message, else the newest (⌘⇧R).
+    ReplyLast,
+    /// Copy the selected message's text (⌘⇧C).
+    CopySelected,
+    /// Open the selected message's media (⌘⇧O).
+    OpenSelectedMedia,
+    /// Open the selected message's first link (⌘⇧H).
+    OpenSelectedLink,
     PageUp,
     PageDown,
     Top,
@@ -502,6 +514,62 @@ pub static ROWS: &[Shortcut] = &[
         "Newest message",
         "The end of the conversation",
     ),
+    row(
+        Action::SelectMessage(-1),
+        "mod+shift+up",
+        Group::Timeline,
+        When::Anywhere,
+        "Previous message",
+        "Selects the message above and shows its actions; the bar marks it",
+    ),
+    row(
+        Action::SelectMessage(1),
+        "mod+shift+down",
+        Group::Timeline,
+        When::Anywhere,
+        "Next message",
+        "Selects the message below; with nothing selected, the newest",
+    ),
+    row(
+        Action::MessageActions,
+        "mod+shift+m",
+        Group::Timeline,
+        When::Anywhere,
+        "Message actions",
+        "The selected message's menu: react, reply, copy, open media, source",
+    ),
+    row(
+        Action::ReplyLast,
+        "mod+shift+r",
+        Group::Timeline,
+        When::Anywhere,
+        "Reply to the selected message",
+        "The newest message when nothing is selected",
+    ),
+    row(
+        Action::CopySelected,
+        "mod+shift+c",
+        Group::Timeline,
+        When::Anywhere,
+        "Copy the selected message",
+        "Its text, not the draft",
+    ),
+    row(
+        Action::OpenSelectedMedia,
+        "mod+shift+o",
+        Group::Timeline,
+        When::Anywhere,
+        "Open the selected message's media",
+        "The lightbox for a picture or clip; a voice note plays",
+    ),
+    row(
+        Action::OpenSelectedLink,
+        "mod+shift+h",
+        Group::Timeline,
+        When::Anywhere,
+        "Open the selected message's link",
+        "The first URL in the message",
+    ),
     // -- the message field's own chords (never claimed) ------------------------
     row(
         Action::Field,
@@ -818,6 +886,12 @@ pub fn action_for_on(e: &KeyEvent, s: &AppState, platform: KeyPlatform) -> Optio
                     | Action::ArchiveAllRead
                     | Action::JumpUnread
                     | Action::MarkUnreadCurrent
+                    | Action::SelectMessage(_)
+                    | Action::MessageActions
+                    | Action::ReplyLast
+                    | Action::CopySelected
+                    | Action::OpenSelectedMedia
+                    | Action::OpenSelectedLink
                     | Action::ToggleArchiveSpace
                     | Action::FocusInbox
                     | Action::CompactBack
@@ -1000,6 +1074,30 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
                 }
                 None => false,
             }
+        }
+        Action::SelectMessage(step) => {
+            s.update(AppMsg::SelectMessage(step), tx);
+            true
+        }
+        Action::MessageActions => {
+            s.update(AppMsg::MessageActions, tx);
+            true
+        }
+        Action::ReplyLast => {
+            s.update(AppMsg::ReplyLast, tx);
+            true
+        }
+        Action::CopySelected => {
+            s.update(AppMsg::CopySelected, tx);
+            true
+        }
+        Action::OpenSelectedMedia => {
+            s.update(AppMsg::OpenSelectedMedia, tx);
+            true
+        }
+        Action::OpenSelectedLink => {
+            s.update(AppMsg::OpenSelectedLink, tx);
+            true
         }
         Action::PageUp => {
             tx.scroll_page(crate::keys::TimelineKey::new(&s.selected).as_str(), -1);

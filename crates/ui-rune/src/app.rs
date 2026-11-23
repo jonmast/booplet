@@ -203,6 +203,21 @@ pub enum AppMsg {
     /// `None`. A click on a bubble opens it (a row-level hover handler would
     /// swallow presses and text-selection drags inside the row).
     ShowActions(Option<String>),
+    /// Keyboard message selection: step the pinned action bar / selection by ±1
+    /// through the loaded timeline (Ctrl+Shift+↑/↓). No selection starts on the
+    /// newest message.
+    SelectMessage(i32),
+    /// Open the selected (else newest) message's menu from the keyboard.
+    MessageActions,
+    /// Reply to the selected message, else the newest one (Ctrl+Shift+R).
+    ReplyLast,
+    /// Copy the selected message's text (Ctrl+Shift+C).
+    CopySelected,
+    /// Open the selected message's media in the lightbox, or play its voice note
+    /// (Ctrl+Shift+O).
+    OpenSelectedMedia,
+    /// Open the selected message's first link (Ctrl+Shift+H).
+    OpenSelectedLink,
     /// Jump to the message a reply quote points at: scroll it into view and
     /// ring it for a moment. A no-op (plus a toast) when the original is not in
     /// the loaded page.
@@ -1661,6 +1676,12 @@ impl AppState {
             }
             AppMsg::Submit => self.submit(tx),
             AppMsg::ShowActions(id) => self.actions_msg = id,
+            AppMsg::SelectMessage(step) => self.select_message(step, tx),
+            AppMsg::MessageActions => self.message_actions(tx),
+            AppMsg::ReplyLast => self.reply_last(tx),
+            AppMsg::CopySelected => self.copy_selected(tx),
+            AppMsg::OpenSelectedMedia => self.open_selected_media(tx),
+            AppMsg::OpenSelectedLink => self.open_selected_link(tx),
             AppMsg::JumpTo(id) => self.jump_to(&id, tx),
             AppMsg::DeleteLocally(id) => self.delete_locally(&id),
             AppMsg::ExpandReactions(id) => {
@@ -1672,6 +1693,14 @@ impl AppState {
                 self.menus.message = id;
                 self.menus.picker = None;
                 self.menus.reactors = None;
+                if let Some(id) = self.menus.message.as_deref() {
+                    self.actions_msg = Some(id.to_string());
+                    // The menu opens on its first item, so the Menu key, the
+                    // toolbar chord and a right-click all land in a focused
+                    // menu: arrows move, Return presses (booplet-x0u).
+                    let key = crate::timeline_menu::first_item_key(self.can_react(), id);
+                    tx.focus_when_shown(crate::keys::MessageMenuItemKey::new(key).as_str(), true);
+                }
             }
             AppMsg::ReactionPicker(id) => {
                 if !self.can_react() {
@@ -1680,6 +1709,16 @@ impl AppState {
                 self.menus.picker = id;
                 self.menus.message = None;
                 self.menus.reactors = None;
+                if let Some(id) = self.menus.picker.as_deref() {
+                    tx.focus_when_shown(
+                        crate::keys::ReactionPickerCellKey::new(format!(
+                            "{id}-{}",
+                            crate::timeline_menu::QUICK[0]
+                        ))
+                        .as_str(),
+                        true,
+                    );
+                }
             }
             AppMsg::OpenReactors {
                 msg_id,
@@ -3237,6 +3276,141 @@ impl AppState {
     /// Copy one message's text, or its first link, to the clipboard. This is a
     /// local read of what is already on screen, so the read-only live account
     /// allows it (GTK's menu did too).
+    /// Ctrl+Shift+↑/↓: move the keyboard selection through the loaded timeline.
+    /// The pinned action bar (`actions_msg`) is the selection: it shows which
+    /// message the chords act on, and the scroll follows it. The composer keeps
+    /// focus, so typing a reply after selecting still lands in the draft.
+    fn select_message(&mut self, step: i32, tx: &mut Tx) {
+        if self.timeline.is_empty() {
+            return;
+        }
+        let at = self
+            .actions_msg
+            .as_deref()
+            .and_then(|id| self.timeline.iter().position(|m| m.id == id));
+        let last = self.timeline.len() - 1;
+        let next = match at {
+            Some(i) => (i as i32 + step).clamp(0, last as i32) as usize,
+            // No selection yet: the newest message is the one a reader replies to.
+            None => last,
+        };
+        let Some(msg) = self.timeline.get(next) else {
+            return;
+        };
+        let id = msg.id.clone();
+        self.actions_msg = Some(id.clone());
+        tx.scroll_into_view(crate::keys::MessageBubbleKey::new(&id).as_str());
+    }
+
+    /// The message a keyboard action applies to: the selected one, else the
+    /// newest real message.
+    fn keyboard_target(&self) -> Option<String> {
+        if let Some(id) = self.actions_msg.as_deref()
+            && self.timeline.iter().any(|m| m.id == id)
+        {
+            return Some(id.to_string());
+        }
+        self.timeline
+            .iter()
+            .rev()
+            .find(|m| !m.notice && !m.redacted)
+            .map(|m| m.id.clone())
+    }
+
+    /// The selected message's menu (Ctrl+Shift+M): the same menu the Menu key
+    /// and a right-click open, anchored to the message, focused on its first
+    /// item so arrows and Return walk it.
+    fn message_actions(&mut self, tx: &mut Tx) {
+        let Some(id) = self.keyboard_target() else {
+            return;
+        };
+        self.actions_msg = Some(id.clone());
+        self.update(AppMsg::MessageMenu(Some(id)), tx);
+    }
+
+    /// Ctrl+Shift+R: reply to the selected message, else the newest one.
+    fn reply_last(&mut self, tx: &mut Tx) {
+        let Some(id) = self.keyboard_target() else {
+            self.toast("No message to reply to".into());
+            return;
+        };
+        let Some(msg) = self.timeline.iter().find(|m| m.id == id) else {
+            return;
+        };
+        let (sender, excerpt) = (
+            if msg.mine {
+                "You".to_string()
+            } else {
+                msg.sender.clone()
+            },
+            crate::util::one_line(&msg.body, 60),
+        );
+        self.actions_msg = Some(id.clone());
+        self.update(
+            AppMsg::ReplyTo {
+                sender,
+                excerpt,
+                msg_id: Some(id),
+            },
+            tx,
+        );
+        self.focus_composer(tx);
+    }
+
+    /// Ctrl+Shift+C: copy the selected message's text.
+    fn copy_selected(&mut self, tx: &mut Tx) {
+        match self.keyboard_target() {
+            Some(id) => self.copy_message(&id, false, tx),
+            None => self.toast("No message selected".into()),
+        }
+    }
+
+    /// Ctrl+Shift+O: the selected message's picture or clip in the lightbox, or
+    /// play/pause its voice note. A message with neither says so.
+    fn open_selected_media(&mut self, tx: &mut Tx) {
+        let Some(id) = self.keyboard_target() else {
+            self.toast("No message selected".into());
+            return;
+        };
+        let Some(msg) = self.timeline.iter().find(|m| m.id == id) else {
+            return;
+        };
+        match msg.media {
+            booplet_ui_model::model::Media::Image
+            | booplet_ui_model::model::Media::Video
+            | booplet_ui_model::model::Media::Sticker => {
+                self.update(AppMsg::OpenLightbox(id), tx);
+            }
+            booplet_ui_model::model::Media::Voice => self.update(
+                AppMsg::Media(crate::media_viewer::MediaMsg::VoiceToggle(id)),
+                tx,
+            ),
+            booplet_ui_model::model::Media::File => {
+                self.toast("This is a file — use its save control".into());
+            }
+            booplet_ui_model::model::Media::None => {
+                self.toast("No media on this message".into());
+            }
+        }
+    }
+
+    /// Ctrl+Shift+H: open the first link the selected message offers.
+    fn open_selected_link(&mut self, tx: &mut Tx) {
+        let Some(id) = self.keyboard_target() else {
+            self.toast("No message selected".into());
+            return;
+        };
+        let Some(msg) = self.timeline.iter().find(|m| m.id == id) else {
+            return;
+        };
+        match crate::timeline_menu::first_link(msg) {
+            Some(url) => {
+                let _ = tx.open_url(&url);
+            }
+            None => self.toast("This message has no link".into()),
+        }
+    }
+
     fn copy_message(&mut self, msg_id: &str, link: bool, tx: &mut Tx) {
         let Some(msg) = self.timeline.iter().find(|m| m.id == msg_id) else {
             return;

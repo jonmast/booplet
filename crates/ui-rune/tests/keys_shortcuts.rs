@@ -342,6 +342,27 @@ fn assert_action(
                 .unwrap_or(0);
             assert!(unread > 0, "{what}: the open chat is unread");
         }
+        Action::SelectMessage(_) => {
+            assert!(claimed, "{what}: selecting a message is claimed");
+            assert!(
+                after.actions_msg.is_some(),
+                "{what}: the newest message is selected"
+            );
+        }
+        Action::MessageActions => {
+            assert!(claimed, "{what}: the message menu is claimed");
+            assert!(
+                after.menus.message.is_some(),
+                "{what}: the selected message's menu opened"
+            );
+        }
+        Action::ReplyLast => {
+            assert!(claimed, "{what}: reply-to-last is claimed");
+            assert!(after.mode.is_some(), "{what}: reply mode started");
+        }
+        Action::CopySelected | Action::OpenSelectedMedia | Action::OpenSelectedLink => {
+            assert!(claimed, "{what}: claimed")
+        }
         Action::SwitcherMove(step) => {
             assert!(claimed, "{what}: the switcher owns the arrows");
             if step > 0 {
@@ -497,6 +518,25 @@ fn every_chord_presses_through_the_runtime() {
                         .map(|c| c.unread)
                         .unwrap_or(0);
                     assert!(unread > 0, "{what}: the open chat is unread");
+                }
+                Action::SelectMessage(_) => {
+                    assert!(
+                        rt.state.actions_msg.is_some(),
+                        "{what}: a message is selected"
+                    );
+                }
+                Action::MessageActions => {
+                    assert!(
+                        rt.state.menus.message.is_some(),
+                        "{what}: the selected message's menu opened"
+                    );
+                }
+                Action::ReplyLast => {
+                    assert!(rt.state.mode.is_some(), "{what}: reply mode started");
+                }
+                Action::CopySelected | Action::OpenSelectedMedia | Action::OpenSelectedLink => {
+                    // Claimed; the effect depends on the newest message's body
+                    // and media, which `keyboard.rs` pins in its media test.
                 }
                 Action::SwitcherMove(step) => {
                     if step > 0 {

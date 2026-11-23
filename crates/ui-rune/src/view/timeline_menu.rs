@@ -184,7 +184,10 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             6.0,
         )
         .origin(if msg.mine { 0.86 } else { 0.14 }, 0.0)
-        .transition(motion::pop_in(0.9));
+        .transition(motion::pop_in(0.9))
+        // Arrows rove across the quick reactions and the named items; Return
+        // presses the focused one (a menu, not a list that clamps).
+        .focus_group();
 
     // Beeper's six quick reactions first, then the named items. A live account
     // without `live-write` is reaction-read-only, so the menu does not offer
@@ -480,6 +483,7 @@ fn reaction_picker(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         )
         .origin(if msg.mine { 0.86 } else { 0.14 }, 1.0)
         .transition(motion::picker_growth())
+        .focus_group()
         .child(
             row()
                 .w_full()

@@ -14,7 +14,7 @@ use rune::{Align, Color, El, Side, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
 use crate::inbox_row::RowAction;
-use crate::keys::{ChatListKey, ChatRowKey, RowMenuItemKey, RowMenuKey};
+use crate::keys::{ChatRowKey, RowMenuItemKey, RowMenuKey};
 use crate::motion;
 use crate::theme::Skin;
 use crate::tooltip::Tip;

@@ -80,6 +80,18 @@ impl Menus {
     }
 }
 
+/// The key of a message menu's first item, in paint order: the first quick
+/// reaction when the account can react, else Reply. The menu requests focus on
+/// it when opened from the keyboard/toolbar (booplet-x0u); the view builds the
+/// same keys, and `tests/timeline_menu.rs` presses the chord.
+pub fn first_item_key(can_react: bool, msg_id: &str) -> String {
+    if can_react {
+        format!("{msg_id}-quick-{}", QUICK[0])
+    } else {
+        format!("{msg_id}-reply")
+    }
+}
+
 /// The first URL a message offers: an inline link, else its preview's URL.
 /// Mirrors the GTK menu's `Copy link` / `Open link` condition.
 pub fn first_link(msg: &Msg) -> Option<String> {
