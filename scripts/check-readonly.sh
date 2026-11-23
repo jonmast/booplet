@@ -25,7 +25,7 @@ WRITE_TEST='crates/ui-model/tests/live_write.rs'
 
 # A mutating Matrix call, as written against an SDK receiver. Multi-line calls
 # (`timeline\n    .send(...)`) count, which is why every scan is `-U`.
-MUTATION='(room|timeline)\s*\.\s*(send|send_reply|send_attachment|send_gallery|send_state_event|send_single_receipt|send_multiple_receipts|typing_notice|mark_as_read|set_account_data|set_account_data_raw|set_tag|remove_tag|set_unread_flag|redact|edit|leave|toggle_reaction|upload_room_keys)\b|send_queue\(\)\s*\.\s*(send|redact|edit)\b|client\s*\.\s*(create_room|join_room_by_id|upload_room_keys|set_account_data|send_account_data)\b'
+MUTATION='(room|timeline)\s*\.\s*(send|send_raw|send_reply|send_attachment|send_gallery|send_state_event|send_single_receipt|send_multiple_receipts|typing_notice|mark_as_read|set_account_data|set_account_data_raw|set_tag|remove_tag|set_unread_flag|redact|edit|leave|toggle_reaction|upload_room_keys)\b|send_queue\(\)\s*\.\s*(send|redact|edit)\b|client\s*\.\s*(create_room|join_room_by_id|upload_room_keys|set_account_data|send_account_data)\b'
 
 # A bridge-provisioning **create**: the new-chat dialog's `create_dm` (and the
 # legacy iMessage `/v1/start_chat`) create a Matrix room and can send a message
@@ -65,6 +65,7 @@ if [[ "${1:-}" == "--self-test" ]]; then
   passes "$MUTATION" 'room.set_tag(TagName::Favorite, info).await'
   passes "$MUTATION" 'room.leave().await'
   passes "$MUTATION" 'timeline.send(content).await'
+  passes "$MUTATION" 'room.send_raw("m.room.message", &content).await'
   passes "$MUTATION" 'timeline
         .send_reply(content, id)
         .await'
@@ -180,7 +181,7 @@ fi
 # reactions, edits, redactions, receipts, typing, inbox writes and leave.
 for fn in send_text send_reply send_attachment react edit_message redact_message \
   mark_read set_typing set_archived set_pinned set_low_priority set_muted \
-  set_marked_unread leave_room; do
+  set_marked_unread leave_room forward; do
   if ! rg -q "pub async fn ${fn}\b" "$WRITE_MODULE"; then
     echo "ERROR: ${WRITE_MODULE} is missing the typed ${fn} write." >&2
     exit 1

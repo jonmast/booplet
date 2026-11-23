@@ -465,6 +465,18 @@ pub trait Backend {
         false
     }
 
+    /// Forward a message's sanitized content into another chat.
+    ///
+    /// The content is the source event's own `url`/`file`/`info` (see
+    /// [`crate::forward::ForwardContent`]), so a live implementation copies the
+    /// existing blob instead of downloading and re-uploading it. The mock keeps a
+    /// local copy; only a `live-write` live backend posts a Matrix event, and it
+    /// re-reads the target room's capabilities before queueing. The UI's own
+    /// `can_write` gate plus the picker's per-target reason cover the rest.
+    fn forward(&self, _chat_id: &str, _content: &crate::forward::ForwardContent) -> bool {
+        false
+    }
+
     /// Toggle this account's own reaction `emoji` on `msg_id` (mock: local, and
     /// the UI has already applied the change; live-write: the `ui-model`
     /// live-write module sends the annotation or redacts the own reaction).

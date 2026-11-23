@@ -9,6 +9,7 @@
 
 pub mod backend;
 pub mod cache;
+pub mod forward;
 pub mod fuzzy;
 pub mod global_search;
 pub mod live_diff;

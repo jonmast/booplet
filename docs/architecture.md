@@ -30,6 +30,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `cache.rs` | `BoundedCache` (entry LRU) and `WeightedCache` (byte-weighted LRU) for decoded media |
 | `search_hits.rs` | hit shapes, the mock global index and hit merging by id; the matcher itself is re-exported from `booplet_core::search_text` |
 | `new_chat.rs` | the new-chat dialog's data: `Contact`/`ContactBook`/caps, matching, the backend's contact/resolve/start seam |
+| `forward.rs` | forwarding (booplet-njt): the sanitized content copy, reply-fallback stripping and the target room's capability gate |
 | `search_history.rs` | the cancellable, incremental full-history `Walk` shared by the find bar's backfill and the open chat |
 | `global_search.rs` | the global message-search request/batch across the backend boundary (generation, needle, continuation cursor) |
 | `live_index.rs` | the live global-search indexer: event-cache mapping to index rows, startup pass, incremental updates and the throttled `/messages` backfill |
@@ -61,6 +62,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `network_marks.rs` | network brand marks for badges and chips |
 | `inbox_chrome.rs` | inbox header, filter/network chips, favourites grid, empty states |
 | `new_chat.rs` | the New chat dialog's state and its `AppMsg` handling (network chips, contact rows, resolve, accept) |
+| `forward.rs` | the forward picker's state, recent-first target list, name filter and capability reasons |
 | `inbox_row.rs` | one inbox row: avatar, name, preview, time, badges, hover actions |
 | `timeline_rows.rs` | row planning: sender runs, gaps, day dividers, galleries, reply targets |
 | `timeline_bubble.rs` | one bubble: quote, body/links, media variant, link card, meta, reactions, action bar |
@@ -110,7 +112,8 @@ These are in-process tests on Rune's real `Runtime`. There is one file per area:
 `timeline_open`, `timeline_meta`, `timeline_menu`, `unread_divider`, `composer`,
 `composer_emoji`, `composer_attach`, `media`, `info`, `search`, `notify`, `settings`,
 `theme_inputs`, `wizard`, `macos`, `capabilities`, `live_integration`, `live_mapping`,
-`new_chat` and `new_chat_write` (the last is `live-write` only). Fixtures are in `tests/fixtures/`.
+`new_chat` and `new_chat_write` (the last is `live-write` only), and `forward`.
+Fixtures are in `tests/fixtures/`.
 
 ## 2. State model
 
@@ -340,6 +343,22 @@ following `m.text` in the same send queue (booplet-doi: gmessages RCS advertises
 backwards. Tests use `MatrixMockServer` on loopback only (`ui-model/tests/live_write.rs`). The
 user's live recipe is `docs/qa/rune-live-attach.md`.
 
+**Forwarding (booplet-njt).** The message menu's **Forward** opens a picker of
+joined chats (recent first, filtered by name) and sends a *copy* of the message:
+`booplet_ui_model::forward` strips `m.relates_to`, `m.new_content` and the
+legacy reply fallback (body `> ` lines and an `<mx-reply>` element, the Matrix
+spec's "Rich replies" rule), then keeps the rest of the content verbatim. The
+copy's `url`/`file` is the source event's, so a picture or file is **not**
+downloaded or re-uploaded; the target bridge fetches the same mxc from the local
+homeserver. Each target row carries the room's `com.beeper.room_features` reason
+when it cannot accept the msgtype, or a caption the bridge rejects at `-2`; a
+greyed row stays visible and its press toasts the same sentence. The transport
+(`live_write::forward`) re-reads the target's event and posts one `send_raw`
+`m.room.message`/`m.sticker`, so unknown newer media fields travel untouched and
+an encrypted room still encrypts the event. A read-only build greys Forward
+with "This build cannot send"; the mock keeps a local copy.
+Research: [`research/njt-forward.md`](research/njt-forward.md).
+
 **Arrivals and notifications (booplet-184).** A live backend publishes inbox *diffs*, not
 timeline appends, so "a message arrived" is detected where the row is rebuilt:
 `ClassicRoomList::handle_response` compares each rebuilt `RoomRow.ts_ms` (the newest *real*
@@ -411,7 +430,7 @@ headless runs open **no** store.
 - **Escape is one stack:** `shortcuts::layers(&state)` lists the open layers bottom to top
   (`CompactChat`, `ComposerMode`, `Completion`, `AttachMenu`, `Picker`, `MessageMenu`,
   `ReactionPicker`, `Reactors`, `Find`, `Info`, `GlobalSearch`, `Switcher`, `NewChat`,
-  `Lightbox`, `Settings`, `Wizard`, `Source`, `Help`). `top_layer` alone decides what Escape closes, and one
+  `Forward`, `Lightbox`, `Settings`, `Wizard`, `Source`, `Help`). `top_layer` alone decides what Escape closes, and one
   press pops exactly one layer. A new overlay is added to this enum instead of handling Escape
   itself.
 - Composer chords (⌘Z/A/C/V, Shift+Enter, Tab) stay in the field. `composer::input_key` calls

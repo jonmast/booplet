@@ -109,6 +109,9 @@ pub enum AppMsg {
     SwitcherAccept,
     /// The new-chat dialog (booplet-k6o): open, filter, step, accept, close.
     NewChat(NewChatMsg),
+    /// The forward picker (booplet-njt): open for a message, filter, step,
+    /// accept, close.
+    Forward(crate::forward::ForwardMsg),
     Send,
     DraftChanged,
     LoadOlder,
@@ -292,6 +295,9 @@ pub struct AppState {
     /// The new-chat dialog's state (booplet-k6o). Closed by default; the `+`
     /// button and the dialog's own keys drive it through `AppMsg::NewChat`.
     pub new_chat: NewChat,
+    /// The forward picker's state (booplet-njt). Closed by default; the message
+    /// menu and the picker's own keys drive it through `AppMsg::Forward`.
+    pub forward: crate::forward::ForwardPicker,
     pub filter: InboxFilter,
     /// In the compact layout the inbox is the root page and a chat covers it.
     /// True once the reader goes back to the list, so the page survives a resize
@@ -401,7 +407,7 @@ pub struct AppState {
     #[cfg(not(feature = "live"))]
     stream_seq: u64,
     /// The just-sent message whose tick walks ✓ → ✓✓ → blue ✓✓.
-    tick: Option<(String, f64)>,
+    pub(crate) tick: Option<(String, f64)>,
     pub lab: bool,
     pub toasts: Vec<Toast>,
     pub now: i64,
@@ -459,7 +465,7 @@ pub struct AppState {
     pub drawn_height: f32,
     /// Messages sent from this UI, per chat, so switching away and back keeps
     /// the local echo until a real backend supplies it.
-    sent: HashMap<String, Vec<Msg>>,
+    pub(crate) sent: HashMap<String, Vec<Msg>>,
     /// Per-chat composer drafts, kept across switches (not persisted yet).
     drafts: HashMap<String, String>,
     /// The "New messages" divider for the current visit. Recomputed on every
@@ -850,6 +856,7 @@ impl AppState {
             switcher_open: false,
             switcher_active: 0,
             new_chat: NewChat::default(),
+            forward: crate::forward::ForwardPicker::default(),
             filter: InboxFilter::All,
             compact_list_viewed: false,
             cursor: None,
@@ -1412,6 +1419,7 @@ impl AppState {
                 }
             }
             AppMsg::NewChat(msg) => self.new_chat_msg(msg, tx),
+            AppMsg::Forward(msg) => self.forward_msg(msg, tx),
             AppMsg::Send => self.send(tx),
             AppMsg::DraftChanged => {
                 let draft = !self.composer.text.trim().is_empty();
@@ -1838,6 +1846,7 @@ impl AppState {
             self.backend.request_members(id);
             // Popovers belong to the chat they were opened in.
             self.menus.close();
+            self.forward.close();
             self.typing.clear();
             // The lightbox belongs to the conversation it was opened in, and a
             // voice note from it stops when its chat goes away.

@@ -439,6 +439,30 @@ impl LiveBackend {
         true
     }
 
+    /// Forward a message into another room.
+    ///
+    /// The target room does not have to be the open timeline: forwarding uses
+    /// the room's own send path, so the picker can reach any joined chat. The
+    /// content carries the source event's `url`/`file`, so no bytes are fetched
+    /// or uploaded; `live_write::forward` re-reads the target's capabilities and
+    /// refuses an unsupported media type. A failure is a fixed toast.
+    fn spawn_forward(&self, chat_id: &str, content: &crate::forward::ForwardContent) -> bool {
+        let Some(room) = self.find_room(chat_id) else {
+            return false;
+        };
+        let content = content.clone();
+        let events = self.shared.events.clone();
+        self.rt.spawn(async move {
+            if let Err(e) = crate::live_write::forward(&room, &content).await {
+                trace(format_args!("forward: could not send: {e}"));
+                events.send(BackendEvent::Notice(
+                    "Could not forward this message".into(),
+                ));
+            }
+        });
+        true
+    }
+
     /// Retry a failed echo in place (same transaction id). If the queue cannot
     /// be unwedged, fall back to dropping the failed echo and sending the same
     /// text again, so a press is never a dead end.
@@ -1212,6 +1236,18 @@ impl Backend for LiveBackend {
         #[cfg(not(feature = "live-write"))]
         {
             let _ = (chat_id, outgoing);
+            false
+        }
+    }
+
+    fn forward(&self, chat_id: &str, content: &crate::forward::ForwardContent) -> bool {
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_forward(chat_id, content)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = (chat_id, content);
             false
         }
     }

@@ -6,6 +6,7 @@
 
 pub mod accounts;
 pub mod composer;
+pub mod forward;
 pub mod inbox;
 pub mod info;
 pub mod lightbox;
@@ -151,6 +152,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     // over the shell, below the lightbox and every accounts surface.
     if s.new_chat.open {
         root = root.child(new_chat::dialog(s, &sk, w));
+    }
+    // The forward picker (booplet-njt) is a modal over the chat it was opened
+    // from; the message menu underneath closes as it opens.
+    if s.forward.open {
+        root = root.child(forward::dialog(s, &sk, w));
     }
     if s.lightbox.is_some() {
         root = root.child(lightbox::lightbox(s, &sk, w, h, max_bubble));

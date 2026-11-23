@@ -260,6 +260,22 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             move |s, tx| s.update(AppMsg::ReactionPicker(Some(react_id.clone())), tx),
         ));
     }
+    let forward_id = msg.id.clone();
+    menu = menu.child(item(
+        &msg.id,
+        "forward",
+        "↪",
+        "Forward",
+        s.forward_block(msg),
+        false,
+        sk,
+        move |s, tx| {
+            s.update(
+                AppMsg::Forward(crate::forward::ForwardMsg::Open(forward_id.clone())),
+                tx,
+            )
+        },
+    ));
     menu = menu.child(separator(sk));
 
     let copy_id = msg.id.clone();

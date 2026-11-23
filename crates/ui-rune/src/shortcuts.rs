@@ -37,6 +37,8 @@ pub enum When {
     Switcher,
     /// Only while the new-chat dialog is open (booplet-k6o).
     NewChat,
+    /// Only while the forward picker is open (booplet-njt).
+    Forward,
     /// Only while a layer is open (sheet, lightbox, switcher, wizard, picker, reply).
     Layer,
     /// Only when the message field is *not* focused: Rune gives Page/Home/End to a
@@ -83,6 +85,9 @@ pub enum Action {
     /// The new-chat dialog's own arrows and Return (booplet-k6o).
     NewChatMove(i32),
     NewChatAccept,
+    /// The forward picker's arrows and Return (booplet-njt).
+    ForwardMove(i32),
+    ForwardAccept,
     /// Escape: pop exactly one layer.
     CloseLayer,
     /// The message menu from the keyboard (Menu key / Shift+F10).
@@ -206,6 +211,31 @@ pub static ROWS: &[Shortcut] = &[
         When::NewChat,
         "Open or start the chat",
         "The highlighted contact, or the typed number/username",
+    ),
+    // -- the forward picker owns arrows and Return while it is open -----------
+    row(
+        Action::ForwardMove(-1),
+        "up",
+        Group::Lists,
+        When::Forward,
+        "Previous chat",
+        "In the forward picker",
+    ),
+    row(
+        Action::ForwardMove(1),
+        "down",
+        Group::Lists,
+        When::Forward,
+        "Next chat",
+        "In the forward picker",
+    ),
+    row(
+        Action::ForwardAccept,
+        "enter",
+        Group::Lists,
+        When::Forward,
+        "Forward to the highlighted chat",
+        "The message menu's Forward action opens this picker",
     ),
     row(
         Action::CloseLayer,
@@ -585,6 +615,8 @@ pub enum Layer {
     Switcher,
     /// The new-chat dialog (booplet-k6o).
     NewChat,
+    /// The forward picker (booplet-njt).
+    Forward,
     /// The lightbox (P6).
     Lightbox,
     /// The settings surface (P5).
@@ -615,6 +647,7 @@ impl Layer {
             Layer::GlobalSearch => "global search",
             Layer::Switcher => "switcher",
             Layer::NewChat => "new chat",
+            Layer::Forward => "forward",
             Layer::Lightbox => "lightbox",
             Layer::Settings => "settings",
             Layer::Wizard => "accounts/wizard",
@@ -672,6 +705,9 @@ pub fn layers(s: &AppState) -> Vec<Layer> {
     if s.new_chat.open {
         open.push(Layer::NewChat);
     }
+    if s.forward.open {
+        open.push(Layer::Forward);
+    }
     if s.lightbox.is_some() {
         open.push(Layer::Lightbox);
     }
@@ -705,6 +741,7 @@ fn applies(when: When, s: &AppState) -> bool {
         When::Anywhere => true,
         When::Switcher => s.switcher_open,
         When::NewChat => s.new_chat.open,
+        When::Forward => s.forward.open,
         When::Layer => layer_open(s),
         When::Timeline => !s.composer.focused && !blocking_layer(s),
         When::Field => false,
@@ -883,6 +920,14 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
             s.update(AppMsg::NewChat(crate::new_chat::NewChatMsg::Accept), tx);
             true
         }
+        Action::ForwardMove(step) => {
+            s.update(AppMsg::Forward(crate::forward::ForwardMsg::Move(step)), tx);
+            true
+        }
+        Action::ForwardAccept => {
+            s.update(AppMsg::Forward(crate::forward::ForwardMsg::Accept), tx);
+            true
+        }
         Action::CloseLayer => close_layer(s, tx),
         Action::MessageMenu => {
             let id = s
@@ -975,6 +1020,10 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
         }
         Some(Layer::NewChat) => {
             s.update(AppMsg::NewChat(crate::new_chat::NewChatMsg::Close), tx);
+            true
+        }
+        Some(Layer::Forward) => {
+            s.update(AppMsg::Forward(crate::forward::ForwardMsg::Close), tx);
             true
         }
         Some(Layer::Lightbox) => {

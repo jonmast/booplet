@@ -657,3 +657,32 @@ fn the_timeline_is_still_the_anchor_space_for_both_popovers() {
     settle(&mut rt, 20);
     assert!(rt.presented(MessageMenuKey::raw().as_str()).is_some());
 }
+
+#[test]
+fn a_live_read_only_account_greys_forward_with_the_standard_reason() {
+    let chat = Chat::empty("room", "Maya", booplet_ui_model::model::Network::WhatsApp);
+    let mut state =
+        AppState::with_backend_for_test(Rc::new(ReadOnlySource { chats: vec![chat] }), None);
+    state.timeline = vec![Msg::new("m1", "Maya", "hello", false, 10)];
+    state.selected = "room".into();
+    assert_eq!(
+        state.forward_block(&state.timeline[0]),
+        Some("This build cannot send"),
+        "the menu item is greyed with the standard read-only reason"
+    );
+    state.update(
+        AppMsg::Forward(booplet_rune::forward::ForwardMsg::Open("m1".into())),
+        &mut Default::default(),
+    );
+    assert!(
+        !state.forward.open,
+        "a read-only build never opens the picker"
+    );
+    assert!(
+        state
+            .toasts
+            .iter()
+            .any(|toast| toast.text == "This build cannot send"),
+        "the handler says the same sentence"
+    );
+}

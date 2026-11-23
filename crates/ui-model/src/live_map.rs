@@ -211,6 +211,7 @@ pub fn map_event(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String
             let mut msg = base_row(input, ts);
             msg.media = Media::Sticker;
             msg.media_spec = media_spec(content, Media::Sticker);
+            msg.forward = crate::forward::ForwardContent::from_sticker(content);
             msg.tick = tick_for(input, ctx, statuses);
             Mapped {
                 row: Some(msg),
@@ -259,6 +260,10 @@ pub fn map_event(input: &EventInput, ctx: &MapContext, statuses: &HashMap<String
             msg.reactions = reactions(input, ctx);
             msg.reply = reply_ref(input.reply.as_ref());
             msg.link_preview = link_preview(content);
+            // The effective content (an edit's `m.new_content` already applied)
+            // is the source of a forward: body, HTML body, mentions, and the
+            // media `url`/`file` all travel, without the relation envelope.
+            msg.forward = crate::forward::ForwardContent::from_message(content);
             msg.tick = tick_for(input, ctx, statuses);
             Mapped {
                 row: Some(msg),

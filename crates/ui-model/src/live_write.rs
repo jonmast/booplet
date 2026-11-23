@@ -10,7 +10,7 @@
 //! off-by-default `live-write` feature is on.
 //!
 //! The typed surface is [`send_text`], [`send_reply`], [`send_attachment`],
-//! [`react`], [`retry`], [`edit_message`], [`redact_message`], [`mark_read`],
+//! [`forward`], [`react`], [`retry`], [`edit_message`], [`redact_message`], [`mark_read`],
 //! [`set_typing`], the inbox writers ([`set_archived`], [`set_pinned`],
 //! [`set_low_priority`], [`set_muted`], [`set_marked_unread`]), [`leave_room`],
 //! [`create_dm`] (the new-chat dialog's bridge call), [`resume_pending_sends`]
@@ -226,6 +226,33 @@ pub async fn send_outgoing(
         .send(content.into())
         .await
         .map_err(|e| SendError::new(format!("send: {e}")))
+}
+
+/// Forward one message's sanitized content into `room`.
+///
+/// The content keeps the source event's `url`/`file` and `info`, so the target
+/// event names the **same** homeserver blob: nothing is downloaded, decrypted or
+/// uploaded. Element Web forwards the same way (a shallow content copy minus
+/// `m.relates_to`); the bridge then fetches the blob from the local homeserver
+/// and hands it to the remote network.
+///
+/// The target room's `com.beeper.room_features` is re-read here, so a stale
+/// picker row cannot post a media type the bridge rejects. `send_raw` is used
+/// deliberately: the shaped JSON is the event (an unknown newer field in `info`
+/// must travel, not be dropped by a typed round-trip), while matrix-sdk still
+/// encrypts it when the room is encrypted.
+pub async fn forward(
+    room: &Room,
+    forward: &crate::forward::ForwardContent,
+) -> Result<(), SendError> {
+    let caps = booplet_core::features::room_capabilities(room).await;
+    if let Some(reason) = forward.block(&caps) {
+        return Err(SendError::new(reason));
+    }
+    room.send_raw(&forward.event_type, &forward.content)
+        .await
+        .map(|_event_id| ())
+        .map_err(|e| SendError::new(format!("forward: {e}")))
 }
 
 /// One file the user picked, dropped or pasted, ready for the queue.

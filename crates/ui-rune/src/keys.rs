@@ -177,6 +177,26 @@ keyed!(
     "new-chat-net-"
 );
 keyed!(
+    /// The forward picker's backdrop (booplet-njt).
+    ForwardPickerKey,
+    "forward"
+);
+keyed!(
+    /// The forward picker's card.
+    ForwardPickerCardKey,
+    "forward-card"
+);
+keyed!(
+    /// The forward picker's chat-name filter.
+    ForwardInputKey,
+    "forward-input"
+);
+keyed!(
+    /// A forward target row; the id is the chat id.
+    ForwardRowKey,
+    "forward-row-"
+);
+keyed!(
     /// The "older messages" loading chip at the top of the timeline.
     OlderKey,
     "older"

@@ -521,6 +521,11 @@ pub struct Msg {
     /// Sender avatar, from the per-message profile or the room member. Plain
     /// or encrypted (`com.beeper.per_message_profile.avatar_file`).
     pub sender_avatar: Option<Avatar>,
+    /// The event content this row forwards as (relations and reply fallback
+    /// already stripped), or `None` for a row with nothing to forward. A live
+    /// row carries its raw `url`/`file`, so a forward reuses the blob; the mock
+    /// builds a body-only stand-in on demand.
+    pub forward: Option<crate::forward::ForwardContent>,
 }
 
 impl Msg {
@@ -553,6 +558,7 @@ impl Msg {
             redacted: false,
             utd: false,
             sender_avatar: None,
+            forward: None,
         }
     }
 }

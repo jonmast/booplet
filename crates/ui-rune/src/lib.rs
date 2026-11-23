@@ -26,6 +26,7 @@ pub mod app;
 pub mod attachment;
 pub mod compose_mode;
 pub mod emoji;
+pub mod forward;
 pub mod help;
 pub mod inbox_chrome;
 pub mod inbox_row;

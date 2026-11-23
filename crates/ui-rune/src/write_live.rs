@@ -8,7 +8,8 @@
 //! at all.
 //!
 //! The typed surface covers everything the UI offers: text and replies, one
-//! attachment with its caption, the user's own reaction toggle, edits and
+//! attachment with its caption, a forwarded copy (same media blob, no upload),
+//! the user's own reaction toggle, edits and
 //! redactions of your own messages, read receipts/markers, typing notices, the
 //! Beeper inbox writes (archive, pin, low priority, mute, mark unread) and
 //! leaving a room. Nothing here names a Matrix API: the live-write transport is
@@ -70,6 +71,28 @@ pub fn submit_outgoing(
     #[cfg(not(feature = "live-write"))]
     {
         let _ = (backend, chat_id, outgoing);
+        false
+    }
+}
+
+/// Forward a message's sanitized content into another chat.
+///
+/// The content is the source event's own media blob and body (see
+/// `booplet_ui_model::forward`), so a live forward makes one `send` request and
+/// no upload. The picker has already checked the target's capabilities and this
+/// build's write gate; the transport re-reads the room's event before sending.
+pub fn submit_forward(
+    backend: &dyn Backend,
+    chat_id: &str,
+    content: &booplet_ui_model::forward::ForwardContent,
+) -> bool {
+    #[cfg(feature = "live-write")]
+    {
+        backend.forward(chat_id, content)
+    }
+    #[cfg(not(feature = "live-write"))]
+    {
+        let _ = (backend, chat_id, content);
         false
     }
 }

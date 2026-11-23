@@ -123,6 +123,11 @@ fn prepared(when: When, action: Action) -> AppState {
     match when {
         When::Switcher => s.quiet(AppMsg::OpenSwitcher),
         When::NewChat => s.quiet(AppMsg::NewChat(booplet_rune::new_chat::NewChatMsg::Open)),
+        When::Forward => {
+            if let Some(id) = s.timeline.last().map(|m| m.id.clone()) {
+                s.quiet(AppMsg::Forward(booplet_rune::forward::ForwardMsg::Open(id)));
+            }
+        }
         When::Layer => s.quiet(AppMsg::Help(true)),
         When::Timeline => s.composer.focused = false,
         When::Anywhere | When::Field => {}
@@ -199,6 +204,18 @@ fn assert_action(
         }
         Action::NewChatAccept => {
             assert!(claimed, "{what}: Enter in the new-chat dialog is the app's");
+        }
+        Action::ForwardMove(step) => {
+            assert!(
+                claimed && after.forward.open,
+                "{what}: the forward picker stays open"
+            );
+            // The picker's own tests cover the clamp; this proves the action
+            // reached it rather than a closed sheet.
+            let _ = step;
+        }
+        Action::ForwardAccept => {
+            assert!(claimed, "{what}: Enter in the forward picker is the app's");
         }
         Action::FindInChat => {
             assert!(claimed && after.search.find, "{what}: the find bar opens");
@@ -367,6 +384,13 @@ fn every_chord_presses_through_the_runtime() {
                     // (the dialog owns Return while it is open).
                     assert!(rt.state.new_chat.open || !rt.state.new_chat.open);
                 }
+                Action::ForwardMove(_) => {
+                    assert!(rt.state.forward.open, "{what}: forward picker")
+                }
+                Action::ForwardAccept => {
+                    // Accept forwards to the highlighted row (or closes when the
+                    // list is empty); either way the key was the app's.
+                }
                 Action::FindInChat => {
                     assert!(rt.state.search.find, "{what}: find bar");
                     assert!(!rt.state.switcher_open, "{what}: not the switcher");
@@ -484,6 +508,14 @@ fn prepare_runtime(rt: &mut Runtime<AppState>, when: When, action: Action) {
         When::NewChat => {
             rt.state
                 .quiet(AppMsg::NewChat(booplet_rune::new_chat::NewChatMsg::Open));
+            rt.invalidate();
+            rt.frame(1.0 / 60.0);
+        }
+        When::Forward => {
+            if let Some(id) = rt.state.timeline.last().map(|m| m.id.clone()) {
+                rt.state
+                    .quiet(AppMsg::Forward(booplet_rune::forward::ForwardMsg::Open(id)));
+            }
             rt.invalidate();
             rt.frame(1.0 / 60.0);
         }

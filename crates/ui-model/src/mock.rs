@@ -1079,6 +1079,10 @@ impl Backend for MockBackend {
         true
     }
 
+    fn forward(&self, _chat_id: &str, _content: &crate::forward::ForwardContent) -> bool {
+        true
+    }
+
     fn members(&self, chat_id: &str) -> Vec<Member> {
         self.chat(chat_id).map(members_of).unwrap_or_default()
     }

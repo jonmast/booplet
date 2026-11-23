@@ -22,10 +22,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use booplet_ui_model::Outgoing;
+use booplet_ui_model::forward::ForwardContent;
 use booplet_ui_model::live_write::{
-    Upload, edit_message, leave_room, mark_read, react, redact_message, resume_pending_sends,
-    retry, send_attachment, send_outgoing, send_reply, send_text, set_archived, set_marked_unread,
-    set_muted, set_pinned, set_typing,
+    Upload, edit_message, forward, leave_room, mark_read, react, redact_message,
+    resume_pending_sends, retry, send_attachment, send_outgoing, send_reply, send_text,
+    set_archived, set_marked_unread, set_muted, set_pinned, set_typing,
 };
 use futures_util::StreamExt;
 use matrix_sdk::config::StoreConfig;
@@ -1607,5 +1608,90 @@ async fn editing_your_own_message_sends_an_m_replace() {
         body["m.new_content"]["body"],
         json!("fixed"),
         "the replacement carries the new text: {body}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Forwarding (booplet-njt)
+// ---------------------------------------------------------------------------
+
+/// A forwarded image is one `m.room.message` whose `url`/`file`/`info` are the
+/// source event's: the same blob, no upload, and neither the reply relation nor
+/// its fallback follows the copy.
+#[tokio::test]
+async fn forwarding_an_image_reuses_the_blob_and_strips_the_reply() {
+    let (server, room) = setup().await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$forwarded"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let content = json!({
+        "msgtype": "m.image",
+        "body": "> <@alice:example.org> the original picture\n\nlook at this",
+        "filename": "sunset.jpg",
+        "url": "mxc://beeper.com/sunset",
+        "m.relates_to": {
+            "m.in_reply_to": {"event_id": "$original"}
+        },
+        "info": {"w": 800, "h": 600, "mimetype": "image/jpeg", "size": 1234},
+    });
+    let shaped = ForwardContent::from_message(&content).expect("forwardable image");
+
+    forward(&room, &shaped).await.expect("forward");
+
+    wait_for_sends(&server, 1).await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 1, "a forward is exactly one event");
+    let body = &sends[0].1;
+    assert_eq!(body["msgtype"], json!("m.image"));
+    assert_eq!(
+        body["body"],
+        json!("look at this"),
+        "the reply fallback is gone: {body}"
+    );
+    assert_eq!(
+        body["url"],
+        json!("mxc://beeper.com/sunset"),
+        "the source blob is reused, not re-uploaded: {body}"
+    );
+    assert_eq!(
+        body["info"],
+        json!({"w": 800, "h": 600, "mimetype": "image/jpeg", "size": 1234})
+    );
+    assert!(
+        body.get("m.relates_to").is_none(),
+        "a forward is a new message, not a relation: {body}"
+    );
+    assert_eq!(
+        upload_requests(&server).await,
+        0,
+        "forwarding must not upload the blob again"
+    );
+}
+
+/// The target's `com.beeper.room_features` is re-read here: a video the bridge
+/// does not list is refused before any send request is posted.
+#[tokio::test]
+async fn a_target_without_the_media_type_refuses_and_sends_nothing() {
+    let (server, room) = setup_with_features(Some(json!({
+        "file": {"m.image": {"caption": 2}}
+    })))
+    .await;
+    let content = json!({
+        "msgtype": "m.video",
+        "body": "clip.mp4",
+        "url": "mxc://beeper.com/clip",
+    });
+    let shaped = ForwardContent::from_message(&content).expect("forwardable video");
+
+    let refused = forward(&room, &shaped).await;
+    assert!(refused.is_err(), "an unlisted media type is refused");
+    assert_eq!(
+        send_requests(&server).await.len(),
+        0,
+        "a refused forward posts nothing"
     );
 }

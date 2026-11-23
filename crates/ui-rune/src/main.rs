@@ -49,6 +49,13 @@ mod scenes {
         s.quiet(AppMsg::NewChat(booplet_rune::new_chat::NewChatMsg::Accept));
     }
 
+    /// The forward picker (booplet-njt) over the open chat's newest message.
+    pub(super) fn scene_forward(s: &mut AppState) {
+        if let Some(id) = s.timeline.last().map(|m| m.id.clone()) {
+            s.quiet(AppMsg::Forward(booplet_rune::forward::ForwardMsg::Open(id)));
+        }
+    }
+
     pub(super) fn scene_history(s: &mut AppState) {
         for _ in 0..3 {
             s.quiet(AppMsg::LoadOlder);
@@ -322,6 +329,7 @@ fn scene_table() -> &'static [(&'static str, fn(&mut AppState))] {
         ("switcher", scene_switcher),
         ("new-chat", scene_new_chat),
         ("new-chat-lookup", scene_new_chat_lookup),
+        ("forward", scene_forward),
         ("history", scene_history),
         ("typing", scene_typing),
         ("stream", scene_stream),
