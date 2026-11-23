@@ -87,6 +87,25 @@ fn body_of(rt: &Runtime<AppState>, id: &str) -> Option<String> {
         .and_then(|e| e.text)
 }
 
+/// What `key` is painted at: a hover-revealed bar is always mounted, so its
+/// visibility is its opacity, never its presence.
+fn opacity(rt: &Runtime<AppState>, key: &str) -> f32 {
+    rt.elements()
+        .iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .map_or(-1.0, |e| e.opacity)
+}
+
+/// Move the pointer to the centre of `key` and draw the frame that follows.
+fn hover_key(rt: &mut Runtime<AppState>, key: &str) {
+    let r = rt
+        .presented(key)
+        .unwrap_or_else(|| panic!("{key} is not on screen"))
+        .0;
+    rt.pointer_move(r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    rt.frame(1.0 / 60.0);
+}
+
 #[test]
 fn a_drag_selects_across_two_bubbles_and_copies_both() {
     let mut rt = runtime(fx::text_block(NOW), (1000.0, 800.0));
@@ -502,24 +521,96 @@ fn a_link_card_and_an_inline_link_ask_the_system_to_open_the_url() {
 }
 
 #[test]
-fn hovering_a_message_mounts_its_actions_and_reply_starts_the_composer_mode() {
+fn hovering_a_message_reveals_its_bar_without_a_press() {
+    let mut rt = runtime(fx::group(NOW), (1000.0, 800.0));
+    settle(&mut rt, 12);
+    let bar = MsgActionsKey::new("group-1");
+    assert_eq!(opacity(&rt, bar.as_str()), 0.0, "the bar rests hidden");
+    assert_eq!(rt.state.actions_msg, None, "and no state says otherwise");
+
+    // Hover is paint-only and out of flow: showing the bar must not re-flow the
+    // list, which is what made a press or a selection drag land on the wrong
+    // message when the bar mounted in flow.
+    let below = rt
+        .presented(MessageRowKey::new("group-2").as_str())
+        .expect("the next row")
+        .0;
+    let commits = rt.stats.commits;
+    hover_key(&mut rt, MessageBodyKey::new("group-1").as_str());
+    assert_eq!(
+        rt.stats.commits, commits,
+        "hovering a message must not commit the view"
+    );
+    assert_eq!(
+        opacity(&rt, bar.as_str()),
+        1.0,
+        "hover shows the bar with no press"
+    );
+    assert_eq!(
+        rt.state.actions_msg, None,
+        "a hover reveal is paint, not state"
+    );
+    assert_eq!(
+        rt.presented(MessageRowKey::new("group-2").as_str())
+            .expect("the next row")
+            .0,
+        below,
+        "the bar takes no layout space: nothing below it moves"
+    );
+
+    // Moving away hides it again, and the window comes to rest drawing nothing.
+    rt.pointer_move(160.0, 400.0);
+    settle(&mut rt, 12);
+    assert!(
+        opacity(&rt, bar.as_str()) <= 0.01,
+        "leaving hides the bar: {}",
+        opacity(&rt, bar.as_str())
+    );
+    assert!(!rt.animating, "and it comes to rest");
+}
+
+#[test]
+fn the_bar_stays_shown_while_the_pointer_moves_onto_it() {
+    let mut rt = runtime(fx::group(NOW), (1000.0, 800.0));
+    settle(&mut rt, 12);
+    let bar = MsgActionsKey::new("group-1");
+    hover_key(&mut rt, MessageBodyKey::new("group-1").as_str());
+    settle(&mut rt, 2);
+    assert_eq!(opacity(&rt, bar.as_str()), 1.0, "the hover shows it");
+
+    // The bar floats inside its own row's box, so moving onto it is not a leave.
+    hover_key(&mut rt, bar.as_str());
+    settle(&mut rt, 2);
+    assert_eq!(
+        opacity(&rt, bar.as_str()),
+        1.0,
+        "the pointer on the bar keeps its message hovered"
+    );
+    assert_eq!(rt.state.actions_msg, None, "still no state involved");
+}
+
+#[test]
+fn a_press_on_a_bubble_pins_its_actions_and_reply_starts_the_composer_mode() {
     let mut rt = runtime(fx::group(NOW), (1000.0, 800.0));
     let (x, y) = centre(&rt, MessageBodyKey::new("group-1").as_str()).expect("the body");
     click(&mut rt, x, y);
     assert_eq!(
         rt.state.actions_msg.as_deref(),
         Some("group-1"),
-        "a click on a bubble opens its actions"
+        "a click on a bubble pins its actions"
+    );
+    let bar = MsgActionsKey::new("group-1");
+    settle(&mut rt, 6);
+    assert_eq!(
+        opacity(&rt, bar.as_str()),
+        1.0,
+        "the pinned bar rests shown"
     );
     assert!(
         rt.presented(MsgActionKey::new("group-1-reply").as_str())
             .is_some(),
         "the reply affordance is mounted"
     );
-    // The bar mounts in flow, so the row animates to its new height; a person
-    // does not press it mid-slide, and a frame-1 press would land on the row
-    // below while the height is still settling.
-    settle(&mut rt, 6);
 
     assert!(click_key(
         &mut rt,
@@ -531,10 +622,63 @@ fn hovering_a_message_mounts_its_actions_and_reply_starts_the_composer_mode() {
     assert_eq!(mode.headline(), "Maya Chen");
     assert!(mode.detail().contains("we're outside"));
 
-    // A second click on the bubble closes the bar again.
+    // A second click on the bubble unpins it; a pinned bar is state, so it
+    // stays shown wherever the pointer goes until it is dismissed.
     let (x, y) = centre(&rt, MessageBodyKey::new("group-1").as_str()).expect("the body");
     click(&mut rt, x, y);
     assert_eq!(rt.state.actions_msg, None);
+    rt.pointer_move(160.0, 400.0);
+    // Taking `group_opacity` back on is a rest change on the element's own
+    // motion (a spring), so it settles well after the 0.1 s hover fade.
+    settle(&mut rt, 60);
+    assert!(
+        opacity(&rt, bar.as_str()) <= 0.01,
+        "and it rests hidden: {}",
+        opacity(&rt, bar.as_str())
+    );
+}
+
+#[test]
+fn an_unseen_bar_takes_no_press() {
+    // The bar rests at zero opacity. A press that arrives without a hover (the
+    // pointer resting elsewhere, as after a scroll) must reach the row or the
+    // bubble, never an invisible button.
+    let mut rt = runtime(fx::group(NOW), (1000.0, 800.0));
+    settle(&mut rt, 12);
+    rt.pointer_move(160.0, 400.0);
+    settle(&mut rt, 12);
+    let bar = MsgActionsKey::new("group-1");
+    assert!(opacity(&rt, bar.as_str()) <= 0.01, "the bar rests hidden");
+    let (x, y) =
+        centre(&rt, MsgActionKey::new("group-1-reply").as_str()).expect("the reply button");
+    rt.pointer_down(x, y);
+    rt.frame(1.0 / 60.0);
+    rt.pointer_up(x, y);
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.state.mode.is_none(),
+        "an unseen reply button must not start a reply"
+    );
+}
+
+#[test]
+fn a_hovered_bar_never_covers_the_text_it_belongs_to() {
+    // The bar floats in the row's free space beside the bubble (never over the
+    // body), so hovering a message cannot take a selection drag's endpoint. A
+    // long bubble reaches its cap here, which is the tight case.
+    let rt = runtime(fx::text_block(NOW), (1000.0, 800.0));
+    for id in ["sel-1", "sel-2", "sel-3"] {
+        let body = rt
+            .presented(MessageBodyKey::new(id).as_str())
+            .unwrap_or_else(|| panic!("{id} body"))
+            .0;
+        let bar = rt
+            .presented(MsgActionsKey::new(id).as_str())
+            .unwrap_or_else(|| panic!("{id} bar"))
+            .0;
+        let apart = bar[0] >= body[0] + body[2] || bar[0] + bar[2] <= body[0];
+        assert!(apart, "{id}: the bar {bar:?} covers the body {body:?}");
+    }
 }
 
 #[test]
