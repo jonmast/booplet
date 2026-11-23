@@ -961,6 +961,10 @@ pub fn incoming(chat: &Chat, seq: u64, now: i64) -> Msg {
 pub struct MockBackend {
     chats: Vec<Chat>,
     accounts: Vec<Account>,
+    /// Whether the new-chat dialog may create a DM. A read-only mock keeps the
+    /// contacts and the existing-DM opens (both reads) and refuses a create,
+    /// which is what a read-only live build offers.
+    can_start: bool,
 }
 
 impl MockBackend {
@@ -969,6 +973,16 @@ impl MockBackend {
         MockBackend {
             chats: chats(count),
             accounts: mock_accounts(),
+            can_start: true,
+        }
+    }
+
+    /// The same fixture with the new-chat create path disabled (the read-only
+    /// build's shape), so the dialog's greyed action has a test.
+    pub fn read_only() -> Self {
+        MockBackend {
+            can_start: false,
+            ..MockBackend::small()
         }
     }
 
@@ -1126,6 +1140,9 @@ impl Backend for MockBackend {
                 created: false,
             });
         }
+        if !self.can_start {
+            return None;
+        }
         // A mock DM has no server row; the UI adds the local row from the
         // contact, exactly as a live sync would add the real room later.
         Some(crate::new_chat::StartOutcome::Opened {
@@ -1135,7 +1152,7 @@ impl Backend for MockBackend {
     }
 
     fn can_start_chat(&self) -> bool {
-        true
+        self.can_start
     }
 }
 
