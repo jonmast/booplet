@@ -612,7 +612,6 @@ fn action(
     glyph: &str,
     label: &str,
     disabled: Option<&'static str>,
-    reachable: bool,
     sk: &Skin,
     f: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
 ) -> El {
@@ -630,10 +629,7 @@ fn action(
         // The tooltip and the accessible name carry the reason a greyed
         // control is unavailable, so the disabled state is explained.
         .tip_blocked(label, disabled)
-        // Only the selected message's bar is a Tab stop: every other bar rests
-        // at zero group opacity and must not be reachable by keyboard.
         .button()
-        .focusable(reachable)
         .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
             if enabled {
                 f(s, tx);
@@ -676,80 +672,92 @@ fn action_bar(s: &AppState, msg: &Msg, sk: &Skin, reachable: bool) -> El {
     // greyed out, so the limitation is visible instead of silent.
     if s.can_react() {
         let react_id = msg.id.clone();
-        bar = bar.child(action(
+        bar = bar.child(
+            action(
+                &msg.id,
+                "react",
+                "❤",
+                "React with ❤️",
+                None,
+                sk,
+                move |s, tx| {
+                    s.update(
+                        AppMsg::React {
+                            chat_id: s.selected.clone(),
+                            msg_id: react_id.clone(),
+                            emoji: "❤️".into(),
+                        },
+                        tx,
+                    )
+                },
+            )
+            // Only the selected message's bar is a Tab stop: every other bar
+            // rests at zero group opacity and must not be reachable by keyboard.
+            .focusable(reachable),
+        );
+    } else if !s.caps().react {
+        bar = bar.child(
+            action(
+                &msg.id,
+                "react",
+                "❤",
+                "React",
+                Some("Reactions are not supported in this chat"),
+                sk,
+                |_s, _tx| {},
+            )
+            .focusable(reachable),
+        );
+    }
+    bar = bar.child(
+        action(
             &msg.id,
-            "react",
-            "❤",
-            "React with ❤️",
-            None,
-            reachable,
+            "reply",
+            "↩",
+            "Reply",
+            s.reply_block(),
             sk,
             move |s, tx| {
                 s.update(
-                    AppMsg::React {
-                        chat_id: s.selected.clone(),
-                        msg_id: react_id.clone(),
-                        emoji: "❤️".into(),
+                    AppMsg::ReplyTo {
+                        sender: reply.0.clone(),
+                        excerpt: reply.1.clone(),
+                        msg_id: reply.2.clone(),
                     },
                     tx,
                 )
             },
-        ));
-    } else if !s.caps().react {
-        bar = bar.child(action(
-            &msg.id,
-            "react",
-            "❤",
-            "React",
-            Some("Reactions are not supported in this chat"),
-            reachable,
-            sk,
-            |_s, _tx| {},
-        ));
-    }
-    bar = bar.child(action(
-        &msg.id,
-        "reply",
-        "↩",
-        "Reply",
-        s.reply_block(),
-        reachable,
-        sk,
-        move |s, tx| {
-            s.update(
-                AppMsg::ReplyTo {
-                    sender: reply.0.clone(),
-                    excerpt: reply.1.clone(),
-                    msg_id: reply.2.clone(),
-                },
-                tx,
-            )
-        },
-    ));
+        )
+        .focusable(reachable),
+    );
     if msg.mine {
         let edit_id = msg.id.clone();
         let del_id = msg.id.clone();
         bar = bar
-            .child(action(
-                &msg.id,
-                "edit",
-                "✎",
-                "Edit message",
-                s.edit_block(msg),
-                reachable,
-                sk,
-                move |s, tx| s.update(AppMsg::EditMessage(edit_id.clone()), tx),
-            ))
-            .child(action(
-                &msg.id,
-                "delete",
-                "⌫",
-                "Delete message",
-                s.delete_block(msg),
-                reachable,
-                sk,
-                move |s, tx| s.update(AppMsg::DeleteLocally(del_id.clone()), tx),
-            ));
+            .child(
+                action(
+                    &msg.id,
+                    "edit",
+                    "✎",
+                    "Edit message",
+                    s.edit_block(msg),
+                    sk,
+                    move |s, tx| s.update(AppMsg::EditMessage(edit_id.clone()), tx),
+                )
+                .focusable(reachable),
+            )
+            .child(
+                action(
+                    &msg.id,
+                    "delete",
+                    "⌫",
+                    "Delete message",
+                    s.delete_block(msg),
+                    sk,
+                    move |s, tx| s.update(AppMsg::DeleteLocally(del_id.clone()), tx),
+                )
+                .focusable(reachable),
+            );
     }
     bar
 }
