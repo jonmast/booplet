@@ -158,7 +158,6 @@ fn arrows_tab_escape_and_a_click_pick_the_highlighted_row() {
     type_text(&mut rt, "@");
     assert!(rt.state.mention.open);
     let first = rt.state.mention.results[0].name.clone();
-    let second = rt.state.mention.results[1].name.clone();
 
     key(&mut rt, Key::Down);
     assert_eq!(rt.state.mention.active, 1);
@@ -209,7 +208,6 @@ fn arrows_tab_escape_and_a_click_pick_the_highlighted_row() {
     fresh.frame(1.0 / 60.0);
     assert_eq!(fresh.state.composer.text, format!("{wanted} "));
     assert_eq!(pills(&fresh).len(), 1);
-    let _ = second;
 }
 
 fn rect(rt: &Runtime<AppState>, key: &str) -> [f32; 4] {
