@@ -447,6 +447,37 @@ fn ctrl_shift_o_opens_the_selected_message_media() {
 }
 
 #[test]
+fn forward_is_reachable_from_the_message_menu() {
+    let mut rt = runtime(1000.0, 800.0);
+    press(&mut rt, Key::Command('M'), cmd_shift());
+    assert!(rt.state.menus.message.is_some());
+    // Arrow to the Forward item by its accessible name, then Return: the picker
+    // opens with its own arrows and Return (When::Forward in the table).
+    let mut found = false;
+    for _ in 0..24 {
+        let label = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.label);
+        if label.as_deref() == Some("Forward") {
+            found = true;
+            break;
+        }
+        press(&mut rt, Key::Down, Mods::default());
+    }
+    assert!(found, "the menu walks to Forward with the arrows");
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(rt.state.forward.open, "Forward opens the chat picker");
+    assert!(
+        !rt.state.forward_rows().is_empty(),
+        "the picker has targets"
+    );
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.forward.open, "Escape closes the picker");
+}
+
+#[test]
 fn escape_closes_the_message_menu_one_layer_at_a_time() {
     let mut rt = runtime(1000.0, 800.0);
     press(&mut rt, Key::Command('M'), cmd_shift());

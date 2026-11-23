@@ -62,6 +62,7 @@ through the row's `on_secondary_press`, so pointer and keyboard cannot drift.
 | Message menu | **Ctrl+Shift+M**, or **Menu** / **Shift+F10** on the selected bubble; it opens focused on its first item (the first quick reaction), arrows rove, Return presses |
 | Reply | **Ctrl+Shift+R** — the selected message, else the newest; focuses the composer, Enter sends the quote |
 | React | Open the menu (Ctrl+Shift+M) and Return on a quick reaction; **React…** opens the focused picker |
+| Forward | **Ctrl+Shift+M**, arrow to **Forward**, Return; the picker's own arrows and Return choose the chat (booplet-njt) |
 | Copy the text | **Ctrl+Shift+C** |
 | Open media | **Ctrl+Shift+O** — a picture/video/sticker opens the lightbox; a voice note plays/pauses |
 | Open the first link | **Ctrl+Shift+H** |
@@ -96,22 +97,23 @@ Rune itself also warns (debug builds) about an unnamed focusable control.
 
 | Issue | Gap |
 |---|---|
-| booplet-x0u.1 | **Forward** does not exist: no backend send, no picker, no menu item |
 | booplet-x0u.2 | A **file attachment** card's save/open is pointer-only; Ctrl+Shift+O toasts |
 | booplet-x0u.3 | **Voice-note** seeking and original download in the lightbox are pointer-only |
 | booplet-x0u.4 | The **attachments menu** does not take focus when it opens |
 | booplet-x0u.5 | **macOS** has not had a real-session pass (⌘ spellings, ring contrast, VoiceOver) |
 | booplet-x0u.6 | Shortcuts are **not user-remappable** (ux-spec parity) |
 
-Already tracked elsewhere: booplet-38b (leave a live `/context` search window by
-keyboard). Reaction-pill and reply-quote direct Tab stops were deliberately left
+Forward is no longer a gap: booplet-njt landed the menu item and the picker, and
+`forward_is_reachable_from_the_message_menu` walks to it with the arrows and
+opens it with Return. Already tracked elsewhere: booplet-38b (leave a live
+`/context` search window by keyboard). Reaction-pill and reply-quote direct Tab stops were deliberately left
 to the selected-message menu and Tab-visible inline buttons, not made groups.
 
 ## Tests
 
 | File | What it proves |
 |---|---|
-| `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, reply+send, copy, open media, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
+| `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, forward, reply+send, copy, open media, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
 | `tests/keys_shortcuts.rs` | Every chord parses and dispatches on Linux **and** macOS; every action applies; every chord presses through the runtime; no chord is bound twice where both rows can apply; the field's own chords stay in the field |
 | `tests/layout.rs` | The compact chat keeps the message-menu chord (the page is not a modal) |
 
