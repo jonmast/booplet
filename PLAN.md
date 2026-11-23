@@ -81,8 +81,8 @@ Work items live in Beads (`bd ready`); this file holds the product requirements 
 1. Spike / go-no-go (core + CLI): login, recovery, sync, decryption, classification, inbox state — done.
 2. App shell (Rune): sign-in, inbox, timeline, composer, responsive/compact layout — done.
 3. Beeper richness: link previews, media/galleries, voice, per-message profiles, reactions, typing
-   (receive) — largely done. Open: room_features gating, live inbox actions and receipts
-   (booplet-sr9, booplet-9yd), desktop notifications (booplet-184).
+   (receive), live inbox actions, read receipts with a private-receipt preference and the mute push
+   rule — done. Open: room_features gating (booplet-sr9), desktop notifications (booplet-184).
 4. Accounts & bridges: accounts screen and state banners done; live add/reconnect flows not built
    (low priority for the owner).
 5. Performance & polish: search (booplet-qcv, booplet-2th), keyboard (booplet-x0u), and the rest of
