@@ -144,10 +144,12 @@ async fn startup_pass(
     index: &Arc<SearchIndex>,
     names: &mut HashMap<String, MapContext>,
 ) {
+    let mut joined: std::collections::HashSet<String> = std::collections::HashSet::new();
     for room in client.rooms() {
         if room.state() != RoomState::Joined {
             continue;
         }
+        joined.insert(room.room_id().to_string());
         let Some(meta) = room_meta(shared, &room) else {
             continue;
         };
@@ -158,6 +160,19 @@ async fn startup_pass(
         let meta_touch = meta.clone();
         let _ = tokio::task::spawn_blocking(move || touched.touch_room(&meta_touch)).await;
         index_room_cache(index, client, &room, &meta, &ctx, age_floor()).await;
+    }
+    // Rooms left while this client was not running: their rows are stale, and a
+    // global hit must never open a conversation the account no longer has.
+    let listed = index.clone();
+    let indexed = tokio::task::spawn_blocking(move || listed.rooms())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+    for progress in indexed {
+        if !joined.contains(&progress.room_id) {
+            forget_room_id(index, &progress.room_id).await;
+        }
     }
 }
 
@@ -180,18 +195,7 @@ async fn loop_updates(
             update = updates.recv() => {
                 match update {
                     Ok(update) => {
-                        let room_id = update.room_id.to_string();
-                        if let Some(room) = client.get_room(&update.room_id) {
-                            let Some(meta) = room_meta(shared, &room) else { continue };
-                            let ctx = context_for(shared, &room, &mut names).await;
-                            let floor = index
-                                .newest_ts(&room_id)
-                                .ok()
-                                .flatten()
-                                .map(|ts| ts.saturating_sub(OVERLAP_MS))
-                                .unwrap_or(0);
-                            index_room_cache(index, client, &room, &meta, &ctx, floor).await;
-                        }
+                        handle_room_update(shared, client, index, &update.room_id, &mut names).await
                     }
                     // A lagged receiver only means one update was coalesced
                     // away; the next update for the room re-reads its cache.
@@ -237,21 +241,51 @@ async fn loop_updates(
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
             Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
         };
-        let Some(room) = client.get_room(&update.room_id) else {
-            continue;
-        };
-        let Some(meta) = room_meta(shared, &room) else {
-            continue;
-        };
-        let ctx = context_for(shared, &room, &mut names).await;
-        let floor = index
-            .newest_ts(room.room_id().as_str())
-            .ok()
-            .flatten()
-            .map(|ts| ts.saturating_sub(OVERLAP_MS))
-            .unwrap_or(0);
-        index_room_cache(index, client, &room, &meta, &ctx, floor).await;
+        handle_room_update(shared, client, index, &update.room_id, &mut names).await;
     }
+}
+
+/// One cache update: re-index the room's newest events. A room that is no
+/// longer joined (left, kicked, forgotten) has its rows deleted instead, so
+/// global search cannot surface a conversation the account no longer has.
+async fn handle_room_update(
+    shared: &SessionShared,
+    client: &Client,
+    index: &Arc<SearchIndex>,
+    room_id: &RoomId,
+    names: &mut HashMap<String, MapContext>,
+) {
+    let Some(room) = client.get_room(room_id) else {
+        forget_room(index, room_id).await;
+        return;
+    };
+    if room.state() != RoomState::Joined {
+        forget_room(index, room_id).await;
+        return;
+    }
+    let Some(meta) = room_meta(shared, &room) else {
+        return;
+    };
+    let ctx = context_for(shared, &room, names).await;
+    let floor = index
+        .newest_ts(room_id.as_str())
+        .ok()
+        .flatten()
+        .map(|ts| ts.saturating_sub(OVERLAP_MS))
+        .unwrap_or(0);
+    index_room_cache(index, client, &room, &meta, &ctx, floor).await;
+}
+
+async fn forget_room(index: &Arc<SearchIndex>, room_id: &RoomId) {
+    let index = index.clone();
+    let room_id = room_id.to_string();
+    let _ = tokio::task::spawn_blocking(move || index.forget_room(&room_id)).await;
+}
+
+async fn forget_room_id(index: &Arc<SearchIndex>, room_id: &str) {
+    let index = index.clone();
+    let room_id = room_id.to_string();
+    let _ = tokio::task::spawn_blocking(move || index.forget_room(&room_id)).await;
 }
 
 /// Rooms to backfill, in inbox order: the chats the reader actually uses first.
@@ -290,6 +324,10 @@ async fn backfill_page(
 ) -> Option<usize> {
     let parsed = RoomId::parse(room_id).ok()?;
     let room = client.get_room(&parsed)?;
+    if room.state() != RoomState::Joined {
+        forget_room(index, &parsed).await;
+        return None;
+    }
     let meta = room_meta(shared, &room)?;
     let token = index.progress(room_id).ok().flatten().and_then(|p| p.token);
     let mut options = MessagesOptions::backward();
