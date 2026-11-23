@@ -14,7 +14,8 @@ crates/core       auth, session, sync, roomlist, room capabilities, inbox state,
 crates/cli        the `booplet` CLI (inbox-report, sync checks)
 crates/ui-model   plain, UI-agnostic view models, fixtures and backend adapters
 crates/ui-rune    the Rune app (bin `booplet-rune`): one owner, one view function
-vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "Bumping Rune")
+vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded local
+                  patches in vendor/rune/local/ (see the ADR's "Bumping Rune")
 ```
 
 ### `crates/ui-model/src`
@@ -511,7 +512,9 @@ scenarios are read-only and run one process at a time.
 4. **Motion goes through `motion::*`.** Use presence for mount/unmount, springs for in-place
    changes and `history()` for back-pagination. No new easing curves.
 5. **Selectable text** needs `selection_group(true)` on the conversation container. A new bubble
-   variant keeps the body's `MessageBodyKey`. Do not put a hover handler on a whole row (§10).
+   variant keeps the body's `MessageBodyKey`. A hover-only control is a `hover_group()` row plus
+   `group_opacity(0.0, 1.0)` on an out-of-flow child, never an `on_hover_change` that mounts
+   content in flow: a hover must not move layout (§10).
 6. **Writes live only in gated code.** No matrix-sdk outgoing API outside `live_write.rs` (and its
    gated callers in `live.rs`/`write_live.rs`). Never add an ungated write to make a test pass.
 7. **No `unwrap`/`expect`/`panic!` outside tests, and no `RefCell`.** Use `Option` and return
@@ -534,10 +537,18 @@ pass the lint, and there is no new `unwrap`/`expect`/`panic!`/`RefCell` outside 
   fallback bug: HarfRust composes it into one `NotoColorEmoji.ttf` glyph whose CBDT bitmap is
   greyscale, and no other installed face composes the family. `scripts/qa/rune-emoji-colour.py`
   fails on a real monochrome-fallback regression and treats this glyph as expected.
-- **A row-level hover handler swallows its children's presses.** `on_hover_change` on a timeline
-  row stopped presses on the link card and text-selection drags from working. A message's action
-  bar therefore opens on a **click** on the bubble (`AppMsg::ShowActions`), not on hover. This is
-  worth a Rune issue.
+- **A hover must not move layout.** A message's action bar and an inbox row's action pill are
+  mounted always, out of flow, at `group_opacity(0.0, 1.0)` inside a `hover_group()` row:
+  hovering paints them in with no `AppMsg`, no view commit and no re-flow (booplet-6ba). The
+  earlier attempt put `on_hover_change` on the timeline row and mounted the bar **in flow**, and
+  the bar appearing under the pointer pushed every row below it down: the press or selection drag
+  that followed resolved against geometry that had already moved, so a press on a link card did
+  nothing and a drag across bubbles selected only the first one. Rune's hit test reads the frame's
+  drawn rects, so *a hover handler that re-flows the list* was the hazard, not hover tracking
+  itself. A press on a bubble still pins its bar (`AppMsg::ShowActions`, which the keyboard and
+  menu paths read). The vendor patch `vendor/rune/local/0001-…` closes the rest of it: a control a
+  hover group hides takes no press while its group is not hovered, so a touch tap or a press after
+  a scroll cannot land on an invisible button (worth filing upstream).
 - **Fractional scaling** is only proven through Rune's offscreen renderer. A compositor run is
   part of manual QA, not the unit gates.
 - **Desktop notifications are Linux-only and one-way.** `notify_desktop` speaks the freedesktop
