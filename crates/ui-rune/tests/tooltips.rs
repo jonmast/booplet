@@ -136,6 +136,8 @@ fn a_row_action_tooltip_follows_the_state_it_would_toggle() {
     let muted = element(&rt, key.as_str()).expect("the mute action stays drawn");
     assert_eq!(muted.label.as_deref(), Some("Unmute"));
     assert_eq!(muted.help.as_deref(), Some("Unmute"));
+    let (text, _) = rest_until_tooltip(&mut rt, key.as_str());
+    assert_eq!(text, "Unmute", "the open tooltip follows the new state");
 }
 
 #[test]
