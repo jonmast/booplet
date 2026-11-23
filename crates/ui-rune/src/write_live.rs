@@ -872,12 +872,14 @@ mod tests {
     const READ_AFTER_DEBOUNCE: f64 = 1.0;
 
     /// The receipts `GateBackend` was handed: `(chat, event, private)`.
-    fn seen_reads(reads: &Arc<Mutex<Vec<(String, String, bool)>>>) -> Vec<(String, String, bool)> {
+    type Reads = Arc<Mutex<Vec<(String, String, bool)>>>;
+
+    fn seen_reads(reads: &Reads) -> Vec<(String, String, bool)> {
         reads.lock().map(|v| v.clone()).unwrap_or_default()
     }
 
     /// A state with one live chat open and its page loaded, focused at the end.
-    fn opened(rows: Vec<Msg>) -> (AppState, Arc<Mutex<Vec<(String, String, bool)>>>) {
+    fn opened(rows: Vec<Msg>) -> (AppState, Reads) {
         let backend = GateBackend::default();
         let reads = backend.reads.clone();
         let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
@@ -892,7 +894,7 @@ mod tests {
 
     fn page() -> Vec<Msg> {
         (1..=6)
-            .map(|i| Msg::new(&format!("$m{i}"), "Maya", "hello", false, i))
+            .map(|i| Msg::new(format!("$m{i}"), "Maya", "hello", false, i))
             .collect()
     }
 
