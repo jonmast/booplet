@@ -152,7 +152,10 @@ pub fn header(s: &AppState, sk: &Skin) -> El {
             icon_button(InboxNewChatKey::raw().as_str(), icon_plus(sk.dim), sk)
                 .tip("New chat")
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
-                    s.update(AppMsg::Toast("New chat is not in this port yet".into()), tx)
+                    s.update(
+                        AppMsg::NewChat(crate::new_chat::NewChatMsg::Open),
+                        tx,
+                    )
                 }),
         )
         .child(

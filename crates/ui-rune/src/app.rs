@@ -30,6 +30,7 @@ use rune::{Live, TextEdit, Tx};
 use crate::attachment::{self, FilePicker, PickedFile};
 use crate::compose_mode::{AttachKind, Staged};
 use crate::keys::{ChatRowKey, ComposerKey, TimelineKey};
+use crate::new_chat::{NewChat, NewChatMsg};
 #[cfg(not(feature = "live"))]
 use crate::photos;
 use crate::wizard::{Effect as WizardEffect, Wizard, WizardMsg};
@@ -106,6 +107,8 @@ pub enum AppMsg {
     SwitcherChanged,
     SwitcherMove(i32),
     SwitcherAccept,
+    /// The new-chat dialog (booplet-k6o): open, filter, step, accept, close.
+    NewChat(NewChatMsg),
     Send,
     DraftChanged,
     LoadOlder,
@@ -286,6 +289,9 @@ pub struct AppState {
     pub switcher: TextEdit,
     pub switcher_open: bool,
     pub switcher_active: usize,
+    /// The new-chat dialog's state (booplet-k6o). Closed by default; the `+`
+    /// button and the dialog's own keys drive it through `AppMsg::NewChat`.
+    pub new_chat: NewChat,
     pub filter: InboxFilter,
     /// In the compact layout the inbox is the root page and a chat covers it.
     /// True once the reader goes back to the list, so the page survives a resize
@@ -833,6 +839,7 @@ impl AppState {
             switcher: TextEdit::new(""),
             switcher_open: false,
             switcher_active: 0,
+            new_chat: NewChat::default(),
             filter: InboxFilter::All,
             compact_list_viewed: false,
             cursor: None,
@@ -1392,6 +1399,7 @@ impl AppState {
                     self.select(&id, tx);
                 }
             }
+            AppMsg::NewChat(msg) => self.new_chat_msg(msg, tx),
             AppMsg::Send => self.send(tx),
             AppMsg::DraftChanged => {
                 let draft = !self.composer.text.trim().is_empty();
@@ -1771,7 +1779,7 @@ impl AppState {
         self.wizard.prompt_sign_in();
     }
 
-    fn select(&mut self, id: &str, tx: &mut Tx) {
+    pub(crate) fn select(&mut self, id: &str, tx: &mut Tx) {
         if self.select_inner(id, tx) {
             self.note_recent(id);
         }
@@ -3187,6 +3195,9 @@ impl AppState {
                 self.plan_header_avatar();
             }
             BackendEvent::Accounts(accounts) => self.accounts = accounts,
+            BackendEvent::NewChat(event) => {
+                self.new_chat_msg(NewChatMsg::Event(event), tx);
+            }
             // Genuinely new live messages (booplet-184). The batch's diffs
             // arrived first, so each row is already up to date; the arrival
             // carries everything the policy needs either way.

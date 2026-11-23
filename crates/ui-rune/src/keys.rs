@@ -152,6 +152,31 @@ keyed!(
     "latest"
 );
 keyed!(
+    /// The new-chat dialog's backdrop (booplet-k6o).
+    NewChatKey,
+    "new-chat"
+);
+keyed!(
+    /// The new-chat dialog's card.
+    NewChatCardKey,
+    "new-chat-card"
+);
+keyed!(
+    /// The new-chat dialog's search field.
+    NewChatInputKey,
+    "new-chat-input"
+);
+keyed!(
+    /// A new-chat contact row; the id is the contact id (or `lookup`).
+    NewChatRowKey,
+    "new-chat-row-"
+);
+keyed!(
+    /// A new-chat network chip; the id is the network id.
+    NewChatNetworkKey,
+    "new-chat-net-"
+);
+keyed!(
     /// The "older messages" loading chip at the top of the timeline.
     OlderKey,
     "older"

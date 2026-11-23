@@ -11,6 +11,7 @@ pub mod info;
 pub mod lightbox;
 pub mod search;
 pub mod settings;
+pub mod new_chat;
 pub mod switcher;
 pub mod timeline;
 pub mod timeline_menu;
@@ -145,6 +146,11 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
 
     if s.switcher_open {
         root = root.child(switcher::switcher(s, &sk, w));
+    }
+    // The new-chat dialog (booplet-k6o) sits where the switcher does: a modal
+    // over the shell, below the lightbox and every accounts surface.
+    if s.new_chat.open {
+        root = root.child(new_chat::dialog(s, &sk, w));
     }
     if s.lightbox.is_some() {
         root = root.child(lightbox::lightbox(s, &sk, w, h, max_bubble));

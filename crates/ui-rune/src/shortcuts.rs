@@ -35,6 +35,8 @@ pub enum When {
     Anywhere,
     /// Only while the quick switcher is open; it owns the arrows and Return.
     Switcher,
+    /// Only while the new-chat dialog is open (booplet-k6o).
+    NewChat,
     /// Only while a layer is open (sheet, lightbox, switcher, wizard, picker, reply).
     Layer,
     /// Only when the message field is *not* focused: Rune gives Page/Home/End to a
@@ -78,6 +80,9 @@ pub enum Action {
     Quit,
     SwitcherMove(i32),
     SwitcherAccept,
+    /// The new-chat dialog's own arrows and Return (booplet-k6o).
+    NewChatMove(i32),
+    NewChatAccept,
     /// Escape: pop exactly one layer.
     CloseLayer,
     /// The message menu from the keyboard (Menu key / Shift+F10).
@@ -176,6 +181,31 @@ pub static ROWS: &[Shortcut] = &[
         When::Switcher,
         "Open the selected chat",
         "In the quick switcher",
+    ),
+    // -- the new-chat dialog owns arrows and Return while it is open -----------
+    row(
+        Action::NewChatMove(-1),
+        "up",
+        Group::Lists,
+        When::NewChat,
+        "Previous contact",
+        "In the new-chat dialog",
+    ),
+    row(
+        Action::NewChatMove(1),
+        "down",
+        Group::Lists,
+        When::NewChat,
+        "Next contact",
+        "In the new-chat dialog",
+    ),
+    row(
+        Action::NewChatAccept,
+        "enter",
+        Group::Lists,
+        When::NewChat,
+        "Open or start the chat",
+        "The highlighted contact, or the typed number/username",
     ),
     row(
         Action::CloseLayer,
@@ -553,6 +583,8 @@ pub enum Layer {
     GlobalSearch,
     /// The quick switcher.
     Switcher,
+    /// The new-chat dialog (booplet-k6o).
+    NewChat,
     /// The lightbox (P6).
     Lightbox,
     /// The settings surface (P5).
@@ -582,6 +614,7 @@ impl Layer {
             Layer::Info => "chat info",
             Layer::GlobalSearch => "global search",
             Layer::Switcher => "switcher",
+            Layer::NewChat => "new chat",
             Layer::Lightbox => "lightbox",
             Layer::Settings => "settings",
             Layer::Wizard => "accounts/wizard",
@@ -636,6 +669,9 @@ pub fn layers(s: &AppState) -> Vec<Layer> {
     if s.switcher_open {
         open.push(Layer::Switcher);
     }
+    if s.new_chat.open {
+        open.push(Layer::NewChat);
+    }
     if s.lightbox.is_some() {
         open.push(Layer::Lightbox);
     }
@@ -668,6 +704,7 @@ fn applies(when: When, s: &AppState) -> bool {
     match when {
         When::Anywhere => true,
         When::Switcher => s.switcher_open,
+        When::NewChat => s.new_chat.open,
         When::Layer => layer_open(s),
         When::Timeline => !s.composer.focused && !blocking_layer(s),
         When::Field => false,
@@ -838,6 +875,14 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
             s.update(AppMsg::SwitcherAccept, tx);
             true
         }
+        Action::NewChatMove(step) => {
+            s.update(AppMsg::NewChat(crate::new_chat::NewChatMsg::Move(step)), tx);
+            true
+        }
+        Action::NewChatAccept => {
+            s.update(AppMsg::NewChat(crate::new_chat::NewChatMsg::Accept), tx);
+            true
+        }
         Action::CloseLayer => close_layer(s, tx),
         Action::MessageMenu => {
             let id = s
@@ -926,6 +971,10 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
         }
         Some(Layer::Switcher) => {
             s.update(AppMsg::CloseSwitcher, tx);
+            true
+        }
+        Some(Layer::NewChat) => {
+            s.update(AppMsg::NewChat(crate::new_chat::NewChatMsg::Close), tx);
             true
         }
         Some(Layer::Lightbox) => {
