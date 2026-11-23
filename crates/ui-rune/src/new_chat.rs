@@ -15,7 +15,7 @@
 
 use booplet_ui_model::model::{Account, Network};
 use booplet_ui_model::new_chat::{
-    Contact, ContactBook, ContactSource, Lookup, StartOutcome, NO_WRITE_REASON, digits,
+    Contact, ContactBook, ContactSource, Lookup, NO_WRITE_REASON, StartOutcome, digits,
     looks_like_phone,
 };
 use rune::TextEdit;
@@ -221,7 +221,8 @@ impl NewChat {
         let exact = book.contacts.iter().any(|c| {
             c.name.eq_ignore_ascii_case(query)
                 || c.identifiers.iter().any(|i| {
-                    i.eq_ignore_ascii_case(query) || digits(i) == digits(query) && !digits(query).is_empty()
+                    i.eq_ignore_ascii_case(query)
+                        || digits(i) == digits(query) && !digits(query).is_empty()
                 })
         });
         if exact {
@@ -229,7 +230,10 @@ impl NewChat {
         }
         // Google Messages has no lookup but DMs any number; every other network
         // needs the text to look like the identifier kind it accepts.
-        if !looks_like_phone(query) && !query.starts_with('@') && !query.contains('@') && !book.caps.any_phone
+        if !looks_like_phone(query)
+            && !query.starts_with('@')
+            && !query.contains('@')
+            && !book.caps.any_phone
         {
             if !book.caps.resolve || book.caps.contact_list {
                 // A plain word is a name search, not a resolve.
@@ -261,7 +265,11 @@ impl NewChat {
     /// Whether this build can create a DM; the caller pairs this with the
     /// backend's own gate.
     pub fn create_reason(&self, can_write: bool) -> Option<&'static str> {
-        if can_write { None } else { Some(NO_WRITE_REASON) }
+        if can_write {
+            None
+        } else {
+            Some(NO_WRITE_REASON)
+        }
     }
 }
 
@@ -362,9 +370,8 @@ impl AppState {
                 self.new_chat.error = None;
             }
             None => {
-                self.new_chat.error = Some(
-                    "This build cannot start a new chat on that network".to_owned(),
-                );
+                self.new_chat.error =
+                    Some("This build cannot start a new chat on that network".to_owned());
             }
         }
     }
@@ -373,7 +380,8 @@ impl AppState {
     /// composer focused.
     fn open_new_dm(&mut self, contact: Contact, chat_id: String, created: bool, tx: &mut Tx) {
         if self.chats.iter().all(|c| c.id != chat_id) {
-            let mut chat = booplet_ui_model::model::Chat::empty(&chat_id, &contact.name, contact.network);
+            let mut chat =
+                booplet_ui_model::model::Chat::empty(&chat_id, &contact.name, contact.network);
             chat.is_dm = true;
             chat.members = 2;
             self.chats.push(chat);
@@ -439,11 +447,7 @@ impl AppState {
         }
     }
 
-    fn new_chat_event(
-        &mut self,
-        event: booplet_ui_model::new_chat::NewChatEvent,
-        tx: &mut Tx,
-    ) {
+    fn new_chat_event(&mut self, event: booplet_ui_model::new_chat::NewChatEvent, tx: &mut Tx) {
         use booplet_ui_model::new_chat::NewChatEvent;
         match event {
             NewChatEvent::Contacts(book) => {
@@ -471,9 +475,10 @@ impl AppState {
                         self.new_chat.active = 0;
                     }
                     (None, reason) => {
-                        self.new_chat.error = Some(reason.unwrap_or_else(|| {
-                            "No one on this network matches that".to_owned()
-                        }));
+                        self.new_chat.error =
+                            Some(reason.unwrap_or_else(|| {
+                                "No one on this network matches that".to_owned()
+                            }));
                     }
                 }
                 self.new_chat.clamp();
@@ -558,9 +563,13 @@ mod tests {
         state.update(AppMsg::NewChat(NewChatMsg::Accept), &mut tx);
         let resolved = state.new_chat.resolved.clone().expect("resolved");
         assert!(resolved.identifiers.iter().any(|i| i.contains("555")));
-        assert!(state.new_chat.rows().first().is_some_and(|r| r
-            .contact()
-            .is_some_and(|c| c.name == resolved.name)));
+        assert!(
+            state
+                .new_chat
+                .rows()
+                .first()
+                .is_some_and(|r| r.contact().is_some_and(|c| c.name == resolved.name))
+        );
     }
 
     #[test]
@@ -628,7 +637,10 @@ mod tests {
             Some(new.name.as_str())
         );
         assert!(state.chats.last().is_some_and(|c| c.is_dm));
-        assert_eq!(state.selected, state.chats.last().map(|c| c.id.clone()).unwrap_or_default());
+        assert_eq!(
+            state.selected,
+            state.chats.last().map(|c| c.id.clone()).unwrap_or_default()
+        );
     }
 
     #[test]

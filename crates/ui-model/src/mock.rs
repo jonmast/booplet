@@ -1104,9 +1104,9 @@ impl Backend for MockBackend {
     fn contacts(&self, account_id: &str) -> crate::new_chat::ContactSource {
         match self.contact_book(account_id) {
             Some(book) => crate::new_chat::ContactSource::Ready(book),
-            None => crate::new_chat::ContactSource::Unavailable(format!(
-                "no mock account {account_id}"
-            )),
+            None => {
+                crate::new_chat::ContactSource::Unavailable(format!("no mock account {account_id}"))
+            }
         }
     }
 
@@ -1130,10 +1130,16 @@ impl Backend for MockBackend {
             contact.identifiers = vec![query.trim().to_owned()];
             return crate::new_chat::Lookup::Found(contact);
         }
-        crate::new_chat::Lookup::NotFound(format!("No one on {} matches that", book.network.label()))
+        crate::new_chat::Lookup::NotFound(format!(
+            "No one on {} matches that",
+            book.network.label()
+        ))
     }
 
-    fn start_chat(&self, contact: &crate::new_chat::Contact) -> Option<crate::new_chat::StartOutcome> {
+    fn start_chat(
+        &self,
+        contact: &crate::new_chat::Contact,
+    ) -> Option<crate::new_chat::StartOutcome> {
         if let Some(chat_id) = contact.existing_dm() {
             return Some(crate::new_chat::StartOutcome::Opened {
                 chat_id: chat_id.to_owned(),
@@ -1164,9 +1170,15 @@ pub fn new_people(account_id: &str, network: Network) -> Vec<crate::new_chat::Co
             &["Priya Raman", "Tomás Oliveira"],
             &["+1 415 555 0147", "+351 912 345 678"],
         ),
-        Network::Sms => (&["Alex Chen", "(415) 555-0188"], &["+14155550188", "+14155550189"]),
+        Network::Sms => (
+            &["Alex Chen", "(415) 555-0188"],
+            &["+14155550188", "+14155550189"],
+        ),
         Network::Signal => (&["Ruth Okafor"], &["+44 7700 900123"]),
-        Network::Telegram => (&["Nikolai Petrov", "@nikolai"], &["@nikolai", "+7 916 555 0101"]),
+        Network::Telegram => (
+            &["Nikolai Petrov", "@nikolai"],
+            &["@nikolai", "+7 916 555 0101"],
+        ),
         Network::Discord => (&["Sam#8812"], &["sam.8812"]),
         Network::IMessage => (&["Grace Lin"], &["grace@example.com"]),
         Network::Other => (&["Jamie Fox"], &["@jamie"]),

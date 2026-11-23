@@ -119,7 +119,10 @@ async fn create_dm_posts_the_contact_and_returns_the_room_the_bridge_made() {
         "/_matrix/provision/v3/create_dm/1%40s.whatsapp.net?user_id=%40me%3Abeeper.com&login_id=4",
         "the network id is one encoded path segment"
     );
-    assert_eq!(seen[0].header("authorization"), Some("Bearer session-token"));
+    assert_eq!(
+        seen[0].header("authorization"),
+        Some("Bearer session-token")
+    );
 }
 
 #[tokio::test]

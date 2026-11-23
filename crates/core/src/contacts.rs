@@ -220,7 +220,11 @@ pub struct ProvisioningTarget {
 }
 
 impl ProvisioningTarget {
-    pub fn new(base: impl Into<String>, user_id: impl Into<String>, login_id: Option<String>) -> Self {
+    pub fn new(
+        base: impl Into<String>,
+        user_id: impl Into<String>,
+        login_id: Option<String>,
+    ) -> Self {
         Self {
             base: base.into().trim_end_matches('/').to_owned(),
             user_id: user_id.into(),
@@ -299,7 +303,10 @@ pub struct ContactsClient {
 impl ContactsClient {
     /// `token` is the session's Matrix access token; the bridge must run with
     /// `provisioning.allow_matrix_auth` for bridgev2 to accept it.
-    pub fn new(target: ProvisioningTarget, token: impl Into<String>) -> Result<Self, ContactsError> {
+    pub fn new(
+        target: ProvisioningTarget,
+        token: impl Into<String>,
+    ) -> Result<Self, ContactsError> {
         let mut headers = reqwest::header::HeaderMap::new();
         let mut value = reqwest::header::HeaderValue::from_str(&format!("Bearer {}", token.into()))
             .map_err(|_| ContactsError::Protocol("invalid access token".into()))?;
@@ -311,10 +318,7 @@ impl ContactsClient {
             .timeout(TIMEOUT)
             .build()
             .map_err(|e| ContactsError::Http(e.to_string()))?;
-        Ok(Self {
-            target,
-            http,
-        })
+        Ok(Self { target, http })
     }
 
     pub fn target(&self) -> &ProvisioningTarget {
@@ -370,8 +374,8 @@ impl ContactsClient {
         if !status.is_success() {
             return Err(ContactsError::from_status(status.as_u16(), &body));
         }
-        let response: SearchResponse = serde_json::from_str(&body)
-            .map_err(|e| ContactsError::Protocol(e.to_string()))?;
+        let response: SearchResponse =
+            serde_json::from_str(&body).map_err(|e| ContactsError::Protocol(e.to_string()))?;
         Ok(response.results)
     }
 
@@ -379,7 +383,10 @@ impl ContactsClient {
     ///
     /// `Ok(None)` is not expected from bridgev2 (it answers 404 instead), but
     /// an empty body is treated as "not found" rather than an error.
-    pub async fn resolve(&self, identifier: &str) -> Result<Option<ProvisionedContact>, ContactsError> {
+    pub async fn resolve(
+        &self,
+        identifier: &str,
+    ) -> Result<Option<ProvisionedContact>, ContactsError> {
         let encoded = percent_encode_path(identifier.trim());
         let contact: ProvisionedContact = self
             .get(&format!("v3/resolve_identifier/{encoded}"))
@@ -461,9 +468,7 @@ mod tests {
         );
         assert_eq!(
             unsupported,
-            ContactsError::Unsupported(
-                "This bridge does not support listing contacts".to_owned()
-            )
+            ContactsError::Unsupported("This bridge does not support listing contacts".to_owned())
         );
 
         let logged_out = ContactsError::from_status(
@@ -478,7 +483,10 @@ mod tests {
 
     #[test]
     fn a_path_segment_is_encoded_so_a_phone_number_survives() {
-        assert_eq!(percent_encode_path("+1 415 555 0123"), "%2B1%20415%20555%200123");
+        assert_eq!(
+            percent_encode_path("+1 415 555 0123"),
+            "%2B1%20415%20555%200123"
+        );
         assert_eq!(
             percent_encode_path("@whatsapp_1:beeper.com"),
             "%40whatsapp_1%3Abeeper.com"

@@ -56,14 +56,15 @@ impl MockProvisioning {
                 respond(&mut stream, status, body);
             }
         });
-        Self {
-            base,
-            seen,
-        }
+        Self { base, seen }
     }
 
     fn target(&self, login: Option<&str>) -> ProvisioningTarget {
-        ProvisioningTarget::new(self.base.clone(), "@me:beeper.com", login.map(str::to_owned))
+        ProvisioningTarget::new(
+            self.base.clone(),
+            "@me:beeper.com",
+            login.map(str::to_owned),
+        )
     }
 
     fn seen(&self) -> Vec<Recorded> {
@@ -138,7 +139,10 @@ async fn contacts_and_resolve_are_reads_with_the_session_identity() {
             200,
             r#"{"id":"2@s.whatsapp.net","name":"Sam","mxid":"@whatsapp_2:beeper.com"}"#,
         ),
-        (404, r#"{"errcode":"M_NOT_FOUND","error":"Identifier not found"}"#),
+        (
+            404,
+            r#"{"errcode":"M_NOT_FOUND","error":"Identifier not found"}"#,
+        ),
     ]);
 
     let client = ContactsClient::new(server.target(Some("4")), "secret-token").expect("client");
@@ -204,11 +208,8 @@ async fn an_unconfigured_bridge_is_a_reason_not_a_panic() {
         listener.local_addr().expect("addr")
     );
     drop(listener);
-    let client = ContactsClient::new(
-        ProvisioningTarget::new(base, "@me:beeper.com", None),
-        "t",
-    )
-    .expect("client");
+    let client = ContactsClient::new(ProvisioningTarget::new(base, "@me:beeper.com", None), "t")
+        .expect("client");
     let error = client.capabilities().await.expect_err("no listener");
     assert!(
         matches!(error, ContactsError::Http(_)),

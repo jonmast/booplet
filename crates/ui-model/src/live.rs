@@ -1449,7 +1449,11 @@ impl Backend for LiveBackend {
 
     fn contacts(&self, account_id: &str) -> crate::new_chat::ContactSource {
         use crate::new_chat::ContactSource;
-        let Some(account) = self.accounts().iter().find(|a| a.account_id() == account_id).cloned()
+        let Some(account) = self
+            .accounts()
+            .iter()
+            .find(|a| a.account_id() == account_id)
+            .cloned()
         else {
             return ContactSource::Unavailable("That account is not loaded yet".to_owned());
         };
@@ -1467,9 +1471,9 @@ impl Backend for LiveBackend {
         let events = self.shared.events.clone();
         self.rt.spawn(async move {
             let book = crate::live_contacts::load_book(&client, &account).await;
-            events.send(BackendEvent::NewChat(crate::new_chat::NewChatEvent::Contacts(
-                book,
-            )));
+            events.send(BackendEvent::NewChat(
+                crate::new_chat::NewChatEvent::Contacts(book),
+            ));
         });
         ContactSource::Loading
     }
@@ -1480,7 +1484,11 @@ impl Backend for LiveBackend {
         if query.is_empty() {
             return Lookup::NotFound("Type a phone number or username first".to_owned());
         }
-        let Some(account) = self.accounts().iter().find(|a| a.account_id() == account_id).cloned()
+        let Some(account) = self
+            .accounts()
+            .iter()
+            .find(|a| a.account_id() == account_id)
+            .cloned()
         else {
             return Lookup::Unavailable("That account is not loaded yet".to_owned());
         };
@@ -1503,10 +1511,7 @@ impl Backend for LiveBackend {
                     Some(crate::live_contacts::contact_from(&account, contact)),
                     None,
                 ),
-                Ok(None) => (
-                    None,
-                    Some("No one on this network matches that".to_owned()),
-                ),
+                Ok(None) => (None, Some("No one on this network matches that".to_owned())),
                 Err(error) => (None, Some(error.reason())),
             };
             events.send(BackendEvent::NewChat(

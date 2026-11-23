@@ -35,7 +35,9 @@ pub(crate) fn target(account: &Account, user_id: &str) -> Result<ProvisioningTar
     Ok(ProvisioningTarget::new(
         base,
         user_id,
-        login.map(str::to_owned).or_else(|| account.login_id.clone()),
+        login
+            .map(str::to_owned)
+            .or_else(|| account.login_id.clone()),
     ))
 }
 
@@ -106,17 +108,26 @@ mod tests {
         if booplet_core::contacts::configured_base("k6o-unset-bridge").is_some() {
             return;
         }
-        let err = target(&account("k6o-unset-bridge", None, Network::WhatsApp), "@me:beeper.com")
-            .expect_err("unconfigured");
+        let err = target(
+            &account("k6o-unset-bridge", None, Network::WhatsApp),
+            "@me:beeper.com",
+        )
+        .expect_err("unconfigured");
         assert!(err.contains("BEEPER_PROVISION_BASE"), "{err}");
-        assert!(err.contains("BEEPER_PROVISION_BASE_K6O_UNSET_BRIDGE"), "{err}");
+        assert!(
+            err.contains("BEEPER_PROVISION_BASE_K6O_UNSET_BRIDGE"),
+            "{err}"
+        );
     }
 
     #[test]
     fn the_account_id_carries_the_login_to_the_bridge_bindings() {
         let a = account("slackgo", Some("T1-U1"), Network::Other);
         assert_eq!(a.account_id(), "slackgo/T1-U1");
-        assert_eq!(Account::split_account_id("slackgo/T1-U1"), ("slackgo", Some("T1-U1")));
+        assert_eq!(
+            Account::split_account_id("slackgo/T1-U1"),
+            ("slackgo", Some("T1-U1"))
+        );
         assert_eq!(Account::split_account_id("whatsapp"), ("whatsapp", None));
     }
 }

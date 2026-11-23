@@ -42,10 +42,21 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
                 } else {
                     Color::TRANSPARENT
                 })
-                .border(1.0, if active { accent.alpha(0.55) } else { sk.border })
+                .border(
+                    1.0,
+                    if active {
+                        accent.alpha(0.55)
+                    } else {
+                        sk.border
+                    },
+                )
                 .hover(sk.hover)
                 .press_scale(0.95)
-                .label(format!("{}: {}", network.label(), if active { "selected" } else { "start a chat" }))
+                .label(format!(
+                    "{}: {}",
+                    network.label(),
+                    if active { "selected" } else { "start a chat" }
+                ))
                 .child(match crate::network_marks::tile(16.0, network) {
                     Some(tile) => tile,
                     None => text(network.badge())
@@ -58,7 +69,10 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
                         .color(sk.text),
                 )
                 .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-                    s.update(AppMsg::NewChat(crate::new_chat::NewChatMsg::PickNetwork(network)), tx)
+                    s.update(
+                        AppMsg::NewChat(crate::new_chat::NewChatMsg::PickNetwork(network)),
+                        tx,
+                    )
                 }),
         );
     }
@@ -69,11 +83,7 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
         .single_line()
         .label("Search contacts or type a phone number or username")
         .placeholder(
-            if nc
-                .book
-                .as_ref()
-                .is_some_and(|b| b.caps.any_phone)
-            {
+            if nc.book.as_ref().is_some_and(|b| b.caps.any_phone) {
                 "Phone number"
             } else {
                 "Search contacts, or type a phone number or @username"
@@ -171,15 +181,13 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
                                 .truncate(),
                         ),
                 )
-                .child(
-                    text(action)
-                        .font(TextStyle::new(10.5, 500.0))
-                        .color(if contact.existing_dm().is_some() || can_create {
-                            sk.dim
-                        } else {
-                            sk.faint
-                        }),
-                )
+                .child(text(action).font(TextStyle::new(10.5, 500.0)).color(
+                    if contact.existing_dm().is_some() || can_create {
+                        sk.dim
+                    } else {
+                        sk.faint
+                    },
+                ))
                 .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
                     // A click picks that row, then applies it: the same path as
                     // Enter, so the pointer and the keyboard cannot drift.
@@ -296,9 +304,21 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
             .pt(2.0)
             .px(4.0)
             .gap(10.0)
-            .child(text("↑↓ choose").font(TextStyle::new(10.0, 500.0)).color(sk.faint))
-            .child(text("↵ open").font(TextStyle::new(10.0, 500.0)).color(sk.faint))
-            .child(text("esc close").font(TextStyle::new(10.0, 500.0)).color(sk.faint))
+            .child(
+                text("↑↓ choose")
+                    .font(TextStyle::new(10.0, 500.0))
+                    .color(sk.faint),
+            )
+            .child(
+                text("↵ open")
+                    .font(TextStyle::new(10.0, 500.0))
+                    .color(sk.faint),
+            )
+            .child(
+                text("esc close")
+                    .font(TextStyle::new(10.0, 500.0))
+                    .color(sk.faint),
+            )
             .child(el().grow(1.0))
             .child(
                 text(match (nc.loading, nc.book.as_ref()) {

@@ -547,9 +547,7 @@ pub trait Backend {
     /// [`BackendEvent::NewChat`]), `Unavailable` when there is no bridge
     /// contact API for that account.
     fn contacts(&self, _account_id: &str) -> crate::new_chat::ContactSource {
-        crate::new_chat::ContactSource::Unavailable(
-            crate::new_chat::NO_BRIDGE_REASON.to_owned(),
-        )
+        crate::new_chat::ContactSource::Unavailable(crate::new_chat::NO_BRIDGE_REASON.to_owned())
     }
 
     /// Turn a typed phone number/username into a contact on `account_id`.
@@ -560,7 +558,10 @@ pub trait Backend {
     /// Open the DM for a contact: an existing room, or — in a build that may
     /// write — a new one through the bridge. `None` refuses without a reason
     /// to show (the UI's own gate already explained why).
-    fn start_chat(&self, _contact: &crate::new_chat::Contact) -> Option<crate::new_chat::StartOutcome> {
+    fn start_chat(
+        &self,
+        _contact: &crate::new_chat::Contact,
+    ) -> Option<crate::new_chat::StartOutcome> {
         None
     }
 

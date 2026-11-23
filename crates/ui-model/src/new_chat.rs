@@ -282,20 +282,33 @@ mod tests {
     use super::*;
 
     fn jane() -> Contact {
-        Contact::new("1@s.whatsapp.net", "Jane Doe", "whatsapp", Network::WhatsApp)
-            .with_identifiers(&["+1 415 555 0123"])
+        Contact::new(
+            "1@s.whatsapp.net",
+            "Jane Doe",
+            "whatsapp",
+            Network::WhatsApp,
+        )
+        .with_identifiers(&["+1 415 555 0123"])
     }
 
     #[test]
     fn a_phone_fragment_finds_the_identifier_not_just_the_name() {
         let all = vec![
             jane(),
-            Contact::new("2@s.whatsapp.net", "Sam Smith", "whatsapp", Network::WhatsApp),
+            Contact::new(
+                "2@s.whatsapp.net",
+                "Sam Smith",
+                "whatsapp",
+                Network::WhatsApp,
+            ),
         ];
         let hits = filter(&all, "555 0123");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, "Jane Doe");
-        assert_eq!(filter(&all, "sam").first().map(|c| c.name.as_str()), Some("Sam Smith"));
+        assert_eq!(
+            filter(&all, "sam").first().map(|c| c.name.as_str()),
+            Some("Sam Smith")
+        );
         assert!(filter(&all, "zzz").is_empty());
         assert_eq!(filter(&all, "").len(), 2, "an empty query lists everyone");
     }
@@ -318,10 +331,16 @@ mod tests {
             create_dm: true,
             ..ContactCaps::default()
         };
-        assert!(book.reason().is_some(), "no list and no lookup needs a reason");
+        assert!(
+            book.reason().is_some(),
+            "no list and no lookup needs a reason"
+        );
 
         book.caps.resolve = true;
-        assert!(book.reason().is_none(), "a resolve-only network needs no excuse");
+        assert!(
+            book.reason().is_none(),
+            "a resolve-only network needs no excuse"
+        );
 
         book.note = Some("Provisioning is not configured".into());
         assert_eq!(

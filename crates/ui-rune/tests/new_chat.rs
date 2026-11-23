@@ -40,15 +40,13 @@ fn type_text(rt: &mut Runtime<AppState>, text: &str) {
     rt.state.new_chat.query = TextEdit::new(text);
     rt.state.new_chat.query.focused = true;
     let mut tx = Tx::default();
-    rt.state.update(AppMsg::NewChat(NewChatMsg::Changed), &mut tx);
+    rt.state
+        .update(AppMsg::NewChat(NewChatMsg::Changed), &mut tx);
     rt.frame(1.0 / 60.0);
 }
 
 fn texts(rt: &Runtime<AppState>) -> Vec<String> {
-    rt.elements()
-        .into_iter()
-        .filter_map(|e| e.text)
-        .collect()
+    rt.elements().into_iter().filter_map(|e| e.text).collect()
 }
 
 fn present(rt: &Runtime<AppState>, key: &str) -> bool {
@@ -58,7 +56,9 @@ fn present(rt: &Runtime<AppState>, key: &str) -> bool {
 #[test]
 fn the_plus_button_opens_the_dialog_and_escape_returns_to_the_composer() {
     let mut rt = runtime(AppState::with_mock(12));
-    let plus = booplet_rune::keys::InboxNewChatKey::raw().as_str().to_owned();
+    let plus = booplet_rune::keys::InboxNewChatKey::raw()
+        .as_str()
+        .to_owned();
     let r = rt.presented(&plus).expect("the + button").0;
     let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     rt.pointer_move(x, y);
@@ -113,19 +113,24 @@ fn typing_filters_the_bridge_contacts_and_arrows_move_the_highlight() {
     type_text(&mut rt, &first_name[..first_name.len().min(4)]);
     let filtered = rt.state.new_chat.rows();
     assert!(!filtered.is_empty());
-    assert!(
-        filtered.len() <= all,
-        "filtering never grows the list"
-    );
-    assert!(filtered.iter().all(|r| match r.contact() {
-        Some(c) => c.name.to_lowercase().contains(&first_name[..first_name.len().min(4)].to_lowercase()),
-        None => true,
+    assert!(filtered.len() <= all, "filtering never grows the list");
+    assert!(filtered.iter().all(|r| {
+        match r.contact() {
+            Some(c) => c
+                .name
+                .to_lowercase()
+                .contains(&first_name[..first_name.len().min(4)].to_lowercase()),
+            None => true,
+        }
     }));
 
     // ↓ moves the highlight (after the filter, from the top).
     let before = rt.state.new_chat.active;
     key(&mut rt, Key::Down);
-    assert_eq!(rt.state.new_chat.active, (before + 1).min(filtered.len() - 1));
+    assert_eq!(
+        rt.state.new_chat.active,
+        (before + 1).min(filtered.len() - 1)
+    );
     key(&mut rt, Key::Up);
     assert_eq!(rt.state.new_chat.active, before);
 }
@@ -141,7 +146,11 @@ fn enter_opens_an_existing_dm_without_creating_anything() {
     let (at, contact) = rows
         .iter()
         .enumerate()
-        .find_map(|(i, r)| r.contact().filter(|c| c.existing_dm().is_some()).map(|c| (i, c.clone())))
+        .find_map(|(i, r)| {
+            r.contact()
+                .filter(|c| c.existing_dm().is_some())
+                .map(|c| (i, c.clone()))
+        })
         .expect("the mock's DMs are contacts");
     let chat_id = contact.existing_dm().expect("dm").to_owned();
     rt.state.new_chat.active = at;
@@ -176,7 +185,8 @@ fn a_read_only_backend_shows_the_contact_but_refuses_the_create() {
     let before = rt.state.chats.len();
 
     let mut tx = Tx::default();
-    rt.state.update(AppMsg::NewChat(NewChatMsg::Accept), &mut tx);
+    rt.state
+        .update(AppMsg::NewChat(NewChatMsg::Accept), &mut tx);
     assert!(rt.state.new_chat.open, "the dialog stays up");
     assert_eq!(rt.state.chats.len(), before, "nothing was created");
     assert!(
@@ -206,11 +216,10 @@ fn the_network_chip_switches_the_contact_book() {
         .into_iter()
         .find(|n| {
             *n != first
-                && rt
-                    .state
-                    .accounts
-                    .iter()
-                    .any(|a| a.network == *n && a.state != booplet_ui_model::model::AccountState::Unconfigured)
+                && rt.state.accounts.iter().any(|a| {
+                    a.network == *n
+                        && a.state != booplet_ui_model::model::AccountState::Unconfigured
+                })
         })
         .expect("a second network");
     let key = NewChatNetworkKey::new(other.id()).to_string();
