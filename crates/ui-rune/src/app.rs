@@ -3332,6 +3332,11 @@ impl AppState {
                     tx.settle();
                 }
             }
+            BackendEvent::MessageSearch(batch) => {
+                if self.apply_global_batch(batch) {
+                    tx.settle();
+                }
+            }
             BackendEvent::Media { key, bytes } => {
                 self.update(AppMsg::MediaLoaded { key, bytes }, tx);
             }

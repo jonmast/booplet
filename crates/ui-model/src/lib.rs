@@ -10,6 +10,7 @@
 pub mod backend;
 pub mod cache;
 pub mod fuzzy;
+pub mod global_search;
 pub mod live_diff;
 pub mod live_map;
 pub mod mock;
@@ -24,6 +25,10 @@ pub mod live;
 mod live_auth;
 #[cfg(feature = "live")]
 pub mod live_media;
+// The live global-search indexer (booplet-2th): incremental indexing from the
+// event cache and the throttled, resumable `/messages` backfill.
+#[cfg(feature = "live")]
+pub mod live_index;
 // The only account-write module in the port: every message, reaction, edit,
 // redaction, receipt, typing notice and inbox write, compiled only with the
 // off-by-default `live-write` feature.

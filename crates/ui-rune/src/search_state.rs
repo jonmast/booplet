@@ -37,6 +37,7 @@
 //! bar closes on Escape from its own field (the field always keeps focus, as the
 //! composer's picker does), so the bar works today without touching the table.
 
+use booplet_ui_model::global_search;
 use booplet_ui_model::search_history::{self, Batch, Request, Walk};
 use rune::{TextEdit, Tx};
 
@@ -49,6 +50,8 @@ pub const GLOBAL_CHATS: usize = 40;
 /// How many chats and messages one global result list shows.
 pub const GLOBAL_CHAT_ROWS: usize = 4;
 pub const GLOBAL_MESSAGE_ROWS: usize = 10;
+/// The "search older" row is one more row under the message results.
+pub const GLOBAL_MESSAGE_ROWS_WITH_OLDER: usize = GLOBAL_MESSAGE_ROWS + 1;
 /// How many rows the history walk keeps. The bar says the list is capped; a
 /// common word in a huge room must not materialise everything.
 pub const MAX_HISTORY_HITS: usize = search_history::DEFAULT_MAX_HITS;
@@ -154,6 +157,8 @@ pub enum SearchMsg {
     Accept,
     /// Open result `index` (a click on a row).
     Pick(usize),
+    /// Continue the global message results past the bounded scan's end.
+    Older,
 }
 
 /// One row of the global result list.
@@ -161,6 +166,9 @@ pub enum SearchMsg {
 pub enum Row {
     Chat(ChatHit),
     Message(Hit),
+    /// "Search older messages": the bounded index scan stopped before the end of
+    /// the history, and this continues from the keyset cursor.
+    Older,
 }
 
 impl Row {
@@ -170,6 +178,7 @@ impl Row {
         match self {
             Row::Chat(hit) => format!("chat-{}", hit.chat_id),
             Row::Message(hit) => format!("msg-{}", hit.msg_id),
+            Row::Older => "older".to_string(),
         }
     }
 
@@ -177,8 +186,42 @@ impl Row {
         match self {
             Row::Chat(hit) => &hit.name,
             Row::Message(hit) => &hit.chat_name,
+            Row::Older => "Search older messages",
         }
     }
+}
+
+/// Where the live index query is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum IndexState {
+    /// No query has run (empty needle), or the last one was abandoned.
+    #[default]
+    Idle,
+    /// The index task is answering.
+    Running,
+    /// A page arrived; `hits` is the current list.
+    Ready,
+}
+
+/// Global message results from the backend's local index (booplet-2th).
+///
+/// The loaded open chat's matches are not stored here: they are derived from the
+/// timeline on every frame ([`Search::compose_global_rows`]), because they are
+/// authoritative for the rows the reader can see. This holds what only the index
+/// knows: messages in chats that are not open.
+#[derive(Clone, Debug, Default)]
+pub struct Remote {
+    pub state: IndexState,
+    /// The request generation the backend echoes; a late batch for an older one
+    /// is dropped.
+    pub generation: u64,
+    /// The needle these hits belong to (the query may have changed since).
+    pub needle: String,
+    pub hits: Vec<Hit>,
+    /// The continuation cursor, when the bounded scan stopped early.
+    pub next: Option<global_search::Cursor>,
+    /// Messages decrypted and examined so far.
+    pub scanned: usize,
 }
 
 /// The search surfaces' whole state.
@@ -198,6 +241,10 @@ pub struct Search {
     pub active: usize,
     /// Mock message index for global search (empty on a live backend).
     pub index: Vec<Indexed>,
+    /// Live global message results, from the persistent local index.
+    pub remote: Remote,
+    /// Monotonic id for the next index query.
+    pub next_index: u64,
     /// What `hits` was computed from: (chat id, timeline length, first id). A
     /// change re-derives the list on the next frame instead of at every one of
     /// the timeline's mutation sites.
@@ -222,6 +269,8 @@ impl Search {
             rows: Vec::new(),
             active: 0,
             index: Vec::new(),
+            remote: Remote::default(),
+            next_index: 1,
             stamp: (String::new(), 0, String::new()),
             history: History::default(),
             next_search: 1,
@@ -370,6 +419,11 @@ impl AppState {
                 if index < self.search.rows.len() {
                     self.search.active = index;
                     self.accept_global(tx);
+                }
+            }
+            SearchMsg::Older => {
+                if self.search_older() {
+                    self.compose_global_rows();
                 }
             }
         }
@@ -738,13 +792,12 @@ impl AppState {
     }
 
     /// Build the mock message index the global layer scans. Never built on a
-    /// live backend: the mock's bodies would be a fabrication there, and a live
-    /// build's message results come from the open chat's real timeline.
+    /// live backend: the mock's bodies would be a fabrication there. A live
+    /// build answers message search from the persistent local index
+    /// (booplet-2th) instead.
     fn build_index(&mut self) {
         #[cfg(feature = "live")]
         {
-            // No mock bodies exist in a live build; message results come from
-            // the open chat's loaded timeline only.
             self.search.index = Vec::new();
         }
         #[cfg(not(feature = "live"))]
@@ -757,35 +810,125 @@ impl AppState {
         }
     }
 
+    /// Recompute the global result list: chat hits, then message hits newest
+    /// first. The open chat's loaded timeline is authoritative for the rows it
+    /// holds (local echoes, fresh edits); the backend's index adds the rest. Both
+    /// are merged by message id, so a message the index saw yesterday and the
+    /// timeline shows today is one row.
     fn run_global(&mut self) {
-        let needle = self.search.query.text.clone();
+        self.request_messages();
+        self.compose_global_rows();
+    }
+
+    /// Ask the backend's index for a page when the query (or the scope) needs
+    /// one. A backend without an index (the mock, or a live session whose index
+    /// has not opened yet) is left to the in-memory path.
+    fn request_messages(&mut self) {
+        if !self.backend.can_search_messages() {
+            self.search.remote = Remote::default();
+            return;
+        }
+        let needle = self.search.query.text.trim().to_string();
+        if needle.is_empty() {
+            self.search.remote = Remote::default();
+            return;
+        }
+        if self.search.scope == Scope::Chats {
+            // The messages are not shown; keep a ready list for when the reader
+            // switches back to All/Messages, but never leave a stale needle.
+            if self.search.remote.needle != needle {
+                self.search.remote = Remote::default();
+            }
+            return;
+        }
+        let same_needle = self.search.remote.needle == needle;
+        if same_needle
+            && matches!(
+                self.search.remote.state,
+                IndexState::Running | IndexState::Ready
+            )
+        {
+            return;
+        }
+        let generation = self.search.next_index;
+        self.search.next_index = self.search.next_index.wrapping_add(1).max(1);
+        self.search.remote = Remote {
+            state: IndexState::Running,
+            generation,
+            needle: needle.clone(),
+            ..Remote::default()
+        };
+        self.backend.search_messages(global_search::Request {
+            generation,
+            needle,
+            after: None,
+            limit: GLOBAL_MESSAGE_ROWS,
+        });
+    }
+
+    /// The "search older" continuation: one more page below the cursor.
+    fn search_older(&mut self) -> bool {
+        let Some(next) = self.search.remote.next.clone() else {
+            return false;
+        };
+        if self.search.remote.state == IndexState::Running {
+            return false;
+        }
+        let needle = self.search.query.text.trim().to_string();
+        if needle.is_empty() || needle != self.search.remote.needle {
+            return false;
+        }
+        self.search.remote.state = IndexState::Running;
+        self.backend.search_messages(global_search::Request {
+            generation: self.search.remote.generation,
+            needle,
+            after: Some(next),
+            limit: GLOBAL_MESSAGE_ROWS,
+        });
+        true
+    }
+
+    fn compose_global_rows(&mut self) {
+        let needle = self.search.query.text.trim().to_string();
         let mut rows: Vec<Row> = Vec::new();
         if self.search.scope != Scope::Messages {
             for hit in search_hits::chats(&self.chats, &needle, GLOBAL_CHAT_ROWS) {
                 rows.push(Row::Chat(hit));
             }
         }
-        if self.search.scope != Scope::Chats && !needle.trim().is_empty() {
-            // The open chat's loaded timeline first: it is the authoritative copy
-            // (it carries local echoes and edits), and it is what a jump can
-            // actually reach without a page load.
+        let mut more = false;
+        if self.search.scope != Scope::Chats && !needle.is_empty() {
+            // Index hits first, then the loaded page over them: the page is the
+            // authoritative copy of an edited body.
+            let mut messages: Vec<Hit> = self.search.remote.hits.clone();
             if let Some(chat) = self.selected_chat() {
-                let here: Vec<Hit> = search_hits::in_chat(chat, &self.timeline, &needle)
-                    .into_iter()
-                    .take(GLOBAL_MESSAGE_ROWS)
-                    .collect();
-                rows.append(&mut here.into_iter().map(Row::Message).collect());
+                merge_hits(
+                    &mut messages,
+                    search_hits::in_chat(chat, &self.timeline, &needle)
+                        .into_iter()
+                        .take(GLOBAL_MESSAGE_ROWS),
+                );
             }
-            let elsewhere = search_hits::messages(
-                &self.search.index,
-                &needle,
-                Some(self.selected.as_str()),
-                GLOBAL_MESSAGE_ROWS,
-            );
-            rows.append(&mut elsewhere.into_iter().map(Row::Message).collect());
+            if self.backend.can_search_messages() {
+                more = self.search.remote.next.is_some();
+            } else {
+                merge_hits(
+                    &mut messages,
+                    search_hits::messages(
+                        &self.search.index,
+                        &needle,
+                        Some(self.selected.as_str()),
+                        GLOBAL_MESSAGE_ROWS,
+                    ),
+                );
+            }
+            messages.truncate(GLOBAL_MESSAGE_ROWS);
+            rows.extend(messages.into_iter().map(Row::Message));
+            if more {
+                rows.push(Row::Older);
+            }
         }
-        let rooms = GLOBAL_CHAT_ROWS + 2 * GLOBAL_MESSAGE_ROWS;
-        rows.truncate(rooms);
+        rows.truncate(GLOBAL_CHAT_ROWS + GLOBAL_MESSAGE_ROWS_WITH_OLDER);
         self.search.rows = rows;
         let n = self.search.rows.len();
         if n == 0 {
@@ -793,6 +936,27 @@ impl AppState {
         } else {
             self.search.active = self.search.active.min(n - 1);
         }
+    }
+
+    /// Apply one page from the backend's local index (booplet-2th). A batch for
+    /// a superseded generation or a different needle is dropped: typing is
+    /// cancelled by superseding, never by arriving late.
+    pub fn apply_global_batch(&mut self, batch: global_search::Batch) -> bool {
+        if batch.generation != self.search.remote.generation {
+            return false;
+        }
+        if batch.needle.trim() != self.search.query.text.trim() {
+            return false;
+        }
+        if self.search.remote.state == IndexState::Idle {
+            return false;
+        }
+        merge_hits(&mut self.search.remote.hits, batch.hits);
+        self.search.remote.scanned = self.search.remote.scanned.saturating_add(batch.scanned);
+        self.search.remote.next = batch.next;
+        self.search.remote.state = IndexState::Ready;
+        self.compose_global_rows();
+        true
     }
 
     /// Open the selected global result: a chat, or a message in some chat. A
@@ -811,6 +975,11 @@ impl AppState {
             Row::Message(hit) => {
                 self.update(AppMsg::Search(SearchMsg::Close), tx);
                 self.goto_message(&hit.chat_id, &hit.msg_id, tx);
+            }
+            Row::Older => {
+                if self.search_older() {
+                    self.compose_global_rows();
+                }
             }
         }
     }

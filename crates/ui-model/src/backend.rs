@@ -171,6 +171,10 @@ pub enum BackendEvent {
     /// the mock's synchronous pages are pumped by the UI into the same shape, so
     /// the find bar merges results one way.
     HistoryBatch(crate::search_history::Batch),
+    /// One page of global message search (booplet-2th). The live adapter answers
+    /// from its local, encrypted-at-rest index; the generation and needle let the
+    /// UI drop a batch for a query the reader has already typed past.
+    MessageSearch(crate::global_search::Batch),
     /// A media blob arrived: `key` is the [`MediaRequest::key`] that asked for
     /// it, and the bytes are still encoded (JPEG/PNG/WebP/HEIC); the UI decodes
     /// them on Rune's image worker. Only ever sent for a request the UI made, so
@@ -280,6 +284,18 @@ pub trait Backend {
     /// Stop a walk started with [`Backend::search_history`]. The UI discards
     /// late batches by id; this releases the network work.
     fn cancel_search(&self, _id: u64) {}
+
+    /// Whether this backend can search messages in chats that are not open, from
+    /// its own local index (booplet-2th). A backend that says no keeps global
+    /// search to chats and the open chat's loaded timeline.
+    fn can_search_messages(&self) -> bool {
+        false
+    }
+
+    /// Start one page of global message search, answered as
+    /// [`BackendEvent::MessageSearch`]. The live adapter queries its persistent
+    /// index off the UI thread; a backend without an index does nothing.
+    fn search_messages(&self, _request: crate::global_search::Request) {}
 
     /// The oldest timestamp a chat's history holds, when the backend knows it
     /// (the mock has a finite fixture history). `None` means "page until the

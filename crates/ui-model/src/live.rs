@@ -122,6 +122,11 @@ pub(crate) struct SessionShared {
     /// The running session task (or the last one, while it is finishing). A
     /// sign-in aborts it before it replaces the store the client holds open.
     pub(crate) session_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
+    /// Global search's persistent index (booplet-2th), published once the
+    /// indexer has opened it. `None` until then (and after the session ends).
+    pub(crate) index: Arc<Mutex<Option<Arc<booplet_core::search_index::SearchIndex>>>>,
+    /// The indexer task, aborted with the rest of the session.
+    pub(crate) index_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
     /// `room id -> avatar mxc`, from the room list rows (the row cache keeps it,
     /// the plain `Chat` shape does not).
     pub(crate) avatars: Arc<Mutex<HashMap<String, Avatar>>>,
@@ -154,6 +159,8 @@ impl SessionShared {
             searches: Arc::new(Mutex::new(HashMap::new())),
             avatars: Arc::new(Mutex::new(HashMap::new())),
             session_task: Arc::new(Mutex::new(None)),
+            index: Arc::new(Mutex::new(None)),
+            index_tasks: Arc::new(Mutex::new(Vec::new())),
         };
         (shared, rx)
     }
@@ -199,6 +206,9 @@ impl SessionShared {
         if let Ok(mut map) = self.media.lock() {
             tasks.extend(map.drain().map(|(_, handle)| handle));
         }
+        if let Ok(mut slot) = self.index_tasks.lock() {
+            tasks.extend(slot.drain(..));
+        }
         tasks
     }
 
@@ -217,6 +227,11 @@ impl SessionShared {
             }
         }
         if let Ok(mut slot) = self.client.lock() {
+            *slot = None;
+        }
+        // The index belongs to the session's store key; a sign-in replaces the
+        // store, so the handle (and its SQLite connection) must go first.
+        if let Ok(mut slot) = self.index.lock() {
             *slot = None;
         }
     }
@@ -308,6 +323,8 @@ impl LiveBackend {
             searches: Arc::new(Mutex::new(HashMap::new())),
             avatars: Arc::new(Mutex::new(HashMap::new())),
             session_task: Arc::new(Mutex::new(None)),
+            index: Arc::new(Mutex::new(None)),
+            index_tasks: Arc::new(Mutex::new(Vec::new())),
         };
         let rt = Builder::new_multi_thread()
             .enable_all()
@@ -745,6 +762,7 @@ async fn run_client(
         .send(BackendEvent::SessionReady { account_name: name });
     shared.events.send(BackendEvent::Accounts(account_list));
 
+    let index_client = client.clone();
     let mut list = ClassicRoomList::new(client, &shared.config, known, direct);
     // Warm start: the row cache paints without a store or network read.
     let cached = list.load_cached();
@@ -775,6 +793,19 @@ async fn run_client(
             reconciled,
         );
     }
+    // Global search's index (booplet-2th) starts after the inbox has something
+    // on screen: opening and scanning the local database must never delay the
+    // first rows. It runs read-only against this session and is aborted with it.
+    let handles = crate::live_index::spawn(
+        shared.clone(),
+        index_client,
+        record.store_passphrase.clone(),
+        format!("{}|{}", record.homeserver, record.user_id),
+    );
+    if let Ok(mut slot) = shared.index_tasks.lock() {
+        *slot = handles;
+    }
+
     let events = shared.events.clone();
     let chats = shared.chats.clone();
     let avatars = shared.avatars.clone();
@@ -1417,6 +1448,71 @@ impl Backend for LiveBackend {
         }
     }
 
+    /// Global message search (booplet-2th) is answered from the persistent local
+    /// index, which the indexer opens shortly after the session starts.
+    fn can_search_messages(&self) -> bool {
+        true
+    }
+
+    /// Query the index off the UI thread and answer as
+    /// [`BackendEvent::MessageSearch`]. A query that arrives before the index has
+    /// opened waits for it briefly instead of answering "nothing".
+    fn search_messages(&self, request: crate::global_search::Request) {
+        let events = self.shared.events.clone();
+        let index_slot = self.shared.index.clone();
+        self.rt.spawn(async move {
+            let mut waited = 0;
+            let index = loop {
+                if let Some(index) = index_slot.lock().ok().and_then(|slot| slot.clone()) {
+                    break Some(index);
+                }
+                if waited >= 30 {
+                    break None;
+                }
+                waited += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            };
+            let Some(index) = index else {
+                events.send(BackendEvent::MessageSearch(crate::global_search::Batch {
+                    generation: request.generation,
+                    needle: request.needle,
+                    ..Default::default()
+                }));
+                return;
+            };
+            let needle = request.needle.clone();
+            let after = request.after.as_ref().map(|c| (c.ts, c.event_id.clone()));
+            let limit = request.limit;
+            let page = tokio::task::spawn_blocking(move || {
+                crate::live_index::query(&index, &needle, after, limit)
+            })
+            .await
+            .unwrap_or_default();
+            let booplet_core::search_index::Page {
+                hits,
+                scanned,
+                more,
+                next,
+            } = page;
+            let hits = hits
+                .into_iter()
+                .map(crate::search_hits::Hit::from_index)
+                .collect();
+            let next = next.map(|c| crate::global_search::Cursor {
+                ts: c.ts,
+                event_id: c.event_id,
+            });
+            events.send(BackendEvent::MessageSearch(crate::global_search::Batch {
+                generation: request.generation,
+                needle: request.needle,
+                hits,
+                scanned,
+                more,
+                next,
+            }));
+        });
+    }
+
     fn request_older(&self, chat_id: &str, limit: usize) {
         let Some(timeline) = self.shared.open.lock().ok().and_then(|o| {
             o.as_ref()
@@ -2048,8 +2144,9 @@ fn end_search(events: &Events, request: &crate::search_history::Request) {
 }
 
 /// The room's joined members by user id, for display names the event itself
-/// does not carry (reaction senders, a `/messages` row's sender).
-async fn member_names(room: &matrix_sdk::Room) -> HashMap<String, String> {
+/// does not carry (reaction senders, a `/messages` row's sender, an index row's
+/// sender).
+pub(crate) async fn member_names(room: &matrix_sdk::Room) -> HashMap<String, String> {
     room.members_no_sync(RoomMemberships::JOIN)
         .await
         .map(|members| {

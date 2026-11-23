@@ -23,6 +23,7 @@ use booplet_rune::search_state::{HistoryState, Row, SearchMsg};
 use booplet_rune::{view, view::view as root_view};
 use booplet_ui_model::backend::BackendEvent;
 use booplet_ui_model::model::Msg;
+use booplet_ui_model::search_hits::Hit;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
 fn runtime(state: AppState, w: f32, h: f32) -> Runtime<AppState> {
@@ -887,4 +888,265 @@ fn the_root_view_still_renders_the_timeline_under_the_find_bar() {
         rect(&rt, FindMarkKey::raw().as_str()).is_none(),
         "no query, no mark"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Global message search over a backend's local index (booplet-2th)
+// ---------------------------------------------------------------------------
+
+/// What a scripted indexed backend saw.
+#[derive(Default)]
+struct IndexScript {
+    requests: Vec<booplet_ui_model::global_search::Request>,
+    contexts: Vec<(String, String)>,
+}
+
+/// A live-like backend whose global message search is answered by the test:
+/// `search_messages` records the request, and the test feeds the batch back
+/// through the event channel, so the whole UI path (request, merge, jump) is
+/// exercised without a homeserver.
+struct IndexedLive {
+    script: Rc<std::cell::RefCell<IndexScript>>,
+}
+
+impl booplet_ui_model::backend::Backend for IndexedLive {
+    fn label(&self) -> &str {
+        "live"
+    }
+    fn is_live(&self) -> bool {
+        true
+    }
+    fn chats(&self) -> Vec<booplet_ui_model::model::Chat> {
+        use booplet_ui_model::model::{Chat, Network};
+        vec![
+            Chat::empty("live-1", "Maya Chen", Network::WhatsApp),
+            Chat::empty("live-2", "Family", Network::Signal),
+        ]
+    }
+    fn open_chat(&self, _id: &str) -> Vec<Msg> {
+        Vec::new()
+    }
+    fn can_search_messages(&self) -> bool {
+        true
+    }
+    fn search_messages(&self, request: booplet_ui_model::global_search::Request) {
+        self.script.borrow_mut().requests.push(request);
+    }
+    fn request_context(&self, chat_id: &str, msg_id: &str) {
+        self.script
+            .borrow_mut()
+            .contexts
+            .push((chat_id.to_string(), msg_id.to_string()));
+    }
+}
+
+fn indexed_hit(chat_id: &str, chat_name: &str, msg_id: &str, ts: i64, body: &str) -> Hit {
+    Hit {
+        msg_id: msg_id.to_string(),
+        chat_id: chat_id.to_string(),
+        chat_name: chat_name.to_string(),
+        sender: "Maya".to_string(),
+        snippet: body.to_string(),
+        ranges: vec![0..8],
+        ts,
+    }
+}
+
+fn message_ids(rt: &Runtime<AppState>) -> Vec<String> {
+    rt.state
+        .search
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Message(hit) => Some(hit.msg_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn batch(
+    generation: u64,
+    hits: Vec<Hit>,
+    more: bool,
+    next: Option<booplet_ui_model::global_search::Cursor>,
+) -> BackendEvent {
+    BackendEvent::MessageSearch(booplet_ui_model::global_search::Batch {
+        generation,
+        needle: "radiator".to_string(),
+        hits,
+        scanned: 400,
+        more,
+        next,
+    })
+}
+
+#[test]
+fn a_live_index_answer_fills_the_global_list_and_a_click_jumps_across_chats() {
+    let script = Rc::new(std::cell::RefCell::new(IndexScript::default()));
+    let backend = Rc::new(IndexedLive {
+        script: Rc::clone(&script),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut rt = runtime(
+        AppState::with_backend_for_test(backend, Some(rx)),
+        1000.0,
+        800.0,
+    );
+    search(&mut rt, SearchMsg::Open);
+    settle(&mut rt, 4);
+    with_query(&mut rt, "radiator");
+    settle(&mut rt, 4);
+
+    let request = script
+        .borrow()
+        .requests
+        .first()
+        .cloned()
+        .expect("typing asks the index");
+    assert_eq!(request.needle, "radiator");
+    assert_eq!(request.after, None, "the first page starts at the newest row");
+
+    let cursor = booplet_ui_model::global_search::Cursor {
+        ts: 200_000,
+        event_id: "$new".to_string(),
+    };
+    tx.send(batch(
+        request.generation,
+        vec![indexed_hit("live-2", "Family", "$new", 200, "the radiator hums")],
+        true,
+        Some(cursor.clone()),
+    ))
+    .expect("the event channel is open");
+    settle(&mut rt, 6);
+
+    assert_eq!(message_ids(&rt), vec!["$new"], "the index rows are shown");
+    assert!(
+        rt.state
+            .search
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Older)),
+        "a bounded scan with more rows offers 'search older'"
+    );
+
+    // A batch for a superseded query is dropped.
+    tx.send(batch(
+        999,
+        vec![indexed_hit("live-2", "Family", "$stale", 300, "radiator stale")],
+        false,
+        None,
+    ))
+    .expect("the event channel is open");
+    settle(&mut rt, 3);
+    assert_eq!(message_ids(&rt), vec!["$new"]);
+
+    // "Search older" continues from the cursor and appends the older hit.
+    search(&mut rt, SearchMsg::Older);
+    settle(&mut rt, 3);
+    let continuation = script
+        .borrow()
+        .requests
+        .last()
+        .cloned()
+        .expect("a continuation request");
+    assert_eq!(continuation.after, Some(cursor));
+    assert_eq!(continuation.generation, request.generation);
+    tx.send(batch(
+        continuation.generation,
+        vec![indexed_hit("live-2", "Family", "$old", 100, "the radiator again")],
+        false,
+        None,
+    ))
+    .expect("the event channel is open");
+    settle(&mut rt, 6);
+    assert_eq!(
+        message_ids(&rt),
+        vec!["$new", "$old"],
+        "older results append, newest first"
+    );
+    assert!(
+        !rt.state
+            .search
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Older)),
+        "no continuation row once the scan reached the end"
+    );
+
+    // Clicking a hit in a chat that was never opened switches to it and asks for
+    // the SDK's context window (the qcv jump for an unloaded hit).
+    let index = rt
+        .state
+        .search
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Message(hit) if hit.msg_id == "$old"))
+        .unwrap_or(0);
+    search(&mut rt, SearchMsg::Pick(index));
+    settle(&mut rt, 6);
+    assert_eq!(rt.state.selected, "live-2");
+    assert!(!rt.state.search.open);
+    assert_eq!(rt.state.pending_context.as_deref(), Some("$old"));
+    assert!(
+        script
+            .borrow()
+            .contexts
+            .iter()
+            .any(|(chat, msg)| chat == "live-2" && msg == "$old"),
+        "the jump asks for a context window in the hit's chat"
+    );
+}
+
+#[test]
+fn a_live_index_answer_is_ignored_for_a_different_needle() {
+    let script = Rc::new(std::cell::RefCell::new(IndexScript::default()));
+    let backend = Rc::new(IndexedLive {
+        script: Rc::clone(&script),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut rt = runtime(
+        AppState::with_backend_for_test(backend, Some(rx)),
+        1000.0,
+        800.0,
+    );
+    search(&mut rt, SearchMsg::Open);
+    with_query(&mut rt, "radiator");
+    settle(&mut rt, 3);
+    let generation = script.borrow().requests[0].generation;
+    with_query(&mut rt, "boiler");
+    settle(&mut rt, 3);
+
+    let mut stale = batch(
+        generation,
+        vec![indexed_hit("live-2", "Family", "$new", 200, "the radiator")],
+        false,
+        None,
+    );
+    if let BackendEvent::MessageSearch(ref mut b) = stale {
+        b.needle = "radiator".to_string();
+    }
+    tx.send(stale).expect("the event channel is open");
+    settle(&mut rt, 3);
+    assert_eq!(
+        message_ids(&rt),
+        Vec::<String>::new(),
+        "a batch for the previous needle cannot land in the new list"
+    );
+
+    // The new needle's own request is the one that fills it.
+    let latest = script.borrow().requests.last().cloned().expect("a request");
+    assert_eq!(latest.needle, "boiler");
+    tx.send(BackendEvent::MessageSearch(
+        booplet_ui_model::global_search::Batch {
+            generation: latest.generation,
+            needle: "boiler".to_string(),
+            hits: vec![indexed_hit("live-2", "Family", "$b", 200, "the boiler serial")],
+            scanned: 10,
+            more: false,
+            next: None,
+        },
+    ))
+    .expect("the event channel is open");
+    settle(&mut rt, 3);
+    assert_eq!(message_ids(&rt), vec!["$b"]);
 }

@@ -32,7 +32,7 @@ use crate::keys::{
 };
 use crate::motion;
 use crate::search_hits::Hit;
-use crate::search_state::{Row, Scope, SearchMsg};
+use crate::search_state::{IndexState, Row, Scope, SearchMsg};
 use crate::theme::Skin;
 use crate::view::widgets::{self, chat_avatar, icon_search};
 
@@ -412,6 +412,7 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
     }
 
     let mut list = col().w_full().gap(1.0);
+    let searching = s.search.remote.state == IndexState::Running;
     if s.search.rows.is_empty() {
         list = list.child(
             col()
@@ -423,6 +424,8 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                 .child(
                     text(if s.search.query.text.trim().is_empty() {
                         "Type to search every chat"
+                    } else if searching {
+                        "Searching your messages…"
                     } else {
                         "Nothing matches that"
                     })
@@ -430,7 +433,9 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                     .color(sk.dim),
                 )
                 .child(
-                    text(if s.backend.is_live() {
+                    text(if s.backend.can_search_messages() {
+                        "Chats by name, and messages from every chat on this device, newest first."
+                    } else if s.backend.is_live() {
                         "Searches the chats on this device and the open chat's loaded messages."
                     } else {
                         "Chats by name, people and network; messages in this chat and the recent ones."
@@ -442,9 +447,22 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                 ),
         );
     } else {
+        // The card shows one window of the list. "Search older" grows the list
+        // past what fits, so the window follows the selection: the row the
+        // arrows are on is always drawn, and nothing runs off the card.
+        let total = s.search.rows.len();
+        let first = if total <= rows {
+            0
+        } else {
+            s.search
+                .active
+                .saturating_sub(rows / 2)
+                .min(total - rows)
+        };
         let mut shown_chat_header = false;
         let mut shown_message_header = false;
-        for (i, row_data) in s.search.rows.iter().take(rows).enumerate() {
+        for (offset, row_data) in s.search.rows.iter().skip(first).take(rows).enumerate() {
+            let i = first + offset;
             match row_data {
                 Row::Chat(hit) => {
                     if !shown_chat_header {
@@ -459,6 +477,9 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                         list = list.child(group_header(sk, "Messages"));
                     }
                     list = list.child(message_row(s, sk, hit, i, i == s.search.active, card_w));
+                }
+                Row::Older => {
+                    list = list.child(older_row(sk, i, i == s.search.active, card_w));
                 }
             }
         }
@@ -597,6 +618,37 @@ fn chat_row(
     .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
         s.update(AppMsg::Search(SearchMsg::Pick(index)), tx)
     })
+}
+
+/// "Search older messages": the bounded index scan stopped, and this row asks
+/// for the next page. It is the last row, so Return on it continues the search
+/// instead of opening a chat.
+fn older_row(sk: &Skin, index: usize, active: bool, card_w: f32) -> El {
+    row()
+        .key(SearchRowKey::new("older"))
+        .w_full()
+        .h(42.0)
+        .px(14.0)
+        .gap(8.0)
+        .items_center()
+        .radius(8.0)
+        .fill(if active { sk.hover } else { Color::TRANSPARENT })
+        .hover(sk.hover)
+        .label("Search older messages")
+        .role("button")
+        .child(icon_search(sk.dim))
+        .child(
+            text("Search older messages")
+                .font(TextStyle::new(11.5, 500.0))
+                .color(sk.accent)
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .max_w(card_w - 80.0),
+        )
+        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+            s.update(AppMsg::Search(SearchMsg::Pick(index)), tx)
+        })
 }
 
 fn message_row(s: &AppState, sk: &Skin, hit: &Hit, index: usize, active: bool, card_w: f32) -> El {
