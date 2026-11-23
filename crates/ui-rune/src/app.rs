@@ -1905,6 +1905,9 @@ impl AppState {
             // every chat visited so far.
             self.save_ui_state();
         }
+        // Opening a chat here reads it: a note that still asks for attention is
+        // stale (booplet-48e). Best effort — the notifier may hold none.
+        self.desktop.withdraw(id);
         self.close_switcher();
         true
     }
@@ -3159,7 +3162,21 @@ impl AppState {
                 let mut arrived = false;
                 for diff in diffs {
                     match diff {
-                        ChatDiff::Reset(rows) => self.set_chats(rows),
+                        ChatDiff::Reset(rows) => {
+                            // Which rows counted as unread before the reset: one
+                            // that comes back read was read elsewhere (another
+                            // client, or the phone), so its note is stale.
+                            let was_unread: Vec<(String, u32)> = self
+                                .chats
+                                .iter()
+                                .filter(|c| c.unread > 0)
+                                .map(|c| (c.id.clone(), c.unread))
+                                .collect();
+                            self.set_chats(rows);
+                            for (id, unread) in was_unread {
+                                self.withdraw_if_went_read(&id, unread);
+                            }
+                        }
                         // A chat arriving while the window is open enters at the list's
                         // edge with presence (its row reads `fresh_rows`); a chat that was
                         // already here only changed, so its row must not replay the entrance.
@@ -3174,12 +3191,19 @@ impl AppState {
                             self.chats.sort_by(inbox_order);
                         }
                         ChatDiff::Set(chat) => {
+                            let before = self
+                                .chats
+                                .iter()
+                                .find(|c| c.id == chat.id)
+                                .map_or(0, |c| c.unread);
+                            let id = chat.id.clone();
                             if let Some(slot) = self.chats.iter_mut().find(|c| c.id == chat.id) {
                                 *slot = chat;
                             } else {
                                 self.chats.push(chat);
                             }
                             self.chats.sort_by(inbox_order);
+                            self.withdraw_if_went_read(&id, before);
                         }
                         ChatDiff::Remove(id) => self.chats.retain(|c| c.id != id),
                     }
@@ -3530,6 +3554,19 @@ impl AppState {
         // The room list also carries newly known avatar URIs: re-plan the open
         // chat's header photo even when the selection did not change.
         self.plan_header_avatar();
+    }
+
+    /// A row a backend update brought from unread to read was read somewhere
+    /// else (Beeper syncs read state across clients): the note asking for
+    /// attention is stale (booplet-48e). Reading here is covered by `send_read`
+    /// and by opening the chat.
+    fn withdraw_if_went_read(&mut self, id: &str, before: u32) {
+        if before == 0 {
+            return;
+        }
+        if self.chats.iter().any(|c| c.id == id && c.unread == 0) {
+            self.desktop.withdraw(id);
+        }
     }
 
     // -- switcher / toasts --------------------------------------------------

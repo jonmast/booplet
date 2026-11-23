@@ -411,10 +411,19 @@ impl crate::app::AppState {
     /// Focus is also half of the read policy (booplet-9yd): gaining it starts
     /// the read marker's debounce, and losing it cancels a pending marker,
     /// because a chat behind another window has not been read.
+    ///
+    /// Coming back to the window on this chat reads it as far as notifications
+    /// go, so its note is withdrawn (booplet-48e). Only the gain withdraws,
+    /// because a repeated `true` is not a new visit.
     pub fn set_window_focused(&mut self, focused: bool, tx: &mut rune::Tx) {
+        let was_focused = self.window_focused;
         self.window_focused = focused;
         if focused {
             self.note_read(tx);
+            if !was_focused && !self.selected.is_empty() {
+                let chat_id = self.selected.clone();
+                self.desktop.withdraw(&chat_id);
+            }
         } else {
             self.read_due = None;
         }

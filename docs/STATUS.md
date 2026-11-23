@@ -329,6 +329,11 @@ Live builds post real desktop notifications (booplet-184). There are two halves:
   replaces its own notification instead of stacking. A click selects the chat, then opens and
   focuses the window. Nothing is written to the account: a read-only `live` build never marks
   the chat read (read markers still need `can_write`, booplet-9yd).
+- **Withdrawal** (booplet-48e) takes a chat's note back once the chat is read here or on
+  another device: opening the chat, gaining window focus on it, the read marker settling, or a
+  synced row whose unread count drops to 0. The portal gets `RemoveNotification('chat:<id>')`;
+  the daemon transport closes the id it returned. Only a notifier that cannot withdraw (or a
+  note already dismissed) is a no-op.
 
 The notifier runs on its own thread and session-bus connection and answers `false` when there is
 no session bus, so a missed notification server costs nothing. Tests and headless tooling install
@@ -401,11 +406,9 @@ Open, tracked:
 - Write build incomplete (see above): booplet-sr9. Read state, private receipts
   and the mute push rule are implemented (booplet-9yd) and need the user's live
   check.
-- Desktop notifications (booplet-184) and close to tray (booplet-e16) wait on the user's live
-  check; macOS/Windows notification delivery is still a follow-up.
-- A notification is withdrawn when its chat is *read* here (booplet-48e's read
-  path); the "window came forward" and "another client read it" paths are still
-  open.
+- Desktop notifications (booplet-184), close to tray (booplet-e16) and
+  notification withdrawal (booplet-48e) wait on the user's live check;
+  macOS/Windows notification delivery is still a follow-up.
 - Search: in-chat over full history (booplet-qcv) and global message search across chats
   (booplet-2th) are implemented and mock-tested; both still need the user's read-only live
   check. Global search reads a local encrypted index (`<data_dir>/search-index.sqlite3`,

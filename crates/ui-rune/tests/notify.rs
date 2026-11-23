@@ -17,7 +17,7 @@ use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::notify::{self, Desktop, NO_PREVIEW, Note, Policy, Reason, SharedRecorder};
 use booplet_rune::settings::AccountNotify;
 use booplet_rune::view;
-use booplet_ui_model::backend::{Backend, BackendEvent};
+use booplet_ui_model::backend::{Backend, BackendEvent, ChatDiff};
 use booplet_ui_model::model::{Chat, Msg, Network};
 use rune::{Env, Runtime, Tx};
 
@@ -544,6 +544,106 @@ impl Backend for ChannelBackend {
     fn open_chat(&self, _chat_id: &str) -> Vec<Msg> {
         Vec::new()
     }
+}
+
+#[test]
+fn selecting_a_chat_withdraws_its_desktop_note() {
+    let mut state = AppState::fixture();
+    let recorder = with_recorder(&mut state);
+    let Some(target) = state
+        .chats
+        .iter()
+        .find(|c| c.id != state.selected)
+        .map(|c| c.id.clone())
+    else {
+        return;
+    };
+    state.update(AppMsg::Select(target.clone()), &mut Tx::default());
+    assert_eq!(state.selected, target, "the chat opened");
+    assert_eq!(
+        recorder.withdrawn(),
+        vec![target],
+        "opening a chat here takes its note back"
+    );
+}
+
+#[test]
+fn the_window_coming_back_on_a_chat_withdraws_its_note_once() {
+    let mut state = AppState::fixture();
+    let recorder = with_recorder(&mut state);
+    let open = state.selected.clone();
+    state.set_window_focused(false, &mut Tx::default());
+    assert!(
+        recorder.withdrawn().is_empty(),
+        "losing focus withdraws nothing"
+    );
+    state.set_window_focused(true, &mut Tx::default());
+    assert_eq!(
+        recorder.withdrawn(),
+        vec![open],
+        "the window came forward on the open chat"
+    );
+    // A repeated focus event is not a new visit.
+    state.set_window_focused(true, &mut Tx::default());
+    assert_eq!(recorder.withdrawn().len(), 1);
+}
+
+#[test]
+fn a_row_read_somewhere_else_withdraws_its_note() {
+    let mut state = AppState::fixture();
+    let recorder = with_recorder(&mut state);
+    let Some(target) = state.chats.iter().find(|c| c.id != state.selected).cloned() else {
+        return;
+    };
+    // Another client (the phone) read the chat: the inbox syncs unread 0.
+    for chat in &mut state.chats {
+        if chat.id == target.id {
+            chat.unread = 4;
+        }
+    }
+    let mut read = target.clone();
+    read.unread = 0;
+    read.preview = "read on the phone".into();
+    state.update(
+        AppMsg::Backend(BackendEvent::ChatDiffs(vec![ChatDiff::Set(read)])),
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        recorder.withdrawn(),
+        vec![target.id.clone()],
+        "a row brought to unread 0 by the account's sync is read"
+    );
+
+    // A row that was already read posting an update is not a read event.
+    let mut again = target.clone();
+    again.preview = "another sync".into();
+    state.update(
+        AppMsg::Backend(BackendEvent::ChatDiffs(vec![ChatDiff::Set(again)])),
+        &mut Tx::default(),
+    );
+    assert_eq!(recorder.withdrawn().len(), 1);
+
+    // The same rule through a reset page.
+    for chat in &mut state.chats {
+        if chat.id == target.id {
+            chat.unread = 2;
+        }
+    }
+    let mut all = state.chats.clone();
+    for chat in &mut all {
+        if chat.id == target.id {
+            chat.unread = 0;
+        }
+    }
+    state.update(
+        AppMsg::Backend(BackendEvent::ChatDiffs(vec![ChatDiff::Reset(all)])),
+        &mut Tx::default(),
+    );
+    assert_eq!(
+        recorder.withdrawn(),
+        vec![target.id.clone(), target.id],
+        "a reset that reads the row withdraws it too"
+    );
 }
 
 #[test]
