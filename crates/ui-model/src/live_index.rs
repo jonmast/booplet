@@ -204,22 +204,21 @@ async fn loop_updates(
                     continue;
                 }
                 let room_id = queue.remove(0);
-                match backfill_page(shared, client, index, &room_id, &mut names).await {
-                    Some(examined) => {
-                        let done = match index.progress(&room_id) {
-                            Ok(Some(progress)) => progress.done,
-                            _ => true,
-                        };
-                        if !done {
-                            queue.push(room_id);
-                        }
-                        budget = budget.saturating_sub(examined);
-                        since_prune += examined;
+                // A `None` page means that room failed; it is parked until the
+                // next launch (its token is unchanged, so the resume starts at
+                // the same page) rather than eating the session's whole budget.
+                if let Some(examined) =
+                    backfill_page(shared, client, index, &room_id, &mut names).await
+                {
+                    let done = match index.progress(&room_id) {
+                        Ok(Some(progress)) => progress.done,
+                        _ => true,
+                    };
+                    if !done {
+                        queue.push(room_id);
                     }
-                    // One broken room must not eat the session's whole budget:
-                    // it is parked until the next launch (its token is
-                    // unchanged, so the resume starts at the same page).
-                    None => {}
+                    budget = budget.saturating_sub(examined);
+                    since_prune += examined;
                 }
                 if since_prune >= PRUNE_EVERY {
                     since_prune = 0;
