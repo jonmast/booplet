@@ -4,7 +4,7 @@ What works today, what was measured on the live account, and the known limits.
 This is a snapshot, not a log: history is `git log`, open work is Beads
 (`bd ready`, `bd list --status open`).
 
-Last verified 2026-11-23 at `c0dbba4`, plus the keyboard pass (booplet-x0u).
+Last verified 2026-11-23 at `2ddf469` (the keyboard pass, booplet-x0u).
 
 ## Current shape
 
