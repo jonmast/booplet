@@ -110,6 +110,8 @@ pub enum Action {
     OpenSelectedMedia,
     /// Open the selected message's first link (⌘⇧H).
     OpenSelectedLink,
+    /// Flip the palette between light and dark (⌘⇧T).
+    ToggleTheme,
     PageUp,
     PageDown,
     Top,
@@ -613,6 +615,14 @@ pub static ROWS: &[Shortcut] = &[
     ),
     // -- the window ------------------------------------------------------------
     row(
+        Action::ToggleTheme,
+        "mod+shift+t",
+        Group::Window,
+        When::Anywhere,
+        "Light / dark theme",
+        "Flips the palette; Settings → Appearance keeps System and the accent",
+    ),
+    row(
         Action::Settings,
         "mod+comma",
         Group::Window,
@@ -1020,6 +1030,19 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
                 return false;
             }
             s.update(AppMsg::CompactBack, tx);
+            true
+        }
+        Action::ToggleTheme => {
+            use crate::settings::Appearance;
+            let next = if s.settings.appearance == Appearance::Dark {
+                Appearance::Light
+            } else {
+                Appearance::Dark
+            };
+            s.update(
+                AppMsg::Settings(crate::settings::SettingsMsg::Appearance(next)),
+                tx,
+            );
             true
         }
         Action::Settings => {

@@ -114,8 +114,9 @@ These are in-process tests on Rune's real `Runtime`. There is one file per area:
 `timeline_open`, `timeline_meta`, `timeline_menu`, `unread_divider`, `composer`,
 `composer_emoji`, `composer_attach`, `media`, `info`, `search`, `notify`, `settings`,
 `theme_inputs`, `wizard`, `macos`, `capabilities`, `live_integration`, `live_mapping`,
-`new_chat` and `new_chat_write` (the last is `live-write` only), and `forward`.
-Fixtures are in `tests/fixtures/`.
+`new_chat`, `new_chat_write` (the last is `live-write` only), `forward` and
+`keyboard` (the pointer-free keyboard pass, booplet-x0u). Fixtures are in
+`tests/fixtures/`.
 
 ## 2. State model
 
@@ -433,7 +434,28 @@ headless runs open **no** store.
 - `shortcuts::ROWS` is the only place a chord is written. Chords are Rune `Keybind` literals
   (`mod+k`), which resolve to ⌘ on macOS and Ctrl elsewhere. The help sheet and `mac::MENU` read
   the same rows. ⌘/Ctrl+1…9 open the Nth chat of the filter; there are deliberately no
-  network-filter chords.
+  network-filter chords. `tests/keys_shortcuts.rs` presses every chord on both mappings, and
+  `no_chord_is_bound_twice_where_both_rows_apply` fails if an always-on row can be shadowed.
+- **Focus is visible and Tab follows the layout** (booplet-x0u). `view::view` sets
+  `Cx::focus_ring` from the palette and turns on `Cx::web_focus`; `mac::run` sets
+  `App::tab_visits_controls(true)`, so every pressable control with a real role is a Tab stop in
+  document order, and the window's Tab is not limited to fields and lists. `Tip::button()` names
+  an icon-only control once (role, label, tooltip). Hover-only controls rest at zero group
+  opacity, which Rune's focus machine treats as unreachable, and inbox rows are
+  `tab_index(-1)` (one stop for the list; arrows walk the rows). A control that shows focus its
+  own way keeps `no_focus_ring` (rows, menus, fields). Modals already trap and restore focus;
+  `tests/keyboard.rs` asserts Settings and the switcher do, and that every Tab stop has a name.
+- **Chat and message chords** (booplet-x0u). The inbox list owns **Menu**/**Shift+F10** in its own
+  `on_key` (Rune routes a focused control's keys before the window's), opening `view/row_menu.rs`:
+  Open, Archive, Pin, Mute, Mark unread. **Ctrl+U** opens the newest unread, **Ctrl+Shift+U**
+  marks the open chat unread, **Ctrl+Shift+E** archives every read chat (pinned stay; the one
+  inbox gate). In the timeline **Ctrl+Shift+↑/↓** move the message selection (the pinned action
+  bar is the cursor) without taking focus from the composer; **Ctrl+Shift+M** opens the selected
+  message's menu focused on its first item, **Ctrl+Shift+R** replies to it (else the newest),
+  **Ctrl+Shift+C** copies its text, **Ctrl+Shift+O** opens its media or plays its voice note, and
+  **Ctrl+Shift+H** opens its first link. **Ctrl+Shift+T** flips light/dark. The hover action bars,
+  pictures, reaction pills and file/voice controls are not individual Tab stops: their keyboard
+  path is the selection plus these chords.
 - **Escape is one stack:** `shortcuts::layers(&state)` lists the open layers bottom to top
   (`CompactChat`, `ComposerMode`, `Completion`, `AttachMenu`, `Picker`, `MessageMenu`,
   `ReactionPicker`, `Reactors`, `Find`, `Info`, `GlobalSearch`, `Switcher`, `NewChat`,

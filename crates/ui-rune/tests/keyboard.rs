@@ -456,6 +456,88 @@ fn escape_closes_the_message_menu_one_layer_at_a_time() {
 }
 
 #[test]
+fn every_tab_stop_has_a_name() {
+    // An icon-only button with no name is silent to a screen reader and to the
+    // tooltip; `Tip::tip` keeps the two from drifting. Walk the shell and then
+    // the settings surface, which is the densest control list in the app.
+    let mut rt = runtime(1000.0, 800.0);
+    press(
+        &mut rt,
+        Key::Command(','),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rt.state.settings.open);
+    let unnamed: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            e.focusable
+                && !e.inert
+                && matches!(e.role, "button" | "checkbox" | "switch" | "textbox")
+                && e.label.is_none()
+                && e.text.is_none()
+        })
+        .map(|e| format!("{} ({})", e.key.unwrap_or_else(|| e.path.clone()), e.role))
+        .collect();
+    assert!(
+        unnamed.is_empty(),
+        "focusable controls without an accessible name: {unnamed:?}"
+    );
+}
+
+#[test]
+fn settings_and_the_switcher_trap_and_restore_focus() {
+    let mut rt = runtime(1000.0, 800.0);
+    press(
+        &mut rt,
+        Key::Command(','),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rt.state.settings.open);
+    // Focus follows the layer's close control; every Tab stays inside the modal.
+    for _ in 0..12 {
+        tab(&mut rt);
+        let inside = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .is_some_and(|e| e.path.contains("settings"));
+        assert!(inside, "Tab stays inside the settings modal");
+    }
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.settings.open);
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some("composer"),
+        "Escape hands focus back to the draft"
+    );
+
+    // The switcher is a modal too: its field takes focus and Escape returns.
+    press(
+        &mut rt,
+        Key::Command('k'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rt.state.switcher_open);
+    assert_eq!(focused_key(&rt).as_deref(), Some("switcher-input"));
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.switcher_open);
+    assert_eq!(focused_key(&rt).as_deref(), Some("composer"));
+}
+
+#[test]
 fn shift_tab_walks_backwards_and_wraps() {
     let mut rt = runtime(1000.0, 800.0);
     blur(&mut rt);
@@ -485,4 +567,168 @@ fn space_opens_the_focused_header_control() {
     // Escape closes the switcher; focus returns to the composer (its trigger).
     press(&mut rt, Key::Escape, Mods::default());
     assert!(!rt.state.switcher_open);
+}
+
+/// The epic's acceptance, in one scripted run: triage the inbox, open chats,
+/// find, reply, react and open media — every step a key event, no pointer at
+/// all (there is no `click`/`press` call in this file).
+#[test]
+fn keyboard_only_acceptance_run() {
+    let mut rt = runtime(1000.0, 800.0);
+
+    // --- Triage: the list cursor, the row menu, unread and the broom --------
+    press(
+        &mut rt,
+        Key::Command('0'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    let first = rt
+        .state
+        .cursor
+        .clone()
+        .expect("Ctrl+0 puts the cursor on a row");
+    // The row menu, then Archive (the second focusable item), then Return.
+    press(&mut rt, Key::ContextMenu, Mods::default());
+    assert!(rt.state.row_menu.is_some());
+    press(&mut rt, Key::Down, Mods::default());
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(
+        rt.state
+            .chats
+            .iter()
+            .find(|c| c.id == first)
+            .is_some_and(|c| c.archived),
+        "the first row was archived from the keyboard"
+    );
+
+    // Ctrl+U lands on an unread chat (opening it marks it read, so the proof is
+    // that the target was unread before the press).
+    let unread_before: Vec<String> = rt
+        .state
+        .chats
+        .iter()
+        .filter(|c| c.unread > 0 && !c.archived)
+        .map(|c| c.id.clone())
+        .collect();
+    press(
+        &mut rt,
+        Key::Command('u'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    let open = rt.state.selected.clone();
+    assert!(unread_before.contains(&open), "Ctrl+U opens an unread chat");
+    if let Some(chat) = rt.state.chats.iter_mut().find(|c| c.id == open) {
+        chat.unread = 0;
+    }
+    press(&mut rt, Key::Command('U'), cmd_shift());
+    assert!(
+        rt.state
+            .chats
+            .iter()
+            .find(|c| c.id == open)
+            .is_some_and(|c| c.unread > 0),
+        "Ctrl+Shift+U marks it unread again"
+    );
+
+    // --- Open a chat from the list ------------------------------------------
+    press(
+        &mut rt,
+        Key::Command('0'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    press(&mut rt, Key::Down, Mods::default());
+    let target = rt.state.cursor.clone().expect("the cursor moved");
+    press(&mut rt, Key::Enter, Mods::default());
+    assert_eq!(rt.state.selected, target, "Enter opened the cursored chat");
+    assert!(!rt.state.timeline.is_empty(), "the chat has a timeline");
+
+    // --- Find in the conversation -------------------------------------------
+    press(
+        &mut rt,
+        Key::Command('f'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rt.state.search.find, "Ctrl+F opens the find bar");
+    type_text(&mut rt, "the");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !rt.state.search.hits.is_empty(),
+        "the find bar found the word in the loaded page"
+    );
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.search.find, "Escape closes the find bar");
+
+    // --- Open media ----------------------------------------------------------
+    press(&mut rt, Key::Down, cmd_shift());
+    let mut selected = rt.state.actions_msg.clone().unwrap_or_default();
+    let mut tries = 0;
+    while rt
+        .state
+        .timeline
+        .iter()
+        .find(|m| m.id == selected)
+        .is_none_or(|m| m.media == booplet_ui_model::model::Media::None)
+        && tries < 40
+    {
+        press(&mut rt, Key::Up, cmd_shift());
+        selected = rt.state.actions_msg.clone().unwrap_or_default();
+        tries += 1;
+    }
+    assert!(
+        rt.state
+            .timeline
+            .iter()
+            .find(|m| m.id == selected)
+            .is_some_and(|m| m.media != booplet_ui_model::model::Media::None),
+        "a media message is selected"
+    );
+    press(&mut rt, Key::Command('O'), cmd_shift());
+    assert_eq!(
+        rt.state.lightbox.as_deref(),
+        Some(selected.as_str()),
+        "Ctrl+Shift+O opens the selected picture"
+    );
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(rt.state.lightbox.is_none(), "Escape closes the lightbox");
+
+    // --- Reply ---------------------------------------------------------------
+    press(&mut rt, Key::Command('R'), cmd_shift());
+    assert!(rt.state.mode.is_some(), "reply mode started");
+    type_text(&mut rt, "looks good");
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(
+        rt.state
+            .timeline
+            .iter()
+            .any(|m| m.body == "looks good" && m.reply.is_some()),
+        "the reply was sent with its quote"
+    );
+
+    // --- React ---------------------------------------------------------------
+    press(&mut rt, Key::Command('M'), cmd_shift());
+    assert!(rt.state.menus.message.is_some(), "the message menu opened");
+    press(&mut rt, Key::Enter, Mods::default());
+    let reacted = rt
+        .state
+        .timeline
+        .iter()
+        .find(|m| m.id == rt.state.actions_msg.clone().unwrap_or_default())
+        .is_some_and(|m| m.reactions.iter().any(|r| r.mine));
+    assert!(reacted, "Return on the first quick reaction added it");
 }

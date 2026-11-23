@@ -117,6 +117,41 @@ fn every_chord_dispatches_its_action_on_linux_and_macos() {
     }
 }
 
+/// The table may reuse a chord only where the two rows cannot both apply: the
+/// scoped rows (switcher arrows, new-chat arrows, the field's own keys) are
+/// gated by [`When`]. An `When::Anywhere` row applies in every state, so it may
+/// not share a chord with anything — the later row would be dead.
+#[test]
+fn no_chord_is_bound_twice_where_both_rows_apply() {
+    for platform in [KeyPlatform::Linux, KeyPlatform::Mac] {
+        let all = shortcuts::bindings_all();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                let shared = a
+                    .keys
+                    .chords_on(platform)
+                    .iter()
+                    .any(|c| b.keys.chords_on(platform).contains(c));
+                if !shared {
+                    continue;
+                }
+                assert!(
+                    a.row.when != When::Anywhere && b.row.when != When::Anywhere,
+                    "{platform:?}: {:?} ({}) and {:?} ({}) share a chord but one is Anywhere",
+                    a.row.action,
+                    a.row.title,
+                    b.row.action,
+                    b.row.title
+                );
+                assert!(
+                    a.row.when != When::Layer || b.row.when != When::Layer,
+                    "{platform:?}: two Layer rows share a chord"
+                );
+            }
+        }
+    }
+}
+
 /// A ChatAt row with a state that holds that many chats.
 fn prepared(when: When, action: Action) -> AppState {
     let mut s = AppState::fixture();
@@ -233,6 +268,14 @@ fn assert_action(
             claimed && after.settings.open,
             "{what}: the settings surface opens"
         ),
+        Action::ToggleTheme => {
+            assert!(claimed, "{what}: the theme toggle is claimed");
+            assert!(
+                after.settings.appearance == booplet_rune::settings::Appearance::Dark
+                    || after.settings.appearance == booplet_rune::settings::Appearance::Light,
+                "{what}: an explicit palette"
+            );
+        }
         Action::Cycle(step) => {
             assert!(claimed, "{what}: cycle is claimed");
             if before_ids.len() > 1 {
@@ -447,6 +490,14 @@ fn every_chord_presses_through_the_runtime() {
                 Action::Help => assert!(rt.state.help, "{what}: sheet"),
                 Action::Settings => {
                     assert!(rt.state.settings.open, "{what}: settings surface")
+                }
+                Action::ToggleTheme => {
+                    assert!(
+                        rt.state.settings.appearance == booplet_rune::settings::Appearance::Dark
+                            || rt.state.settings.appearance
+                                == booplet_rune::settings::Appearance::Light,
+                        "{what}: an explicit palette"
+                    );
                 }
                 Action::Cycle(_) => assert_ne!(rt.state.selected, before_selected, "{what}"),
                 Action::Recent(_) => assert_ne!(rt.state.selected, before_selected, "{what}"),

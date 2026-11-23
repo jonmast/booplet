@@ -1,0 +1,132 @@
+# Keyboard audit (booplet-x0u)
+
+What every surface offers without a pointer, what was missing, and what is still
+open. The pass was driven by the epic's acceptance: *a scripted keyboard-only run
+can triage the inbox, open chats, find, reply, react and open media without any
+pointer events.* That run is
+[`crates/ui-rune/tests/keyboard.rs`](../../crates/ui-rune/tests/keyboard.rs)
+(`keyboard_only_acceptance_run`); it presses keys on Rune's real runtime and
+never calls a click or press.
+
+Chords are Rune `Keybind` literals in
+[`shortcuts::ROWS`](../../crates/ui-rune/src/shortcuts.rs): `mod` is ⌘ on macOS
+and Ctrl elsewhere. The sheet reads the same table, so a new row is documented
+the moment it is bound.
+
+## Method
+
+1. Walk each surface with Tab/Shift+Tab and record the focused element from the
+   frame's own element list (`Runtime::elements`): the name, the role and
+   whether the focus ring shows.
+2. Press the table's chords with the pointer type absent and assert the state or
+   the shell request in `tests/keys_shortcuts.rs`.
+3. For hover-only affordances (a message's action bar, an inbox row's action
+   pill), ask what a keyboard reader does instead, then give that path its own
+   test.
+
+## Focus and tab order
+
+| Surface | Before | Now |
+|---|---|---|
+| Focus ring | AppKit's default (3 pt, system accent) on a control that said `focusable`; most controls did not | `view(view)` sets `Cx::focus_ring(2.0, 2.0, accent)` from the palette every frame; every control that can take focus draws it on keyboard focus, text fields keep their caret, rows their fill |
+| Tab order | Only fields, lists and the few explicit `focusable` controls; Tab did not visit buttons on Linux | `Cx::web_focus` + `App::tab_visits_controls(true)`: pressable controls with a real role (button, checkbox, switch, tab, link…) are Tab stops in document order. Hover-only controls rest at zero group opacity, which Rune treats as unreachable |
+| Inbox rows | Each row a Tab stop (1,000 chats) | One stop for the list (`tab_index(-1)` on rows); ↑/↓ walk the rows, Enter opens |
+| Icon-only buttons | No role, so no Tab stop and no name | `Tip::button()` gives role `button` (the label/tooltip stays the one `Tip` source): header search/new chat/settings, the search row, filter and network chips, the composer's send/emoji/attach/cancel/remove, attach rows, emoji cells/tabs/tones, message action bars, menu items, lightbox controls |
+| Whole surfaces | Settings, accounts, wizard, switcher, help, lightbox, source sheet were `.modal` but their buttons were not reachable | The role sites above resolve through `web_focus`; modals already trap and restore focus (Rune's modal machine), and `settings_and_the_switcher_trap_and_restore_focus` asserts Tab stays inside and Escape returns to the composer |
+
+## Inbox
+
+| Path | Key |
+|---|---|
+| Move the cursor / jump to ends | ↑ / ↓, Home / End |
+| Open the cursored chat | Enter |
+| Chat actions from the keyboard | **Menu** or **Shift+F10** on a focused row or the list; arrows rove the menu, Enter presses, Escape closes one layer and focus returns to the row (the cursor row if the action removed it) |
+| Jump to unread | **Ctrl+U** (`mod+u`) — the newest unread in the view |
+| Mark the open chat unread | **Ctrl+Shift+U** |
+| Archive every read chat (the broom) | **Ctrl+Shift+E** — pinned chats stay; one toast; through the one inbox gate |
+| Archive the open chat / toggle the Archive | **Ctrl+E** / **Ctrl+;** (unchanged) |
+| Focus the list from anywhere | **Ctrl+0** (unchanged; now also seeds the cursor on the open chat) |
+| Favourites | Tab stops in layout order; ←/→ walk the strip, Enter opens (unchanged) |
+
+The row menu is [`view/row_menu.rs`](../../crates/ui-rune/src/view/row_menu.rs):
+Open, Archive/Move to Inbox, Pin/Unpin, Mute/Unmute, Mark unread. It is the
+keyboard path for the hover action pill. A right-click opens the same menu
+through the row's `on_secondary_press`, so pointer and keyboard cannot drift.
+
+## Timeline and messages
+
+| Path | Key |
+|---|---|
+| Page / top / bottom | PageUp, PageDown, Home, End (unchanged) |
+| Select a message | **Ctrl+Shift+↑ / ↓** — the pinned action bar is the selection and the scroll follows it; the composer keeps focus so typing continues |
+| Message menu | **Ctrl+Shift+M**, or **Menu** / **Shift+F10** on the selected bubble; it opens focused on its first item (the first quick reaction), arrows rove, Return presses |
+| Reply | **Ctrl+Shift+R** — the selected message, else the newest; focuses the composer, Enter sends the quote |
+| React | Open the menu (Ctrl+Shift+M) and Return on a quick reaction; **React…** opens the focused picker |
+| Copy the text | **Ctrl+Shift+C** |
+| Open media | **Ctrl+Shift+O** — a picture/video/sticker opens the lightbox; a voice note plays/pauses |
+| Open the first link | **Ctrl+Shift+H** |
+| Jump to a reply's original | Tab to the reply quote (a button) and press |
+| Message menu items | Tab/focus group; a disabled item's name carries the reason (`Tip::tip_blocked`) |
+
+Message bubbles, pictures, reaction pills and file/voice controls are **not**
+individual Tab stops: a timeline with 200 messages would otherwise have 600.
+Their keyboard path is the selected message plus its bar/menu/chords.
+
+## Composer, pickers and layers
+
+| Path | Key |
+|---|---|
+| Send / newline / undo / select all / copy | Enter, Shift+Enter, Ctrl+Z, Ctrl+A, Ctrl+C (the field's own; unchanged) |
+| Emoji picker | Tab to the emoji button, Space; typing filters, arrows move, Enter inserts, Tab also inserts, Escape closes |
+| `:shortcode:` / `@` pickers | arrows, Enter/Tab, Escape (unchanged) |
+| Attachments | Tab to the attach button, Space opens the menu; its rows are buttons (focus placement is booplet-x0u.4) |
+| Send button | A Tab stop and a button (`composer-send`) |
+| Escape | One layer per press, topmost first (`shortcuts::layers`); the message menu and the reaction picker are two layers, so one press each |
+| Dialogs / settings / wizard / switcher / lightbox | Rune modals trap focus and restore it to the opener on close; Escape dismisses one layer (`El::modal` and the layer stack) |
+
+## Names and tooltips
+
+`Tip::tip` sets the accessible name **and** the tooltip from one string;
+`tip_with` and `tip_blocked` keep a longer help text or the disabled reason.
+`every_tab_stop_has_a_name` walks the shell and the settings surface and fails on
+a focusable button/checkbox/switch/textbox with neither a label nor visible text.
+Rune itself also warns (debug builds) about an unnamed focusable control.
+
+## Remaining gaps (child issues)
+
+| Issue | Gap |
+|---|---|
+| booplet-x0u.1 | **Forward** does not exist: no backend send, no picker, no menu item |
+| booplet-x0u.2 | A **file attachment** card's save/open is pointer-only; Ctrl+Shift+O toasts |
+| booplet-x0u.3 | **Voice-note** seeking and original download in the lightbox are pointer-only |
+| booplet-x0u.4 | The **attachments menu** does not take focus when it opens |
+| booplet-x0u.5 | **macOS** has not had a real-session pass (⌘ spellings, ring contrast, VoiceOver) |
+| booplet-x0u.6 | Shortcuts are **not user-remappable** (ux-spec parity) |
+
+Already tracked elsewhere: booplet-38b (leave a live `/context` search window by
+keyboard). Reaction-pill and reply-quote direct Tab stops were deliberately left
+to the selected-message menu and Tab-visible inline buttons, not made groups.
+
+## Tests
+
+| File | What it proves |
+|---|---|
+| `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, reply+send, copy, open media, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
+| `tests/keys_shortcuts.rs` | Every chord parses and dispatches on Linux **and** macOS; every action applies; every chord presses through the runtime; no chord is bound twice where both rows can apply; the field's own chords stay in the field |
+| `tests/layout.rs` | The compact chat keeps the message-menu chord (the page is not a modal) |
+
+## Manual check (user)
+
+1. With the pointer untouched, Tab from the composer through the emoji and send
+   buttons, chat info, the header's three buttons, the chips and favourites; the
+   ring is visible on every stop and follows the layout.
+2. Ctrl+0, then ↑/↓ and Enter: the list walks and opens without a pointer.
+   Menu (or Shift+F10) on a row opens its menu; Return archives it; focus stays
+   in the list.
+3. Ctrl+U opens the newest unread; Ctrl+Shift+U marks the open chat unread;
+   Ctrl+Shift+E archives the read chats (the toast counts them).
+4. Ctrl+Shift+↑/↓ selects messages and the bar marks them; Ctrl+Shift+M opens
+   the menu, Return reacts; Escape closes the menu; Ctrl+Shift+O opens the
+   picture; Ctrl+Shift+R replies; Enter sends.
+5. Ctrl+, opens Settings; Tab stays inside; Escape returns to the draft.
+6. Ctrl+Shift+T flips light/dark.

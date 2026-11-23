@@ -4,7 +4,7 @@ What works today, what was measured on the live account, and the known limits.
 This is a snapshot, not a log: history is `git log`, open work is Beads
 (`bd ready`, `bd list --status open`).
 
-Last verified 2026-11-23 at `c0dbba4`.
+Last verified 2026-11-23 at `c0dbba4`, plus the keyboard pass (booplet-x0u).
 
 ## Current shape
 
@@ -440,6 +440,37 @@ device lacks the secrets, fall back to `booplet recover`, or export room keys
 from Fractal/Element and run `booplet import-keys <file>`.
 `booplet key-report [--try-backup]` diagnoses remaining UTDs. Verification uses
 to-device events only; nothing is posted to a room.
+
+## Keyboard
+
+The app is fully usable without a pointer (booplet-x0u; the audit, per-surface
+table and remaining gaps are in [docs/qa/keyboard-audit.md](qa/keyboard-audit.md),
+and the scripted run is `crates/ui-rune/tests/keyboard.rs`).
+
+- **Focus:** every focusable control draws the palette's focus ring on keyboard
+  focus (`Cx::focus_ring`), Tab/Shift+Tab follow the layout across buttons, chips,
+  favourites, the list and the composer (`Cx::web_focus` + `App::tab_visits_controls`),
+  and every Tab stop has a name (the tooltip's text is the accessible name,
+  `Tip::tip`). Rows are one Tab stop, not one per chat.
+- **Inbox:** ↑/↓/Home/End walk the cursor, Enter opens; **Menu**/**Shift+F10** opens
+  the focused/Ctrl+0-cursored row's menu (Archive, Pin, Mute, Mark unread) with
+  arrows/Return/Escape and focus restored; **Ctrl+U** opens the newest unread;
+  **Ctrl+Shift+U** marks the open chat unread; **Ctrl+Shift+E** archives read chats
+  (pinned stay, write-gated).
+- **Timeline:** **Ctrl+Shift+↑/↓** select messages (the pinned action bar is the
+  selection, the composer keeps focus), **Ctrl+Shift+M** opens the selected
+  message's menu focused on its first item (Return on a quick reaction reacts),
+  **Ctrl+Shift+R** replies to the selected/newest message, **Ctrl+Shift+C** copies
+  its text, **Ctrl+Shift+O** opens its picture/clip/voice note, **Ctrl+Shift+H**
+  opens its first link. **Ctrl+Shift+T** flips light/dark.
+- **Layers:** the settings surface, switcher, new-chat dialog, wizard, lightbox,
+  source sheet and help sheet are Rune modals: focus is trapped while they are up
+  and returns to the opener on close, and Escape closes exactly one layer per
+  press (the message menu and the reaction picker are separate layers).
+- **Open:** forward has no implementation (booplet-x0u.1), a file attachment's
+  save/open and voice-note seeking/download are pointer-only (x0u.2, x0u.3), the
+  attachments menu does not take focus when it opens (x0u.4), macOS needs a real
+  session pass (x0u.5), and bindings are not user-remappable (x0u.6).
 
 ## Known limits
 
