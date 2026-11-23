@@ -38,6 +38,9 @@ fn pill(mine: bool, sk: &Skin) -> El {
         .center()
         .hover(if mine { sk.accent.alpha(0.3) } else { sk.hover })
         .press_scale(0.9)
+        // Reactions are toggled from the selected message's menu, not as one
+        // Tab stop per pill (booplet-x0u).
+        .focusable(false)
 }
 
 /// The reaction row for one message: up to `VISIBLE` pills, the overflow chip,

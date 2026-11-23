@@ -48,6 +48,13 @@ pub trait Tip: Sized {
 
     /// Name an action, appending the reason it is disabled when there is one.
     fn tip_blocked(self, label: &str, reason: Option<&str>) -> Self;
+
+    /// Mark this as an action control (role `button`) so keyboard focus can
+    /// reach it: under `Cx::web_focus` a pressable element is a Tab stop only
+    /// when its role is a real control, and an icon button built from `el()`
+    /// defaults to `group`. Space and Return press it, and the focus ring is
+    /// the one `view::view` sets from the palette.
+    fn button(self) -> Self;
 }
 
 impl Tip for El {
@@ -68,6 +75,11 @@ impl Tip for El {
         let text = blocked_label(label, reason);
         self.set_label(text.clone());
         self.set_help(text);
+        self
+    }
+
+    fn button(mut self) -> Self {
+        self.set_role("button");
         self
     }
 }

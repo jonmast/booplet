@@ -235,6 +235,18 @@ keyed!(
     "inbox-chip-"
 );
 keyed!(
+    /// The inbox header's search row (the keyboard and pointer path into the
+    /// quick switcher, beside the header's three icon buttons).
+    SearchOrJumpKey,
+    "inbox-search-row"
+);
+keyed!(
+    /// The composer's send button: a Tab stop, so a keyboard user can send
+    /// without the field's Return.
+    SendButtonKey,
+    "composer-send"
+);
+keyed!(
     /// The inbox header's search control (the rail's search went here when the
     /// rail was removed).
     InboxSearchKey,
@@ -342,7 +354,12 @@ keyed!(
     /// The open chat's fetched room photo in the chat header; the id is the
     /// chat id. It shares the inbox's texture key but is a distinct element.
     ChatHeaderAvatarKey,
-    "chat-header-avatar-"
+    "chat-avatar-"
+);
+keyed!(
+    /// The conversation header's search control (Ctrl+K from anywhere).
+    ChatSearchKey,
+    "chat-search"
 );
 keyed!(
     /// The reply/edit bar above the composer's input row.

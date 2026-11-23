@@ -43,6 +43,7 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
                 .hover(sk.hover)
                 .press_scale(0.92)
                 .tip("Back to chats")
+                .button()
                 .child(icon_back(sk.dim))
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                     s.update(crate::app::AppMsg::CompactBack, tx)
@@ -101,12 +102,14 @@ fn header(s: &AppState, sk: &Skin, wide: bool) -> El {
         }
     }
     h.child(
-        el().size(30.0, 30.0)
+        el().key(crate::keys::ChatSearchKey::raw().as_str())
+            .size(30.0, 30.0)
             .radius(15.0)
             .center()
             .hover(sk.hover)
             .press_scale(0.92)
             .tip("Search chats")
+            .button()
             .child(icon_search(sk.dim))
             .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                 s.update(crate::app::AppMsg::OpenSwitcher, tx)

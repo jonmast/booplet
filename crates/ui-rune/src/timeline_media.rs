@@ -311,6 +311,9 @@ fn tile(
         .clip_rounded(radius)
         .press_scale(0.985)
         .fill(Color::TRANSPARENT)
+        // A picture is opened from its message's keyboard action (Ctrl+Shift+O
+        // or the message menu), not as one Tab stop per picture.
+        .focusable(false)
         .tip(if video { "Open video" } else { "Open photo" })
         .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
             s.update(AppMsg::OpenLightbox(open_id.clone()), tx)
@@ -501,6 +504,7 @@ pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
                 .center()
                 .hover(sk.hover)
                 .press_scale(0.92)
+                .focusable(false)
                 .tip("Save file")
                 .on_press_tx(download)
                 .child(

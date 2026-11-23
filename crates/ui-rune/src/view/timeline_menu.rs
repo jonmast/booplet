@@ -201,6 +201,7 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
                     .hover(sk.hover)
                     .press_scale(0.86)
                     .tip(format!("React with {emoji}"))
+                    .button()
                     .child(
                         text(emoji.to_string())
                             .font(TextStyle::new(16.0, 400.0))
@@ -416,6 +417,7 @@ fn item(
         // The label is the item's accessible name and its tooltip; a disabled
         // item carries the reason so hovering explains why it is grey.
         .tip_blocked(label, disabled)
+        .button()
         .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
             if enabled {
                 f(s, tx);
@@ -511,6 +513,7 @@ fn picker_cell(_s: &AppState, msg: &Msg, emoji: &str, w: f32, h: f32, font: f32,
         .hover(sk.hover)
         .press_scale(0.84)
         .tip(format!("React with {emoji}"))
+        .button()
         .child(
             text(emoji.to_string())
                 .font(TextStyle::new(font, 400.0))

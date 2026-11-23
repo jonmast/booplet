@@ -225,6 +225,7 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
         })
         .center()
         .press_scale(0.9)
+        .focusable(false)
         .tip(if playing {
             "Pause voice message"
         } else {

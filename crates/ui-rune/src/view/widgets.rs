@@ -8,6 +8,7 @@ use rune::{Color, El, SurfaceFit, TextEdit, TextStyle, col, el, row, text, tok};
 
 use crate::app::AppState;
 use crate::theme::{Skin, avatar_color, avatar_top, badge_ink, initials};
+use crate::tooltip::Tip;
 
 /// The port's text field. Rune's `text_input` draws white ink by default, which
 /// is invisible on the light palette's white cards; taking the skin here means a
@@ -366,6 +367,7 @@ pub fn filter_chip(label: &str, active: bool, sk: &Skin) -> El {
         )
         .hover(if active { Color::TRANSPARENT } else { sk.hover })
         .press_scale(0.95)
+        .button()
         .transition(crate::motion::pop_in(0.9))
         .child(
             text(label.to_string())

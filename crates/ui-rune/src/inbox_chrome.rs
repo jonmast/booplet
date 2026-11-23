@@ -18,6 +18,7 @@ use rune::{Color, El, GrowthSpec, Key, KeyEvent, TextStyle, Tx, col, el, row, te
 use crate::app::{AppMsg, AppState};
 use crate::keys::{
     InboxChipKey, InboxEmptyKey, InboxNewChatKey, InboxSearchKey, InboxSettingsKey, InboxUnreadKey,
+    SearchOrJumpKey,
 };
 use crate::motion;
 use crate::theme::Skin;
@@ -171,12 +172,14 @@ fn icon_button(key: &str, icon: El, sk: &Skin) -> El {
         .center()
         .hover(sk.hover)
         .press_scale(0.9)
+        .button()
         .child(icon)
 }
 
 pub fn search_row(s: &AppState, sk: &Skin) -> El {
     let _ = s;
     row()
+        .key(SearchOrJumpKey::raw())
         .w_full()
         .h(32.0)
         .px(10.0)
@@ -202,6 +205,7 @@ pub fn search_row(s: &AppState, sk: &Skin) -> El {
                 .child(text("⌘K").font(TextStyle::new(9.5, 500.0)).color(sk.dim)),
         )
         .label("Search or jump to")
+        .button()
         .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::OpenSwitcher, tx))
 }
 
@@ -310,6 +314,7 @@ fn network_chip(s: &AppState, net: Network, sk: &Skin) -> El {
             label
         })
         .motion(tok::motion::POP)
+        .button()
         .child(match crate::network_marks::tile(16.0, net) {
             Some(tile) => tile,
             // `Network::Other` keeps the generated glyph (the chip's accent),
@@ -904,6 +909,7 @@ pub fn empty(s: &AppState, sk: &Skin) -> El {
                 .hover(sk.hover)
                 .press_scale(0.95)
                 .label(label)
+                .button()
                 .child(text(label).font(TextStyle::new(11.5, 600.0)).color(sk.text))
                 .on_press_tx(move |s: &mut AppState, tx: &mut Tx| s.update(msg.clone(), tx)),
         );

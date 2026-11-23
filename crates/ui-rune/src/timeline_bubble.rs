@@ -612,6 +612,7 @@ fn action(
     glyph: &str,
     label: &str,
     disabled: Option<&'static str>,
+    reachable: bool,
     sk: &Skin,
     f: impl Fn(&mut AppState, &mut rune::Tx) + 'static,
 ) -> El {
@@ -629,6 +630,10 @@ fn action(
         // The tooltip and the accessible name carry the reason a greyed
         // control is unavailable, so the disabled state is explained.
         .tip_blocked(label, disabled)
+        // Only the selected message's bar is a Tab stop: every other bar rests
+        // at zero group opacity and must not be reachable by keyboard.
+        .button()
+        .focusable(reachable)
         .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
             if enabled {
                 f(s, tx);
@@ -647,7 +652,7 @@ fn action(
 /// delete. It is mounted always, one per row, and revealed by the row's hover
 /// group (or pinned by a press); it never takes layout space, so revealing it
 /// moves nothing.
-fn action_bar(s: &AppState, msg: &Msg, sk: &Skin) -> El {
+fn action_bar(s: &AppState, msg: &Msg, sk: &Skin, reachable: bool) -> El {
     let reply = (
         msg.sender.clone(),
         crate::util::one_line(&msg.body, 60),
@@ -677,6 +682,7 @@ fn action_bar(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             "❤",
             "React with ❤️",
             None,
+            reachable,
             sk,
             move |s, tx| {
                 s.update(
@@ -696,6 +702,7 @@ fn action_bar(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             "❤",
             "React",
             Some("Reactions are not supported in this chat"),
+            reachable,
             sk,
             |_s, _tx| {},
         ));
@@ -706,6 +713,7 @@ fn action_bar(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         "↩",
         "Reply",
         s.reply_block(),
+        reachable,
         sk,
         move |s, tx| {
             s.update(
@@ -728,6 +736,7 @@ fn action_bar(s: &AppState, msg: &Msg, sk: &Skin) -> El {
                 "✎",
                 "Edit message",
                 s.edit_block(msg),
+                reachable,
                 sk,
                 move |s, tx| s.update(AppMsg::EditMessage(edit_id.clone()), tx),
             ))
@@ -737,6 +746,7 @@ fn action_bar(s: &AppState, msg: &Msg, sk: &Skin) -> El {
                 "⌫",
                 "Delete message",
                 s.delete_block(msg),
+                reachable,
                 sk,
                 move |s, tx| s.update(AppMsg::DeleteLocally(del_id.clone()), tx),
             ));
@@ -893,6 +903,10 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
             "Show message actions"
         })
         .press_scale(0.997)
+        // One Tab stop per message would make Tab unusable: a message is
+        // selected with Ctrl+Shift+↑/↓ and acted on from its bar or the Menu
+        // key (booplet-x0u). The press still pins the bar for the pointer.
+        .focusable(false)
         .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
             let next = if s.actions_msg.as_deref() == Some(actions_id.as_str()) {
                 None
@@ -949,7 +963,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
     // every row below it: the press or selection drag that followed resolved
     // against geometry that had already shifted (docs/architecture.md §10).
     let bar = s.can_compose().then(|| {
-        let bar = action_bar(s, msg, sk).pin(
+        let bar = action_bar(s, msg, sk, showing).pin(
             if mine { Some(BAR_INSET) } else { None },
             Some(BAR_TOP),
             if mine { None } else { Some(BAR_INSET) },

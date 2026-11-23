@@ -31,7 +31,8 @@ use crate::keys::{
     AttachButtonKey, AttachMenuKey, AttachOptionKey, AttachScrimKey, CompletionKey,
     CompletionRowKey, ComposerBoxKey, ComposerCountKey, ComposerDropHintKey, ComposerKey,
     EmojiButtonKey, MentionKey, MentionRowKey, ModeBarKey, PickerCellKey, PickerKey, PickerRingKey,
-    PickerScrimKey, PickerTabKey, PickerToneKey, StagedChipKey, StagedSizeKey, StagedThumbKey,
+    PickerScrimKey, PickerTabKey, PickerToneKey, SendButtonKey, StagedChipKey, StagedSizeKey,
+    StagedThumbKey,
 };
 use crate::motion;
 use crate::theme::Skin;
@@ -137,6 +138,7 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         sk.accent_top
     };
     let send = el()
+        .key(SendButtonKey::raw())
         .size(SEND_SIZE, SEND_SIZE)
         .radius(SEND_SIZE / 2.0)
         .gradient(
@@ -150,6 +152,7 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         .center()
         .press_scale(0.9)
         .tip("Send")
+        .button()
         .child(
             text("↑")
                 .font(TextStyle::new(14.0, 700.0))
@@ -178,6 +181,7 @@ pub fn composer(s: &AppState, sk: &Skin, wide: bool, w: f32) -> El {
         } else {
             "Emoji picker"
         })
+        .button()
         .child(text("☺").font(TextStyle::new(14.0, 500.0)).color(if open {
             sk.accent
         } else {
@@ -334,6 +338,7 @@ fn mode_bar(mode: &Mode, sk: &Skin) -> El {
                 .hover(sk.hover)
                 .press_scale(0.88)
                 .tip("Cancel reply or edit")
+                .button()
                 .child(
                     text("✕")
                         .font(TextStyle::new(11.0, 600.0))
@@ -367,6 +372,7 @@ fn attach_button(s: &AppState, sk: &Skin) -> El {
             (false, Some(reason)) => format!("Attach a file — {reason}"),
             (false, None) => "Attach a file".to_string(),
         })
+        .button()
         .child(
             text("📎")
                 .font(TextStyle::new(13.0, 400.0))
@@ -410,6 +416,7 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
                 })
                 .press_scale(if blocked.is_none() { 0.98 } else { 1.0 })
                 .tip_blocked(kind.label(), blocked)
+                .button()
                 .child(
                     el().size(26.0, 26.0)
                         .radius(7.0)
@@ -862,6 +869,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
             .hover(sk.hover)
             .press_scale(0.86)
             .tip(e.name())
+            .button()
             .child(
                 text(s.picker.glyph(e).to_string())
                     .font(TextStyle::new(17.0, 400.0))
@@ -931,6 +939,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
             .hover(sk.hover)
             .press_scale(0.9)
             .tip("Recent and popular")
+            .button()
             .child(text("🕘").font(TextStyle::new(12.0, 400.0)).a11y_hidden())
             .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
                 s.update(AppMsg::PickerCategory(None), tx)
@@ -951,6 +960,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
                 .hover(sk.hover)
                 .press_scale(0.9)
                 .tip(booplet_core::emoji::group_label(*group))
+                .button()
                 .child(
                     text(booplet_core::emoji::group_glyph(*group).to_string())
                         .font(TextStyle::new(12.0, 400.0))
@@ -986,6 +996,7 @@ fn picker(s: &AppState, sk: &Skin, cx: &mut Cx<AppState>, w: f32) -> El {
                     .hover(sk.hover)
                     .press_scale(0.85)
                     .tip("Skin tone")
+                    .button()
                     .child(
                         text(swatch.as_str().to_string())
                             .font(TextStyle::new(11.0, 400.0))

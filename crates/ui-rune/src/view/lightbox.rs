@@ -151,6 +151,7 @@ fn header(s: &AppState, item: &Item, index: usize, total: usize) -> El {
                     .center()
                     .press_scale(0.96)
                     .tip("Zoom to fit")
+                    .button()
                     .on_press_tx(|s: &mut AppState, tx: &mut rune::Tx| send(s, tx, MediaMsg::Fit))
                     .child(
                         text(if s.viewer.zoom <= 1.001 {
@@ -204,6 +205,7 @@ fn round_button(
         .center()
         .press_scale(0.92)
         .tip(label)
+        .button()
         .on_press_tx(on_press)
         .child(
             text(glyph.to_string())
@@ -497,6 +499,7 @@ fn filmstrip(s: &AppState, total: usize, window_w: f32) -> El {
             )
             .press_scale(0.95)
             .tip(format!("{} {}", item.label(), index + 1))
+            .button()
             .on_press_tx(move |s: &mut AppState, tx: &mut rune::Tx| {
                 send(s, tx, MediaMsg::Thumb(index))
             });

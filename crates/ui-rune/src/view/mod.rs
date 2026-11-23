@@ -35,6 +35,17 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     let dark = s.settings.dark(cx.system_dark());
     let sk = Skin::themed(dark, s.settings.accent);
     crate::tooltip::install(cx, &sk);
+    // Keyboard accessibility (booplet-x0u). Every control that can take focus
+    // draws this ring when the keyboard, not the pointer, put focus on it
+    // (`:focus-visible`); a control that shows focus its own way — a row's fill,
+    // a menu's highlight, a field's caret — sets `no_focus_ring`/`focus_highlight`.
+    // `web_focus` makes a pressable control with a real role (button, tab,
+    // checkbox, switch, …) a Tab stop in document order, so Tab and Shift+Tab
+    // follow the layout without a second list to keep in sync. Hover-only
+    // controls rest at zero group opacity, which Rune's focus machine treats as
+    // unreachable: they take a Tab stop only while they are painted.
+    cx.focus_ring(2.0, 2.0, sk.accent);
+    cx.web_focus();
     let [w, h] = cx
         .layout_size(RootKey::raw().as_str())
         .unwrap_or([s.width, s.height]);

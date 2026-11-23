@@ -229,6 +229,9 @@ pub fn chat_row(s: &AppState, chat: &Chat, sk: &Skin) -> El {
         // A row owns its keyboard: a press focuses it and ↑/↓ walk the list even
         // though the rows themselves are virtual and only a window of them exists.
         .focusable(true)
+        // One Tab stop for the list, not one per row: arrows walk the rows
+        // (NSOutlineView), and Tab leaves the list for the timeline.
+        .tab_index(-1)
         .no_focus_ring()
         .on_key(list_key)
         .on_middle_press({
@@ -472,12 +475,16 @@ fn action_button(
     f: impl Fn(&mut AppState, &mut Tx) + 'static,
 ) -> El {
     el().key(key.as_str())
+        // The pill is hover-only: its keyboard path is the row's context menu
+        // (Menu / Shift+F10), so it must not add four Tab stops per row.
+        .tab_index(-1)
         .size(23.0, 23.0)
         .radius(6.0)
         .center()
         .hover(sk.hover)
         .press_scale(0.88)
         .tip(label)
+        .button()
         .child(icon)
         .on_press_tx(f)
 }

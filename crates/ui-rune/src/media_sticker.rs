@@ -101,6 +101,7 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             .size(w, h)
             .center()
             .press_scale(0.97)
+            .focusable(false)
             .label(label)
             .on_press_tx(press)
             .child(body);
@@ -132,6 +133,7 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             .size(STICKER_BOX, STICKER_BOX)
             .center()
             .press_scale(0.96)
+            .focusable(false)
             .label(label)
             .on_press_tx(press)
             .child(
@@ -155,6 +157,7 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         .size(STICKER_BOX, STICKER_BOX)
         .center()
         .press_scale(0.97)
+        .focusable(false)
         .label(label)
         .on_press_tx(press)
         .child(
