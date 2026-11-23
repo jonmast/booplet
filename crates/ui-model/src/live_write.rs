@@ -174,7 +174,14 @@ pub async fn send_outgoing(
     if !caps.text {
         return Err(SendError::new("this chat does not accept text messages"));
     }
-    let rich = outgoing.has_mentions() && caps.formatting.user_link;
+    // A pill whose id the server would reject is not a mention; without at
+    // least one valid id the plain body is the honest event.
+    let ids: Vec<OwnedUserId> = outgoing
+        .user_ids()
+        .iter()
+        .filter_map(|id| OwnedUserId::try_from(id.as_str()).ok())
+        .collect();
+    let rich = !ids.is_empty() && caps.formatting.user_link;
     let text = if rich {
         let html = booplet_core::mentions::formatted_body(&outgoing.body, &outgoing.pills);
         TextMessageEventContent::html(outgoing.body.clone(), html)
@@ -183,14 +190,7 @@ pub async fn send_outgoing(
     };
     let mut content = RoomMessageEventContentWithoutRelation::new(MessageType::Text(text));
     if rich {
-        let ids: Vec<OwnedUserId> = outgoing
-            .user_ids()
-            .iter()
-            .filter_map(|id| OwnedUserId::try_from(id.as_str()).ok())
-            .collect();
-        if !ids.is_empty() {
-            content.mentions = Some(Mentions::with_user_ids(ids));
-        }
+        content.mentions = Some(Mentions::with_user_ids(ids));
     }
     let content = match outgoing.reply_to.as_deref() {
         Some(in_reply_to) => {

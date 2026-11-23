@@ -344,10 +344,9 @@ pub struct AppState {
     pub completion: crate::emoji::Completion,
     /// The `@` mention picker, which follows the caret like the completion.
     pub mention: crate::mention::Picker,
-    /// The open room's joined members, for that picker, and the room they
-    /// belong to (a late list for a chat the reader left is dropped).
+    /// The open room's joined members, for that picker. A late list for a chat
+    /// the reader has left is dropped by the `Members` handler's chat check.
     pub members: Vec<Member>,
-    pub members_chat: String,
     /// Reply/edit mode. P2 owns the timeline gestures that start it; the bar and Submit are
     /// the composer half.
     pub mode: Option<crate::compose_mode::Mode>,
@@ -856,7 +855,6 @@ impl AppState {
             completion: crate::emoji::Completion::default(),
             mention: crate::mention::Picker::default(),
             members: Vec::new(),
-            members_chat: String::new(),
             mode: None,
             staged: None,
             staged_more: Vec::new(),
@@ -1815,7 +1813,6 @@ impl AppState {
             // member store (live); a live answer arrives as
             // `BackendEvent::Members` and keeps the same chat check.
             self.mention.close();
-            self.members_chat = id.to_string();
             self.members = self.backend.members(id);
             self.plan_member_avatars();
             self.backend.request_members(id);
@@ -3317,7 +3314,6 @@ impl AppState {
             BackendEvent::Members { chat_id, members } => {
                 if chat_id == self.selected {
                     self.members = members;
-                    self.members_chat = chat_id;
                     self.plan_member_avatars();
                     // The list may arrive *after* the user typed `@` (the live
                     // fetch is async). Re-sync on the token still before the
