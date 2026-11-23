@@ -10,7 +10,7 @@ changing it. Where code differs from this document, the code is correct; fix the
 ## 1. Crates and modules
 
 ```
-crates/core       auth, session, sync, roomlist, room capabilities, inbox state, event cache, search index/text, emoji data, media ids
+crates/core       auth, session, sync, roomlist, room capabilities, inbox state, event cache, search index/text, emoji data, media ids, bridge contacts/resolve
 crates/cli        the `booplet` CLI (inbox-report, sync checks)
 crates/ui-model   plain, UI-agnostic view models, fixtures and backend adapters
 crates/ui-rune    the Rune app (bin `booplet-rune`): one owner, one view function
@@ -28,15 +28,17 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `fuzzy.rs` | subsequence scoring for the Ctrl+K switcher |
 | `cache.rs` | `BoundedCache` (entry LRU) and `WeightedCache` (byte-weighted LRU) for decoded media |
 | `search_hits.rs` | hit shapes, the mock global index and hit merging by id; the matcher itself is re-exported from `booplet_core::search_text` |
+| `new_chat.rs` | the new-chat dialog's data: `Contact`/`ContactBook`/caps, matching, the backend's contact/resolve/start seam |
 | `search_history.rs` | the cancellable, incremental full-history `Walk` shared by the find bar's backfill and the open chat |
 | `global_search.rs` | the global message-search request/batch across the backend boundary (generation, needle, continuation cursor) |
 | `live_index.rs` | the live global-search indexer: event-cache mapping to index rows, startup pass, incremental updates and the throttled `/messages` backfill |
 | `live.rs` | the live adapter (feature `live`): session, roomlist, one timeline, media, gated writes |
+| `live_contacts.rs` | the new-chat read path (feature `live`): the provisioning target from the env, contact books, resolve |
 | `live_auth.rs` | in-app sign-in: email → emailed code → session → recovery code or skip |
 | `live_map.rs` | the one Matrix/Beeper event → `Msg` mapper |
 | `live_diff.rs` | `TimelineWindow`: matrix-sdk-ui `VectorDiff`s → visible-row `TimelineChange`s |
 | `live_media.rs` | fetching thumbnails, originals and avatars through matrix-sdk's media cache |
-| `live_write.rs` | the only account-write module: sends, edits, reactions, receipts, typing, inbox writes, leave (feature `live-write`) |
+| `live_write.rs` | the only account-write module: sends, edits, reactions, receipts, typing, inbox writes, leave, `create_dm` (feature `live-write`) |
 
 ### `crates/ui-rune/src`
 
@@ -57,6 +59,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `photos.rs` | procedural mock photos (real `Pixels` through the GPU path) |
 | `network_marks.rs` | network brand marks for badges and chips |
 | `inbox_chrome.rs` | inbox header, filter/network chips, favourites grid, empty states |
+| `new_chat.rs` | the New chat dialog's state and its `AppMsg` handling (network chips, contact rows, resolve, accept) |
 | `inbox_row.rs` | one inbox row: avatar, name, preview, time, badges, hover actions |
 | `timeline_rows.rs` | row planning: sender runs, gaps, day dividers, galleries, reply targets |
 | `timeline_bubble.rs` | one bubble: quote, body/links, media variant, link card, meta, reactions, action bar |
@@ -95,8 +98,8 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 
 `view/` holds the pure view functions: `mod.rs` (root, responsive shell, toasts), `inbox.rs`,
 `timeline.rs`, `timeline_menu.rs`, `composer.rs`, `switcher.rs`, `lightbox.rs`, `info.rs`,
-`search.rs`, `settings.rs`, `accounts.rs`, `wizard.rs`, `wizard_login.rs` and `widgets.rs`
-(avatars, drawn icons, pills, chips).
+`search.rs`, `settings.rs`, `accounts.rs`, `wizard.rs`, `wizard_login.rs`,
+`new_chat.rs` and `widgets.rs` (avatars, drawn icons, pills, chips).
 
 ### `crates/ui-rune/tests`
 
@@ -104,8 +107,8 @@ These are in-process tests on Rune's real `Runtime`. There is one file per area:
 `inbox_avatar`, `layout`, `keys`, `keys_shortcuts`, `timeline`, `timeline_render`,
 `timeline_open`, `timeline_meta`, `timeline_menu`, `unread_divider`, `composer`,
 `composer_emoji`, `composer_attach`, `media`, `info`, `search`, `notify`, `settings`,
-`theme_inputs`, `wizard`, `macos`, `capabilities`, `live_integration`, `live_mapping`
-and `reactions_live_write`. Fixtures are in `tests/fixtures/`.
+`theme_inputs`, `wizard`, `macos`, `capabilities`, `live_integration`, `live_mapping`,
+`new_chat` and `new_chat_write` (the last is `live-write` only). Fixtures are in `tests/fixtures/`.
 
 ## 2. State model
 
@@ -297,6 +300,19 @@ action and puts the reason in the element's label; `AppState::caps` and the
 sentence. `live_write` re-reads the event before every write and refuses
 independently, so a stale row cannot make an unsupported write.
 
+**Bridge contacts and starting a DM (booplet-k6o):** the inbox's `+` opens the
+New chat dialog (`ui-rune/src/new_chat.rs`, `view/new_chat.rs`). Contacts come
+from the bridge's provisioning API, not from Matrix: `booplet-core::contacts`
+reads `/v3/capabilities`, `/v3/contacts` and `/v3/resolve_identifier`, and
+`ui-model/src/live_contacts.rs` builds the target from the account's bridge id
+plus `BEEPER_PROVISION_BASE[_<BRIDGE>]`, the session token and `?user_id=`
+(docs/research/k6o-new-chat.md §4). The host is configuration because
+matrix.beeper.com does not proxy `/_matrix/provision` to clients. The dialog
+opens a contact's `dm_room_mxid` when the bridge has one; `POST /v3/create_dm`
+is the one write, in `live_write::create_dm`, and `check-readonly.sh` refuses
+the provisioning create spellings anywhere else. The mock has per-network
+contact fixtures (half linked to existing DMs) and a read-only variant.
+
 **Writes (`live-write`):** `live_write.rs` is the only file that may name the SDK's mutating APIs.
 Its typed surface is `send_text`, `send_reply`, `send_outgoing` (text with `@`
 mention pills), `send_attachment` (`Upload`: one file or pasted
@@ -390,8 +406,8 @@ headless runs open **no** store.
   network-filter chords.
 - **Escape is one stack:** `shortcuts::layers(&state)` lists the open layers bottom to top
   (`CompactChat`, `ComposerMode`, `Completion`, `AttachMenu`, `Picker`, `MessageMenu`,
-  `ReactionPicker`, `Reactors`, `Find`, `Info`, `GlobalSearch`, `Switcher`, `Lightbox`,
-  `Settings`, `Wizard`, `Source`, `Help`). `top_layer` alone decides what Escape closes, and one
+  `ReactionPicker`, `Reactors`, `Find`, `Info`, `GlobalSearch`, `Switcher`, `NewChat`,
+  `Lightbox`, `Settings`, `Wizard`, `Source`, `Help`). `top_layer` alone decides what Escape closes, and one
   press pops exactly one layer. A new overlay is added to this enum instead of handling Escape
   itself.
 - Composer chords (⌘Z/A/C/V, Shift+Enter, Tab) stay in the field. `composer::input_key` calls

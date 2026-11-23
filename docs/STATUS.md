@@ -214,6 +214,52 @@ network-notification half is awaiting that check. Refinements (booplet-n6t): a
 mention in an attachment caption or an edit still sends only the plain text, and
 a failed-send retry falls back to the plain body.
 
+## New chat (start a DM)
+
+The inbox header's `+` opens a New chat dialog (booplet-k6o): pick a network with a
+set-up account, then search that bridge's contact list, or type a phone number /
+`@username` and let the bridge resolve it. A contact the bridge already has a DM
+with opens it and writes nothing; a new one is created through the bridge in the
+write build only. Arrows/Enter pick, Escape closes one layer, and the composer
+regains focus. The wire protocol and the per-network differences are in
+[research/k6o-new-chat.md](research/k6o-new-chat.md).
+
+- **Reads vs the write.** `GET /v3/capabilities`, `/v3/contacts` and
+  `/v3/resolve_identifier/{id}` are read-only (`crates/core/src/contacts.rs`,
+  `ui-model/src/live_contacts.rs`). `POST /v3/create_dm/{id}` creates a room and
+  can send a message request on the remote network, so it lives only in
+  `ui-model/src/live_write.rs`; `scripts/check-readonly.sh` now rejects a
+  provisioning create in any other module, and the dialog's create is compiled
+  out of the read-only builds (greyed action + reason, like the other gates).
+- **Reachability.** bridgev2 mounts provisioning on each *bridge*, and Beeper's
+  cloud homeserver does not proxy it to clients (matrix.beeper.com answers 404;
+  measured in the research note). So a live build needs the bridge's provisioning
+  root configured: `BEEPER_PROVISION_BASE`, or `BEEPER_PROVISION_BASE_<BRIDGE>`
+  (e.g. `BEEPER_PROVISION_BASE_WHATSAPP`) for one network, pointing at
+  `…/_matrix/provision` of a bridge that runs with `provisioning.allow_matrix_auth`
+  (the session token is the bearer, `?user_id=`/`?login_id=` name the login).
+  Without it the dialog lists no contacts and says why.
+- **Networks differ** (each connector's own `GetCapabilities`): WhatsApp, Signal
+  and Telegram have a contact list plus phone/username resolve; Slack and Meta are
+  search-only; Google Messages has no list and no lookup but DMs any phone number;
+  the legacy iMessage bridge (`/v1/resolve_identifier`, `/v1/start_chat`) is a
+  different dialect with no contacts endpoint. The dialog reads the flags instead
+  of guessing.
+- The mock build has per-network fake contacts, half of them linked to existing
+  mock DMs, so both branches are testable; it also has a read-only variant for the
+  refusal test. Scenes: `new-chat`, `new-chat-lookup`, plus a light-palette still.
+
+**The user's live check (write build, never run by an agent):** with a
+provisioning base configured, `+` → WhatsApp or Google Messages → a contact →
+the DM opens with the composer focused → send the first message. Read-only live:
+`+` lists the contacts and shows "Existing chat" on those that already have one;
+selecting one opens it; selecting a new one shows the read-only reason and writes
+nothing. Not yet verified live by the agent.
+
+Group creation (`POST /v3/create_group`) is out of scope: booplet-iam. Contact
+avatars are the seeded disc for now (booplet-ta9), and a Desktop-API-shaped
+path would remove the per-bridge base (booplet-9k6).
+
 ## Read state, privacy and mute
 
 - **A chat is marked read only while it is being read** (`booplet-9yd`,
@@ -354,7 +400,11 @@ Open, tracked:
   throttled `/messages` backfill, so a chat the backfill has not reached yet has chat-name
   results only. Filters by network/DM/group/time are a follow-up (booplet-cup); scanning and
   backfill tuning is booplet-8id.
-- New chat from the + button: booplet-k6o.
+- New chat from the + button is implemented (see "New chat (start a DM)"): it
+  needs a configured bridge provisioning base for a live account, and its create
+  path waits on the user's live check. Contact avatars use the seeded initials
+  disc (the media pipeline is chat-keyed, booplet-ta9); group creation is booplet-iam,
+  and reaching cloud provisioning without a configured base is booplet-9k6.
 - Tooltips for icon-only buttons (booplet-rog) are implemented on every action control and
   need the user's hover check.
 - No in-app video playback: booplet-28h.
