@@ -88,6 +88,8 @@ done
 # Scenes that exercise the layers and the text paths. Emoji is rendered at 2x
 # so a fontconfig packaging regression is a diff, not tofu nobody notices.
 snap "scene-switcher.png" --size 1000x800 --scale 2 --at 0.4 --scene switcher
+snap "scene-new-chat.png" --size 1000x800 --scale 2 --at 0.4 --scene new-chat
+snap "scene-new-chat-lookup.png" --size 1000x800 --scale 2 --at 0.4 --scene new-chat-lookup
 snap "scene-history.png" --size 1000x800 --scale 1.5 --at 0.2 --scene history
 snap "scene-typing.png" --size 400x800 --scale 1.5 --at 0.2 --scene typing
 snap "scene-lightbox.png" --size 1200x800 --scale 1.5 --at 0.6 --scene lightbox
@@ -97,6 +99,7 @@ snap "scene-emoji.png" --size 900x760 --scale 2 --at 0.1 --scene lab
 # non-empty field, so an ink regression shows as a blank card, not a subtle tint.
 light_snap "scene-typing-light-400.png" --size 400x800 --scale 1.5 --at 0.2 --scene typing
 light_snap "scene-switcher-light-1000.png" --size 1000x800 --scale 2 --at 0.4 --scene switcher
+light_snap "scene-new-chat-light-1000.png" --size 1000x800 --scale 2 --at 0.4 --scene new-chat
 light_snap "scene-find-light-1000.png" --size 1000x800 --scale 1.5 --at 0.5 --scene find
 light_snap "scene-search-light-1000.png" --size 1000x800 --scale 1.5 --at 0.4 --scene search
 light_snap "scene-accounts-invalid-light-1200.png" --size 1200x800 --scale 1.5 --at 0.5 --scene wizard-invalid

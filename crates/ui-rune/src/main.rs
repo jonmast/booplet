@@ -6,8 +6,8 @@
 //! compiled in, and headless tooling flags are refused. Without `live` it is the
 //! deterministic mock used by the scenes, snapshots and tests.
 //!
-//! Scenes: `wide`, `switcher`, `history`, `typing`, `stream`, `lightbox`,
-//! `group`, `lab` (non-live builds only).
+//! Scenes: `wide`, `switcher`, `new-chat`, `history`, `typing`, `stream`,
+//! `lightbox`, `group`, `lab` (non-live builds only).
 
 #[cfg(not(feature = "live"))]
 use booplet_rune::app::AppMsg;
@@ -32,6 +32,21 @@ mod scenes {
         s.switcher.focus = s.switcher.text.len();
         s.switcher.anchor = s.switcher.focus;
         s.switcher_active = 0;
+    }
+
+    /// The new-chat dialog (booplet-k6o) over the mock's contact books.
+    pub(super) fn scene_new_chat(s: &mut AppState) {
+        s.quiet(AppMsg::NewChat(booplet_rune::new_chat::NewChatMsg::Open));
+    }
+
+    /// The dialog's typed-lookup state: a phone number the bridge resolves.
+    pub(super) fn scene_new_chat_lookup(s: &mut AppState) {
+        s.quiet(AppMsg::NewChat(booplet_rune::new_chat::NewChatMsg::Open));
+        s.new_chat.query = rune::TextEdit::new("+1 415 555 0199");
+        s.new_chat.query.focus = s.new_chat.query.text.len();
+        s.new_chat.query.anchor = s.new_chat.query.focus;
+        s.quiet(AppMsg::NewChat(booplet_rune::new_chat::NewChatMsg::Changed));
+        s.quiet(AppMsg::NewChat(booplet_rune::new_chat::NewChatMsg::Accept));
     }
 
     pub(super) fn scene_history(s: &mut AppState) {
@@ -305,6 +320,8 @@ fn scene_table() -> &'static [(&'static str, fn(&mut AppState))] {
     &[
         ("wide", scene_none),
         ("switcher", scene_switcher),
+        ("new-chat", scene_new_chat),
+        ("new-chat-lookup", scene_new_chat_lookup),
         ("history", scene_history),
         ("typing", scene_typing),
         ("stream", scene_stream),

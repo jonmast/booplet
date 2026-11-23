@@ -1123,7 +1123,7 @@ impl Backend for MockBackend {
             let id = crate::new_chat::digits(query);
             let mut contact = crate::new_chat::Contact::new(
                 id.clone(),
-                format!("+{}", &id[id.len().saturating_sub(10)..]),
+                query.trim().to_owned(),
                 account_id,
                 book.network,
             );

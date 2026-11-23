@@ -25,7 +25,7 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
     let rows = nc.rows();
     let can_create = s.can_start_chat();
 
-    let mut chips = row().w_full().gap(6.0).items_center();
+    let mut chips = row().w_full().gap(6.0).items_center().flex_wrap();
     for network in crate::new_chat::NewChat::networks(&s.accounts) {
         let active = nc.network == Some(network);
         let accent = tok_accent(network, sk);
@@ -138,7 +138,12 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
                     "Existing chat".to_string()
                 } else if nc.looking {
                     "Looking up…".to_string()
-                } else if contact.identifiers.is_empty() {
+                } else if contact.identifiers.is_empty()
+                    || (contact.identifiers.len() == 1
+                        && contact.identifiers[0].trim() == contact.name.trim())
+                {
+                    // A resolved number is its own identifier; the network is
+                    // the useful second line there.
                     contact.network.label().to_string()
                 } else {
                     contact.identifiers.join(" · ")

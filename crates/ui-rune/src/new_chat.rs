@@ -217,8 +217,9 @@ impl NewChat {
         if !book.caps.resolve {
             return None;
         }
-        // A contact whose name or identifier *is* the query needs no lookup.
-        let exact = book.contacts.iter().any(|c| {
+        // A contact whose name or identifier *is* the query needs no lookup;
+        // neither does one this dialog just resolved from that exact text.
+        let exact = self.resolved.iter().chain(book.contacts.iter()).any(|c| {
             c.name.eq_ignore_ascii_case(query)
                 || c.identifiers.iter().any(|i| {
                     i.eq_ignore_ascii_case(query)
