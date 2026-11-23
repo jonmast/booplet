@@ -1039,10 +1039,7 @@ fn the_recent_walk_survives_a_restart_from_the_settings_store() {
     // The store is the port's own versioned file, not the GTK ui-state.
     let text = std::fs::read_to_string(&store).unwrap_or_default();
     let value: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
-    assert_eq!(
-        value["version"], STORE_VERSION,
-        "the schema is versioned"
-    );
+    assert_eq!(value["version"], STORE_VERSION, "the schema is versioned");
     assert_eq!(value["recent"][0], expected[0].as_str());
     let _ = std::fs::remove_dir_all(&dir);
 }
