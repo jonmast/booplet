@@ -1111,7 +1111,10 @@ impl LiveBackend {
                 room_id,
                 ctx,
                 events.clone(),
-                (open_slot, members),
+                RoomSlots {
+                    open: open_slot,
+                    members,
+                },
                 BuildTicket { generation, build },
                 focus,
             )
@@ -1795,6 +1798,13 @@ impl Drop for LiveBackend {
 // One open room
 // ---------------------------------------------------------------------------
 
+/// The shared slots one room build publishes into: its open timeline and the
+/// composer's `@` picker member cache.
+struct RoomSlots {
+    open: Arc<Mutex<Option<OpenTimeline>>>,
+    members: Arc<Mutex<(String, Vec<Member>)>>,
+}
+
 /// The generation counter plus this build's number: a build publishes only while
 /// it is still the newest request.
 struct BuildTicket {
@@ -1813,16 +1823,14 @@ async fn run_timeline(
     room_id: String,
     mut ctx: MapContext,
     events: Events,
-    // The open timeline's slot and the `@` picker's member cache travel
-    // together: one is the room being opened, the other what its composer can
-    // name. Grouped so this builder does not grow past clippy's argument limit.
-    (open_slot, members_slot): (
-        Arc<Mutex<Option<OpenTimeline>>>,
-        Arc<Mutex<(String, Vec<Member>)>>,
-    ),
+    slots: RoomSlots,
     ticket: BuildTicket,
     focus: Option<String>,
 ) -> Result<()> {
+    let RoomSlots {
+        open: open_slot,
+        members: members_slot,
+    } = slots;
     let id = RoomId::parse(&room_id).context("parsing the room id")?;
     let Some(room) = client.get_room(&id) else {
         if let Some(target) = focus {
