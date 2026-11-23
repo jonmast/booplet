@@ -10,7 +10,7 @@ version.workspace = true
 default = []
 # The read-only live adapter (booplet-core + matrix-sdk). Off by default so
 # mock builds, snapshots and CI never touch a session, a store or the network.
-live = ["dep:matrix-sdk", "dep:matrix-sdk-ui", "dep:matrix-sdk-base", "dep:tokio", "dep:futures-util", "dep:tracing"]
+live = ["dep:matrix-sdk", "dep:matrix-sdk-ui", "dep:matrix-sdk-base", "dep:tokio", "dep:futures-util", "dep:tracing", "dep:reqwest"]
 # Outgoing text and replies (P12). The account is READ-ONLY by policy; this
 # feature is the one opt-in exception. It must never be on by default and no
 # agent may run it against the live account.
@@ -28,6 +28,9 @@ matrix-sdk-base = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }
+# The bridge provisioning POST for a new DM (live-write only; the read calls go
+# through booplet-core). Already compiled for core, so this adds no package.
+reqwest = { workspace = true, optional = true }
 
 [dev-dependencies]
 # `MatrixMockServer` (matrix-sdk's in-process wiremock homeserver) is used only

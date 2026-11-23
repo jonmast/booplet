@@ -1037,6 +1037,16 @@ fn account_label(user_id: &str) -> String {
 }
 
 impl LiveBackend {
+    /// The signed-in Matrix user id and the session's access token: what a
+    /// bridge's provisioning API needs (`?user_id=` and the bearer). `None`
+    /// before the session exists.
+    fn session_identity(&self) -> Option<(String, String)> {
+        let client = self.shared.client.lock().ok().and_then(|c| c.clone())?;
+        let user_id = client.user_id()?.to_string();
+        let token = client.access_token()?;
+        Some((user_id, token.to_owned()))
+    }
+
     /// Open `chat_id`, either its live tail or (with `focus`) a context window
     /// around one event. A context window is the SDK's `/context` view: it can
     /// page backwards from the event but never receives new sync rows.
@@ -1406,6 +1416,109 @@ impl Backend for LiveBackend {
             let _ = chat_id;
             false
         }
+    }
+
+    fn start_chat(
+        &self,
+        contact: &crate::new_chat::Contact,
+    ) -> Option<crate::new_chat::StartOutcome> {
+        use crate::new_chat::StartOutcome;
+        // The common case writes nothing: the bridge already knows the DM.
+        if let Some(chat_id) = contact.existing_dm() {
+            return Some(StartOutcome::Opened {
+                chat_id: chat_id.to_owned(),
+                created: false,
+            });
+        }
+        #[cfg(feature = "live-write")]
+        {
+            self.spawn_start_chat(contact)
+        }
+        #[cfg(not(feature = "live-write"))]
+        {
+            let _ = contact;
+            None
+        }
+    }
+
+    fn can_start_chat(&self) -> bool {
+        cfg!(feature = "live-write")
+    }
+
+    // -- new chat (booplet-k6o) --------------------------------------------
+
+    fn contacts(&self, account_id: &str) -> crate::new_chat::ContactSource {
+        use crate::new_chat::ContactSource;
+        let Some(account) = self.accounts().iter().find(|a| a.account_id() == account_id).cloned()
+        else {
+            return ContactSource::Unavailable("That account is not loaded yet".to_owned());
+        };
+        let Some((user_id, token)) = self.session_identity() else {
+            return ContactSource::Unavailable("Sign in to look up contacts".to_owned());
+        };
+        let target = match crate::live_contacts::target(&account, &user_id) {
+            Ok(target) => target,
+            Err(reason) => return ContactSource::Unavailable(reason),
+        };
+        let client = match booplet_core::contacts::ContactsClient::new(target, token) {
+            Ok(client) => client,
+            Err(error) => return ContactSource::Unavailable(error.reason()),
+        };
+        let events = self.shared.events.clone();
+        self.rt.spawn(async move {
+            let book = crate::live_contacts::load_book(&client, &account).await;
+            events.send(BackendEvent::NewChat(crate::new_chat::NewChatEvent::Contacts(
+                book,
+            )));
+        });
+        ContactSource::Loading
+    }
+
+    fn resolve_contact(&self, account_id: &str, query: &str) -> crate::new_chat::Lookup {
+        use crate::new_chat::Lookup;
+        let query = query.trim().to_owned();
+        if query.is_empty() {
+            return Lookup::NotFound("Type a phone number or username first".to_owned());
+        }
+        let Some(account) = self.accounts().iter().find(|a| a.account_id() == account_id).cloned()
+        else {
+            return Lookup::Unavailable("That account is not loaded yet".to_owned());
+        };
+        let Some((user_id, token)) = self.session_identity() else {
+            return Lookup::Unavailable("Sign in to look up contacts".to_owned());
+        };
+        let target = match crate::live_contacts::target(&account, &user_id) {
+            Ok(target) => target,
+            Err(reason) => return Lookup::Unavailable(reason),
+        };
+        let client = match booplet_core::contacts::ContactsClient::new(target, token) {
+            Ok(client) => client,
+            Err(error) => return Lookup::Unavailable(error.reason()),
+        };
+        let events = self.shared.events.clone();
+        let account_id = account.account_id();
+        self.rt.spawn(async move {
+            let (contact, error) = match client.resolve(&query).await {
+                Ok(Some(contact)) => (
+                    Some(crate::live_contacts::contact_from(&account, contact)),
+                    None,
+                ),
+                Ok(None) => (
+                    None,
+                    Some("No one on this network matches that".to_owned()),
+                ),
+                Err(error) => (None, Some(error.reason())),
+            };
+            events.send(BackendEvent::NewChat(
+                crate::new_chat::NewChatEvent::Resolved {
+                    account_id,
+                    query,
+                    contact,
+                    error,
+                },
+            ));
+        });
+        Lookup::Pending
     }
 
     fn account_name(&self) -> String {
@@ -3053,6 +3166,53 @@ fn clock(ms: i64) -> String {
         (secs % 3600) / 60,
         secs % 60
     )
+}
+
+/// Starting a DM (booplet-k6o). The read half is in the trait impl; this block
+/// is the one place that asks a bridge to **create** a portal, and it exists
+/// only in a `live-write` build.
+#[cfg(feature = "live-write")]
+impl LiveBackend {
+    /// Ask the bridge to create (or find) the DM, then report the room id.
+    ///
+    /// The bridge's answer is what the user's next sync picks up as a new room;
+    /// the UI selects it immediately from the reply so the composer is ready
+    /// before the room's timeline arrives.
+    fn spawn_start_chat(
+        &self,
+        contact: &crate::new_chat::Contact,
+    ) -> Option<crate::new_chat::StartOutcome> {
+        if contact.id.trim().is_empty() {
+            return None;
+        }
+        let account = self
+            .accounts()
+            .into_iter()
+            .find(|a| a.account_id() == contact.account_id)?;
+        let (user_id, token) = self.session_identity()?;
+        let target = crate::live_contacts::target(&account, &user_id).ok()?;
+        let contact = contact.clone();
+        let events = self.shared.events.clone();
+        self.rt.spawn(async move {
+            let reply = crate::live_write::create_dm(&target, &token, &contact.id).await;
+            match reply {
+                Ok(room_id) => events.send(BackendEvent::NewChat(
+                    crate::new_chat::NewChatEvent::Started {
+                        chat_id: room_id,
+                        contact,
+                        created: true,
+                    },
+                )),
+                Err(error) => events.send(BackendEvent::NewChat(
+                    crate::new_chat::NewChatEvent::Failed {
+                        account_id: contact.account_id.clone(),
+                        message: error.to_string(),
+                    },
+                )),
+            }
+        });
+        Some(crate::new_chat::StartOutcome::Pending)
+    }
 }
 
 #[cfg(test)]

@@ -12,8 +12,9 @@
 //! The typed surface is [`send_text`], [`send_reply`], [`send_attachment`],
 //! [`react`], [`retry`], [`edit_message`], [`redact_message`], [`mark_read`],
 //! [`set_typing`], the inbox writers ([`set_archived`], [`set_pinned`],
-//! [`set_low_priority`], [`set_muted`], [`set_marked_unread`]), [`leave_room`]
-//! and the [`Outbox`] that remembers the `SendHandle` behind a local echo.
+//! [`set_low_priority`], [`set_muted`], [`set_marked_unread`]), [`leave_room`],
+//! [`create_dm`] (the new-chat dialog's bridge call) and the [`Outbox`] that
+//! remembers the `SendHandle` behind a local echo.
 //! Every write names exactly the event, room or account-data key the user acted
 //! on; nothing here walks the room to mutate other rows.
 //!
@@ -596,6 +597,69 @@ pub async fn leave_room(room: &Room) -> Result<(), SendError> {
     room.leave()
         .await
         .map_err(|e| SendError::new(format!("leave: {e}")))
+}
+
+/// Start (or find) a DM with one bridge contact and return its room id.
+///
+/// This is the only **create** write in the client: `POST
+/// /_matrix/provision/v3/create_dm/{identifier}` on the bridge owning the
+/// contact (booplet-k6o). bridgev2 answers 200 with the existing portal or 201
+/// when it created one; either way `dm_room_mxid` is the room to open, so the
+/// caller never has to guess. The URL and the login selection come from the
+/// same [`booplet_core::contacts::ProvisioningTarget`] the read path uses.
+///
+/// The identifier is the contact's network id (see the read API); it is
+/// percent-encoded as one path segment. The session token is the bearer, which
+/// the bridge accepts when it runs with `provisioning.allow_matrix_auth`.
+pub async fn create_dm(
+    target: &booplet_core::contacts::ProvisioningTarget,
+    token: &str,
+    identifier: &str,
+) -> Result<String, SendError> {
+    let identifier = identifier.trim();
+    if identifier.is_empty() {
+        return Err(SendError::new("no contact to start a chat with"));
+    }
+    let mut headers = reqwest::header::HeaderMap::new();
+    let mut bearer = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
+        .map_err(|_| SendError::new("invalid access token"))?;
+    bearer.set_sensitive(true);
+    headers.insert(reqwest::header::AUTHORIZATION, bearer);
+    let http = reqwest::Client::builder()
+        .default_headers(headers)
+        .timeout(booplet_core::contacts::TIMEOUT)
+        .build()
+        .map_err(|e| SendError::new(format!("http client: {e}")))?;
+    let path = format!(
+        "v3/create_dm/{}",
+        booplet_core::contacts::percent_encode_path(identifier)
+    );
+    let res = target
+        .request(&http, reqwest::Method::POST, &path)
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await
+        .map_err(|e| SendError::new(format!("create dm: {e}")))?;
+    let status = res.status();
+    let body = res.text().await.unwrap_or_default();
+    if !status.is_success() {
+        let value: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+        let message = value
+            .get("error")
+            .and_then(|v| v.as_str())
+            .filter(|m| !m.is_empty())
+            .unwrap_or("the bridge refused to start the chat");
+        return Err(SendError::new(message));
+    }
+    let value: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|e| SendError::new(format!("create dm response: {e}")))?;
+    let room_id = value
+        .get("dm_room_mxid")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| SendError::new("the bridge created no room"))?;
+    Ok(room_id.to_owned())
 }
 
 async fn set_tag(room: &Room, tag: TagName, on: bool) -> Result<(), SendError> {

@@ -25,6 +25,8 @@ pub mod live;
 #[cfg(feature = "live")]
 mod live_auth;
 #[cfg(feature = "live")]
+mod live_contacts;
+#[cfg(feature = "live")]
 pub mod live_media;
 // The live global-search indexer (booplet-2th): incremental indexing from the
 // event cache and the throttled, resumable `/messages` backfill.
