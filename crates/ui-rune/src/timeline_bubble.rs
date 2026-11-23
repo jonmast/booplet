@@ -88,6 +88,22 @@ pub fn links_in(body: &str) -> Vec<(std::ops::Range<usize>, String)> {
     out
 }
 
+/// Mention chips a body can draw: `(byte range, names this account)`. Ranges
+/// outside the body (a mapper bug, or a body rewritten after mapping) are
+/// dropped so a chip can never cover the wrong text.
+fn mention_chips(msg: &Msg) -> Vec<(std::ops::Range<usize>, bool)> {
+    msg.mentions
+        .iter()
+        .filter(|mention| {
+            mention.start < mention.end
+                && mention.end <= msg.body.len()
+                && msg.body.is_char_boundary(mention.start)
+                && msg.body.is_char_boundary(mention.end)
+        })
+        .map(|mention| (mention.start..mention.end, mention.mine))
+        .collect()
+}
+
 fn body_text(msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El {
     let fg = if mine { Color::WHITE } else { sk.text };
     let link = if mine {
@@ -107,23 +123,16 @@ fn body_text(msg: &Msg, sk: &Skin, max_w: f32, mine: bool) -> El {
     // A mention is a chip around the display name. The range is the bridge's
     // pill label placed by `live_map`; `mine` makes a mention of this account
     // stand out, which is the one thing a reader scans a group for.
-    let pills: Vec<(std::ops::Range<usize>, PillStyle)> = msg
-        .mentions
-        .iter()
-        .filter(|mention| {
-            mention.start < mention.end
-                && mention.end <= msg.body.len()
-                && msg.body.is_char_boundary(mention.start)
-                && msg.body.is_char_boundary(mention.end)
-        })
-        .map(|mention| {
+    let pills: Vec<(std::ops::Range<usize>, PillStyle)> = mention_chips(msg)
+        .into_iter()
+        .map(|(range, mentioned_me)| {
             let bg = if mine {
-                Color::WHITE.alpha(if mention.mine { 0.34 } else { 0.18 })
+                Color::WHITE.alpha(if mentioned_me { 0.34 } else { 0.18 })
             } else {
-                sk.accent.alpha(if mention.mine { 0.30 } else { 0.16 })
+                sk.accent.alpha(if mentioned_me { 0.30 } else { 0.16 })
             };
             let ink = if mine { Color::WHITE } else { sk.accent };
-            (mention.start..mention.end, PillStyle::new().bg(bg).fg(ink))
+            (range, PillStyle::new().bg(bg).fg(ink))
         })
         .collect();
     let mut t = text(msg.body.clone())
@@ -1254,6 +1263,35 @@ mod tests {
             1,
             "a broken clock cannot light everything"
         );
+    }
+
+    #[test]
+    fn mention_chips_keep_the_mine_flag_and_drop_broken_ranges() {
+        let mut msg = Msg::new("m", "Alice", "Hi Bob, and Bob", false, 0);
+        msg.mentions = vec![
+            booplet_ui_model::model::Mention {
+                start: 3,
+                end: 6,
+                user_id: "@bob:example.org".into(),
+                mine: true,
+            },
+            booplet_ui_model::model::Mention {
+                start: 12,
+                end: 15,
+                user_id: "@bob:example.org".into(),
+                mine: false,
+            },
+            booplet_ui_model::model::Mention {
+                start: 14,
+                end: 99,
+                user_id: "@bob:example.org".into(),
+                mine: false,
+            },
+        ];
+        let chips = mention_chips(&msg);
+        assert_eq!(chips.len(), 2, "the out-of-range chip is dropped");
+        assert_eq!(chips[0], (3..6, true));
+        assert_eq!(chips[1], (12..15, false));
     }
 
     #[test]

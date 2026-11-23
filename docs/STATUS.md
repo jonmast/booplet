@@ -186,6 +186,31 @@ Known refinements are tracked separately: booplet-8af owns favourite ordering
 not an MSC4274 gallery event. Agents test write paths against mock servers only;
 the user verifies them live.
 
+## Mentions (`@` autocomplete)
+
+Typing `@` in the composer opens a member picker anchored at the caret, the
+same surface as the `:shortcode:` completion
+(`crates/ui-rune/src/mention.rs`, `view/composer.rs`). It filters the open room's
+joined members by display name and localpart (mock: the fixture roster; live:
+the member store, fetched read-only on chat open and on demand), shows the
+member's avatar and `@localpart`, and takes Up/Down/Enter/Tab/Escape or a click.
+The inserted mention is one Rune pill: the body carries the display name, the
+pill carries the Matrix user id, and one Backspace removes the whole token.
+
+Sending builds the shape every bridgev2 connector reads: `format:
+org.matrix.custom.html`, `formatted_body` with
+`<a href="https://matrix.to/#/@user:server">Display Name</a>`, `m.mentions` with
+the same id, and the display name in `body` as the fallback. The room's
+`formatting.user_link` capability gates the rich shape; without it (GMessages /
+SMS-RCS) the plain body is sent, because that is the only part the bridge reads.
+Per-bridge evidence is in [research/ifp-mentions.md](research/ifp-mentions.md).
+
+Incoming mentions (WhatsApp, Signal, Discord all emit the same shape) are
+recovered from `formatted_body`, drawn as chips in the timeline, and highlighted
+when they name this account. Refinements (booplet-n6t): a mention in an attachment
+caption or an edit still sends only the plain text, and a failed-send retry falls
+back to the plain body.
+
 ## Read state, privacy and mute
 
 - **A chat is marked read only while it is being read** (`booplet-9yd`,

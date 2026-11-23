@@ -1111,8 +1111,7 @@ impl LiveBackend {
                 room_id,
                 ctx,
                 events.clone(),
-                open_slot,
-                members,
+                (open_slot, members),
                 BuildTicket { generation, build },
                 focus,
             )
@@ -1814,8 +1813,13 @@ async fn run_timeline(
     room_id: String,
     mut ctx: MapContext,
     events: Events,
-    open_slot: Arc<Mutex<Option<OpenTimeline>>>,
-    members_slot: Arc<Mutex<(String, Vec<Member>)>>,
+    // The open timeline's slot and the `@` picker's member cache travel
+    // together: one is the room being opened, the other what its composer can
+    // name. Grouped so this builder does not grow past clippy's argument limit.
+    (open_slot, members_slot): (
+        Arc<Mutex<Option<OpenTimeline>>>,
+        Arc<Mutex<(String, Vec<Member>)>>,
+    ),
     ticket: BuildTicket,
     focus: Option<String>,
 ) -> Result<()> {

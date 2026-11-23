@@ -70,6 +70,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `unread_divider.rs` | the "New messages" divider (membership at load) |
 | `compose_mode.rs` | reply/edit mode, the staged attachment and the length budget |
 | `emoji.rs` | picker results and `:shortcode:` completion over `booplet_core::emoji` |
+| `mention.rs` | the composer's `@` member picker: token trigger, name/localpart ranking, active row |
 | `attachment/` | the file-picker seam (`FilePicker`, `FakePicker`, the zenity/kdialog `SystemPicker`) |
 | `write_live.rs` | the composer's gated hand-off to the live send path |
 | `media_viewer.rs` | lightbox state: gallery, zoom/pan, textures, save, video |
@@ -258,7 +259,10 @@ searchable predicate.
 `com.beeper.message_send_status` ticks, reactions with sender names, replies, edits via
 `m.new_content`, redactions, UTDs, stickers, membership notices, read markers, link previews
 (including encrypted `og:image`) and media specs (encrypted files, thumbnails, aspect,
-blurhash). It is tested over recorded JSON in `ui-model/tests/live_mapping.rs`.
+blurhash). User mentions are recovered from `formatted_body`'s
+`matrix.to` anchors (`booplet_core::mentions::user_pills`), placed on `body` as
+byte ranges and drawn as chips; a range naming this account is highlighted. It is
+tested over recorded JSON in `ui-model/tests/live_mapping.rs`.
 
 **Media requests and caches:**
 
@@ -294,13 +298,18 @@ sentence. `live_write` re-reads the event before every write and refuses
 independently, so a stale row cannot make an unsupported write.
 
 **Writes (`live-write`):** `live_write.rs` is the only file that may name the SDK's mutating APIs.
-Its typed surface is `send_text`, `send_reply`, `send_attachment` (`Upload`: one file or pasted
+Its typed surface is `send_text`, `send_reply`, `send_outgoing` (text with `@`
+mention pills), `send_attachment` (`Upload`: one file or pasted
 PNG, caption, optional reply, the UI's transaction id), `react` (own-reaction toggle via
 `Timeline::toggle_reaction`), `edit_message`, `redact_message` (own messages only), `mark_read`
 (receipt + `m.fully_read`), `set_typing`, the inbox writers (`set_archived`, `set_pinned`,
 `set_low_priority`, `set_muted`, `set_marked_unread`), `leave_room`, and `retry`. `Outbox` maps transaction ids to `SendHandle`s and is
 bounded at 64. matrix-sdk-ui's timeline owns the local echo, so there is no second UI echo.
-`retry` unwedges the *same* queued event (same transaction id, no second upload). `SendRejected`
+`retry` unwedges the *same* queued event (same transaction id, no second upload).
+A mention send carries `formatted_body` (`<a href="https://matrix.to/#/@…">Name</a>`)
+plus `m.mentions.user_ids` when the room advertises `formatting.user_link`; a
+bridge without it gets the plain body, which is the only shape GMessages reads
+(research: [`ifp-mentions.md`](research/ifp-mentions.md)). `SendRejected`
 and `AttachmentRejected` return the draft or the staged row when the queue refuses before an echo
 exists. `send_attachment` checks `load_or_fetch_max_upload_size()` before any bytes leave,
 refuses a media type the room does not list, and on a type whose `caption` level is

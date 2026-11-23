@@ -3319,10 +3319,16 @@ impl AppState {
                     self.members = members;
                     self.members_chat = chat_id;
                     self.plan_member_avatars();
-                    if self.mention.open {
-                        let (_, cursor) = self.composer.range();
+                    // The list may arrive *after* the user typed `@` (the live
+                    // fetch is async). Re-sync on the token still before the
+                    // caret, not only when a popup was already open.
+                    let (_, cursor) = self.composer.range();
+                    if crate::mention::active_query(&self.composer.text, cursor).is_some() {
                         self.mention
                             .sync(&self.composer.text, cursor, &self.members);
+                        if self.mention.open {
+                            self.completion.close();
+                        }
                     }
                 }
             }
@@ -3960,14 +3966,18 @@ impl AppState {
             self.mention.close();
             return;
         };
+        let next = self.composer.text[cursor..].chars().next();
         self.composer.replace_with_pill(
             trigger.start..cursor,
             member.user_id.clone(),
             &member.name,
         );
-        // One space so the next word is not glued to the pill. It is outside
-        // the pill, so a second Backspace deletes it before the token.
-        self.composer.insert(" ");
+        // One space so the next word is not glued to the pill, unless the caret
+        // already has whitespace after it. It is outside the pill, so a second
+        // Backspace deletes it before the token.
+        if next.is_none_or(|c| !c.is_whitespace()) {
+            self.composer.insert(" ");
+        }
         self.mention.close();
         self.focus_composer(tx);
     }
