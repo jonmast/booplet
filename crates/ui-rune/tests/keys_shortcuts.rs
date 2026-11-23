@@ -197,10 +197,7 @@ fn assert_action(
             let _ = step;
         }
         Action::NewChatAccept => {
-            assert!(
-                claimed,
-                "{what}: Enter in the new-chat dialog is the app's"
-            );
+            assert!(claimed, "{what}: Enter in the new-chat dialog is the app's");
         }
         Action::FindInChat => {
             assert!(claimed && after.search.find, "{what}: the find bar opens");

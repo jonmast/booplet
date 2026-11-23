@@ -248,6 +248,9 @@ regains focus. The wire protocol and the per-network differences are in
 - The mock build has per-network fake contacts, half of them linked to existing
   mock DMs, so both branches are testable; it also has a read-only variant for the
   refusal test. Scenes: `new-chat`, `new-chat-lookup`, plus a light-palette still.
+- The list draws at most 12 rows (typing narrows it); remote name *search*
+  (`/v3/search_users`) is read but the dialog does not call it yet — the resolve
+  row covers phone/username lookups. Contact avatars are the seeded disc.
 
 **The user's live check (write build, never run by an agent):** with a
 provisioning base configured, `+` → WhatsApp or Google Messages → a contact →

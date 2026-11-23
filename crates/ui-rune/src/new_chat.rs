@@ -157,6 +157,9 @@ impl NewChat {
             .network
             .and_then(|network| Self::account_for(accounts, network))
             .map(Account::account_id);
+        if self.account_id.is_none() {
+            self.error = Some("No connected account to start a chat on".to_owned());
+        }
     }
 
     /// Switch chips: a different network means a different contact book.
@@ -209,6 +212,12 @@ impl NewChat {
 
     /// The resolve row, if the bridge can look typed text up and it does not
     /// already name a contact.
+    ///
+    /// bridgev2's `resolve_identifier` takes a phone number, an email or a
+    /// network username, and a bridge decides which of those it accepts. A
+    /// bridge that has a contact list also gets the row for a plain word: on
+    /// Signal a username is a plain word, and the bridge's 404 is a better
+    /// answer than the dialog pretending the person cannot be looked up.
     fn lookup_row(&self, query: &str) -> Option<String> {
         if query.is_empty() {
             return None;
@@ -219,27 +228,17 @@ impl NewChat {
         }
         // A contact whose name or identifier *is* the query needs no lookup;
         // neither does one this dialog just resolved from that exact text.
+        let wanted = query.to_lowercase();
+        let wanted_digits = digits(query);
         let exact = self.resolved.iter().chain(book.contacts.iter()).any(|c| {
-            c.name.eq_ignore_ascii_case(query)
+            c.name.to_lowercase() == wanted
                 || c.identifiers.iter().any(|i| {
-                    i.eq_ignore_ascii_case(query)
-                        || digits(i) == digits(query) && !digits(query).is_empty()
+                    i.to_lowercase() == wanted
+                        || (!wanted_digits.is_empty() && digits(i) == wanted_digits)
                 })
         });
         if exact {
             return None;
-        }
-        // Google Messages has no lookup but DMs any number; every other network
-        // needs the text to look like the identifier kind it accepts.
-        if !looks_like_phone(query)
-            && !query.starts_with('@')
-            && !query.contains('@')
-            && !book.caps.any_phone
-        {
-            if !book.caps.resolve || book.caps.contact_list {
-                // A plain word is a name search, not a resolve.
-                return None;
-            }
         }
         Some(query.to_owned())
     }
@@ -423,7 +422,6 @@ impl AppState {
                 self.new_chat.active = 0;
                 self.new_chat.resolved = None;
                 self.new_chat.error = None;
-                self.new_chat.query.focused = true;
             }
             Move(step) => {
                 let n = self.new_chat.rows().len();
