@@ -34,9 +34,7 @@ use tokio::sync::broadcast::Receiver;
 use tokio::task::JoinHandle;
 use tracing::{debug, warn};
 
-use booplet_core::search_index::{
-    Message, RoomMeta, SearchIndex, now_ms, DEFAULT_SCAN_CAP,
-};
+use booplet_core::search_index::{DEFAULT_SCAN_CAP, Message, RoomMeta, SearchIndex, now_ms};
 
 use crate::live::SessionShared;
 use crate::live_map::{self, EventInput, Kind, MapContext, SendState};
@@ -54,6 +52,11 @@ pub const SESSION_BUDGET: usize = 20_000;
 /// Re-index this much history before the high-water mark on every cache update,
 /// so a late-decrypted event is not lost.
 pub const OVERLAP_MS: i64 = 60 * 60 * 1000;
+/// How many indexed messages between background prunes in a long session.
+pub const PRUNE_EVERY: usize = 5_000;
+/// The index's age bound, mirrored here so a cache pass never inserts a row the
+/// next prune would delete.
+pub const MAX_AGE_DAYS: i64 = 365;
 
 /// A write the indexer applies for one event.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -100,9 +103,17 @@ async fn run(shared: SessionShared, client: Client, secret: String, owner: Strin
     }
     if std::env::var_os("BOOPLET_TIMELINE_TRACE").is_some() {
         let counts = index.stats().unwrap_or_default();
-        eprintln!("[search-index] opened: {} rows, {} bytes", counts.0, counts.1);
+        eprintln!(
+            "[search-index] opened: {} rows, {} bytes",
+            counts.0, counts.1
+        );
     }
 
+    // The room list is syncing; wait for it (or for the warm row cache) so the
+    // startup pass and the backfill queue see the account's rooms instead of an
+    // empty `client.rooms()`. A quiet account that takes longer still indexes
+    // whatever arrives through the generic-update path below.
+    wait_for_rooms(&shared, &client).await;
     // Subscribe before the startup pass, so an update during it is queued rather
     // than missed. A lagged receiver skips a batch, but the startup pass and the
     // next update re-read the whole room cache.
@@ -110,6 +121,21 @@ async fn run(shared: SessionShared, client: Client, secret: String, owner: Strin
     let mut names: HashMap<String, MapContext> = HashMap::new();
     startup_pass(&shared, &client, &index, &mut names).await;
     loop_updates(&shared, &client, &index, updates, names).await;
+}
+
+/// Wait (bounded) for the first inbox snapshot before the startup pass.
+async fn wait_for_rooms(shared: &SessionShared, client: &Client) {
+    for _ in 0..120 {
+        let have_rows = shared
+            .chats
+            .lock()
+            .map(|chats| !chats.is_empty())
+            .unwrap_or(false);
+        if have_rows || !client.rooms().is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 async fn startup_pass(
@@ -131,7 +157,7 @@ async fn startup_pass(
         let touched = index.clone();
         let meta_touch = meta.clone();
         let _ = tokio::task::spawn_blocking(move || touched.touch_room(&meta_touch)).await;
-        index_room_cache(index, client, &room, &meta, &ctx, 0).await;
+        index_room_cache(index, client, &room, &meta, &ctx, age_floor()).await;
     }
 }
 
@@ -144,6 +170,7 @@ async fn loop_updates(
 ) {
     let mut queue = backfill_queue(shared, client);
     let mut budget = SESSION_BUDGET;
+    let mut since_prune = 0usize;
     let mut ticker = tokio::time::interval(BACKFILL_GAP);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The first tick fires immediately; skip it so startup has settled.
@@ -177,15 +204,28 @@ async fn loop_updates(
                     continue;
                 }
                 let room_id = queue.remove(0);
-                let examined = backfill_page(shared, client, index, &room_id, &mut names).await;
-                let done = match index.progress(&room_id) {
-                    Ok(Some(progress)) => progress.done,
-                    _ => true,
-                };
-                if !done {
-                    queue.push(room_id);
+                match backfill_page(shared, client, index, &room_id, &mut names).await {
+                    Some(examined) => {
+                        let done = match index.progress(&room_id) {
+                            Ok(Some(progress)) => progress.done,
+                            _ => true,
+                        };
+                        if !done {
+                            queue.push(room_id);
+                        }
+                        budget = budget.saturating_sub(examined);
+                        since_prune += examined;
+                    }
+                    // One broken room must not eat the session's whole budget:
+                    // it is parked until the next launch (its token is
+                    // unchanged, so the resume starts at the same page).
+                    None => {}
                 }
-                budget = budget.saturating_sub(examined);
+                if since_prune >= PRUNE_EVERY {
+                    since_prune = 0;
+                    let pruned = index.clone();
+                    let _ = tokio::task::spawn_blocking(move || pruned.prune(now_ms())).await;
+                }
             }
         }
     }
@@ -231,10 +271,13 @@ fn backfill_queue(shared: &SessionShared, client: &Client) -> Vec<String> {
             queue.push(id);
         }
     }
-    queue.retain(|id| {
-        RoomId::parse(id).is_ok_and(|room_id| client.get_room(&room_id).is_some())
-    });
+    queue.retain(|id| RoomId::parse(id).is_ok_and(|room_id| client.get_room(&room_id).is_some()));
     queue
+}
+
+/// The oldest timestamp the index keeps, in ms.
+fn age_floor() -> i64 {
+    now_ms().saturating_sub(MAX_AGE_DAYS * 86_400_000)
 }
 
 /// Fetch one page of `/messages` and index it. Returns how many events were
@@ -245,16 +288,10 @@ async fn backfill_page(
     index: &Arc<SearchIndex>,
     room_id: &str,
     names: &mut HashMap<String, MapContext>,
-) -> usize {
-    let Ok(parsed) = RoomId::parse(room_id) else {
-        return 1;
-    };
-    let Some(room) = client.get_room(&parsed) else {
-        return 1;
-    };
-    let Some(meta) = room_meta(shared, &room) else {
-        return 1;
-    };
+) -> Option<usize> {
+    let parsed = RoomId::parse(room_id).ok()?;
+    let room = client.get_room(&parsed)?;
+    let meta = room_meta(shared, &room)?;
     let token = index.progress(room_id).ok().flatten().and_then(|p| p.token);
     let mut options = MessagesOptions::backward();
     options.limit = matrix_sdk::ruma::UInt::from(BACKFILL_PAGE);
@@ -262,15 +299,12 @@ async fn backfill_page(
     let page = match room.messages(options).await {
         Ok(page) => page,
         Err(e) => {
-            debug!(%e, room = %room_id, "search backfill page failed; leaving the room for later");
-            // Do not burn the whole session on one hot room: mark it done for
-            // this run by parking it behind the others (the token is unchanged,
-            // so the next session resumes).
-            return BACKFILL_PAGE as usize;
+            debug!(%e, room = %room_id, "search backfill page failed; retrying next session");
+            return None;
         }
     };
     let examined = page.chunk.len();
-    let cutoff = now_ms().saturating_sub(365 * 86_400_000);
+    let cutoff = age_floor();
     let ctx = context_for(shared, &room, names).await;
     let ops = ops_from_events(&page.chunk, &ctx, cutoff);
     let at_start = page.end.is_none();
@@ -280,20 +314,24 @@ async fn backfill_page(
     let oldest = page
         .chunk
         .iter()
-        .filter_map(|event| event.timestamp().map(|ts| i64::try_from(u64::from(ts.0)).unwrap_or(0)))
+        .filter_map(|event| {
+            event
+                .timestamp()
+                .map(|ts| i64::try_from(u64::from(ts.0)).unwrap_or(0))
+        })
         .min()
         .unwrap_or(0);
     let past_age = oldest > 0 && oldest < cutoff;
     let cloned = index.clone();
-    let progress_room = room_id.to_string();
+    let progress_meta = meta.clone();
     let token = page.end.clone();
     let done = at_start || past_age;
     let _ = tokio::task::spawn_blocking(move || {
-        cloned.set_backfill(&progress_room, token.as_deref(), done)
+        cloned.set_backfill(&progress_meta, token.as_deref(), done)
     })
     .await;
     debug!(room = %room_id, examined, indexed, done, "search backfill page");
-    examined.max(1)
+    Some(examined.max(1))
 }
 
 /// Map and apply a room's cached events. `floor` (ms) skips messages older than
@@ -356,12 +394,7 @@ async fn context_for(
         .chats
         .lock()
         .ok()
-        .and_then(|chats| {
-            chats
-                .iter()
-                .find(|c| c.id == room_id)
-                .map(|c| c.network)
-        })
+        .and_then(|chats| chats.iter().find(|c| c.id == room_id).map(|c| c.network))
         .unwrap_or(Network::Other);
     let me = shared.me.lock().map(|m| m.clone()).unwrap_or_default();
     let mut ctx = MapContext::new(me, network);
@@ -568,7 +601,12 @@ mod tests {
     #[test]
     fn messages_are_mapped_with_the_timeline_sender_and_body() {
         let ops = ops_from_events(
-            &[text_event("$a", 5_000, "@maya:beeper.com", "the radiator is fixed")],
+            &[text_event(
+                "$a",
+                5_000,
+                "@maya:beeper.com",
+                "the radiator is fixed",
+            )],
             &ctx(),
             0,
         );

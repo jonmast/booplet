@@ -10,7 +10,7 @@ changing it. Where code differs from this document, the code is correct; fix the
 ## 1. Crates and modules
 
 ```
-crates/core       auth, session, sync, roomlist, room capabilities, inbox state, event cache, emoji data, media ids
+crates/core       auth, session, sync, roomlist, room capabilities, inbox state, event cache, search index/text, emoji data, media ids
 crates/cli        the `booplet` CLI (inbox-report, sync checks)
 crates/ui-model   plain, UI-agnostic view models, fixtures and backend adapters
 crates/ui-rune    the Rune app (bin `booplet-rune`): one owner, one view function
@@ -27,8 +27,10 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `seed.rs` | stable string hashing shared by fixtures and the live adapter (avatar colours) |
 | `fuzzy.rs` | subsequence scoring for the Ctrl+K switcher |
 | `cache.rs` | `BoundedCache` (entry LRU) and `WeightedCache` (byte-weighted LRU) for decoded media |
-| `search_hits.rs` | the one matcher (byte ranges, snippets, hits, the mock global index) and hit merging by id |
-| `search_history.rs` | the cancellable, incremental full-history `Walk` shared by the find bar's backfill and the future global index |
+| `search_hits.rs` | hit shapes, the mock global index and hit merging by id; the matcher itself is re-exported from `booplet_core::search_text` |
+| `search_history.rs` | the cancellable, incremental full-history `Walk` shared by the find bar's backfill and the open chat |
+| `global_search.rs` | the global message-search request/batch across the backend boundary (generation, needle, continuation cursor) |
+| `live_index.rs` | the live global-search indexer: event-cache mapping to index rows, startup pass, incremental updates and the throttled `/messages` backfill |
 | `live.rs` | the live adapter (feature `live`): session, roomlist, one timeline, media, gated writes |
 | `live_auth.rs` | in-app sign-in: email → emailed code → session → recovery code or skip |
 | `live_map.rs` | the one Matrix/Beeper event → `Msg` mapper |
@@ -79,7 +81,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `media_heic.rs` | the viewer's HEIF consumer |
 | `media_save.rs` | Save to Downloads and the PNG encoder |
 | `info_panel.rs` | chat-info breakpoint, people and shared-media lists |
-| `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state (the matcher itself is re-exported from `ui-model`) |
+| `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state (the matcher itself is re-exported from `booplet_core::search_text`) |
 | `notify.rs` | notification policy, the `Desktop` seam and withdrawal |
 | `read_policy.rs` | when a chat counts as read: focus/visibility/scroll conditions, the debounce, the monotonic per-chat marker |
 | `notify_desktop.rs` | the real notifier: XDG portal / `org.freedesktop.Notifications` over D-Bus (Linux; booplet-184) |
@@ -227,7 +229,29 @@ fixture history is finite and page-size independent), which is what the tests ex
 older than the loaded page is reached with [`Backend::request_context`]: the live adapter opens
 an SDK event-focused (`TimelineFocus::Event`, `/context`) timeline, the UI shows a **Back to
 latest** banner and keeps the composer read-only; the mock pages back to the hit instead. The
-walk and its batch shape are the seam the global index (booplet-2th) will backfill with.
+walk and its batch shape are the seam the global index (booplet-2th) backfills with.
+
+**Global search (Ctrl+Shift+F; booplet-2th):** chats are matched by name and preview in memory.
+Messages in chats that are not open come from a persistent local index in `booplet-core`
+(`search_index.rs`): its own SQLite file `<data_dir>/search-index.sqlite3`, with bodies and
+sender names encrypted at rest (HKDF-SHA256 from the store key → ChaCha20-Poly1305,
+`room_id \0 event_id` as AAD) and plaintext room/event ids plus millisecond timestamps for
+ranking and paging. Room names stay plaintext, like the Matrix metadata they come from. A row is
+`(room_id, event_id)` so re-indexing is idempotent; an `m.replace` edit is written under the
+target event id and a redaction deletes it. Queries are newest first over a bounded scan
+(`DEFAULT_SCAN_CAP = 20 000` rows), with a keyset `(ts, event_id)` cursor behind the **Search
+older messages** row. Bounds are 365 days, 150 000 rows and 200 MB, enforced by `prune` at
+startup and every 5 000 backfilled messages. The live indexer (`ui-model/src/live_index.rs`)
+indexes every joined room's decrypted event cache at startup, re-reads a room on
+`subscribe_to_room_generic_updates` (with a one-hour overlap for late decryption), and backfills
+older history with one read-only `/messages` page per 250 ms in inbox order, resuming from the
+stored token (20 000 messages per session). It starts after the inbox paints and never delays
+`SessionReady`. The UI asks the backend for a page and merges it under the open chat's loaded
+timeline by message id; a click reuses the qcv context-window jump. `Config::remove_stores`
+deletes the index with the store on sign-out. A missing or mismatched key/owner fingerprint
+rebuilds the file (it is a cache, never a source of truth), and delivery reports, membership
+notices, UTDs and empty bodies are not indexed, so a global hit and a find-bar hit obey the same
+searchable predicate.
 
 **Mapping:** `live_map.rs` handles per-message profiles (with `has_fallback` stripping),
 `com.beeper.message_send_status` ticks, reactions with sender names, replies, edits via
@@ -493,9 +517,13 @@ pass the lint, and there is no new `unwrap`/`expect`/`panic!`/`RefCell` outside 
   a Wayland session whose portal has no notification backend falls back to the daemon, and a
   daemon click has no activation token (the compositor may only mark the window urgent). Closing
   to a tray is booplet-e16.
-- **Global search on live** only sees the open chat's loaded timeline. The mock index is empty
-  on a live backend, so results are never fabricated. (The in-chat find bar is different: it
-  walks the open room's decrypted history, booplet-qcv; global indexing is booplet-2th.)
+- **Global search on live** covers every chat the client has decrypted, from a local encrypted
+  index (booplet-2th): the rooms it has opened plus a throttled, resumable `/messages` backfill in
+  inbox order, bounded to 365 days / 150k rows / 200 MB. It is not an archive: a chat the user
+  never opened and the backfill has not reached yet has no message results for that search (chat
+  names still match), and clicking a hit opens a read-only `/context` window until **Back to
+  latest**. (The in-chat find bar is different: it walks the open room's whole decrypted history,
+  booplet-qcv.)
 - **A failed send retried after a restart** has no `SendHandle` (the `Outbox` is memory-only).
   It falls back to a fresh queued send only while the room stays open.
 - **Attachment progress** is time-based. The SDK's queued upload exposes no per-byte progress.

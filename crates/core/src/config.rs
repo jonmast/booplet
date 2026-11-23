@@ -136,11 +136,7 @@ impl Config {
     /// of its conversations behind.
     pub fn remove_stores(&self) -> Result<()> {
         let _ = remove_path(&self.store_key_marker());
-        for path in [
-            self.state_db(),
-            self.cache_db(),
-            self.search_index_db(),
-        ] {
+        for path in [self.state_db(), self.cache_db(), self.search_index_db()] {
             remove_path(&path)?;
             for suffix in ["-wal", "-shm"] {
                 let p = PathBuf::from(format!("{}{suffix}", path.display()));
@@ -307,9 +303,7 @@ mod tests {
         assert!(!config.cache_db().exists());
         assert!(!config.store_key_marker().exists());
         assert!(!config.search_index_db().exists());
-        assert!(
-            !PathBuf::from(format!("{}-wal", config.search_index_db().display())).exists()
-        );
+        assert!(!PathBuf::from(format!("{}-wal", config.search_index_db().display())).exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

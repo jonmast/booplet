@@ -221,12 +221,7 @@ impl SearchIndex {
 
     /// Open an index at an explicit path (tests, and any tool that keeps its own
     /// data dir).
-    pub fn open_at(
-        path: &Path,
-        secret: &[u8],
-        owner: &str,
-        bounds: Bounds,
-    ) -> Result<SearchIndex> {
+    pub fn open_at(path: &Path, secret: &[u8], owner: &str, bounds: Bounds) -> Result<SearchIndex> {
         let key = row_key(secret);
         let fingerprint = key_fingerprint(&key);
         let mut rebuild = !path.exists();
@@ -341,7 +336,8 @@ impl SearchIndex {
                     if body.trim().is_empty() {
                         continue;
                     }
-                    let payload = self.seal(&room.room_id, &message.event_id, &message.sender, body)?;
+                    let payload =
+                        self.seal(&room.room_id, &message.event_id, &message.sender, body)?;
                     stmt.execute(params![
                         &room.room_id,
                         &message.event_id,
@@ -437,12 +433,18 @@ impl SearchIndex {
     }
 
     /// Record `/messages` progress. The token is the page's `end`; `done` means
-    /// the room's history (or the age bound) was reached.
-    pub fn set_backfill(&self, room_id: &str, token: Option<&str>, done: bool) -> Result<()> {
+    /// the room's history (or the age bound) was reached. The room row is
+    /// created if it is missing (a room joined after the startup pass), so a
+    /// resumed backfill always has somewhere to record its token.
+    pub fn set_backfill(&self, room: &RoomMeta, token: Option<&str>, done: bool) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "UPDATE rooms SET backfill_token = ?2, backfill_done = ?3 WHERE room_id = ?1",
-                params![room_id, token, i64::from(done)],
+                "INSERT INTO rooms (room_id, name, network, newest_ts, backfill_token, backfill_done)
+                 VALUES (?1, ?2, ?3, 0, ?4, ?5)
+                 ON CONFLICT(room_id) DO UPDATE SET
+                    backfill_token = excluded.backfill_token,
+                    backfill_done = excluded.backfill_done",
+                params![room.room_id, room.name, room.network, token, i64::from(done)],
             )?;
             Ok(())
         })
@@ -562,7 +564,8 @@ impl SearchIndex {
     /// Rows and bytes, for a status line or a test.
     pub fn stats(&self) -> Result<(i64, i64)> {
         self.with(|conn| {
-            let rows: i64 = conn.query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))?;
+            let rows: i64 =
+                conn.query_row("SELECT COUNT(*) FROM messages", [], |row| row.get(0))?;
             Ok((rows, file_bytes(conn)?))
         })
     }
@@ -579,10 +582,13 @@ impl SearchIndex {
         plain.extend_from_slice(body.as_bytes());
         let mut aad = row_aad(room_id, event_id);
         let sealed = cipher
-            .encrypt(&nonce, Payload {
-                msg: &plain,
-                aad: &mut aad,
-            })
+            .encrypt(
+                &nonce,
+                Payload {
+                    msg: &plain,
+                    aad: &mut aad,
+                },
+            )
             .map_err(|_| anyhow!("encrypting a search row failed"))?;
         let mut out = Vec::with_capacity(nonce_bytes.len() + sealed.len());
         out.extend_from_slice(&nonce_bytes);
@@ -592,16 +598,17 @@ impl SearchIndex {
 
     fn open_row(&self, room_id: &str, event_id: &str, payload: &[u8]) -> Option<(String, String)> {
         let (nonce_bytes, sealed) = payload.split_at_checked(12)?;
-        let nonce = Nonce::from(
-            <[u8; 12]>::try_from(nonce_bytes).ok()?,
-        );
+        let nonce = Nonce::from(<[u8; 12]>::try_from(nonce_bytes).ok()?);
         let cipher = ChaCha20Poly1305::new((&self.key).into());
         let mut aad = row_aad(room_id, event_id);
         let plain = cipher
-            .decrypt(&nonce, Payload {
-                msg: sealed,
-                aad: &mut aad,
-            })
+            .decrypt(
+                &nonce,
+                Payload {
+                    msg: sealed,
+                    aad: &mut aad,
+                },
+            )
             .ok()?;
         // A wrong key or a flipped bit is skipped, never guessed at: one bad row
         // must not fail a whole search, and it must not leak garbage either.
@@ -827,7 +834,10 @@ mod tests {
 
         // A sender display name is personal data too: it must be inside the
         // ciphertext, not a plaintext column.
-        assert_eq!(index.query(&query("table", 5)).expect("query").hits.len(), 1);
+        assert_eq!(
+            index.query(&query("table", 5)).expect("query").hits.len(),
+            1
+        );
 
         // Force the WAL back into the main file, then look for the bodies.
         index
@@ -855,14 +865,26 @@ mod tests {
             index
                 .index(&room(), &[message("$a", 1_000, "the radiator")])
                 .expect("index");
-            assert_eq!(index.query(&query("radiator", 5)).expect("query").hits.len(), 1);
+            assert_eq!(
+                index
+                    .query(&query("radiator", 5))
+                    .expect("query")
+                    .hits
+                    .len(),
+                1
+            );
         }
         // Another account (or a re-login with a new store key) must never read
         // the previous rows: the file is replaced with an empty one.
-        let other = SearchIndex::open_at(&dir.db(), b"a-different-secret", OWNER, Bounds::default())
-            .expect("open with the other key");
+        let other =
+            SearchIndex::open_at(&dir.db(), b"a-different-secret", OWNER, Bounds::default())
+                .expect("open with the other key");
         assert!(
-            other.query(&query("radiator", 5)).expect("query").hits.is_empty(),
+            other
+                .query(&query("radiator", 5))
+                .expect("query")
+                .hits
+                .is_empty(),
             "no rows survive a key change"
         );
         assert_eq!(other.stats().expect("stats").0, 0);
@@ -890,12 +912,18 @@ mod tests {
             .expect("second");
         let (rows, _) = index.stats().expect("stats");
         assert_eq!(rows, 1, "one row per (room, event)");
-        assert!(index.query(&query("radiator", 5)).expect("query").hits[0]
-            .snippet
-            .contains("again"));
         assert!(
-            index.query(&query("again", 5)).expect("query").hits.is_empty()
-                == false
+            index.query(&query("radiator", 5)).expect("query").hits[0]
+                .snippet
+                .contains("again")
+        );
+        assert!(
+            !index
+                .query(&query("again", 5))
+                .expect("query")
+                .hits
+                .is_empty(),
+            "the replaced body is searchable"
         );
 
         index.delete(&room().room_id, "$a").expect("delete");
@@ -903,9 +931,7 @@ mod tests {
         index
             .index(&room(), &[message("$a", 1_000, "the radiator")])
             .expect("reindex");
-        index
-            .forget_room(&room().room_id)
-            .expect("forget the room");
+        index.forget_room(&room().room_id).expect("forget the room");
         assert_eq!(index.stats().expect("stats").0, 0);
         assert!(index.rooms().expect("rooms").is_empty());
     }
@@ -933,9 +959,7 @@ mod tests {
             .expect("other");
         let hits = index.query(&query("radiator", 10)).expect("query").hits;
         assert_eq!(
-            hits.iter()
-                .map(|h| h.event_id.as_str())
-                .collect::<Vec<_>>(),
+            hits.iter().map(|h| h.event_id.as_str()).collect::<Vec<_>>(),
             vec!["$new", "$mid", "$old"],
             "newest first, across rooms"
         );
@@ -1015,7 +1039,10 @@ mod tests {
         index
             .index(&other, &[message("$b", 2_000, "the radiator")])
             .expect("other");
-        assert_eq!(index.query(&query("radiator", 9)).expect("all").hits.len(), 2);
+        assert_eq!(
+            index.query(&query("radiator", 9)).expect("all").hits.len(),
+            2
+        );
         let mut scoped = query("radiator", 9);
         scoped.room = Some("!other:beeper.com");
         let hits = index.query(&scoped).expect("scoped").hits;
@@ -1040,7 +1067,10 @@ mod tests {
             .collect();
         index.index(&room(), &messages).expect("index");
         let pruned = index.prune(now).expect("prune");
-        assert!(pruned.expired >= 1, "rows older than a day are gone: {pruned:?}");
+        assert!(
+            pruned.expired >= 1,
+            "rows older than a day are gone: {pruned:?}"
+        );
         let (rows, _) = index.stats().expect("stats");
         assert!(rows <= 3, "the row cap holds: {rows}");
         let remaining = index.query(&query("radiator", 9)).expect("query").hits;
@@ -1048,7 +1078,11 @@ mod tests {
             remaining.iter().all(|h| h.ts >= now - day),
             "the survivors are the newest"
         );
-        assert_eq!(remaining.len(), 3.min(remaining.len()), "and the newest page");
+        assert_eq!(
+            remaining.len(),
+            3.min(remaining.len()),
+            "and the newest page"
+        );
     }
 
     #[test]
@@ -1056,11 +1090,19 @@ mod tests {
         let dir = TempDir::new("truncate");
         let index = open(&dir);
         let body = format!("start {} end", "x".repeat(MAX_BODY_BYTES * 2));
-        index.index(&room(), &[message("$a", 1_000, &body)]).expect("index");
+        index
+            .index(&room(), &[message("$a", 1_000, &body)])
+            .expect("index");
         let hits = index.query(&query("start", 5)).expect("query").hits;
         assert_eq!(hits.len(), 1);
         // The tail beyond the cap is not indexed, so it cannot be found.
-        assert!(index.query(&query("end", 5)).expect("query").hits.is_empty());
+        assert!(
+            index
+                .query(&query("end", 5))
+                .expect("query")
+                .hits
+                .is_empty()
+        );
     }
 
     #[test]
@@ -1071,13 +1113,21 @@ mod tests {
             .index(&room(), &[message("$a", 1_000, "the radiator")])
             .expect("index");
         index
-            .set_backfill(&room().room_id, Some("t1"), false)
+            .set_backfill(&room(), Some("t1"), false)
             .expect("set");
-        let progress = index.progress(&room().room_id).expect("progress").expect("some");
+        let progress = index
+            .progress(&room().room_id)
+            .expect("progress")
+            .expect("some");
         assert_eq!(progress.token.as_deref(), Some("t1"));
         assert!(!progress.done);
-        index.set_backfill(&room().room_id, None, true).expect("done");
-        let progress = index.progress(&room().room_id).expect("progress").expect("some");
+        index
+            .set_backfill(&room(), None, true)
+            .expect("done");
+        let progress = index
+            .progress(&room().room_id)
+            .expect("progress")
+            .expect("some");
         assert!(progress.done);
         assert_eq!(index.rooms().expect("rooms").len(), 1);
     }

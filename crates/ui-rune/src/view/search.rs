@@ -454,10 +454,7 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         let first = if total <= rows {
             0
         } else {
-            s.search
-                .active
-                .saturating_sub(rows / 2)
-                .min(total - rows)
+            s.search.active.saturating_sub(rows / 2).min(total - rows)
         };
         let mut shown_chat_header = false;
         let mut shown_message_header = false;

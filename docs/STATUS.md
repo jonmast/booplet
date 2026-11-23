@@ -319,8 +319,12 @@ Open, tracked:
 - A notification is withdrawn when its chat is *read* here (booplet-48e's read
   path); the "window came forward" and "another client read it" paths are still
   open.
-- Search: in-chat over full history (booplet-qcv) is implemented and mock-tested; it still
-  needs the user's read-only live check. Global message search is booplet-2th.
+- Search: in-chat over full history (booplet-qcv) and global message search across chats
+  (booplet-2th) are implemented and mock-tested; both still need the user's read-only live
+  check. Global search reads a local encrypted index (`<data_dir>/search-index.sqlite3`,
+  bounded to 365 days / 150k rows / 200 MB) filled from the decrypted event cache plus a
+  throttled `/messages` backfill, so a chat the backfill has not reached yet has chat-name
+  results only. Filters by network/DM/group/time are a follow-up (booplet-5s3).
 - New chat from the + button: booplet-k6o.
 - Tooltips for icon-only buttons: booplet-rog.
 - No in-app video playback: booplet-28h.

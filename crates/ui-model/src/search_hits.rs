@@ -37,7 +37,6 @@ pub fn searchable(msg: &Msg) -> bool {
     !msg.redacted && !msg.utd && !msg.notice && !msg.body.trim().is_empty()
 }
 
-
 /// One search hit: a message, with the text that will be drawn and the ranges in
 /// it. `msg_id` is what a jump scrolls to, so a hit survives the timeline being
 /// prepended to (a page of history above it shifts its index, never its id).

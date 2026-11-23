@@ -1,8 +1,10 @@
 # booplet-2th — global message search in live builds
 
-Status: research / design
+Status: **implemented** (2026-11-22; global search live check pending). The design landed as
+described under (d), with two adjustments: the substring matcher moved to
+`booplet_core::search_text` instead of staying in `ui-model`, and `RoomMeta` owns its strings.
 Date: 2026-11-22
-Issue: `booplet-2th` (P2, open) — "Global message search in live builds"
+Issue: `booplet-2th` (P2, closed pending live check) — "Global message search in live builds"
 Related: `booplet-qcv` (P1, **in progress**, another agent) — in-chat full-history
 search; `booplet-9yd` — read markers.
 

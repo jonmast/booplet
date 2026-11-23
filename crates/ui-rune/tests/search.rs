@@ -743,8 +743,10 @@ fn messages_scope_hides_chats_and_a_chat_scope_hides_messages() {
 
 #[test]
 fn the_global_layer_never_fabricates_messages_for_a_live_account() {
-    // The mock index is what fills message results; a live backend has no local
-    // body store, so the layer must show none rather than invent them.
+    // The mock index is what fills message results in a mock build; a live
+    // backend without a local index (its indexer has not opened, or the feature
+    // is off) has no body store, so the layer shows none rather than inventing
+    // them. `a_live_index_answer_*` below covers the backend that does answer.
     let state = AppState::fixture();
     let mut live_like = AppState::with_backend_for_test(Rc::new(fake_live()), None);
     let _ = state;
@@ -755,6 +757,10 @@ fn the_global_layer_never_fabricates_messages_for_a_live_account() {
     assert!(
         live_like.search.index.is_empty(),
         "no generated index on live"
+    );
+    assert!(
+        !live_like.backend.can_search_messages(),
+        "this fake has no index"
     );
     let fabricated = live_like
         .search
@@ -947,7 +953,7 @@ fn indexed_hit(chat_id: &str, chat_name: &str, msg_id: &str, ts: i64, body: &str
         chat_name: chat_name.to_string(),
         sender: "Maya".to_string(),
         snippet: body.to_string(),
-        ranges: vec![0..8],
+        ranges: std::iter::once(0..8).collect(),
         ts,
     }
 }
@@ -1004,7 +1010,10 @@ fn a_live_index_answer_fills_the_global_list_and_a_click_jumps_across_chats() {
         .cloned()
         .expect("typing asks the index");
     assert_eq!(request.needle, "radiator");
-    assert_eq!(request.after, None, "the first page starts at the newest row");
+    assert_eq!(
+        request.after, None,
+        "the first page starts at the newest row"
+    );
 
     let cursor = booplet_ui_model::global_search::Cursor {
         ts: 200_000,
@@ -1012,7 +1021,13 @@ fn a_live_index_answer_fills_the_global_list_and_a_click_jumps_across_chats() {
     };
     tx.send(batch(
         request.generation,
-        vec![indexed_hit("live-2", "Family", "$new", 200, "the radiator hums")],
+        vec![indexed_hit(
+            "live-2",
+            "Family",
+            "$new",
+            200,
+            "the radiator hums",
+        )],
         true,
         Some(cursor.clone()),
     ))
@@ -1032,7 +1047,13 @@ fn a_live_index_answer_fills_the_global_list_and_a_click_jumps_across_chats() {
     // A batch for a superseded query is dropped.
     tx.send(batch(
         999,
-        vec![indexed_hit("live-2", "Family", "$stale", 300, "radiator stale")],
+        vec![indexed_hit(
+            "live-2",
+            "Family",
+            "$stale",
+            300,
+            "radiator stale",
+        )],
         false,
         None,
     ))
@@ -1053,7 +1074,13 @@ fn a_live_index_answer_fills_the_global_list_and_a_click_jumps_across_chats() {
     assert_eq!(continuation.generation, request.generation);
     tx.send(batch(
         continuation.generation,
-        vec![indexed_hit("live-2", "Family", "$old", 100, "the radiator again")],
+        vec![indexed_hit(
+            "live-2",
+            "Family",
+            "$old",
+            100,
+            "the radiator again",
+        )],
         false,
         None,
     ))
@@ -1140,7 +1167,13 @@ fn a_live_index_answer_is_ignored_for_a_different_needle() {
         booplet_ui_model::global_search::Batch {
             generation: latest.generation,
             needle: "boiler".to_string(),
-            hits: vec![indexed_hit("live-2", "Family", "$b", 200, "the boiler serial")],
+            hits: vec![indexed_hit(
+                "live-2",
+                "Family",
+                "$b",
+                200,
+                "the boiler serial",
+            )],
             scanned: 10,
             more: false,
             next: None,
