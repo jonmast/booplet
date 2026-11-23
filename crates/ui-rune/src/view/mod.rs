@@ -225,6 +225,9 @@ fn remember_frame_width(root: El) -> El {
         if rect[2] > 0.0 {
             s.drawn_width = rect[2];
         }
+        if rect[3] > 0.0 {
+            s.drawn_height = rect[3];
+        }
     })
 }
 

@@ -92,6 +92,7 @@ pub mod tray;
 pub mod unread_divider;
 pub mod util;
 pub mod view;
+pub mod window_frame;
 pub mod wizard;
 pub mod wizard_fields;
 #[cfg(not(feature = "live"))]

@@ -288,13 +288,18 @@ fn close_to_tray_persists_and_a_previous_file_defaults_off() {
     let reloaded = booplet_rune::settings::Settings::load(&config);
     assert!(reloaded.notifications.close_to_tray);
 
-    // A v3 file written before the field existed keeps the default (off):
+    // A file written before the field existed keeps the default (off):
     // `close_to_tray` is `#[serde(default)]`, so no schema bump was needed.
+    // Written at the current version so this stays a "missing field" test, not
+    // a migration test (v4 is the first with the window frame).
     std::fs::write(
         &path,
-        r#"{"version":3,"appearance":"system","accent":"blue","density":"comfortable",
-            "notifications":{"enabled":true,"preview":true,"sound":false,"mentions_only":false},
-            "accounts":{},"recent":[]}"#,
+        format!(
+            r#"{{"version":{},"appearance":"system","accent":"blue","density":"comfortable",
+            "notifications":{{"enabled":true,"preview":true,"sound":false,"mentions_only":false}},
+            "accounts":{{}},"recent":[]}}"#,
+            booplet_rune::settings::STORE_VERSION
+        ),
     )
     .ok();
     let old = booplet_rune::settings::Settings::load(&config);

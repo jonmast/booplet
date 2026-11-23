@@ -546,17 +546,31 @@ fn main() {
     // Wayland `app_id` / X11 `WM_CLASS`: matches `booplet.desktop`, so the
     // compositor attaches the launcher's icon and window rules.
     rune::set_app_id("booplet");
-    booplet_rune::mac::run(AppSpec::<AppState> {
-        scenes: scene_table(),
-        on_key: Some(on_key),
-        poll: Some(poll),
-        // P8: the window's wake handle goes to the live backend (event-driven
-        // sync instead of a 500 ms poll) and to Rune's image decoder (a decoded
-        // media blob paints without a further request).
-        setup: Some(|s: &mut AppState, waker: rune::Waker| s.attach_waker(waker)),
-        min_size: Some((360.0, 480.0)),
-        ..AppSpec::new("Booplet · Rune", (1340.0, 900.0), AppState::app, view::view)
-    });
+    // The frame the window last closed at (booplet-4da). Read *before* Rune
+    // builds the window, because the spec's size is fixed at construction;
+    // headless tooling never reads the developer's store.
+    let frame = if headless {
+        None
+    } else {
+        booplet_core::config::Config::from_env()
+            .ok()
+            .map(|config| booplet_rune::settings::Settings::launch_frame(&config))
+    };
+    let size = frame.map_or((1340.0, 900.0), |frame| (frame.width, frame.height));
+    booplet_rune::mac::run(
+        AppSpec::<AppState> {
+            scenes: scene_table(),
+            on_key: Some(on_key),
+            poll: Some(poll),
+            // P8: the window's wake handle goes to the live backend (event-driven
+            // sync instead of a 500 ms poll) and to Rune's image decoder (a decoded
+            // media blob paints without a further request).
+            setup: Some(|s: &mut AppState, waker: rune::Waker| s.attach_waker(waker)),
+            min_size: Some(booplet_rune::settings::MIN_WINDOW),
+            ..AppSpec::new("Booplet · Rune", size, AppState::app, view::view)
+        },
+        frame,
+    );
 }
 
 #[cfg(test)]

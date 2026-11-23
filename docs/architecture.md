@@ -91,7 +91,8 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV (see the ADR's "B
 | `read_policy.rs` | when a chat counts as read: focus/visibility/scroll conditions, the debounce, the monotonic per-chat marker |
 | `notify_desktop.rs` | the real notifier: XDG portal / `org.freedesktop.Notifications` over D-Bus (Linux; booplet-184) |
 | `tray.rs` | close to tray: Rune's StatusNotifierItem, the tray-host probe and the one close policy (booplet-e16) |
-| `settings.rs` | the settings model and the versioned store (incl. "Send read receipts") |
+| `settings.rs` | the settings model and the versioned store (incl. "Send read receipts" and the window frame) |
+| `window_frame.rs` | the remembered window frame: bounding a restored size/position to the display it opens on (booplet-4da) |
 | `wizard.rs`, `wizard_flows.rs`, `wizard_fields.rs`, `wizard_login.rs`, `wizard_qr.rs` | accounts surface, sign-in, add-account flows (mock-only), field validation, the QR picture |
 | `mac.rs` | macOS seams: menu bar, titlebar inset |
 | `*_scenes.rs`, `timeline_fixtures.rs` | headless `--scene` entry points and their fixtures |
@@ -161,8 +162,10 @@ These are in-process tests on Rune's real `Runtime`. There is one file per area:
 
 `WIDE_AT = SIDEBAR_MIN (320) + CHAT_MIN (380) = 700` (`app.rs`). `AppState::wide()` is
 `width >= WIDE_AT`. The layout is computed from the current width on every frame. There is **no
-persisted mode and no compact pin**, and the settings store has no geometry keys. This follows
-from GTK 8fcbd17 (a stale compact pin).
+persisted mode and no compact pin**. The store's only geometry is the *window frame* (content
+size, maximized, and position where the platform reports one — booplet-4da); a frame is not a
+layout mode, and the wide/compact decision is still re-derived every frame. The 8fcbd17 lesson
+(a stale compact pin) still stands.
 
 - **Wide (≥ 700):** the sidebar mounts with `motion::presence_sidebar` beside the chat.
 - **Compact (< 700):** a two-page stack. The inbox list is the root page, and the open chat

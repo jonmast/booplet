@@ -346,6 +346,26 @@ the open *focused* chat produce none; a group mention notifies and a plain group
 badges; turning desktop notifications off (or one account's switch) makes it quiet. Not yet
 verified live by the agent — agents never run the write build and never post from tests.
 
+## Window
+
+The window reopens at the frame it closed at (booplet-4da): content size,
+maximized state, and the outer position where the platform reports one. The
+frame lives in the versioned settings store (`window`, schema v4) and is read by
+`Settings::launch_frame` *before* Rune builds the window, so the size is the one
+it opens at rather than a visible resize; `App::window_options` takes the
+position and `App::maximized` the flag. On the first ready frame the frame is
+bounded to the display it opened on (`window_frame::clamp`): a monitor that
+shrank, a saved size that no longer fits, or a position off every display moves
+or shrinks the window once, and a frame that fits changes nothing. A layout
+*mode* is still never stored (8fcbd17): wide/compact is re-derived from the
+current width every frame.
+
+Wayland hides window positions from clients, so Rune's
+`WindowHandle::placement()` is `None` there: the size still restores (from the
+drawn viewport) and the compositor does the clamping, but no position is
+written, and the maximize state cannot be read through Rune's window API, so it
+is not persisted on Wayland either. X11, macOS and Windows get all three.
+
 ## Close to tray
 
 The Notifications page's **Close to tray** switch (off by default, booplet-e16) makes closing
@@ -409,6 +429,9 @@ Open, tracked:
 - Desktop notifications (booplet-184), close to tray (booplet-e16) and
   notification withdrawal (booplet-48e) wait on the user's live check;
   macOS/Windows notification delivery is still a follow-up.
+- Window size and position are remembered (booplet-4da); the maximize state is
+  not persisted on Wayland because Rune exposes no maximize query there (size
+  and, on X11/macOS/Windows, position/maximized are).
 - Search: in-chat over full history (booplet-qcv) and global message search across chats
   (booplet-2th) are implemented and mock-tested; both still need the user's read-only live
   check. Global search reads a local encrypted index (`<data_dir>/search-index.sqlite3`,

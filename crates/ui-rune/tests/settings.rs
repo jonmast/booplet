@@ -5,9 +5,10 @@
 //! The two things this file exists to prove:
 //!
 //! * the **store** is versioned and defensive — a round trip, a v1 migration
-//!   that drops the old window geometry (the 8fcbd17 lesson), a corrupt file
-//!   that falls back to defaults and says so, and a schema with no width,
-//!   height, layout or mode field at all;
+//!   that drops the old GTK geometry (the 8fcbd17 lesson), a corrupt file that
+//!   falls back to defaults and says so, and a schema with no layout mode,
+//!   sidebar width or compact pin (the window frame of booplet-4da is the one
+//!   geometry it keeps, deliberately);
 //! * the **surface** behaves like a layer: Ctrl+, opens it, the Accounts
 //!   section opens P4's accounts surface *above* it, Escape closes one layer per
 //!   press, a theme change crossfades (the window keeps animating while no rect
@@ -439,7 +440,7 @@ fn preferences_round_trip_through_the_config() {
 }
 
 #[test]
-fn the_store_never_writes_the_window_size_or_a_layout_mode() {
+fn the_store_keeps_a_window_frame_but_never_a_layout_mode() {
     let dir = temp_dir("schema");
     let config = config(&dir);
     let mut settings = Settings::load(&config);
@@ -463,10 +464,12 @@ fn the_store_never_writes_the_window_size_or_a_layout_mode() {
             "notifications",
             "privacy",
             "recent",
-            "version"
+            "version",
+            "window"
         ],
-        "the schema must not grow a width/height/layout/mode field (8fcbd17)"
+        "the schema keeps only a window frame; no layout/sidebar/mode field (8fcbd17)"
     );
+    // booplet-4da's frame is nested, so no top-level width/height returns.
     for forbidden in [
         "width",
         "height",
@@ -477,6 +480,37 @@ fn the_store_never_writes_the_window_size_or_a_layout_mode() {
     ] {
         assert!(value.get(forbidden).is_none(), "{forbidden} is not stored");
     }
+    let frame = value.get("window").expect("the frame is stored");
+    assert_eq!(frame["width"], serde_json::json!(1340.0));
+    assert_eq!(frame["height"], serde_json::json!(900.0));
+    assert!(frame["maximized"].is_boolean());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn closing_remembers_the_drawn_window_frame() {
+    let dir = temp_dir("frame");
+    let config = config(&dir);
+    let mut state = AppState::fixture();
+    state.settings = Settings::load(&config);
+    // The last drawn viewport: what a windowed run samples each frame.
+    state.width = 1512.0;
+    state.height = 982.0;
+    state.saving_for_quit();
+
+    let reloaded = Settings::load(&config);
+    assert_eq!(reloaded.window.width, 1512.0);
+    assert_eq!(reloaded.window.height, 982.0);
+    assert_eq!(
+        reloaded.window.position, None,
+        "a fixture has no native window to report a position"
+    );
+    assert!(!reloaded.window.maximized);
+    assert_eq!(
+        Settings::launch_frame(&config),
+        reloaded.window,
+        "the next launch reads the frame before Rune builds the window"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

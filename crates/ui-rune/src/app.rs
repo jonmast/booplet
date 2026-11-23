@@ -454,6 +454,9 @@ pub struct AppState {
     /// Whether `poll` has seen a drawn frame yet. Before it has, a view uses the
     /// immediate viewport width (the correct geometry for the first frame).
     pub frame_known: bool,
+    /// The drawn frame's height, sampled like [`AppState::width`]. The saved
+    /// window frame reads it on close (booplet-4da).
+    pub drawn_height: f32,
     /// Messages sent from this UI, per chat, so switching away and back keeps
     /// the local echo until a real backend supplies it.
     sent: HashMap<String, Vec<Msg>>,
@@ -532,6 +535,10 @@ pub struct AppState {
     /// raise and focus the window (with the portal's activation token where the
     /// compositor needs one). `None` in fixtures, scenes and headless runs.
     handle: Option<rune::AppHandle<AppState>>,
+    /// Rune's handle for the window itself: the saved window frame reads the
+    /// window's placement through it on close (booplet-4da). `None` where there
+    /// is no window.
+    window_handle: Option<rune::WindowHandle>,
     /// The last policy answer, kept for the tests and for `--trace` debugging:
     /// "why did that message not toast" is a value, not a guess.
     pub last_decision: Option<crate::notify::Decision>,
@@ -660,6 +667,9 @@ impl AppState {
         if self.photos.is_empty() {
             self.photos = photos::photos();
         }
+        // The window exists by now: a frame that no longer fits this display is
+        // corrected once (booplet-4da).
+        self.restore_window_frame(tx);
         tx.instant();
     }
 
@@ -905,6 +915,7 @@ impl AppState {
             width: WIDE_AT,
             height: 900.0,
             drawn_width: 0.0,
+            drawn_height: 0.0,
             frame_known: false,
             sent: HashMap::new(),
             drafts: HashMap::new(),
@@ -930,6 +941,7 @@ impl AppState {
             tray_active: false,
             tray_menu_key: None,
             handle: None,
+            window_handle: None,
             last_decision: None,
             ui_state: store,
             last_chat,
@@ -2374,6 +2386,9 @@ impl AppState {
         let chat_id = self.selected.clone();
         self.commit_read_floor(&chat_id);
         self.save_ui_state();
+        // The window is still here on both the close and the quit hook: this is
+        // where its frame is recorded (booplet-4da).
+        self.remember_window_frame();
     }
 
     /// What closing the window will do with the current setting and tray. Kept
@@ -2642,6 +2657,111 @@ impl AppState {
     /// runs have no handle and simply select the chat.
     pub fn attach_handle(&mut self, handle: rune::AppHandle<AppState>) {
         self.handle = Some(handle);
+    }
+
+    /// Attach Rune's window handle, the only way to read the window's placement
+    /// (booplet-4da). Called once from `App::on_ready`, beside
+    /// [`Self::attach_handle`]; without a window (fixtures, scenes, headless
+    /// runs) the saved frame falls back to the drawn viewport.
+    pub fn attach_window_handle(&mut self, window: rune::WindowHandle) {
+        self.window_handle = Some(window);
+    }
+
+    /// Bound the frame this launch opened at to the display it is on.
+    ///
+    /// Runs on the first ready frame, after Rune has created the window: the
+    /// saved size opened the window already (the spec is fixed at construction),
+    /// so a healthy launch changes nothing here. Only a frame that no longer
+    /// fits the current display is moved or shrunk (booplet-4da). Wayland hides
+    /// positions from clients, so [`rune::WindowHandle::placement`] is `None`
+    /// there and the compositor is the one that clamps.
+    fn restore_window_frame(&mut self, tx: &mut Tx) {
+        let Some(window) = self.window_handle.clone() else {
+            return;
+        };
+        let Some(placed) = window.placement() else {
+            return;
+        };
+        // A maximized window draws at the work area; there is no frame of ours
+        // to move until it is restored.
+        if placed.maximized {
+            return;
+        }
+        let Some((position, size)) = placed.display else {
+            return;
+        };
+        let scale = if placed.scale.is_finite() && placed.scale > 0.0 {
+            placed.scale as f32
+        } else {
+            1.0
+        };
+        let display = crate::window_frame::Display {
+            position,
+            size,
+            scale: placed.scale,
+        };
+        let target = crate::window_frame::clamp(
+            self.settings.window,
+            &[display],
+            crate::settings::MIN_WINDOW,
+        );
+        let current = (
+            placed.content_size.0 as f32 / scale,
+            placed.content_size.1 as f32 / scale,
+        );
+        // A point of slack: the physical size rounds against the scale.
+        if (target.width - current.0).abs() > 1.0 || (target.height - current.1).abs() > 1.0 {
+            tx.resize_window_instant((target.width, target.height));
+        }
+        if let Some(target_position) = target.position
+            && target_position != placed.position
+        {
+            window.set_position(target_position);
+        }
+    }
+
+    /// Remember the frame the window is closing at (booplet-4da).
+    ///
+    /// Where the platform reports a placement, that is authoritative: the
+    /// content size, the outer position and whether it is maximized. A
+    /// maximized window's restore frame is the one saved (Windows reports it;
+    /// elsewhere the last normal size stands). Where it does not (Wayland hides
+    /// positions, so Rune's placement is `None`) the drawn viewport is the size,
+    /// the position is dropped, and the maximize flag is not written: the app
+    /// cannot observe it through Rune's window API there.
+    fn remember_window_frame(&mut self) {
+        let mut frame = self.settings.window;
+        match self.window_handle.as_ref().and_then(|w| w.placement()) {
+            Some(placed) => {
+                let scale = if placed.scale.is_finite() && placed.scale > 0.0 {
+                    placed.scale as f32
+                } else {
+                    1.0
+                };
+                let (width, height) = if placed.maximized {
+                    placed.restore.map_or(placed.content_size, |(_, size)| size)
+                } else {
+                    placed.content_size
+                };
+                if width > 0 && height > 0 {
+                    frame.width = width as f32 / scale;
+                    frame.height = height as f32 / scale;
+                }
+                frame.position = Some(placed.position);
+                frame.maximized = placed.maximized;
+            }
+            None => {
+                if self.width >= crate::settings::MIN_WINDOW.0
+                    && self.height >= crate::settings::MIN_WINDOW.1
+                {
+                    frame.width = self.width;
+                    frame.height = self.height;
+                }
+                frame.position = None;
+                frame.maximized = false;
+            }
+        }
+        self.settings.set_window_frame(frame);
     }
 
     /// The timeline viewport's visible rows changed: plan fetches for the media
@@ -3728,6 +3848,11 @@ impl AppState {
         // commit carries the panel between dock and sheet on Rune's layout spring
         // instead of the resize frame, which Rune lays out instantly.
         let drawn_w = self.drawn_width;
+        let drawn_h = self.drawn_height;
+        if drawn_h > 0.0 && (drawn_h - self.height).abs() > 0.5 {
+            self.height = drawn_h;
+            changed = true;
+        }
         if drawn_w > 0.0 && (drawn_w - self.width).abs() > 0.5 {
             let knew = self.frame_known;
             self.width = drawn_w;

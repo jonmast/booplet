@@ -178,10 +178,25 @@ fn menu_settings(s: &mut AppState, tx: &mut Tx) {
 ///
 /// [`crate::main`] calls this instead of [`rune::run`]; on Linux it is exactly
 /// `rune::run` (headless tools included), so goldens and gates are unchanged.
-pub fn run(spec: AppSpec<AppState>) {
+///
+/// `frame` is the window geometry read before Rune builds the window
+/// (`settings::Settings::launch_frame`, booplet-4da). `None` for a first launch,
+/// for headless tooling, and for tests that build their own `AppSpec`.
+pub fn run(spec: AppSpec<AppState>, frame: Option<crate::settings::WindowFrame>) {
+    let open = |app: rune::App<AppState>| match frame {
+        Some(frame) => app
+            .window_options(rune::WindowOptions {
+                // Outer position in physical desktop pixels; winit ignores it
+                // on Wayland, which hides positions from clients.
+                position: frame.position,
+                ..Default::default()
+            })
+            .maximized(frame.maximized),
+        None => app,
+    };
     #[cfg(target_os = "macos")]
     {
-        let mut app = rune::App::new(spec).standard_menus().titlebar(
+        let mut app = open(rune::App::new(spec)).standard_menus().titlebar(
             rune::Titlebar::new(TITLEBAR_HEIGHT).traffic_lights(TRAFFIC_LIGHTS.0, TRAFFIC_LIGHTS.1),
         );
         for entry in MENU {
@@ -202,7 +217,7 @@ pub fn run(spec: AppSpec<AppState>) {
         app.run();
     }
     #[cfg(not(target_os = "macos"))]
-    ready_warm_up(rune::App::new(spec)).run();
+    ready_warm_up(open(rune::App::new(spec))).run();
 }
 
 /// Register the deferred startup work for the first frame Rune reports ready.
@@ -220,12 +235,17 @@ fn ready_warm_up(app: rune::App<AppState>) -> rune::App<AppState> {
         // window polls but renders no frames, and the GPU is released.
         .keep_running()
         .release_gpu_when_closed()
-        .on_ready(move |_| {
+        .on_ready(move |window| {
             let attached = handle.clone();
+            // The window handle is the only way to read where the window is and
+            // whether it is maximized; the saved frame uses it on close
+            // (booplet-4da). It is cloned because `on_ready` lends it.
+            let window = window.clone();
             handle.update(move |s: &mut AppState, tx| {
                 // A notification click needs the handle to show and focus the
                 // window it opens a chat in.
                 s.attach_handle(attached);
+                s.attach_window_handle(window);
                 s.warm_start(tx);
             })
         })

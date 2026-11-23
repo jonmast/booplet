@@ -2,11 +2,12 @@
 //!
 //! Two rules shape this file:
 //!
-//! * **Nothing about the window is persisted.** No width, no sidebar width, no
-//!   "compact" pin, no layout mode. Layout is derived from the current width on
-//!   every frame (the GTK 8fcbd17 bug was a stale compact pin that outlived its
-//!   breakpoint). The store's schema has no field for any of them, the v1
-//!   migration explicitly drops the ones the old store carried, and
+//! * **No layout is persisted.** No sidebar width, no "compact" pin, no layout
+//!   mode: layout is derived from the current width on every frame (the GTK
+//!   8fcbd17 bug was a stale compact pin that outlived its breakpoint). The one
+//!   window fact the store keeps is the frame it was last shown at — content
+//!   size, maximized, and position where the platform reports one (booplet-4da)
+//!   — so the app reopens where the user left it without remembering a mode.
 //!   `tests/settings.rs` asserts the written JSON's key set exactly.
 //! * **The store is versioned and never trusts its input.** A corrupt file
 //!   loads the defaults, is moved aside as `ui-settings.json.corrupt`, and the
@@ -25,7 +26,7 @@ use booplet_core::config::Config;
 use serde::{Deserialize, Serialize};
 
 /// The schema written by this build. Bump it with a migration arm in [`Settings::adopt`].
-pub const STORE_VERSION: u32 = 3;
+pub const STORE_VERSION: u32 = 4;
 /// The file's name inside the core data dir (`~/.local/share/booplet` on Linux).
 pub const STORE_FILE: &str = "ui-settings.json";
 /// How a theme or accent change crossfades: `tok::motion::CALM` (a 0.4 s reflow)
@@ -39,6 +40,70 @@ pub const ACCENTS: usize = 6;
 /// `app::RECENT_MAX`; this is a second, independent bound so a hand-edited file
 /// cannot grow the store without limit.
 pub const RECENT_STORED: usize = 24;
+
+/// The smallest window the app allows (the binary's `AppSpec::min_size`), in
+/// points. A restored frame never goes below it.
+pub const MIN_WINDOW: (f32, f32) = (360.0, 480.0);
+/// The largest frame the store will believe, in points. A corrupt or
+/// hand-edited file cannot ask for a window no display has.
+pub const MAX_WINDOW: f32 = 16_384.0;
+/// Desktop positions are physical pixels and can legitimately be negative (a
+/// display left of the primary); this bounds a corrupt file without ruling
+/// out a large multi-monitor layout.
+pub const MAX_POSITION: i32 = 1_000_000;
+
+/// The window frame remembered between launches (booplet-4da).
+///
+/// A frame is not a layout mode: the app still derives wide/compact from the
+/// current width on every frame (8fcbd17). `width`/`height` are content sizes in
+/// points; `position` is the outer top-left in physical desktop pixels and is
+/// `None` where the platform does not report one (Wayland). `maximized` says
+/// how the window was last shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WindowFrame {
+    pub width: f32,
+    pub height: f32,
+    pub position: Option<(i32, i32)>,
+    pub maximized: bool,
+}
+
+impl Default for WindowFrame {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl WindowFrame {
+    /// The size the app opens at on a first launch.
+    pub const DEFAULT: WindowFrame = WindowFrame {
+        width: 1340.0,
+        height: 900.0,
+        position: None,
+        maximized: false,
+    };
+
+    /// Bound every field so a corrupt or hand-edited store cannot make an
+    /// unusable window. A non-finite size falls back to the default.
+    pub fn sanitized(mut self) -> Self {
+        self.width = if self.width.is_finite() {
+            self.width.clamp(MIN_WINDOW.0, MAX_WINDOW)
+        } else {
+            Self::DEFAULT.width
+        };
+        self.height = if self.height.is_finite() {
+            self.height.clamp(MIN_WINDOW.1, MAX_WINDOW)
+        } else {
+            Self::DEFAULT.height
+        };
+        self.position = self.position.map(|(x, y)| {
+            (
+                x.clamp(-MAX_POSITION, MAX_POSITION),
+                y.clamp(-MAX_POSITION, MAX_POSITION),
+            )
+        });
+        self
+    }
+}
 
 /// The theme preference. `System` follows the window (Rune's `Cx::system_dark`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -392,6 +457,9 @@ pub struct Settings {
     /// port's own versioned store, and a stale list is filtered against the
     /// inbox at launch, so a chat that left the account can never reopen.
     pub recent: Vec<String>,
+    /// The frame the window was last shown at (booplet-4da). Read before Rune
+    /// builds the window, saved on close and quit.
+    pub window: WindowFrame,
     /// The id whose remove button is armed, if any. One at a time.
     pub confirm_delete: Option<String>,
     /// A recovered/migrated/newer store, shown as a banner until dismissed.
@@ -418,6 +486,7 @@ impl Settings {
             privacy: Privacy::default(),
             accounts: BTreeMap::new(),
             recent: Vec::new(),
+            window: WindowFrame::DEFAULT,
             confirm_delete: None,
             notice: None,
             forward: true,
@@ -429,6 +498,43 @@ impl Settings {
     /// The store's path for a core `Config`, and the only place it is computed.
     pub fn path(config: &Config) -> PathBuf {
         config.data_dir.join(STORE_FILE)
+    }
+
+    /// The window frame this launch should open at, read before Rune builds the
+    /// window (`AppSpec::size` is fixed at construction, booplet-4da).
+    ///
+    /// Side-effect free on purpose: the [`Settings::load`] in `AppState::app`
+    /// owns migrations, notices and rewrites, and this read cannot race a
+    /// migration's banner. A file this build cannot read, or one from a newer
+    /// build, opens at the default frame.
+    pub fn launch_frame(config: &Config) -> WindowFrame {
+        let Ok(text) = std::fs::read_to_string(Self::path(config)) else {
+            return WindowFrame::DEFAULT;
+        };
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return WindowFrame::DEFAULT;
+        };
+        let version = value
+            .get("version")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as u32;
+        if version > STORE_VERSION {
+            return WindowFrame::DEFAULT;
+        }
+        value
+            .get("window")
+            .cloned()
+            .and_then(|window| serde_json::from_value::<StoredWindow>(window).ok())
+            .map(|window| {
+                WindowFrame {
+                    width: window.width,
+                    height: window.height,
+                    position: window.position(),
+                    maximized: window.maximized,
+                }
+                .sanitized()
+            })
+            .unwrap_or(WindowFrame::DEFAULT)
     }
 
     /// Load the store behind `config`; defaults when it does not exist yet.
@@ -632,6 +738,17 @@ impl Settings {
 
     // -- the store ----------------------------------------------------------
 
+    /// Remember the frame the window closes at (booplet-4da) and write it. Kept
+    /// apart from the layout: nothing here changes how the UI lays out.
+    pub fn set_window_frame(&mut self, frame: WindowFrame) {
+        let frame = frame.sanitized();
+        if self.window == frame {
+            return;
+        }
+        self.window = frame;
+        self.save();
+    }
+
     /// Write the current preferences. A memory-only settings has nothing to do;
     /// a store from a newer build is never overwritten. Errors are ignored on
     /// purpose: a read-only home directory must not take the UI down, and the
@@ -679,6 +796,7 @@ impl Settings {
                 })
                 .collect(),
             recent: self.recent.clone(),
+            window: StoredWindow::from(self.window),
         }
     }
 
@@ -702,7 +820,7 @@ impl Settings {
                 self.save();
             }
             v if v == STORE_VERSION => match serde_json::from_value::<Stored>(value) {
-                Ok(stored) => self.from_v2(stored),
+                Ok(stored) => self.from_stored(stored),
                 Err(_) => self.reset_corrupt(path),
             },
             2 => {
@@ -711,8 +829,21 @@ impl Settings {
                 // after the upgrade starts a fresh MRU walk.
                 match serde_json::from_value::<Stored>(value) {
                     Ok(stored) => {
-                        self.from_v2(stored);
+                        self.from_stored(stored);
                         self.notice = Some(Notice::Migrated { from: 2 });
+                        self.save();
+                    }
+                    Err(_) => self.reset_corrupt(path),
+                }
+            }
+            3 => {
+                // v4 added booplet-4da's window frame. A v3 file has no
+                // `window` object, so the defaults (1340×900, normal) stand
+                // until the first close records one.
+                match serde_json::from_value::<Stored>(value) {
+                    Ok(stored) => {
+                        self.from_stored(stored);
+                        self.notice = Some(Notice::Migrated { from: 3 });
                         self.save();
                     }
                     Err(_) => self.reset_corrupt(path),
@@ -728,7 +859,7 @@ impl Settings {
         }
     }
 
-    fn from_v2(&mut self, stored: Stored) {
+    fn from_stored(&mut self, stored: Stored) {
         self.appearance = Appearance::parse(&stored.appearance).unwrap_or_default();
         self.accent = accent_slot(&stored.accent).unwrap_or(0);
         self.density = Density::parse(&stored.density).unwrap_or_default();
@@ -766,6 +897,14 @@ impl Settings {
             }
         }
         self.recent = recent;
+        // The frame is data, not a mode: it only says where the window was.
+        self.window = WindowFrame {
+            width: stored.window.width,
+            height: stored.window.height,
+            position: stored.window.position(),
+            maximized: stored.window.maximized,
+        }
+        .sanitized();
     }
 
     /// v1 was the GTK store's shape: a `theme` name, a numeric accent, and the
@@ -908,6 +1047,49 @@ struct Stored {
     /// P7's switcher history. `default` reads a v2 file made before it existed.
     #[serde(default)]
     recent: Vec<String>,
+    /// booplet-4da's frame. `default` reads a v3 file made before it existed
+    /// (the defaults stand until the first close records one).
+    #[serde(default)]
+    window: StoredWindow,
+}
+
+/// The window frame as written to the store. Sizes are points; the position is
+/// physical desktop pixels, written as two optional integers so a Wayland save
+/// (which has no position) is explicit.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct StoredWindow {
+    width: f32,
+    height: f32,
+    #[serde(default)]
+    x: Option<i32>,
+    #[serde(default)]
+    y: Option<i32>,
+    #[serde(default)]
+    maximized: bool,
+}
+
+impl StoredWindow {
+    fn position(&self) -> Option<(i32, i32)> {
+        Some((self.x?, self.y?))
+    }
+}
+
+impl Default for StoredWindow {
+    fn default() -> Self {
+        StoredWindow::from(WindowFrame::DEFAULT)
+    }
+}
+
+impl From<WindowFrame> for StoredWindow {
+    fn from(frame: WindowFrame) -> Self {
+        StoredWindow {
+            width: frame.width,
+            height: frame.height,
+            x: frame.position.map(|(x, _)| x),
+            y: frame.position.map(|(_, y)| y),
+            maximized: frame.maximized,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -986,7 +1168,10 @@ mod tests {
         std::fs::write(
             &path,
             r#"{"version":3,"appearance":"system","accent":"blue",
-                "density":"comfortable","notifications":{},"accounts":{},"recent":[]}"#,
+                "density":"comfortable",
+                "notifications":{"enabled":true,"preview":true,"sound":true,
+                    "mentions_only":false,"close_to_tray":false},
+                "accounts":{},"recent":[]}"#,
         )
         .unwrap();
         let settings = Settings::load_from(&path);
@@ -1041,7 +1226,7 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_file_has_no_window_geometry() {
+    fn a_saved_file_keeps_only_a_window_frame() {
         let dir = temp_dir("keys");
         let path = dir.join(STORE_FILE);
         let mut settings = Settings::memory();
@@ -1066,10 +1251,12 @@ mod tests {
                 "notifications",
                 "privacy",
                 "recent",
-                "version"
+                "version",
+                "window"
             ],
-            "the schema has no width, height, layout or mode field"
+            "the schema keeps a window frame and no layout/mode field"
         );
+        assert_eq!(value["window"]["width"], serde_json::json!(1340.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1198,6 +1385,109 @@ mod tests {
         assert!(tooling_args(["--scene=settings".to_string()]));
         assert!(!tooling_args(["--verbose".to_string()]));
         assert!(!tooling_args(Vec::new()));
+    }
+
+    #[test]
+    fn the_window_frame_round_trips_through_a_restart() {
+        let dir = temp_dir("frame");
+        let path = dir.join(STORE_FILE);
+        let mut settings = Settings::memory();
+        settings.attach_store(&path);
+        let frame = WindowFrame {
+            width: 1500.0,
+            height: 1000.0,
+            position: Some((120, 60)),
+            maximized: true,
+        };
+        settings.set_window_frame(frame);
+        assert_eq!(Settings::load_from(&path).window, frame);
+        // The launch read (before Rune builds the window) agrees.
+        let config = Config {
+            data_dir: dir.clone(),
+            domain: booplet_core::config::DEFAULT_DOMAIN.to_owned(),
+        };
+        assert_eq!(Settings::launch_frame(&config), frame);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_hand_edited_frame_is_bounded_and_a_missing_one_is_the_default() {
+        let dir = temp_dir("frame-bounds");
+        let path = dir.join(STORE_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"version":4,"appearance":"system","accent":"blue",
+                "density":"comfortable",
+                "notifications":{"enabled":true,"preview":true,"sound":true,
+                    "mentions_only":false,"close_to_tray":false},
+                "accounts":{},"recent":[],
+                "window":{"width":999999.0,"height":-20.0,
+                    "x":99999999,"y":-99999999,"maximized":true}}"#,
+        )
+        .unwrap();
+        let frame = Settings::load_from(&path).window;
+        assert_eq!(frame.width, MAX_WINDOW);
+        assert_eq!(frame.height, MIN_WINDOW.1);
+        assert_eq!(
+            frame.position,
+            Some((MAX_POSITION, -MAX_POSITION)),
+            "a position is bounded, never dropped by an absurd value"
+        );
+        assert!(frame.maximized);
+
+        // A file from before the frame existed opens at the default.
+        std::fs::write(
+            &path,
+            r#"{"version":3,"appearance":"system","accent":"blue",
+                "density":"comfortable",
+                "notifications":{"enabled":true,"preview":true,"sound":true,
+                    "mentions_only":false,"close_to_tray":false},
+                "accounts":{},"recent":[]}"#,
+        )
+        .unwrap();
+        let legacy = Settings::load_from(&path);
+        assert_eq!(legacy.window, WindowFrame::DEFAULT);
+        assert_eq!(legacy.notice, Some(Notice::Migrated { from: 3 }));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_frame_from_a_newer_build_is_not_trusted_at_launch() {
+        let dir = temp_dir("frame-newer");
+        let path = dir.join(STORE_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            &path,
+            r#"{"version":999,"window":{"width":800.0,"height":600.0,
+                "x":0,"y":0,"maximized":true}}"#,
+        )
+        .unwrap();
+        let config = Config {
+            data_dir: dir.clone(),
+            domain: booplet_core::config::DEFAULT_DOMAIN.to_owned(),
+        };
+        assert_eq!(Settings::launch_frame(&config), WindowFrame::DEFAULT);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_saved_frame_with_no_position_omits_the_position() {
+        let dir = temp_dir("frame-none");
+        let path = dir.join(STORE_FILE);
+        let mut settings = Settings::memory();
+        settings.attach_store(&path);
+        settings.set_window_frame(WindowFrame {
+            position: None,
+            ..WindowFrame::DEFAULT
+        });
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default())
+                .unwrap_or_default();
+        assert_eq!(value["window"]["x"], serde_json::Value::Null);
+        assert_eq!(value["window"]["y"], serde_json::Value::Null);
+        assert_eq!(Settings::load_from(&path).window.position, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
