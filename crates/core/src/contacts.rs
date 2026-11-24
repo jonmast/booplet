@@ -95,6 +95,19 @@ pub struct ProvisionedContact {
 }
 
 impl ProvisionedContact {
+    /// The avatar URI, when the bridge sent one this client can fetch.
+    ///
+    /// bridgev2 fills `avatar_url` from the ghost's `AvatarMXC`
+    /// (`provisionutil/listcontacts.go`), so it is an `mxc://` URI. A bridge
+    /// that answers with an `http(s)://` URL (the field is a
+    /// `ContentURIString`) has no mxc for the media layer to fetch, and this
+    /// client does not run a second, plain-HTTP downloader: such a contact
+    /// keeps the initials avatar.
+    pub fn avatar_mxc(&self) -> Option<&str> {
+        let url = self.avatar_url.trim();
+        url.starts_with("mxc://").then_some(url)
+    }
+
     /// A name to show: the bridge's, else the ghost's localpart, else the id.
     pub fn display_name(&self) -> String {
         let name = self.name.trim();
@@ -434,6 +447,27 @@ mod tests {
         let unnamed = &response.contacts[1];
         assert_eq!(unnamed.display_name(), "whatsapp_199");
         assert_eq!(unnamed.existing_dm(), None, "no DM yet");
+    }
+
+    #[test]
+    fn a_contact_avatar_is_the_mxc_the_bridge_sent() {
+        let body = r#"{"contacts":[
+          {"id":"1@s.whatsapp.net","name":"Jane","avatar_url":"mxc://beeper.com/jane"},
+          {"id":"2@s.whatsapp.net","name":"Sam"},
+          {"id":"3@s.whatsapp.net","name":"Web","avatar_url":"https://example.com/a.png"},
+          {"id":"4@s.whatsapp.net","name":"Blank","avatar_url":"  "}]}"#;
+        let response: ContactsResponse = serde_json::from_str(body).expect("parses");
+        assert_eq!(
+            response.contacts[0].avatar_mxc(),
+            Some("mxc://beeper.com/jane")
+        );
+        assert_eq!(response.contacts[1].avatar_mxc(), None, "no avatar_url");
+        assert_eq!(
+            response.contacts[2].avatar_mxc(),
+            None,
+            "a plain URL is not an mxc this client can fetch"
+        );
+        assert_eq!(response.contacts[3].avatar_mxc(), None, "blank");
     }
 
     #[test]

@@ -9,15 +9,21 @@
 //! layer and returns focus to the composer, and a read-only backend shows the
 //! contact but refuses the create with a reason.
 
-use booplet_rune::keys::{NewChatCardKey, NewChatInputKey, NewChatKey, NewChatNetworkKey};
+use booplet_rune::keys::{
+    NewChatAvatarKey, NewChatCardKey, NewChatInputKey, NewChatKey, NewChatNetworkKey, NewChatRowKey,
+};
 use booplet_rune::new_chat::NewChatMsg;
 use booplet_rune::view;
+use booplet_rune::view::new_chat::ROW_AVATAR_PT;
 use booplet_rune::{AppMsg, AppState};
-use booplet_ui_model::backend::Backend;
+use booplet_ui_model::backend::{Backend, MediaRequest};
 use booplet_ui_model::mock::MockBackend;
-use booplet_ui_model::model::Network;
+use booplet_ui_model::model::{Account, AccountState, Avatar, Chat, MediaSpec, Msg, Network};
+use booplet_ui_model::new_chat::{Contact, ContactBook, ContactCaps, ContactSource};
 use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, Tx};
+use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 fn runtime(state: AppState) -> Runtime<AppState> {
     let mut rt = Runtime::new(state, view, (1200.0, 900.0), Env::new(true, 1.0));
@@ -240,4 +246,289 @@ fn the_network_chip_switches_the_contact_book() {
             .is_some_and(|b| b.contacts.iter().any(|c| c.network == other)),
         "the book switched with the chip"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Bridge contact avatars (booplet-ta9)
+// ---------------------------------------------------------------------------
+
+/// A scripted live backend whose contact book mixes a bridge picture, an
+/// undelivered picture and no picture at all. It records the media requests the
+/// dialog makes; deliveries are driven by the test.
+struct ContactBackend {
+    accounts: Vec<Account>,
+    book: ContactBook,
+    /// `contacts()` calls so far; the second one can answer `Loading` to prove
+    /// the dialog paints its cached book instead of an empty list.
+    calls: Cell<usize>,
+    loading_after_first: bool,
+    recorded: Arc<Mutex<Vec<MediaRequest>>>,
+}
+
+impl Backend for ContactBackend {
+    fn label(&self) -> &str {
+        "scripted live"
+    }
+
+    fn is_live(&self) -> bool {
+        true
+    }
+
+    fn chats(&self) -> Vec<Chat> {
+        vec![Chat::empty("chat-1", "Alice", Network::WhatsApp)]
+    }
+
+    fn open_chat(&self, _chat_id: &str) -> Vec<Msg> {
+        Vec::new()
+    }
+
+    fn accounts(&self) -> Vec<Account> {
+        self.accounts.clone()
+    }
+
+    fn contacts(&self, account_id: &str) -> ContactSource {
+        self.calls.set(self.calls.get() + 1);
+        if self.loading_after_first && self.calls.get() > 1 {
+            return ContactSource::Loading;
+        }
+        let mut book = self.book.clone();
+        book.account_id = account_id.to_owned();
+        ContactSource::Ready(book)
+    }
+
+    fn request_media(&self, request: MediaRequest) {
+        self.recorded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(request);
+    }
+}
+
+fn account() -> Account {
+    Account {
+        network: Network::WhatsApp,
+        display_name: "WhatsApp".into(),
+        state: AccountState::Connected,
+        bridge_id: "whatsapp".into(),
+        login_id: None,
+        username: None,
+        message: None,
+    }
+}
+
+fn contact(id: &str, name: &str, avatar: Option<&str>) -> Contact {
+    let contact = Contact::new(id, name, "whatsapp", Network::WhatsApp);
+    match avatar {
+        Some(mxc) => contact.with_avatar(Avatar::plain(mxc)),
+        None => contact,
+    }
+}
+
+fn contact_book() -> ContactBook {
+    let mut book = ContactBook::new("whatsapp", Network::WhatsApp);
+    book.caps = ContactCaps {
+        contact_list: true,
+        resolve: false,
+        any_phone: false,
+        search: false,
+        create_dm: true,
+    };
+    book.contacts = vec![
+        contact("c1", "Alice", Some("mxc://beeper.com/alice")),
+        contact("c2", "Bob", Some("mxc://beeper.com/bob")),
+        contact("c3", "Carol", None),
+    ];
+    book
+}
+
+fn contact_runtime(
+    loading_after_first: bool,
+) -> (Runtime<AppState>, Arc<Mutex<Vec<MediaRequest>>>) {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let backend: Rc<dyn Backend> = Rc::new(ContactBackend {
+        accounts: vec![account()],
+        book: contact_book(),
+        calls: Cell::new(0),
+        loading_after_first,
+        recorded: Arc::clone(&recorded),
+    });
+    let mut state = AppState::with_backend_for_test(backend, None);
+    state.attach_waker(Arc::new(|| {}));
+    let mut rt = Runtime::new(state, view, (1000.0, 800.0), Env::new(true, 1.0));
+    rt.on_key = Some(booplet_rune::input::on_key);
+    rt.poll = Some(booplet_rune::input::poll);
+    rt.frame(0.0);
+    rt.frame(1.0 / 60.0);
+    (rt, recorded)
+}
+
+fn open_dialog(rt: &mut Runtime<AppState>) {
+    rt.update(|s, tx| s.update(AppMsg::NewChat(NewChatMsg::Open), tx));
+    rt.frame(1.0 / 60.0);
+}
+
+fn requests(recorded: &Arc<Mutex<Vec<MediaRequest>>>) -> Vec<MediaRequest> {
+    recorded.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn avatar_key(mxc: &str) -> String {
+    MediaSpec::avatar(mxc).cache_key(booplet_rune::media_live::avatar_px(
+        ROW_AVATAR_PT,
+        booplet_rune::media_live::REQUEST_SCALE,
+    ))
+}
+
+fn deliver(rt: &mut Runtime<AppState>, key: &str) {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/attach-photo.png");
+    let bytes: Arc<[u8]> = Arc::from(std::fs::read(path).expect("the fixture PNG"));
+    rt.update(|s, tx| {
+        s.update(
+            AppMsg::MediaLoaded {
+                key: key.to_owned(),
+                bytes,
+            },
+            tx,
+        )
+    });
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn bridge_contact_avatars_are_requested_once_and_painted() {
+    let (mut rt, recorded) = contact_runtime(false);
+    open_dialog(&mut rt);
+
+    // Only the two contacts with a bridge picture are fetched: the third keeps
+    // the initials disc, so no request is made for it.
+    let first = requests(&recorded);
+    assert_eq!(first.len(), 2, "one request per contact with an avatar");
+    assert_eq!(first[0].key, avatar_key("mxc://beeper.com/alice"));
+    assert_eq!(first[1].key, avatar_key("mxc://beeper.com/bob"));
+    assert!(
+        first
+            .iter()
+            .all(|r| r.spec.avatar && r.key.starts_with("avatar:")),
+        "every contact picture is a square avatar fetch"
+    );
+    assert_eq!(
+        first[0].px,
+        booplet_rune::media_live::avatar_px(ROW_AVATAR_PT, booplet_rune::media_live::REQUEST_SCALE)
+    );
+
+    // Nothing paints before the bytes arrive: every row is still initials.
+    for id in ["c1", "c2", "c3"] {
+        assert!(present(&rt, NewChatRowKey::new(id).as_str()), "row {id}");
+        assert!(
+            !present(&rt, NewChatAvatarKey::new(id).as_str()),
+            "no photo for {id} before its blob"
+        );
+    }
+
+    deliver(&mut rt, &first[0].key);
+    assert!(
+        present(&rt, NewChatAvatarKey::new("c1").as_str()),
+        "Alice's bridge picture mounts over her initials"
+    );
+    assert!(
+        !present(&rt, NewChatAvatarKey::new("c2").as_str()),
+        "Bob's picture has not arrived"
+    );
+    assert!(
+        !present(&rt, NewChatAvatarKey::new("c3").as_str()),
+        "Carol has no bridge picture and keeps the initials"
+    );
+
+    deliver(&mut rt, &first[1].key);
+    assert!(
+        present(&rt, NewChatAvatarKey::new("c2").as_str()),
+        "Bob's picture mounts too"
+    );
+}
+
+#[test]
+fn a_cached_contact_avatar_is_not_requested_again_on_reopen() {
+    let (mut rt, recorded) = contact_runtime(true);
+    open_dialog(&mut rt);
+    let first = requests(&recorded);
+    assert_eq!(first.len(), 2);
+    for request in &first {
+        deliver(&mut rt, &request.key);
+    }
+    let delivered = requests(&recorded).len();
+
+    // Close and reopen. The backend answers the second `contacts()` with
+    // `Loading`, so the list can only be painted from the dialog's cached book;
+    // the decoded textures are still resident, so no second media request goes
+    // out.
+    key(&mut rt, Key::Escape);
+    assert!(!rt.state.new_chat.open);
+    open_dialog(&mut rt);
+
+    assert!(
+        rt.state
+            .new_chat
+            .book
+            .as_ref()
+            .is_some_and(|b| b.contacts.len() == 3),
+        "the cached contact book paints while the bridge refreshes"
+    );
+    assert!(
+        rt.state.new_chat.loading,
+        "the fresh answer is still in flight"
+    );
+    assert_eq!(
+        rt.state.new_chat.rows().len(),
+        3,
+        "the reopen shows the contacts immediately"
+    );
+    assert_eq!(
+        requests(&recorded).len(),
+        delivered,
+        "resident avatars are not fetched a second time"
+    );
+    assert!(
+        present(&rt, NewChatAvatarKey::new("c1").as_str())
+            && present(&rt, NewChatAvatarKey::new("c2").as_str()),
+        "the cached pictures paint on the reopen"
+    );
+}
+
+#[test]
+fn the_mock_contact_book_mixes_bridge_avatars_and_initials() {
+    // The fixture half of booplet-ta9: some contacts carry an avatar URI and
+    // some do not, so both the picture path and the initials fallback are
+    // reachable. The mock has no media transport, so the dialog paints the
+    // initials disc until a live backend's bytes arrive; the row and its
+    // avatar element still mount for every contact.
+    let mut rt = runtime(AppState::with_mock(12));
+    open_dialog(&mut rt);
+    let contacts: Vec<Contact> = rt
+        .state
+        .new_chat
+        .rows()
+        .iter()
+        .filter_map(|r| r.contact().cloned())
+        .collect();
+    assert!(
+        contacts.iter().any(|c| c.avatar.is_some()),
+        "a fixture contact has a bridge picture"
+    );
+    assert!(
+        contacts.iter().any(|c| c.avatar.is_none()),
+        "and one keeps the initials"
+    );
+    for contact in contacts {
+        assert!(
+            present(&rt, NewChatRowKey::new(&contact.id).as_str()),
+            "the row mounts for {}",
+            contact.name
+        );
+        assert!(
+            !present(&rt, NewChatAvatarKey::new(&contact.id).as_str()),
+            "the mock has no bytes, so the initials disc is what renders"
+        );
+    }
 }

@@ -21,7 +21,7 @@ use booplet_ui_model::live_diff::TimelineChange;
 #[cfg(not(feature = "live"))]
 use booplet_ui_model::mock::{self, MockBackend};
 use booplet_ui_model::model::{
-    Account, Chat, InboxFilter, LinkPreview, MediaSpec, Member, Msg, ReplyRef, Tick, inbox_order,
+    Account, Avatar, Chat, InboxFilter, LinkPreview, Member, Msg, ReplyRef, Tick, inbox_order,
 };
 #[cfg(not(feature = "live"))]
 use rune::Pixels;
@@ -552,6 +552,11 @@ pub struct AppState {
     /// than the loaded pages, so the timeline is the SDK's `/context` window
     /// around it rather than the live tail. `None` in the live window.
     pub context_hit: Option<String>,
+    /// The last contact book each account's bridge answered with (booplet-ta9).
+    /// The new-chat dialog paints this immediately on a reopen (its avatar
+    /// textures are still in the shared media cache) while a fresh bridge
+    /// answer replaces it; a live request still runs, so the list stays current.
+    pub(crate) new_chat_books: HashMap<String, booplet_ui_model::new_chat::ContactBook>,
     /// A context request in flight (the target id): the arriving window is rung
     /// and centred, exactly as a loaded-page jump is.
     pub pending_context: Option<String>,
@@ -996,6 +1001,7 @@ impl AppState {
             pending_context: None,
             loading_newer: false,
             context_at_end: false,
+            new_chat_books: HashMap::new(),
             desktop: Box::new(crate::notify::Noop),
             window_focused: true,
             window_visible: true,
@@ -1593,6 +1599,8 @@ impl AppState {
                 // The sidebar's avatars fetch in the same batches, and a delivery
                 // is the slot that lets the next one start.
                 self.replan_inbox_avatars();
+                // The new-chat dialog's contact avatars share the cap too.
+                self.plan_new_chat_avatars();
                 if self.backend.is_live() && key.starts_with("avatar:") {
                     // The row paints a new texture; make the commit visible even
                     // if the delivery did not decode (a headless test's no-decoder
@@ -1619,6 +1627,7 @@ impl AppState {
                 // window instead of leaving it queued behind a dead request.
                 self.repump_media();
                 self.replan_inbox_avatars();
+                self.plan_new_chat_avatars();
             }
             AppMsg::Toast(text) => self.toast(text),
             AppMsg::ExpireToasts => {
@@ -3046,8 +3055,14 @@ impl AppState {
 
     /// The decoded texture for an avatar (`mxc://…`) at `pt` points.
     pub fn avatar_image(&self, mxc: &str, pt: f32) -> Option<&rune::Image> {
-        let spec = MediaSpec::avatar(mxc);
-        let key = spec.cache_key(crate::media_live::avatar_px(
+        self.avatar_image_spec(&Avatar::plain(mxc), pt)
+    }
+
+    /// The decoded texture for an [`Avatar`] (plain or encrypted) at `pt`
+    /// points. The bridge-contact rows and every other avatar painter share this
+    /// one lookup, so the key the planner requests is the key the view paints.
+    pub fn avatar_image_spec(&self, avatar: &Avatar, pt: f32) -> Option<&rune::Image> {
+        let key = avatar.spec().cache_key(crate::media_live::avatar_px(
             pt,
             crate::media_live::REQUEST_SCALE,
         ));
@@ -3075,13 +3090,7 @@ impl AppState {
     /// same texture at 34 pt.
     pub fn chat_avatar_image(&self, chat_id: &str) -> Option<&rune::Image> {
         let avatar = self.backend.avatar(chat_id)?;
-        let key = avatar.spec().cache_key(crate::media_live::avatar_px(
-            crate::inbox_row::ROW_AVATAR_PT,
-            crate::media_live::REQUEST_SCALE,
-        ));
-        self.media
-            .image(&key)
-            .filter(|image| image.error().is_none())
+        self.avatar_image_spec(&avatar, crate::inbox_row::ROW_AVATAR_PT)
     }
 
     /// Ask the backend for the open chat's header photo. The header is not a
@@ -3137,6 +3146,41 @@ impl AppState {
             }
         }
         for request in requests {
+            self.backend.request_media(request);
+        }
+    }
+
+    /// Fetch the new-chat dialog's contact avatars (booplet-ta9). The dialog
+    /// draws at most `new_chat::MAX_ROWS` rows and all of them are on screen, so
+    /// the planner treats every avatar as visible: the shared request ledger
+    /// skips what is in flight or already failed, and the texture cache skips
+    /// what is resident, which is what makes a filter change or a reopen instant.
+    pub(crate) fn plan_new_chat_avatars(&mut self) {
+        if !self.backend.is_live() || !self.new_chat.open {
+            return;
+        }
+        let rows: Vec<(String, Avatar)> = self
+            .new_chat
+            .rows()
+            .iter()
+            .filter_map(|row| {
+                let contact = row.contact()?;
+                let avatar = contact.avatar.clone().filter(|avatar| !avatar.is_empty())?;
+                Some((contact.id.clone(), avatar))
+            })
+            .collect();
+        if rows.is_empty() {
+            return;
+        }
+        let px = crate::media_live::avatar_px(
+            crate::view::new_chat::ROW_AVATAR_PT,
+            crate::media_live::REQUEST_SCALE,
+        );
+        let plan = self.media.plan_contact_avatars(&rows, px);
+        for key in plan.cancel {
+            self.backend.cancel_media(&key);
+        }
+        for request in plan.start {
             self.backend.request_media(request);
         }
     }

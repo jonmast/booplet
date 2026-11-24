@@ -29,7 +29,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `fuzzy.rs` | subsequence scoring for the Ctrl+K switcher |
 | `cache.rs` | `BoundedCache` (entry LRU) and `WeightedCache` (byte-weighted LRU) for decoded media |
 | `search_hits.rs` | hit shapes, the mock global index and hit merging by id; the matcher itself is re-exported from `booplet_core::search_text` |
-| `new_chat.rs` | the new-chat dialog's data: `Contact`/`ContactBook`/caps, matching, the backend's contact/resolve/start seam |
+| `new_chat.rs` | the new-chat dialog's data: `Contact`/`ContactBook`/caps, the bridge's contact avatar, matching, the backend's contact/resolve/start seam |
 | `forward.rs` | forwarding (booplet-njt): the sanitized content copy, reply-fallback stripping and the target room's capability gate |
 | `favourite_order.rs` | `m.favourite` tag order arithmetic (booplet-8af): the sort key, the midpoint plan and renormalisation |
 | `search_history.rs` | the cancellable, incremental full-history `Walk` shared by the find bar's backfill and the open chat |
@@ -340,6 +340,16 @@ opens a contact's `dm_room_mxid` when the bridge has one; `POST /v3/create_dm`
 is the one write, in `live_write::create_dm`, and `check-readonly.sh` refuses
 the provisioning create spellings anywhere else. The mock has per-network
 contact fixtures (half linked to existing DMs) and a read-only variant.
+`/v3/contacts` carries each ghost's `avatar_url` (`provisionutil/listcontacts.go`
+fills it from `AvatarMXC`); `booplet_core::contacts::ProvisionedContact::avatar_mxc`
+keeps it only when it is an `mxc://` URI, and `Contact.avatar` carries it into the
+same media pipeline as every other avatar (booplet-ta9). The dialog plans one
+square fetch per visible row at `view::new_chat::ROW_AVATAR_PT` through
+`MediaState::plan_contact_avatars`, so a filter change or a reopen paints from the
+shared texture cache and asks for nothing twice; a contact with no picture (or a
+non-mxc URL, which this client does not fetch through a second downloader) keeps
+the seeded initials. The last contact book per account is kept in `AppState`
+across opens and painted while a fresh bridge answer arrives.
 
 **Writes (`live-write`):** `live_write.rs` is the only file that may name the SDK's mutating APIs.
 Its typed surface is `send_text`, `send_reply`, `send_outgoing` (text with `@`

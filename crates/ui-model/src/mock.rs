@@ -15,7 +15,7 @@ use booplet_core::util::preview_body;
 
 use crate::backend::Backend;
 use crate::model::{
-    Account, Chat, Media, Member, Msg, Network, Reaction, ReplyRef, Tick, inbox_order,
+    Account, Avatar, Chat, Media, Member, Msg, Network, Reaction, ReplyRef, Tick, inbox_order,
 };
 use crate::seed::hash64;
 
@@ -1049,14 +1049,25 @@ impl MockBackend {
             .iter()
             .filter(|c| c.is_dm && c.network == account.network)
             .take(4)
-            .map(|c| {
-                crate::new_chat::Contact::new(
+            .enumerate()
+            .map(|(i, c)| {
+                let contact = crate::new_chat::Contact::new(
                     format!("{}-{}", account.bridge_id, c.id),
                     c.name.clone(),
                     account_id,
                     account.network,
                 )
-                .with_dm(c.id.clone())
+                .with_dm(c.id.clone());
+                // Half the fixture has a picture and half keeps the initials,
+                // so both avatar paths are reachable in a mock build
+                // (booplet-ta9). The mock has no media transport, so a mock
+                // dialog still paints the initials disc; a live backend fills
+                // the same field from `avatar_url`.
+                if i % 2 == 0 {
+                    contact.with_avatar(Avatar::plain(format!("mxc://beeper.com/contact-{}", c.id)))
+                } else {
+                    contact
+                }
             })
             .collect();
         known.extend(new_people(account_id, account.network));
@@ -1225,13 +1236,23 @@ pub fn new_people(account_id: &str, network: Network) -> Vec<crate::new_chat::Co
         .enumerate()
         .map(|(i, name)| {
             let identifier = identifiers.get(i).copied().unwrap_or_default();
-            crate::new_chat::Contact::new(
+            let contact = crate::new_chat::Contact::new(
                 format!("{}-new-{i}", network.id()),
                 *name,
                 account_id,
                 network,
             )
-            .with_identifiers(&[identifier])
+            .with_identifiers(&[identifier]);
+            // One fixture contact per network carries a bridge picture and the
+            // rest do not: the initials fallback stays exercised.
+            if i == 0 {
+                contact.with_avatar(Avatar::plain(format!(
+                    "mxc://beeper.com/contact-{}-new",
+                    network.id()
+                )))
+            } else {
+                contact
+            }
         })
         .collect()
 }
@@ -1339,5 +1360,25 @@ mod tests {
         assert!(!b.is_live());
         assert_eq!(b.chats().len(), 20);
         assert!(!b.open_chat("missing").iter().any(|m| m.mine));
+    }
+
+    #[test]
+    fn some_contact_fixtures_carry_a_bridge_avatar_and_some_do_not() {
+        let b = MockBackend::new(20);
+        let account = b
+            .accounts
+            .first()
+            .map(|a| a.account_id())
+            .unwrap_or_default();
+        let book = b.contact_book(&account).expect("the first account's book");
+        assert!(!book.contacts.is_empty());
+        assert!(
+            book.contacts.iter().any(|c| c.avatar.is_some()),
+            "a fixture contact has a picture, so the avatar path is reachable"
+        );
+        assert!(
+            book.contacts.iter().any(|c| c.avatar.is_none()),
+            "and one does not, so the initials fallback stays reachable"
+        );
     }
 }

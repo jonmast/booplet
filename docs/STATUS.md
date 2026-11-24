@@ -4,7 +4,7 @@ What works today, what was measured on the live account, and the known limits.
 This is a snapshot, not a log: history is `git log`, open work is Beads
 (`bd ready`, `bd list --status open`).
 
-Last verified 2026-11-23 at `2ddf469` (the keyboard pass, booplet-x0u).
+Last verified 2026-11-23 (booplet-38b, booplet-ta9).
 
 ## Current shape
 
@@ -282,7 +282,15 @@ regains focus. The wire protocol and the per-network differences are in
   refusal test. Scenes: `new-chat`, `new-chat-lookup`, plus a light-palette still.
 - The list draws at most 12 rows (typing narrows it); remote name *search*
   (`/v3/search_users`) is read but the dialog does not call it yet — the resolve
-  row covers phone/username lookups. Contact avatars are the seeded disc.
+  row covers phone/username lookups.
+- **Contact avatars** (booplet-ta9): `/v3/contacts` carries each ghost's
+  `avatar_url`, which `Contact.avatar` takes through the one avatar media
+  pipeline (an `mxc://` URI; an `http(s)://` URL keeps the initials rather than
+  adding a second downloader). The dialog plans one square fetch per row at
+  28 pt, the decoded textures stay in the shared cache, and a filter change or a
+  reopen asks for nothing twice; the last book per account paints immediately
+  while a fresh bridge answer arrives. A contact with no picture keeps the
+  seeded initials disc. The mock fixtures mix both kinds.
 
 **The user's live check (write build, never run by an agent):** with a
 provisioning base configured, `+` → WhatsApp or Google Messages → a contact →
@@ -490,13 +498,17 @@ Open, tracked:
   check. Global search reads a local encrypted index (`<data_dir>/search-index.sqlite3`,
   bounded to 365 days / 150k rows / 200 MB) filled from the decrypted event cache plus a
   throttled `/messages` backfill, so a chat the backfill has not reached yet has chat-name
-  results only. Filters by network/DM/group/time are a follow-up (booplet-cup); scanning and
-  backfill tuning is booplet-8id.
+  results only. A live hit older than the loaded page opens a read-only `/context` window:
+  Escape returns to the newest messages with a writable composer, and Ctrl+Shift+N (or the
+  banner's Newer) pages the window toward the tail (booplet-38b). Filters by
+  network/DM/group/time are a follow-up (booplet-cup); scanning and backfill tuning is
+  booplet-8id.
 - New chat from the + button is implemented (see "New chat (start a DM)"): it
   needs a configured bridge provisioning base for a live account, and its create
-  path waits on the user's live check. Contact avatars use the seeded initials
-  disc (the media pipeline is chat-keyed, booplet-ta9); group creation is booplet-iam,
-  and reaching cloud provisioning without a configured base is booplet-9k6.
+  path waits on the user's live check. Contact avatars use the bridge's
+  `avatar_url` through the shared media pipeline (booplet-ta9); group creation is
+  booplet-iam, and reaching cloud provisioning without a configured base is
+  booplet-9k6.
 - Tooltips for icon-only buttons (booplet-rog) are implemented on every action control and
   need the user's hover check.
 - No in-app video playback: booplet-28h.

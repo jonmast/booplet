@@ -302,8 +302,11 @@ the user's to verify against a bridge that exposes one.
 
 * Group creation (`POST /v3/create_group/{type}`) — the capability payload is
   in the same response; out of scope here.
-* Contact avatars need a contact-keyed media path (the current avatar pipeline
-  is chat-keyed); the dialog paints the seeded initials avatar.
+* ~~Contact avatars need a contact-keyed media path (the current avatar pipeline
+  is chat-keyed); the dialog paints the seeded initials avatar.~~ Landed in
+  booplet-ta9: `avatar_url` rides `Contact.avatar` through the shared media
+  pipeline, the dialog plans one square fetch per row, the textures stay in the
+  shared cache, and a missing picture keeps the initials.
 * A Beeper Desktop-API compatibility layer (`/v1/chats/start`) would let the
   live cloud account start DMs without a per-bridge base. That is a much
   larger piece of the "Desktop API shaped model" in

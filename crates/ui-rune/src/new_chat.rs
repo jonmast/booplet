@@ -45,7 +45,7 @@ pub enum NewChatMsg {
 }
 
 /// One row the dialog can draw and Enter can act on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Row {
     Contact(Contact),
     /// "Find <query> on <network>": the bridge resolve of typed text.
@@ -290,11 +290,17 @@ impl AppState {
     }
 
     /// Ask the backend for the chosen account's contacts, and apply a
-    /// synchronous answer (the mock) now.
+    /// synchronous answer (the mock) now. A book this account answered with
+    /// earlier is painted first (its avatar textures are still in the shared
+    /// media cache), so reopening the dialog is instant while a live request
+    /// refreshes it (booplet-ta9).
     fn load_contacts(&mut self, tx: &mut Tx) {
         let Some(account_id) = self.new_chat.account_id.clone() else {
             return;
         };
+        if self.new_chat.book.is_none() {
+            self.new_chat.book = self.new_chat_books.get(&account_id).cloned();
+        }
         let backend = self.backend.clone();
         match backend.contacts(&account_id) {
             ContactSource::Ready(book) => self.new_chat_contacts(book),
@@ -305,11 +311,14 @@ impl AppState {
             }
         }
         self.new_chat.clamp();
+        self.plan_new_chat_avatars();
         let _ = tx;
     }
 
     fn new_chat_contacts(&mut self, book: ContactBook) {
         self.new_chat.loading = false;
+        self.new_chat_books
+            .insert(book.account_id.clone(), book.clone());
         if self.new_chat.account_id.as_deref() == Some(book.account_id.as_str()) {
             self.new_chat.book = Some(book);
         }
@@ -422,6 +431,7 @@ impl AppState {
                 self.new_chat.active = 0;
                 self.new_chat.resolved = None;
                 self.new_chat.error = None;
+                self.plan_new_chat_avatars();
             }
             Move(step) => {
                 let n = self.new_chat.rows().len();
@@ -452,6 +462,7 @@ impl AppState {
             NewChatEvent::Contacts(book) => {
                 self.new_chat_contacts(book);
                 self.new_chat.clamp();
+                self.plan_new_chat_avatars();
             }
             NewChatEvent::Resolved {
                 account_id,
@@ -481,6 +492,7 @@ impl AppState {
                     }
                 }
                 self.new_chat.clamp();
+                self.plan_new_chat_avatars();
             }
             NewChatEvent::Started {
                 contact,

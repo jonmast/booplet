@@ -12,11 +12,11 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::Network;
+use crate::model::{Avatar, Network};
 use crate::seed::hash64;
 
 /// One person on a network, as the dialog shows them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Contact {
     /// The network's own id (JID, phone number, remote handle).
     pub id: String,
@@ -31,6 +31,10 @@ pub struct Contact {
     pub dm_chat_id: Option<String>,
     /// Palette seed for the procedural avatar.
     pub seed: u64,
+    /// The bridge's picture for this person (`avatar_url`), fetched through the
+    /// same media pipeline as every other avatar. `None` keeps the initials.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<Avatar>,
 }
 
 impl Contact {
@@ -49,6 +53,7 @@ impl Contact {
             network,
             identifiers: Vec::new(),
             dm_chat_id: None,
+            avatar: None,
         }
     }
 
@@ -59,6 +64,11 @@ impl Contact {
 
     pub fn with_dm(mut self, chat_id: impl Into<String>) -> Self {
         self.dm_chat_id = Some(chat_id.into());
+        self
+    }
+
+    pub fn with_avatar(mut self, avatar: Avatar) -> Self {
+        self.avatar = Some(avatar);
         self
     }
 
@@ -87,9 +97,11 @@ impl From<booplet_core::contacts::ProvisionedContact> for Contact {
         // login answered.
         let name = contact.display_name();
         let dm = contact.existing_dm().map(str::to_owned);
+        let avatar = contact.avatar_mxc().map(Avatar::plain);
         let mut out = Contact::new(contact.id, name, String::new(), Network::Other);
         out.identifiers = contact.identifiers;
         out.dm_chat_id = dm;
+        out.avatar = avatar;
         out
     }
 }
@@ -125,7 +137,7 @@ impl From<booplet_core::contacts::Caps> for ContactCaps {
 /// `note` carries a reason the list is empty or partial (a bridge without a
 /// contact list, a disabled provisioning base) so the dialog can say why
 /// instead of looking broken.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ContactBook {
     pub account_id: String,
     pub network: Network,
@@ -362,6 +374,26 @@ mod tests {
         assert_eq!(contact.existing_dm(), Some("!dm:beeper.com"));
         assert_eq!(contact.identifiers, vec!["+1415".to_owned()]);
         assert_eq!(contact.seed, hash64("Jane Doe"));
+        assert_eq!(contact.avatar, None, "no avatar_url keeps the initials");
+    }
+
+    #[test]
+    fn a_bridge_avatar_rides_the_contact_into_the_media_pipeline() {
+        let wire: booplet_core::contacts::ProvisionedContact = serde_json::from_str(
+            r#"{"id":"1@s.whatsapp.net","name":"Jane Doe",
+                "avatar_url":"mxc://beeper.com/jane"}"#,
+        )
+        .expect("parses");
+        let contact = Contact::from(wire);
+        let avatar = contact.avatar.expect("the bridge's picture");
+        assert_eq!(avatar.mxc, "mxc://beeper.com/jane");
+        assert!(!avatar.is_empty());
+        // The media spec is the app's one avatar request shape (a square crop).
+        assert!(avatar.spec().avatar);
+
+        let no_avatar: booplet_core::contacts::ProvisionedContact =
+            serde_json::from_str(r#"{"id":"2@s.whatsapp.net","name":"Sam"}"#).expect("parses");
+        assert_eq!(Contact::from(no_avatar).avatar, None);
     }
 
     #[test]

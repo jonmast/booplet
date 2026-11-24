@@ -263,7 +263,7 @@ pub struct ReplyRef {
 /// An encrypted media blob, kept as the verbatim `EncryptedFile` JSON so the
 /// media layer can decrypt it with matrix-sdk without this crate depending on
 /// Matrix types.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, serde::Serialize, serde::Deserialize)]
 pub struct EncryptedFile {
     pub json: serde_json::Value,
 }
@@ -273,9 +273,11 @@ pub struct EncryptedFile {
 ///
 /// Kept as one value so the mxc and its key cannot drift apart: the media
 /// layer needs both, and the texture cache keys on the mxc either way.
-#[derive(Clone, PartialEq, Debug, Default)]
+#[derive(Clone, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Avatar {
+    #[serde(default)]
     pub mxc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypted: Option<EncryptedFile>,
 }
 

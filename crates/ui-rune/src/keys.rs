@@ -183,6 +183,13 @@ keyed!(
     "new-chat-net-"
 );
 keyed!(
+    /// A new-chat contact's fetched bridge picture; the id is the contact id.
+    /// Mounted only when the texture has decoded, so its presence is the
+    /// difference between a photo and the initials fallback (booplet-ta9).
+    NewChatAvatarKey,
+    "new-chat-avatar-"
+);
+keyed!(
     /// The forward picker's backdrop (booplet-njt).
     ForwardPickerKey,
     "forward"

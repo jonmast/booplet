@@ -10,7 +10,9 @@
 use rune::{Color, El, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
-use crate::keys::{NewChatCardKey, NewChatInputKey, NewChatKey, NewChatNetworkKey};
+use crate::keys::{
+    NewChatAvatarKey, NewChatCardKey, NewChatInputKey, NewChatKey, NewChatNetworkKey,
+};
 use crate::motion;
 use crate::theme::Skin;
 use crate::view::widgets::{self, avatar, icon_plus, icon_search};
@@ -19,6 +21,10 @@ use crate::view::widgets::{self, avatar, icon_plus, icon_search};
 /// surface.
 pub const CARD_MAX_W: f32 = 480.0;
 pub const CARD_MARGIN: f32 = 16.0;
+/// The contact row's avatar size in points. The dialog's avatar planner asks
+/// the backend for this size, so the request and the paint share one texture
+/// key.
+pub const ROW_AVATAR_PT: f32 = 28.0;
 
 pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
     let nc = &s.new_chat;
@@ -156,18 +162,35 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
                     "Start chat (read-only build)"
                 };
                 let id = contact.id.clone();
+                let avatar_el = contact
+                    .avatar
+                    .as_ref()
+                    .and_then(|avatar| {
+                        widgets::contact_photo(
+                            s,
+                            avatar,
+                            ROW_AVATAR_PT,
+                            contact.network,
+                            sk.card,
+                            sk,
+                        )
+                    })
+                    .map(|photo| photo.key(NewChatAvatarKey::new(&contact.id).as_str()))
+                    .unwrap_or_else(|| {
+                        avatar(
+                            contact.seed,
+                            &contact.name,
+                            ROW_AVATAR_PT,
+                            contact.network,
+                            sk,
+                        )
+                    });
                 base.label(format!(
                     "{}, {}, {subtitle}",
                     contact.name,
                     contact.network.label()
                 ))
-                .child(avatar(
-                    contact.seed,
-                    &contact.name,
-                    28.0,
-                    contact.network,
-                    sk,
-                ))
+                .child(avatar_el)
                 .child(
                     col()
                         .grow(1.0)

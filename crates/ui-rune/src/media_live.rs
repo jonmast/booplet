@@ -910,6 +910,32 @@ impl MediaState {
         }
     }
 
+    /// Plan the new-chat dialog's contact avatars (booplet-ta9).
+    ///
+    /// The dialog draws a short list (`new_chat::MAX_ROWS`) and every row is on
+    /// screen at once, so each avatar is treated as visible: no margin, no
+    /// byte-budget deferral, and the shared request ledger plus the texture
+    /// cache make a filter change or a reopen ask only for the pictures that are
+    /// not already resident. Rows without an avatar (or with an empty URI) are
+    /// skipped, which is the initials fallback.
+    pub fn plan_contact_avatars(&mut self, rows: &[(String, Avatar)], px: u32) -> Plan {
+        let mut ordered: Vec<Planned> = Vec::new();
+        let mut wanted: HashSet<String> = HashSet::new();
+        let mut sizes: HashMap<String, usize> = HashMap::new();
+        for index in 0..rows.len() {
+            plan_avatar_row(rows, index, px, &mut ordered, &mut wanted, &mut sizes);
+        }
+        self.sizes.extend(sizes);
+        let mut cancel = Vec::new();
+        let mut cancelled = HashSet::new();
+        let start = self.start_planned(ordered, &wanted, &mut cancel, &mut cancelled);
+        Plan {
+            start,
+            cancel,
+            left_chat: false,
+        }
+    }
+
     /// A blob arrived. Returns true when it produced (or replaced) a texture.
     /// Decoding happens on Rune's image worker; the handle paints the rest of
     /// the mip chain once it is ready.

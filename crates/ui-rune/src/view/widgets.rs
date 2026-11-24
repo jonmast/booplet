@@ -3,7 +3,7 @@
 //! Everything is hand-built: Rune has no widget library for Beeper idioms, and
 //! these are the pieces every package (inbox, timeline, switcher) needs.
 
-use booplet_ui_model::model::{Chat, Member, Network};
+use booplet_ui_model::model::{Avatar, Chat, Member, Network};
 use rune::{Color, El, SurfaceFit, TextEdit, TextStyle, col, el, row, text, tok};
 
 use crate::app::AppState;
@@ -52,9 +52,16 @@ pub fn network_badge_at(net: Network, ring: Color, sk: &Skin) -> El {
 }
 
 fn network_badge(size: f32, net: Network, sk: &Skin) -> El {
+    network_badge_on(size, net, sk.sidebar, sk)
+}
+
+/// The same badge on an explicit `ring`: the surface behind it is cut out around
+/// the tile, so a badge on a card (the new-chat dialog) must not wear the
+/// sidebar's colour.
+pub fn network_badge_on(size: f32, net: Network, ring: Color, sk: &Skin) -> El {
     el().absolute(size - 15.0, size - 15.0)
         .size(15.0, 15.0)
-        .child(network_badge_at(net, sk.sidebar, sk))
+        .child(network_badge_at(net, ring, sk))
 }
 
 fn initials_disc(seed: u64, name: &str, size: f32, sk: &Skin) -> El {
@@ -92,6 +99,34 @@ pub fn member_avatar(s: &AppState, member: &Member, size: f32, sk: &Skin) -> El 
             );
     }
     initials_disc(crate::util::hash64(&member.user_id), &member.name, size, sk)
+}
+
+/// A bridge contact's picture with its network badge, once the texture has
+/// decoded (booplet-ta9). `None` means the caller keeps its seeded initials
+/// disc: a contact the bridge has no picture for, or one whose blob has not
+/// arrived. `ring` is the surface behind the badge (the dialog's card).
+pub fn contact_photo(
+    s: &AppState,
+    avatar: &Avatar,
+    size: f32,
+    net: Network,
+    ring: Color,
+    sk: &Skin,
+) -> Option<El> {
+    let image = s.avatar_image_spec(avatar, size)?;
+    Some(
+        el().size(size, size)
+            .child(
+                el().size(size, size)
+                    .radius(size / 2.0)
+                    .clip_rounded(size / 2.0)
+                    .child(
+                        el().size(size, size)
+                            .pixels_fit(image.pixels(), SurfaceFit::Fill),
+                    ),
+            )
+            .child(network_badge_on(size, net, ring, sk)),
+    )
 }
 
 /// The 2×2 composite avatar Beeper uses for groups.
