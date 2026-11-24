@@ -98,22 +98,22 @@ pub fn submit_forward(
 }
 
 /// Retry the failed local echo `txn_id` in place (same transaction id).
-/// `body`/`reply_to` are the row's content, for the fallback that re-queues
-/// when the SDK cannot unwedge the parked event.
+/// `outgoing` is the row's own content (body, mention pills and reply target),
+/// for the fallback that re-queues when the SDK cannot unwedge the parked event;
+/// the fallback carries the pills, so a mention is not silently downgraded.
 pub fn retry(
     backend: &dyn Backend,
     chat_id: &str,
     txn_id: &str,
-    body: &str,
-    reply_to: Option<&str>,
+    outgoing: &booplet_ui_model::Outgoing,
 ) -> bool {
     #[cfg(feature = "live-write")]
     {
-        backend.retry_send(chat_id, txn_id, body, reply_to)
+        backend.retry_send(chat_id, txn_id, outgoing)
     }
     #[cfg(not(feature = "live-write"))]
     {
-        let _ = (backend, chat_id, txn_id, body, reply_to);
+        let _ = (backend, chat_id, txn_id, outgoing);
         false
     }
 }
@@ -121,14 +121,16 @@ pub fn retry(
 /// Hand one staged attachment (plus the composer's caption) to the backend.
 ///
 /// The UI never reads the file here: a live backend reads it on its own task and
-/// checks the server's `m.upload.size` there, before any upload request. A
-/// default build compiles the whole hand-off out and answers `false`, so the
-/// staged row survives and the read-only toast is the only outcome.
+/// checks the server's `m.upload.size` there, before any upload request. The
+/// caption is an [`Outgoing`](booplet_ui_model::Outgoing), so an `@` mention in
+/// it travels as pill ranges and reaches the transport's rich shape. A default
+/// build compiles the whole hand-off out and answers `false`, so the staged row
+/// survives and the read-only toast is the only outcome.
 pub fn submit_attachment(
     backend: &dyn Backend,
     chat_id: &str,
     staged: &Staged,
-    caption: Option<&str>,
+    caption: Option<&booplet_ui_model::Outgoing>,
     reply_to: Option<&str>,
     txn: &str,
 ) -> bool {
@@ -140,7 +142,7 @@ pub fn submit_attachment(
             mime: staged.mime().to_owned(),
             path: staged.path.clone(),
             bytes: staged.bytes.clone(),
-            caption: caption.map(str::to_owned),
+            caption: caption.cloned(),
             reply_to: reply_to.map(str::to_owned),
             txn: txn.to_owned(),
         };
@@ -215,15 +217,24 @@ pub fn set_typing(backend: &dyn Backend, chat_id: &str, typing: bool) -> bool {
     }
 }
 
-/// Save `body` as an edit of this account's own message `msg_id`.
-pub fn submit_edit(backend: &dyn Backend, chat_id: &str, msg_id: &str, body: &str) -> bool {
+/// Save an edit of this account's own message `msg_id`.
+///
+/// `outgoing` is the edited draft (body plus mention pill ranges), so a mention
+/// typed or kept in the edit keeps its rich `formatted_body`/`m.mentions` pair
+/// inside `m.new_content`.
+pub fn submit_edit(
+    backend: &dyn Backend,
+    chat_id: &str,
+    msg_id: &str,
+    outgoing: &booplet_ui_model::Outgoing,
+) -> bool {
     #[cfg(feature = "live-write")]
     {
-        backend.edit(chat_id, msg_id, body)
+        backend.edit(chat_id, msg_id, outgoing)
     }
     #[cfg(not(feature = "live-write"))]
     {
-        let _ = (backend, chat_id, msg_id, body);
+        let _ = (backend, chat_id, msg_id, outgoing);
         false
     }
 }
@@ -344,12 +355,17 @@ mod tests {
     use super::{ENABLED, echo_from_timeline, retry, submit};
     use crate::app::{AppMsg, AppState};
 
+    /// The retried sends the fake backend was handed: `(chat, txn, content)`.
+    type Retried = Arc<Mutex<Vec<(String, String, booplet_ui_model::Outgoing)>>>;
+    /// The edits the fake backend was handed: `(chat, message id, content)`.
+    type Edits = Arc<Mutex<Vec<(String, String, booplet_ui_model::Outgoing)>>>;
+
     /// A backend that *would* send, so the test proves the feature gate rather
     /// than a backend's own refusal. It records what the UI handed it.
     #[derive(Default)]
     struct GateBackend {
         sent: Arc<Mutex<Vec<(String, String, Option<String>)>>>,
-        retried: Arc<Mutex<Vec<(String, String)>>>,
+        retried: Retried,
         attachments: Arc<Mutex<Vec<AttachmentRequest>>>,
         retried_attachments: Arc<Mutex<Vec<(String, String)>>>,
         reactions: Arc<Mutex<Vec<(String, String, String)>>>,
@@ -357,7 +373,7 @@ mod tests {
         pinned: Arc<Mutex<Vec<(String, bool)>>>,
         muted: Arc<Mutex<Vec<(String, bool)>>>,
         marked_unread: Arc<Mutex<Vec<(String, bool)>>>,
-        edits: Arc<Mutex<Vec<(String, String, String)>>>,
+        edits: Edits,
         redactions: Arc<Mutex<Vec<(String, String)>>>,
         reads: Arc<Mutex<Vec<(String, String, bool)>>>,
         typing: Arc<Mutex<Vec<(String, bool)>>>,
@@ -393,11 +409,10 @@ mod tests {
             &self,
             chat_id: &str,
             txn_id: &str,
-            _body: &str,
-            _reply_to: Option<&str>,
+            outgoing: &booplet_ui_model::Outgoing,
         ) -> bool {
             if let Ok(mut retried) = self.retried.lock() {
-                retried.push((chat_id.into(), txn_id.into()));
+                retried.push((chat_id.into(), txn_id.into(), outgoing.clone()));
             }
             true
         }
@@ -451,9 +466,9 @@ mod tests {
             true
         }
 
-        fn edit(&self, chat_id: &str, msg_id: &str, body: &str) -> bool {
+        fn edit(&self, chat_id: &str, msg_id: &str, outgoing: &booplet_ui_model::Outgoing) -> bool {
             if let Ok(mut list) = self.edits.lock() {
-                list.push((chat_id.into(), msg_id.into(), body.into()));
+                list.push((chat_id.into(), msg_id.into(), outgoing.clone()));
             }
             true
         }
@@ -501,13 +516,14 @@ mod tests {
     fn the_feature_gate_is_off_unless_live_write_is_compiled() {
         assert_eq!(ENABLED, cfg!(feature = "live-write"));
         let backend = GateBackend::default();
+        let outgoing = booplet_ui_model::Outgoing::plain("hello", None);
         if !ENABLED {
             assert!(!submit(&backend, "room-a", "hello", None));
-            assert!(!retry(&backend, "room-a", "txn-1", "hello", None));
+            assert!(!retry(&backend, "room-a", "txn-1", &outgoing));
             assert!(!echo_from_timeline(&backend));
         } else {
             assert!(submit(&backend, "room-a", "hello", None));
-            assert!(retry(&backend, "room-a", "txn-1", "hello", None));
+            assert!(retry(&backend, "room-a", "txn-1", &outgoing));
             assert!(echo_from_timeline(&backend));
         }
     }
@@ -816,7 +832,7 @@ mod tests {
             &*state.backend,
             "room-a",
             &staged,
-            Some("a caption"),
+            Some(&booplet_ui_model::Outgoing::plain("a caption", None)),
             Some("$original"),
             "txn-1",
         );
@@ -829,7 +845,10 @@ mod tests {
             let request = requests.first().expect("the live build handed it over");
             assert_eq!(request.name, "notes.txt");
             assert_eq!(request.mime, "text/plain");
-            assert_eq!(request.caption.as_deref(), Some("a caption"));
+            assert_eq!(
+                request.caption.as_ref().map(|c| c.body.as_str()),
+                Some("a caption")
+            );
             assert_eq!(request.reply_to.as_deref(), Some("$original"));
             assert_eq!(request.txn, "txn-1");
             assert_eq!(
@@ -1127,7 +1146,122 @@ mod tests {
         state.update(AppMsg::Submit, &mut tx);
 
         let seen = edits.lock().map(|v| v.clone()).unwrap_or_default();
-        assert_eq!(seen, vec![("room-a".into(), "$e1".into(), "fixed".into())]);
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "room-a");
+        assert_eq!(seen[0].1, "$e1");
+        assert_eq!(seen[0].2.body, "fixed");
+        assert!(
+            seen[0].2.pills.is_empty(),
+            "a plain edit carries no mention"
+        );
+    }
+
+    /// An edit keeps the row's existing mention: entering edit mode re-seeds the
+    /// pill, and saving hands the transport the same body plus range, so
+    /// `m.new_content` gets the rich shape instead of the bare display name.
+    #[test]
+    fn an_edit_that_keeps_a_mention_carries_its_pill() {
+        use booplet_ui_model::model::Mention;
+
+        let backend = GateBackend::default();
+        let edits = backend.edits.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+        let mut msg = Msg::new("$e2", "You", "Hi Alice, ping", true, 0);
+        msg.mentions = vec![Mention {
+            start: 3,
+            end: 8,
+            user_id: "@alice:example.org".into(),
+            mine: false,
+        }];
+        state.timeline = vec![msg];
+
+        let mut tx = Tx::default();
+        state.update(AppMsg::EditMessage("$e2".into()), &mut tx);
+        if !ENABLED {
+            return;
+        }
+        assert!(
+            state
+                .composer
+                .pills()
+                .any(|(_, id)| id == "@alice:example.org"),
+            "the edit composer restores the pill"
+        );
+        state.update(AppMsg::Submit, &mut tx);
+
+        let seen = edits.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(seen.len(), 1);
+        let outgoing = &seen[0].2;
+        assert_eq!(outgoing.body, "Hi Alice, ping");
+        assert_eq!(outgoing.user_ids(), vec!["@alice:example.org"]);
+        assert_eq!(
+            outgoing.pills,
+            vec![booplet_core::mentions::range(3, 8, "@alice:example.org")]
+        );
+    }
+
+    /// A failed mention send retries with its pills: the fallback re-queues the
+    /// row's own content through the rich path, not the bare display name.
+    #[test]
+    fn a_failed_mention_echo_retries_with_its_pill() {
+        use booplet_ui_model::model::Mention;
+
+        let backend = GateBackend::default();
+        let retried = backend.retried.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+        let mut failed = Msg::new("txn-mention", "You", "Hi Alice", true, 0);
+        failed.tick = booplet_ui_model::model::Tick::Failed;
+        failed.mentions = vec![Mention {
+            start: 3,
+            end: 8,
+            user_id: "@alice:example.org".into(),
+            mine: false,
+        }];
+        state.timeline = vec![failed];
+
+        state.update(AppMsg::Retry("txn-mention".into()), &mut Tx::default());
+
+        let seen = retried.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(seen.len(), usize::from(ENABLED));
+        if ENABLED {
+            assert_eq!(seen[0].0, "room-a");
+            assert_eq!(seen[0].1, "txn-mention");
+            assert_eq!(seen[0].2.body, "Hi Alice");
+            assert_eq!(seen[0].2.user_ids(), vec!["@alice:example.org"]);
+        }
+    }
+
+    /// The attachment caption is the composer's draft, pills included.
+    #[test]
+    fn an_attachment_caption_carries_the_composer_pills() {
+        use std::path::PathBuf;
+
+        use crate::compose_mode::{AttachKind, Staged};
+
+        let backend = GateBackend::default();
+        let attachments = backend.attachments.clone();
+        let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
+        state.composer.replace_text("Hi ");
+        state.composer.insert_pill("@alice:example.org", "Alice");
+        state.staged = Some(Staged {
+            kind: AttachKind::File,
+            name: "notes.txt".into(),
+            size: 5,
+            path: Some(PathBuf::from("/tmp/notes.txt")),
+            bytes: None,
+            photo: None,
+            preview: None,
+        });
+
+        state.update(AppMsg::Submit, &mut Tx::default());
+
+        let requests = attachments.lock().map(|v| v.clone()).unwrap_or_default();
+        assert_eq!(requests.len(), usize::from(ENABLED));
+        if ENABLED {
+            let caption = requests[0].caption.as_ref().expect("the caption travels");
+            assert_eq!(caption.body, "Hi Alice");
+            assert_eq!(caption.user_ids(), vec!["@alice:example.org"]);
+        }
     }
 
     /// Deleting your own message hands a redaction to the backend; the row waits
@@ -1212,7 +1346,10 @@ mod tests {
         let requests = attachments.lock().map(|v| v.clone()).unwrap_or_default();
         assert_eq!(requests.len(), 2 * usize::from(ENABLED));
         if ENABLED {
-            assert_eq!(requests[0].caption.as_deref(), Some("two files"));
+            assert_eq!(
+                requests[0].caption.as_ref().map(|c| c.body.as_str()),
+                Some("two files")
+            );
             assert_eq!(requests[0].name, "one.txt");
             assert_eq!(requests[1].caption, None, "only the first carries it");
             assert_eq!(requests[1].name, "two.txt");

@@ -13,7 +13,7 @@ use booplet_core::features::RoomCapabilities;
 use booplet_core::roomlist::preview_line;
 use booplet_core::util::preview_body;
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Outgoing};
 use crate::model::{
     Account, Avatar, Chat, Media, Member, Msg, Network, Reaction, ReplyRef, Tick, inbox_order,
 };
@@ -1135,7 +1135,7 @@ impl Backend for MockBackend {
         true
     }
 
-    fn edit(&self, _chat_id: &str, _msg_id: &str, _body: &str) -> bool {
+    fn edit(&self, _chat_id: &str, _msg_id: &str, _outgoing: &Outgoing) -> bool {
         true
     }
 

@@ -242,9 +242,15 @@ recovered from `formatted_body`, drawn as chips in the timeline, and highlighted
 when they name this account. The user's live pass is
 [docs/qa/ifp-mentions-live.md](qa/ifp-mentions-live.md); as of 2026-11-22 the
 write build has not been run against the account by an agent, so the
-network-notification half is awaiting that check. Refinements (booplet-n6t): a
-mention in an attachment caption or an edit still sends only the plain text, and
-a failed-send retry falls back to the plain body.
+network-notification half is awaiting that check.
+
+The rich shape is not text-send only (booplet-n6t): an attachment caption (the
+MSC2530 caption on the media event, or the split `m.text` when the bridge rejects
+captions), an edit (`m.new_content`) and the re-queue fallback of a failed-send
+retry all carry the same `formatted_body`/`m.mentions` pair under the same
+`formatting.user_link` gate. Entering edit mode re-seeds an existing mention as a
+pill, so saving an unchanged edit does not silently strip it. The wire half is
+tested on `MatrixMockServer` in `ui-model/tests/live_write.rs`.
 
 ## New chat (start a DM)
 

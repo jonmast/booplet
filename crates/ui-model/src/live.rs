@@ -476,11 +476,19 @@ impl LiveBackend {
 
     /// Retry a failed echo in place (same transaction id). If the queue cannot
     /// be unwedged, fall back to dropping the failed echo and sending the same
-    /// text again, so a press is never a dead end.
+    /// message again, so a press is never a dead end.
     ///
-    /// `body`/`reply_to` come from the row the user pressed: they are only used
-    /// by the fallback, never by the in-place retry.
-    fn spawn_retry(&self, chat_id: &str, txn_id: &str, body: &str, reply_to: Option<&str>) -> bool {
+    /// `outgoing` comes from the row the user pressed (body, mention pills and
+    /// reply target). It is only used by the fallback, never by the in-place
+    /// retry, and the fallback goes through `send_outgoing`, so a mention keeps
+    /// its `formatted_body`/`m.mentions` pair instead of degrading to the plain
+    /// body.
+    fn spawn_retry(
+        &self,
+        chat_id: &str,
+        txn_id: &str,
+        outgoing: &crate::backend::Outgoing,
+    ) -> bool {
         let Some((timeline, handle)) = self.shared.open.lock().ok().and_then(|mut slot| {
             let open = slot.as_mut()?;
             if open.room_id != chat_id {
@@ -492,21 +500,13 @@ impl LiveBackend {
         }) else {
             return false;
         };
-        let body = body.to_owned();
-        let reply = reply_to.map(str::to_owned);
+        let outgoing = outgoing.clone();
         let events = self.shared.events.clone();
         self.rt.spawn(async move {
             if let Err(e) = crate::live_write::retry(&timeline, &handle).await {
                 trace(format_args!("send: retry could not unwedge: {e}"));
                 let _ = handle.abort().await;
-                let request = match reply.as_deref() {
-                    Some(event_id) => crate::live_write::Request::Reply {
-                        body: &body,
-                        event_id,
-                    },
-                    None => crate::live_write::Request::Text(&body),
-                };
-                if let Err(e) = request.send(&timeline).await {
+                if let Err(e) = crate::live_write::send_outgoing(&timeline, &outgoing).await {
                     trace(format_args!("send: retry resend failed: {e}"));
                     events.send(BackendEvent::Notice("Could not retry the message".into()));
                 }
@@ -538,7 +538,7 @@ impl LiveBackend {
                 mime: &request.mime,
                 path: request.path.as_deref(),
                 bytes: request.bytes.as_deref(),
-                caption: request.caption.as_deref(),
+                caption: request.caption.as_ref(),
                 in_reply_to: request.reply_to.as_deref(),
                 txn: &request.txn,
             };
@@ -724,7 +724,7 @@ impl LiveBackend {
     }
 
     /// Edit one of this account's own messages on the open timeline.
-    fn spawn_edit(&self, chat_id: &str, msg_id: &str, body: &str) -> bool {
+    fn spawn_edit(&self, chat_id: &str, msg_id: &str, outgoing: &crate::backend::Outgoing) -> bool {
         let Some((room_id, timeline)) = self.open_room() else {
             return false;
         };
@@ -732,10 +732,10 @@ impl LiveBackend {
             return false;
         }
         let msg_id = msg_id.to_owned();
-        let body = body.to_owned();
+        let outgoing = outgoing.clone();
         let events = self.shared.events.clone();
         self.rt.spawn(async move {
-            if let Err(e) = crate::live_write::edit_message(&timeline, &msg_id, &body).await {
+            if let Err(e) = crate::live_write::edit_message(&timeline, &msg_id, &outgoing).await {
                 trace(format_args!("edit: {e}"));
                 events.send(BackendEvent::Notice("Could not edit the message".into()));
             }
@@ -1361,14 +1361,14 @@ impl Backend for LiveBackend {
         });
     }
 
-    fn retry_send(&self, chat_id: &str, txn_id: &str, body: &str, reply_to: Option<&str>) -> bool {
+    fn retry_send(&self, chat_id: &str, txn_id: &str, outgoing: &crate::backend::Outgoing) -> bool {
         #[cfg(feature = "live-write")]
         {
-            self.spawn_retry(chat_id, txn_id, body, reply_to)
+            self.spawn_retry(chat_id, txn_id, outgoing)
         }
         #[cfg(not(feature = "live-write"))]
         {
-            let _ = (chat_id, txn_id, body, reply_to);
+            let _ = (chat_id, txn_id, outgoing);
             false
         }
     }
@@ -1433,14 +1433,14 @@ impl Backend for LiveBackend {
         }
     }
 
-    fn edit(&self, chat_id: &str, msg_id: &str, body: &str) -> bool {
+    fn edit(&self, chat_id: &str, msg_id: &str, outgoing: &crate::backend::Outgoing) -> bool {
         #[cfg(feature = "live-write")]
         {
-            self.spawn_edit(chat_id, msg_id, body)
+            self.spawn_edit(chat_id, msg_id, outgoing)
         }
         #[cfg(not(feature = "live-write"))]
         {
-            let _ = (chat_id, msg_id, body);
+            let _ = (chat_id, msg_id, outgoing);
             false
         }
     }

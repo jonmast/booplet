@@ -160,7 +160,7 @@ pub async fn send_reply(
         .map_err(|e| SendError::new(format!("reply: {e}")))
 }
 
-/// Send a composed message, with mention pills, as one `m.room.message`.
+/// One outgoing message's text content and its `m.mentions`.
 ///
 /// A mention is the pair bridgev2's connectors read: `formatted_body` with a
 /// `matrix.to` user anchor, and `m.mentions.user_ids` naming the same id. The
@@ -168,6 +168,31 @@ pub async fn send_reply(
 /// `formatting.user_link`; a bridge that does not advertise it (GMessages/SMS
 /// reads only `body`) gets the plain body with the display names, so the
 /// message still arrives and the mention degrades instead of being refused.
+///
+/// A pill whose id the server would reject is not a mention; without at least
+/// one valid id the plain body is the honest event. Every rich-text write
+/// ([`send_outgoing`], an attachment caption, [`edit_message`]) builds its
+/// content here, so all of them carry the same pair.
+fn outgoing_text(
+    outgoing: &crate::backend::Outgoing,
+    caps: &booplet_core::features::RoomCapabilities,
+) -> (TextMessageEventContent, Option<Mentions>) {
+    let ids: Vec<OwnedUserId> = outgoing
+        .user_ids()
+        .iter()
+        .filter_map(|id| OwnedUserId::try_from(id.as_str()).ok())
+        .collect();
+    if ids.is_empty() || !caps.formatting.user_link {
+        return (TextMessageEventContent::plain(outgoing.body.clone()), None);
+    }
+    let html = booplet_core::mentions::formatted_body(&outgoing.body, &outgoing.pills);
+    (
+        TextMessageEventContent::html(outgoing.body.clone(), html),
+        Some(Mentions::with_user_ids(ids)),
+    )
+}
+
+/// Send a composed message, with mention pills, as one `m.room.message`.
 ///
 /// The reply relation, when present, is matrix-sdk's own rich-reply builder so
 /// the spec's fallback quote and
@@ -184,24 +209,9 @@ pub async fn send_outgoing(
     if !caps.text {
         return Err(SendError::new("this chat does not accept text messages"));
     }
-    // A pill whose id the server would reject is not a mention; without at
-    // least one valid id the plain body is the honest event.
-    let ids: Vec<OwnedUserId> = outgoing
-        .user_ids()
-        .iter()
-        .filter_map(|id| OwnedUserId::try_from(id.as_str()).ok())
-        .collect();
-    let rich = !ids.is_empty() && caps.formatting.user_link;
-    let text = if rich {
-        let html = booplet_core::mentions::formatted_body(&outgoing.body, &outgoing.pills);
-        TextMessageEventContent::html(outgoing.body.clone(), html)
-    } else {
-        TextMessageEventContent::plain(outgoing.body.clone())
-    };
+    let (text, mentions) = outgoing_text(outgoing, &caps);
     let mut content = RoomMessageEventContentWithoutRelation::new(MessageType::Text(text));
-    if rich {
-        content.mentions = Some(Mentions::with_user_ids(ids));
-    }
+    content.mentions = mentions;
     let content = match outgoing.reply_to.as_deref() {
         Some(in_reply_to) => {
             if !caps.reply {
@@ -259,15 +269,17 @@ pub async fn forward(
 ///
 /// Exactly one of `path`/`bytes` is set: a picked or dropped file is read at
 /// send time, a pasted PNG travels as bytes. The caption is the composer's
-/// draft; `txn` is the UI's transaction id so the local echo, the HTTP path id
-/// and the retry all name the same attempt.
+/// draft as an [`Outgoing`](crate::backend::Outgoing) (body plus mention pill
+/// ranges); its `reply_to` is unused — the media event's reply relation is
+/// `in_reply_to`. `txn` is the UI's transaction id so the local echo, the HTTP
+/// path id and the retry all name the same attempt.
 #[derive(Clone, Copy, Debug)]
 pub struct Upload<'a> {
     pub name: &'a str,
     pub mime: &'a str,
     pub path: Option<&'a Path>,
     pub bytes: Option<&'a [u8]>,
-    pub caption: Option<&'a str>,
+    pub caption: Option<&'a crate::backend::Outgoing>,
     pub in_reply_to: Option<&'a str>,
     pub txn: &'a str,
 }
@@ -296,11 +308,15 @@ impl Upload<'_> {
 /// The room's `com.beeper.room_features` gates the media type and the caption:
 /// when the type's `caption` is not supported (gmessages RCS advertises `-2`),
 /// the upload goes without an MSC2530 caption and the caption follows as its
-/// own `m.text` in the same send queue.
+/// own `m.text` in the same send queue. The caption is an
+/// [`Outgoing`](crate::backend::Outgoing), so a mention in it keeps its pill on
+/// either shape.
 pub async fn send_attachment(timeline: &Timeline, upload: &Upload<'_>) -> Result<(), SendError> {
-    let caption = upload.caption.filter(|caption| !caption.trim().is_empty());
+    let caption = upload
+        .caption
+        .filter(|caption| !caption.body.trim().is_empty());
     if let Some(caption) = caption {
-        check_body(caption)?;
+        check_body(&caption.body)?;
     }
     // `com.beeper.room_features` decides both whether the media type is
     // accepted and whether the caption may ride on it. bridgev2 rejects an
@@ -338,7 +354,12 @@ pub async fn send_attachment(timeline: &Timeline, upload: &Upload<'_>) -> Result
         .map_err(|_| SendError::new("the attachment has an invalid MIME type"))?;
     let mut config = AttachmentConfig::default();
     if let Some(caption) = caption.filter(|_| !split_caption) {
-        config.caption = Some(TextMessageEventContent::plain(caption.to_owned()));
+        // The caption is a message body like any other: a mention pill rides it
+        // as `formatted_body` plus `m.mentions`, gated on `formatting.user_link`
+        // exactly as a text send is.
+        let (text, mentions) = outgoing_text(caption, &caps);
+        config.caption = Some(text);
+        config.mentions = mentions;
     }
     if let Some(in_reply_to) = upload.in_reply_to {
         let event_id = OwnedEventId::try_from(in_reply_to)
@@ -361,8 +382,9 @@ pub async fn send_attachment(timeline: &Timeline, upload: &Upload<'_>) -> Result
         // while the image is wedged). It gets its own event and its own
         // transaction id; only the image carries the reply relation. Everything
         // that can fail on content (length, MIME, target) was checked before
-        // the image was queued.
-        send_text(timeline, caption).await?;
+        // the image was queued. Sending it through `send_outgoing` keeps its
+        // mention pills (and the same user-link gate) on this path too.
+        send_outgoing(timeline, caption).await?;
     }
     Ok(())
 }
@@ -441,22 +463,27 @@ fn check_reaction_key(key: &str) -> Result<(), SendError> {
 /// Replace the text of this account's own message `event_id`.
 ///
 /// The item must be in the open timeline, be the signed-in user's, and be an
-/// editable message; anything else is refused locally with no request.
+/// editable message; anything else is refused locally with no request. The new
+/// body travels as an [`Outgoing`](crate::backend::Outgoing), so a mention in
+/// the edited text keeps its `formatted_body`/`m.mentions` pair inside
+/// `m.new_content` (the event a bridge applies) under the same
+/// `formatting.user_link` gate as a new send.
 pub async fn edit_message(
     timeline: &Timeline,
     event_id: &str,
-    body: &str,
+    outgoing: &crate::backend::Outgoing,
 ) -> Result<(), SendError> {
-    check_body(body)?;
-    if !capabilities(timeline).await.edit {
+    check_body(&outgoing.body)?;
+    let caps = capabilities(timeline).await;
+    if !caps.edit {
         return Err(SendError::new("this chat does not accept edits"));
     }
     let event_id = OwnedEventId::try_from(event_id)
         .map_err(|_| SendError::new("the edit target is not an event id"))?;
     check_own(timeline, &event_id, true).await?;
-    let content = RoomMessageEventContentWithoutRelation::new(MessageType::Text(
-        TextMessageEventContent::plain(body.to_owned()),
-    ));
+    let (text, mentions) = outgoing_text(outgoing, &caps);
+    let mut content = RoomMessageEventContentWithoutRelation::new(MessageType::Text(text));
+    content.mentions = mentions;
     timeline
         .edit(
             &TimelineEventItemId::EventId(event_id),

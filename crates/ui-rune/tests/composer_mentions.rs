@@ -284,3 +284,33 @@ fn a_mention_popup_hugs_the_caret_and_the_draft_keeps_focus() {
     );
     assert!(rt.state.composer.focused, "the picker never takes focus");
 }
+
+/// Editing a row that carries a mention re-seeds the pill: an edit that leaves
+/// the token alone keeps it a mention instead of sending the bare display name.
+#[test]
+fn entering_edit_mode_restores_the_rows_mention_pill() {
+    use booplet_ui_model::model::{Mention, Msg};
+
+    let mut rt = runtime();
+    let mut msg = Msg::new("$edit-me", "You", "Hi Alice, ping", true, 0);
+    msg.mentions = vec![Mention {
+        start: 3,
+        end: 8,
+        user_id: "@alice:example.org".into(),
+        mine: false,
+    }];
+    let id = msg.id.clone();
+    rt.update(|s, tx| {
+        s.timeline = vec![msg];
+        s.update(AppMsg::EditMessage(id), tx);
+    });
+    rt.frame(1.0 / 60.0);
+
+    assert!(rt.state.mode.is_some(), "the composer enters edit mode");
+    assert_eq!(rt.state.composer.text, "Hi Alice, ping");
+    assert_eq!(
+        pills(&rt),
+        vec![(3..8, "@alice:example.org".to_string())],
+        "the existing mention is a pill again"
+    );
+}

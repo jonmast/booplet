@@ -38,7 +38,11 @@ pub const DEFAULT_MAX_UPLOAD: u64 = 50 * 1024 * 1024;
 ///
 /// Plain data, like [`MediaRequest`]: the UI owns the staged file (a picked
 /// path or a pasted PNG's bytes), the caption and the transaction id, and the
-/// live adapter turns it into one queued media event. The mock never uploads.
+/// live adapter turns it into one queued media event. The caption is an
+/// [`Outgoing`] so an `@` mention in it keeps its pill ranges (the transport
+/// builds the same `formatted_body`/`m.mentions` pair a text send carries); its
+/// `reply_to` is unused — the media event's relation is this request's
+/// `reply_to`. The mock never uploads.
 #[derive(Clone, Debug)]
 pub struct AttachmentRequest {
     pub chat_id: String,
@@ -46,7 +50,7 @@ pub struct AttachmentRequest {
     pub mime: String,
     pub path: Option<std::path::PathBuf>,
     pub bytes: Option<Arc<[u8]>>,
-    pub caption: Option<String>,
+    pub caption: Option<Outgoing>,
     pub reply_to: Option<String>,
     /// The UI's transaction id, so the local echo and a retry name one attempt.
     pub txn: String,
@@ -475,17 +479,12 @@ pub trait Backend {
     }
 
     /// Retry the failed local echo identified by `txn_id` in place (same
-    /// transaction id, so the homeserver de-duplicates it). `body`/`reply_to`
-    /// are the row's own content, used only by a live-write fallback that has to
-    /// re-queue instead of unwedging. Live-send only; the mock retries by
+    /// transaction id, so the homeserver de-duplicates it). `outgoing` is the
+    /// row's own content (body, mention pills, reply target), used only by a
+    /// live-write fallback that has to re-queue instead of unwedging, so a
+    /// mention keeps its rich shape. Live-send only; the mock retries by
     /// restarting its own tick walk.
-    fn retry_send(
-        &self,
-        _chat_id: &str,
-        _txn_id: &str,
-        _body: &str,
-        _reply_to: Option<&str>,
-    ) -> bool {
+    fn retry_send(&self, _chat_id: &str, _txn_id: &str, _outgoing: &Outgoing) -> bool {
         false
     }
 
@@ -549,8 +548,9 @@ pub trait Backend {
 
     /// Edit one of this account's own messages. The mock edits its local row;
     /// a live-write backend sends one `m.replace` and lets the timeline echo
-    /// update the row.
-    fn edit(&self, _chat_id: &str, _msg_id: &str, _body: &str) -> bool {
+    /// update the row. `outgoing` carries the new body and its mention pills, so
+    /// an edit's `m.new_content` keeps the same rich shape a send has.
+    fn edit(&self, _chat_id: &str, _msg_id: &str, _outgoing: &Outgoing) -> bool {
         false
     }
 

@@ -389,6 +389,387 @@ async fn a_room_without_user_link_capability_gets_the_plain_body() {
     );
 }
 
+// ---------------------------------------------------------------------------
+// booplet-n6t: mention pills beyond a plain text send (caption, edit, retry)
+// ---------------------------------------------------------------------------
+
+/// A mention in an attachment caption rides the media event like any other
+/// message body: `formatted_body` plus `m.mentions`, with the display name in
+/// `body` (the caption), under the room's `formatting.user_link` gate.
+#[tokio::test]
+async fn an_attachment_caption_mention_carries_the_pill_and_m_mentions() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let _stream = timeline.subscribe().await;
+    mock_upload_limit(&server, 1024).await;
+    server
+        .mock_upload()
+        .ok(mxc_uri!("mxc://example.org/caption-mention"))
+        .expect(1)
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$caption-mention"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let caption = Outgoing::with_mentions(
+        "Hi Alice, look",
+        vec![booplet_core::mentions::range(3, 8, "@alice:example.org")],
+        None,
+    );
+    send_attachment(
+        &timeline,
+        &Upload {
+            name: "holiday.png",
+            mime: "image/png",
+            path: None,
+            bytes: Some(b"\x89PNG fake bytes for the caption"),
+            caption: Some(&caption),
+            in_reply_to: None,
+            txn: "txn-caption-mention",
+        },
+    )
+    .await
+    .expect("queue the captioned picture");
+
+    wait_for_sends(&server, 1).await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 1, "one media event carries the caption");
+    let body = &sends[0].1;
+    assert_eq!(body["msgtype"], json!("m.image"), "body={body}");
+    assert_eq!(body["body"], json!("Hi Alice, look"), "body={body}");
+    assert_eq!(body["filename"], json!("holiday.png"), "body={body}");
+    assert_eq!(body["format"], json!("org.matrix.custom.html"), "{body}");
+    assert_eq!(
+        body["formatted_body"],
+        json!("Hi <a href=\"https://matrix.to/#/@alice:example.org\">Alice</a>, look"),
+        "the caption's pill is an anchor: {body}"
+    );
+    assert_eq!(
+        body["m.mentions"]["user_ids"],
+        json!(["@alice:example.org"]),
+        "bridgev2 gates the caption pill on m.mentions: {body}"
+    );
+    assert_no_receipts_or_typing(&server).await;
+}
+
+/// The same caption in a room with no user links degrades to the plain body:
+/// the display name is what GMessages/SMS reads.
+#[tokio::test]
+async fn a_caption_in_a_room_without_user_links_gets_the_plain_body() {
+    let (server, room) = setup_with_features(Some(json!({
+        "file": {"m.image": {"caption": 2}},
+        "formatting": {"bold": 2}
+    })))
+    .await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    mock_upload_limit(&server, 1024).await;
+    server
+        .mock_upload()
+        .ok(mxc_uri!("mxc://example.org/caption-plain"))
+        .expect(1)
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$caption-plain"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let caption = Outgoing::with_mentions(
+        "Hi Alice, look",
+        vec![booplet_core::mentions::range(3, 8, "@alice:example.org")],
+        None,
+    );
+    send_attachment(
+        &timeline,
+        &Upload {
+            name: "holiday.png",
+            mime: "image/png",
+            path: None,
+            bytes: Some(b"\x89PNG fake bytes for the plain caption"),
+            caption: Some(&caption),
+            in_reply_to: None,
+            txn: "txn-caption-plain",
+        },
+    )
+    .await
+    .expect("queue the captioned picture");
+
+    wait_for_sends(&server, 1).await;
+    let body = &send_requests(&server).await[0].1;
+    assert_eq!(body["body"], json!("Hi Alice, look"), "{body}");
+    assert!(
+        body.get("formatted_body").is_none(),
+        "no user links means no anchor: {body}"
+    );
+    assert!(
+        body.get("m.mentions").is_none(),
+        "no user links means no mention: {body}"
+    );
+}
+
+/// A bridge that rejects MSC2530 captions gets the picture plus the caption as
+/// its own text event; the split caption keeps the mention's rich shape.
+#[tokio::test]
+async fn a_split_caption_mention_keeps_its_pill() {
+    let (server, room) = setup_with_features(Some(json!({
+        "file": {"m.image": {"caption": -2}},
+        "formatting": {"user_link": 2}
+    })))
+    .await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    mock_upload_limit(&server, 1024).await;
+    server
+        .mock_upload()
+        .ok(mxc_uri!("mxc://example.org/caption-split-mention"))
+        .expect(1)
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$split-picture"))
+        .up_to_n_times(1)
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$split-caption"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let caption = Outgoing::with_mentions(
+        "Hi Alice, look",
+        vec![booplet_core::mentions::range(3, 8, "@alice:example.org")],
+        None,
+    );
+    send_attachment(
+        &timeline,
+        &Upload {
+            name: "holiday.png",
+            mime: "image/png",
+            path: None,
+            bytes: Some(b"\x89PNG fake bytes for the split mention"),
+            caption: Some(&caption),
+            in_reply_to: None,
+            txn: "txn-split-caption-mention",
+        },
+    )
+    .await
+    .expect("queue the picture and its caption");
+
+    wait_for_sends(&server, 2).await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 2, "picture then caption: {sends:?}");
+    assert_eq!(sends[0].1["msgtype"], json!("m.image"), "{}", sends[0].1);
+    let caption = &sends[1].1;
+    assert_eq!(caption["msgtype"], json!("m.text"), "{caption}");
+    assert_eq!(caption["body"], json!("Hi Alice, look"), "{caption}");
+    assert_eq!(
+        caption["formatted_body"],
+        json!("Hi <a href=\"https://matrix.to/#/@alice:example.org\">Alice</a>, look"),
+        "the split caption keeps the pill: {caption}"
+    );
+    assert_eq!(
+        caption["m.mentions"]["user_ids"],
+        json!(["@alice:example.org"]),
+        "{caption}"
+    );
+}
+
+/// An edit's `m.new_content` carries the same pair: the new body with its
+/// mention as `formatted_body` plus `m.mentions`.
+#[tokio::test]
+async fn an_edit_mention_lands_in_new_content_with_m_mentions() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let _stream = timeline.subscribe().await;
+    let own = room.client().user_id().expect("own user").to_owned();
+    let factory = EventFactory::new().room(room.room_id()).sender(&own);
+    server
+        .sync_room(
+            &room.client(),
+            JoinedRoomBuilder::new(room.room_id()).add_timeline_event(
+                factory
+                    .text_msg("hi alice")
+                    .event_id(event_id!("$editable-mention"))
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    wait_for_item(&timeline, "$editable-mention").await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$edit-mention"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let outgoing = Outgoing::with_mentions(
+        "Hi Alice, ping",
+        vec![booplet_core::mentions::range(3, 8, "@alice:example.org")],
+        None,
+    );
+    edit_message(&timeline, "$editable-mention", &outgoing)
+        .await
+        .expect("edit with a mention");
+
+    wait_for_path(&server, "/send/m.room.message/").await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 1, "an edit is one event");
+    let body = &sends[0].1;
+    assert_eq!(
+        body["m.relates_to"],
+        json!({ "rel_type": "m.replace", "event_id": "$editable-mention" }),
+        "the edit names its target: {body}"
+    );
+    let new_content = &body["m.new_content"];
+    assert_eq!(new_content["body"], json!("Hi Alice, ping"), "{body}");
+    assert_eq!(
+        new_content["formatted_body"],
+        json!("Hi <a href=\"https://matrix.to/#/@alice:example.org\">Alice</a>, ping"),
+        "m.new_content carries the pill: {body}"
+    );
+    assert_eq!(
+        new_content["m.mentions"]["user_ids"],
+        json!(["@alice:example.org"]),
+        "m.new_content carries m.mentions: {body}"
+    );
+    assert_no_receipts_or_typing(&server).await;
+}
+
+/// An edit in a room with no user links degrades to the plain body, like a send.
+#[tokio::test]
+async fn an_edit_in_a_room_without_user_links_gets_the_plain_body() {
+    let (server, room) = setup_with_features(Some(json!({
+        "edit": 2,
+        "formatting": {"bold": 2}
+    })))
+    .await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let _stream = timeline.subscribe().await;
+    let own = room.client().user_id().expect("own user").to_owned();
+    let factory = EventFactory::new().room(room.room_id()).sender(&own);
+    server
+        .sync_room(
+            &room.client(),
+            JoinedRoomBuilder::new(room.room_id()).add_timeline_event(
+                factory
+                    .text_msg("hi alice")
+                    .event_id(event_id!("$editable-plain"))
+                    .into_raw_sync(),
+            ),
+        )
+        .await;
+    wait_for_item(&timeline, "$editable-plain").await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$edit-plain"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let outgoing = Outgoing::with_mentions(
+        "Hi Alice, ping",
+        vec![booplet_core::mentions::range(3, 8, "@alice:example.org")],
+        None,
+    );
+    edit_message(&timeline, "$editable-plain", &outgoing)
+        .await
+        .expect("edit");
+
+    wait_for_path(&server, "/send/m.room.message/").await;
+    let body = &send_requests(&server).await[0].1;
+    assert_eq!(body["m.new_content"]["body"], json!("Hi Alice, ping"));
+    assert!(
+        body["m.new_content"].get("formatted_body").is_none(),
+        "no user links means no anchor: {body}"
+    );
+    assert!(
+        body["m.new_content"].get("m.mentions").is_none(),
+        "no user links means no mention: {body}"
+    );
+}
+
+/// Retrying a failed mention send keeps the rich content: the in-place retry
+/// re-sends the queued event (same transaction id), so `formatted_body` and
+/// `m.mentions` are byte-for-byte the first attempt's.
+#[tokio::test]
+async fn a_failed_mention_send_retries_with_the_same_rich_content() {
+    let (server, room) = setup().await;
+    let timeline = room.timeline_builder().build().await.expect("timeline");
+    let (_items, mut stream) = timeline.subscribe().await;
+    server
+        .mock_room_send()
+        .error_too_large()
+        .up_to_n_times(1)
+        .mount()
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$retried-mention"))
+        .expect(1)
+        .mount()
+        .await;
+
+    let outgoing = Outgoing::with_mentions(
+        "Hi Alice, ping",
+        vec![booplet_core::mentions::range(3, 8, "@alice:example.org")],
+        None,
+    );
+    let handle = send_outgoing(&timeline, &outgoing).await.expect("queue");
+    let (txn, _) = first_local_echo(&mut stream).await;
+    assert!(!txn.is_empty());
+
+    let failed = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let diffs = stream.next().await?;
+            for diff in diffs {
+                if let VectorDiff::Set { value, .. } = diff
+                    && let Some(event) = value.as_event()
+                    && event.transaction_id().is_some_and(|id| id.as_str() == txn)
+                    && matches!(
+                        event.send_state(),
+                        Some(matrix_sdk_ui::timeline::EventSendState::SendingFailed { .. })
+                    )
+                {
+                    return Some(());
+                }
+            }
+        }
+    })
+    .await;
+    assert!(failed.is_ok_and(|r| r.is_some()), "failed echo timeout");
+
+    wait_for_sends(&server, 1).await;
+    retry(&timeline, &handle).await.expect("unwedge the send");
+
+    wait_for_sends(&server, 2).await;
+    let sends = send_requests(&server).await;
+    assert_eq!(sends.len(), 2, "one failed + one retried send");
+    assert_eq!(
+        sends[0].0, sends[1].0,
+        "the retry reuses the transaction id"
+    );
+    let retried = &sends[1].1;
+    assert_eq!(retried["body"], json!("Hi Alice, ping"), "{retried}");
+    assert_eq!(
+        retried["formatted_body"],
+        json!("Hi <a href=\"https://matrix.to/#/@alice:example.org\">Alice</a>, ping"),
+        "the retry keeps the pill: {retried}"
+    );
+    assert_eq!(
+        retried["m.mentions"]["user_ids"],
+        json!(["@alice:example.org"]),
+        "the retry keeps m.mentions: {retried}"
+    );
+}
+
 #[tokio::test]
 async fn a_reply_carries_the_spec_in_reply_to_relation() {
     let (server, room) = setup().await;
@@ -694,7 +1075,7 @@ async fn an_attachment_uploads_once_with_its_caption_and_filename() {
             mime: "text/plain",
             path: None,
             bytes: Some(b"hello attachment"),
-            caption: Some("the caption"),
+            caption: Some(&Outgoing::plain("the caption", None)),
             in_reply_to: None,
             txn: "txn-attachment-1",
         },
@@ -733,7 +1114,7 @@ async fn a_too_large_file_is_refused_before_any_upload() {
             mime: "application/octet-stream",
             path: None,
             bytes: Some(b"more than two bytes"),
-            caption: Some("should not leave"),
+            caption: Some(&Outgoing::plain("should not leave", None)),
             in_reply_to: None,
             txn: "txn-too-large",
         },
@@ -780,7 +1161,7 @@ async fn a_failed_upload_retries_the_same_transaction_id() {
             mime: "image/png",
             path: None,
             bytes: Some(b"\x89PNG fake bytes for the path"),
-            caption: Some("retry me"),
+            caption: Some(&Outgoing::plain("retry me", None)),
             in_reply_to: None,
             txn: "txn-retry-attachment",
         },
@@ -1067,7 +1448,7 @@ async fn a_rejected_caption_is_split_into_the_picture_and_a_text_message() {
             mime: "image/png",
             path: None,
             bytes: Some(b"\x89PNG fake bytes for the split"),
-            caption: Some("on the beach"),
+            caption: Some(&Outgoing::plain("on the beach", None)),
             in_reply_to: None,
             txn: "txn-split-caption",
         },
@@ -1143,7 +1524,7 @@ async fn an_accepted_caption_stays_one_msc2530_event() {
             mime: "image/png",
             path: None,
             bytes: Some(b"\x89PNG fake bytes for SMS"),
-            caption: Some("on the beach"),
+            caption: Some(&Outgoing::plain("on the beach", None)),
             in_reply_to: None,
             txn: "txn-msc2530",
         },
@@ -1189,7 +1570,7 @@ async fn unsupported_actions_are_refused_before_any_request() {
             .is_err_and(|e| e.message().contains("reactions")),
         "a reaction is refused: {refused:?}"
     );
-    let refused = edit_message(&timeline, "$original", "rewritten").await;
+    let refused = edit_message(&timeline, "$original", &Outgoing::plain("rewritten", None)).await;
     assert!(
         refused
             .as_ref()
@@ -1520,7 +1901,7 @@ async fn editing_a_message_from_somebody_else_is_refused_before_any_request() {
         .await;
     wait_for_item(&timeline, "$bobs").await;
 
-    let refused = edit_message(&timeline, "$bobs", "rewritten").await;
+    let refused = edit_message(&timeline, "$bobs", &Outgoing::plain("rewritten", None)).await;
     assert!(refused.is_err(), "another sender's message is not editable");
     let refused = redact_message(&timeline, "$bobs").await;
     assert!(
@@ -1591,7 +1972,7 @@ async fn editing_your_own_message_sends_an_m_replace() {
         .mount()
         .await;
 
-    edit_message(&timeline, "$editable", "fixed")
+    edit_message(&timeline, "$editable", &Outgoing::plain("fixed", None))
         .await
         .expect("edit");
 

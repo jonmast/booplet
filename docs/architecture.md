@@ -364,7 +364,12 @@ bounded at 64. matrix-sdk-ui's timeline owns the local echo, so there is no seco
 A mention send carries `formatted_body` (`<a href="https://matrix.to/#/@…">Name</a>`)
 plus `m.mentions.user_ids` when the room advertises `formatting.user_link`; a
 bridge without it gets the plain body, which is the only shape GMessages reads
-(research: [`ifp-mentions.md`](research/ifp-mentions.md)). `SendRejected`
+(research: [`ifp-mentions.md`](research/ifp-mentions.md)). The same pair rides an
+attachment caption (the media event's `caption`/`mentions`, or the split
+`m.text`), an edit's `m.new_content` and the re-queue fallback of a failed-send
+retry: all of them take an `Outgoing` (body plus pill ranges) and build their
+text through one `outgoing_text` helper, so the gate cannot drift between paths
+(booplet-n6t). `SendRejected`
 and `AttachmentRejected` return the draft or the staged row when the queue refuses before an echo
 exists. `send_attachment` checks `load_or_fetch_max_upload_size()` before any bytes leave,
 refuses a media type the room does not list, and on a type whose `caption` level is

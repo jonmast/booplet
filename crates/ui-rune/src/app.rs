@@ -3618,11 +3618,28 @@ impl AppState {
         if self.backend.is_live() {
             let chat_id = self.selected.clone();
             let is_media = msg.media != booplet_ui_model::model::Media::None;
-            let (body, reply_to) = match self.timeline.iter().find(|m| m.id == msg_id) {
-                Some(msg) => (
-                    msg.body.clone(),
-                    msg.reply.as_ref().and_then(|r| r.event_id.clone()),
-                ),
+            // The row's own content, pills included: the retry's fallback
+            // re-queues it, and a mention must keep its rich shape there.
+            let outgoing = match self.timeline.iter().find(|m| m.id == msg_id) {
+                Some(msg) => {
+                    let reply_to = msg.reply.as_ref().and_then(|r| r.event_id.clone());
+                    let pills: Vec<booplet_core::mentions::PillRange> = msg
+                        .mentions
+                        .iter()
+                        .filter_map(|mention| {
+                            booplet_core::mentions::pill_at(
+                                &msg.body,
+                                mention.start..mention.end,
+                                &mention.user_id,
+                            )
+                        })
+                        .collect();
+                    booplet_ui_model::Outgoing::with_mentions(
+                        msg.body.clone(),
+                        booplet_core::mentions::sorted(pills),
+                        reply_to,
+                    )
+                }
                 None => return,
             };
             let accepted = if is_media {
@@ -3630,13 +3647,7 @@ impl AppState {
                 // unwedges that echo, same transaction id, no second upload.
                 crate::write_live::retry_attachment(&*self.backend, &chat_id, msg_id)
             } else {
-                crate::write_live::retry(
-                    &*self.backend,
-                    &chat_id,
-                    msg_id,
-                    &body,
-                    reply_to.as_deref(),
-                )
+                crate::write_live::retry(&*self.backend, &chat_id, msg_id, &outgoing)
             };
             if !accepted {
                 return;
@@ -4684,8 +4695,28 @@ impl AppState {
         }
         let mode = crate::compose_mode::Mode::edit(msg, self.composer.text.clone());
         let body = msg.body.clone();
+        let mentions = msg.mentions.clone();
         self.mode = Some(mode);
         self.composer.replace_text(body);
+        // Re-seed the row's mention pills: an edit that leaves them alone must
+        // keep the rich mention instead of sending the bare display name. The
+        // label is the text already in the body, so this only restores the mark.
+        for mention in mentions.iter().rev() {
+            let label = self
+                .composer
+                .text
+                .get(mention.start..mention.end)
+                .unwrap_or_default()
+                .to_owned();
+            if !mention.user_id.starts_with('@') || label.is_empty() {
+                continue;
+            }
+            self.composer.replace_with_pill(
+                mention.start..mention.end,
+                mention.user_id.clone(),
+                &label,
+            );
+        }
         self.composer.set_caret(self.composer.text.len());
         self.composer.focused = true;
         self.completion.close();
@@ -4744,7 +4775,8 @@ impl AppState {
             };
             if self.backend.is_live() {
                 let chat_id = self.selected.clone();
-                if !crate::write_live::submit_edit(&*self.backend, &chat_id, &msg_id, &body) {
+                let outgoing = self.outgoing(None);
+                if !crate::write_live::submit_edit(&*self.backend, &chat_id, &msg_id, &outgoing) {
                     self.mode = Some(mode);
                     self.toast("Could not edit this message — try again".into());
                     return;
@@ -4968,10 +5000,13 @@ impl AppState {
         if primary {
             self.note_typing(false);
         }
+        // The caption is the composer's draft as an `Outgoing`: an `@` mention
+        // in it keeps its pill ranges, so the media event (or the split text
+        // event) carries `formatted_body`/`m.mentions` exactly as a send does.
         let caption = if primary {
-            self.composer.text.trim().to_string()
+            self.outgoing(None)
         } else {
-            String::new()
+            booplet_ui_model::Outgoing::plain(String::new(), None)
         };
         let Some(chat) = self.selected_chat() else {
             if primary {
@@ -4995,7 +5030,7 @@ impl AppState {
                 &*self.backend,
                 &chat_id,
                 &staged,
-                (!caption.is_empty()).then_some(caption.as_str()),
+                (!caption.body.is_empty()).then_some(&caption),
                 reply_to.as_deref(),
                 &txn,
             ) {
@@ -5028,10 +5063,10 @@ impl AppState {
         let mut msg = Msg::new(
             txn.clone(),
             "You",
-            if caption.is_empty() {
+            if caption.body.is_empty() {
                 staged.name.clone()
             } else {
-                caption.clone()
+                caption.body.clone()
             },
             true,
             now,
@@ -5061,10 +5096,10 @@ impl AppState {
             self.upload = Some((txn, -1.0));
         }
         self.now = now;
-        let described = if caption.is_empty() {
+        let described = if caption.body.is_empty() {
             format!("{} (attachment)", staged.kind.label())
         } else {
-            caption.clone()
+            caption.body.clone()
         };
         let preview = crate::util::one_line(&preview_line(&described, None, true, chat_type), 120);
         if let Some(row) = self.chats.iter_mut().find(|c| c.id == chat_id) {
