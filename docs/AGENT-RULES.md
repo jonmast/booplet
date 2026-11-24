@@ -43,6 +43,13 @@ constraints live in [PLAN.md](../PLAN.md); build/check commands in [AGENTS.md](.
   `main` only when it builds and passes QA.
 - Commit small and often (provider outages lose uncommitted work).
 
+## Gates
+
+- `scripts/qa/check-live-write-tests.sh` (inside `nix develop`) runs the ui-rune unit tests with
+  `live-write` on. `cargo test --workspace` compiles the composer's live hand-offs out, so a
+  change to the send path can break them while every default-build gate stays green
+  (booplet-3fl). CI's tests job runs the same script.
+
 ## "If it compiles, it works"
 
 The user's heaviest-weighted criterion, from the runtime-only GTK crashes that drove the Rune

@@ -139,6 +139,11 @@ jobs:
         run: |
           nix develop -c cargo fetch --locked
           nix develop -c cargo test --locked --offline -p booplet-ui-model -p booplet-rune
+      # The composer's live-write hand-offs are compiled out of the run above.
+      # Keep the mock-backend unit tests under the feature green too (booplet-3fl).
+      - name: cargo test -p booplet-rune --features live-write --lib
+        run: |
+          nix develop -c scripts/qa/check-live-write-tests.sh --locked --offline
 
   clippy:
     name: clippy (crate lint denies)

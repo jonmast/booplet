@@ -359,12 +359,22 @@ mod tests {
     type Retried = Arc<Mutex<Vec<(String, String, booplet_ui_model::Outgoing)>>>;
     /// The edits the fake backend was handed: `(chat, message id, content)`.
     type Edits = Arc<Mutex<Vec<(String, String, booplet_ui_model::Outgoing)>>>;
+    /// One text send the fake backend was handed: `(chat, body, pills, reply_to)`.
+    /// Both outgoing methods record here, so a test asserts on the shape the
+    /// composer's real send path produces (`send_outgoing`), not only on the
+    /// reply helper's. Pills are byte ranges on the body.
+    type Sent = (
+        String,
+        String,
+        Vec<booplet_core::mentions::PillRange>,
+        Option<String>,
+    );
 
     /// A backend that *would* send, so the test proves the feature gate rather
     /// than a backend's own refusal. It records what the UI handed it.
     #[derive(Default)]
     struct GateBackend {
-        sent: Arc<Mutex<Vec<(String, String, Option<String>)>>>,
+        sent: Arc<Mutex<Vec<Sent>>>,
         retried: Retried,
         attachments: Arc<Mutex<Vec<AttachmentRequest>>>,
         retried_attachments: Arc<Mutex<Vec<(String, String)>>>,
@@ -401,7 +411,23 @@ mod tests {
         }
         fn send_with_reply(&self, chat_id: &str, body: &str, reply_to: Option<&str>) -> bool {
             if let Ok(mut sent) = self.sent.lock() {
-                sent.push((chat_id.into(), body.into(), reply_to.map(str::to_owned)));
+                sent.push((
+                    chat_id.into(),
+                    body.into(),
+                    Vec::new(),
+                    reply_to.map(str::to_owned),
+                ));
+            }
+            true
+        }
+        fn send_outgoing(&self, chat_id: &str, outgoing: &booplet_ui_model::Outgoing) -> bool {
+            if let Ok(mut sent) = self.sent.lock() {
+                sent.push((
+                    chat_id.into(),
+                    outgoing.body.clone(),
+                    outgoing.pills.clone(),
+                    outgoing.reply_to.clone(),
+                ));
             }
             true
         }
@@ -502,9 +528,7 @@ mod tests {
         }
     }
 
-    fn state_over(
-        backend: GateBackend,
-    ) -> (AppState, Arc<Mutex<Vec<(String, String, Option<String>)>>>) {
+    fn state_over(backend: GateBackend) -> (AppState, Arc<Mutex<Vec<Sent>>>) {
         let sent = backend.sent.clone();
         let mut state = AppState::with_backend_for_test(Rc::new(backend), None);
         state.composer.focused = true;
@@ -555,7 +579,11 @@ mod tests {
         );
         if ENABLED {
             assert_eq!(sent.first().map(|s| s.1.as_str()), Some("hello live"));
-            assert_eq!(sent.first().and_then(|s| s.2.as_deref()), None);
+            assert_eq!(sent.first().and_then(|s| s.3.as_deref()), None);
+            assert!(
+                sent.first().is_some_and(|s| s.2.is_empty()),
+                "a plain send carries no mention pills"
+            );
         } else {
             assert!(
                 state.toasts.iter().any(|t| t.text.contains("cannot send")),
@@ -722,7 +750,7 @@ mod tests {
         let sent = sent.lock().map(|s| s.clone()).unwrap_or_default();
         assert_eq!(sent.first().map(|s| s.1.as_str()), Some("hi there"));
         assert_eq!(
-            sent.first().and_then(|s| s.2.as_deref()),
+            sent.first().and_then(|s| s.3.as_deref()),
             Some("$original"),
             "the composer's reply mode becomes the Matrix reply relation"
         );
@@ -730,6 +758,35 @@ mod tests {
             state.timeline.is_empty(),
             "a live-write build waits for the SDK's own echo"
         );
+    }
+
+    /// The composer's real send path (`send_outgoing`) carries mention pills
+    /// through the gate. The fake records them, so a future change to the
+    /// composer cannot silently drop an `@` mention while the reply tests stay
+    /// green.
+    #[test]
+    fn a_mention_send_carries_its_pills_through_the_gate() {
+        let backend = GateBackend::default();
+        let sent = backend.sent.clone();
+        let outgoing = booplet_ui_model::Outgoing::with_mentions(
+            "hi @Maya",
+            vec![booplet_core::mentions::PillRange {
+                start: 3,
+                end: 8,
+                user_id: "@maya:example.org".into(),
+            }],
+            None,
+        );
+        let accepted = super::submit_outgoing(&backend, "room-a", &outgoing);
+        assert_eq!(accepted, ENABLED, "the live send path is feature-gated");
+        let sent = sent.lock().map(|s| s.clone()).unwrap_or_default();
+        assert_eq!(sent.len(), usize::from(ENABLED));
+        if ENABLED {
+            let row = sent.first().expect("the live build handed it over");
+            assert_eq!(row.1, "hi @Maya");
+            assert_eq!(row.2, outgoing.pills);
+            assert_eq!(row.3, None);
+        }
     }
 
     /// booplet-5gs on the live path: the SDK owns the echo, but the UI's draft

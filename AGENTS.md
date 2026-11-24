@@ -18,6 +18,8 @@ cargo fmt --check
 cargo test --workspace
 cargo clippy --workspace --all-targets
 scripts/check-readonly.sh
+# The composer's live-write unit tests: `--workspace` compiles the hand-offs out.
+cargo test -p booplet-rune --features live-write --lib
 ```
 
 `cargo fmt --check` covers the workspace crates only. Do not run `cargo fmt --all`: it
