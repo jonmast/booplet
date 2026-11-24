@@ -564,7 +564,7 @@ pub static ROWS: &[Shortcut] = &[
         Group::Timeline,
         When::Anywhere,
         "Open the selected message's media",
-        "The lightbox for a picture or clip; a voice note plays",
+        "The lightbox for a picture or clip; a voice note plays; a file saves",
     ),
     row(
         Action::OpenSelectedLink,

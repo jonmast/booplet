@@ -64,7 +64,8 @@ through the row's `on_secondary_press`, so pointer and keyboard cannot drift.
 | React | Open the menu (Ctrl+Shift+M) and Return on a quick reaction; **React…** opens the focused picker |
 | Forward | **Ctrl+Shift+M**, arrow to **Forward**, Return; the picker's own arrows and Return choose the chat (booplet-njt) |
 | Copy the text | **Ctrl+Shift+C** |
-| Open media | **Ctrl+Shift+O** — a picture/video/sticker opens the lightbox; a voice note plays/pauses |
+| Open media / save a file | **Ctrl+Shift+O** — a picture/video/sticker opens the lightbox; a voice note plays/pauses; a file attachment saves through the same handler as its card (booplet-x0u.2) |
+| Save a file attachment from the menu | **Ctrl+Shift+M**, arrow to **Save file**, Return (the item appears only on a file message) |
 | Open the first link | **Ctrl+Shift+H** |
 | Leave a live search window / page newer | **Escape** returns to the live tail with the composer writable; **Ctrl+Shift+N** (or the banner's **Newer** button) pages toward the newest messages without leaving the window; the affordance retires at the room's newest event (booplet-38b) |
 | Jump to a reply's original | Tab to the reply quote (a button) and press |
@@ -98,7 +99,6 @@ Rune itself also warns (debug builds) about an unnamed focusable control.
 
 | Issue | Gap |
 |---|---|
-| booplet-x0u.2 | A **file attachment** card's save/open is pointer-only; Ctrl+Shift+O toasts |
 | booplet-x0u.3 | **Voice-note** seeking and original download in the lightbox are pointer-only |
 | booplet-x0u.5 | **macOS** has not had a real-session pass (⌘ spellings, ring contrast, VoiceOver) |
 | booplet-x0u.6 | Shortcuts are **not user-remappable** (ux-spec parity) |
@@ -115,7 +115,8 @@ selected-message menu and Tab-visible inline buttons, not made groups.
 
 | File | What it proves |
 |---|---|
-| `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); the attachments menu (first item focused, arrows, Return stages a file, Escape returns to the composer); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, forward, reply+send, copy, open media, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
+| `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); the attachments menu (first item focused, arrows, Return stages a file, Escape returns to the composer); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, forward, reply+send, copy, open media, save a selected file, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
+| `tests/timeline_menu.rs` | The message menu's items per message kind, including **Save file** on a file (arrows reach it, Return runs the shared save handler), and the pointer/keyboard menu paths agreeing |
 | `tests/keys_shortcuts.rs` | Every chord parses and dispatches on Linux **and** macOS; every action applies; every chord presses through the runtime; no chord is bound twice where both rows can apply; the field's own chords stay in the field |
 | `tests/search.rs` | A live `/context` window is read-only with a banner; Escape closes the find bar, then a menu, then the window, one per press; Back to latest restores a writable composer; Ctrl+Shift+N pages toward the tail and retires the affordance at the room's newest event |
 | `tests/layout.rs` | The compact chat keeps the message-menu chord (the page is not a modal) |

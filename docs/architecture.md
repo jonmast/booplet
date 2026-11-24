@@ -70,6 +70,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `timeline_rows.rs` | row planning: sender runs, gaps, day dividers, galleries, reply targets |
 | `timeline_bubble.rs` | one bubble: quote, body/links, media variant, link card, meta, reactions, action bar |
 | `timeline_media.rs` | image/gallery/video/voice/sticker/file bubbles |
+| `file_save.rs` | saving a file attachment on demand (booplet-x0u.2): the card, the message menu and Ctrl+Shift+O share one handler; the original is fetched only when Save is pressed |
 | `timeline_reactions.rs` | reaction pills, the mine ring, the overflow chip |
 | `timeline_scroll.rs` | the scrollbar (Rune has none) |
 | `timeline_typing.rs` | the received typing indicator |
@@ -330,7 +331,11 @@ tested over recorded JSON in `ui-model/tests/live_mapping.rs`.
   The view paints through `AppState::{bubble_image, preview_image, avatar_image}`. Live inbox
   room avatars use the same pipeline (`tests/inbox_avatar.rs`).
 - `live_media` fetches a thumbnail with a fallback to the full file. `Fetch::ThumbnailOnly`
-  (used by the lightbox filmstrip) never falls back to originals.
+  (used by the lightbox filmstrip) never falls back to originals. A voice note and a file
+  attachment ask for the original (`Fetch::File`) only when they need it: playback for a note,
+  Save for a file. A file's Save (its card, the menu's **Save file** item or **Ctrl+Shift+O**)
+  goes through `file_save.rs`, which requests a `save:<id>` key and writes the bytes with
+  `media_save`; a mock row has no blob and says so.
 
 **Room capabilities (`com.beeper.room_features`):** `booplet_core::features` parses
 the bridgev2 `event.RoomFeatures` content (`reply`, `edit`/`edit_max_age`,

@@ -334,6 +334,19 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             },
         ));
     }
+    if msg.media == booplet_ui_model::model::Media::File {
+        let save_id = msg.id.clone();
+        menu = menu.child(item(
+            &msg.id,
+            "save-file",
+            "⤓",
+            "Save file",
+            None,
+            false,
+            sk,
+            move |s, _tx| crate::file_save::save(s, &save_id),
+        ));
+    }
     let source_id = msg.id.clone();
     menu = menu.child(item(
         &msg.id,

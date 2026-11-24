@@ -14,6 +14,7 @@ use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::compose_mode::AttachKind;
 use booplet_rune::keys::{AttachOptionKey, ChatListKey, ComposerKey, InboxSearchKey};
 use booplet_rune::view;
+use booplet_ui_model::model::{Media, Msg};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
 fn runtime(w: f32, h: f32) -> Runtime<AppState> {
@@ -444,6 +445,27 @@ fn ctrl_shift_o_opens_the_selected_message_media() {
         rt.state.lightbox.as_deref(),
         Some(last.as_str()),
         "the newest message is the image the fixture ends on"
+    );
+}
+
+/// booplet-x0u.2: Ctrl+Shift+O on a selected file attachment reaches the same
+/// save handler as the card. The mock row has no bytes, so the toast names the
+/// file instead of saying "use its save control".
+#[test]
+fn ctrl_shift_o_saves_the_selected_file_attachment() {
+    let mut rt = runtime(1000.0, 800.0);
+    let mut file = Msg::new("file-1", "Maya", "flat-12-lease.pdf", false, 0);
+    file.media = Media::File;
+    rt.state.timeline = vec![file];
+    rt.state.actions_msg = Some("file-1".into());
+    press(&mut rt, Key::Command('O'), cmd_shift());
+    assert!(
+        rt.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("flat-12-lease.pdf")),
+        "the chord reaches the file's save handler: {:?}",
+        rt.state.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
     );
 }
 

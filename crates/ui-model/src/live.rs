@@ -2056,11 +2056,12 @@ impl Backend for LiveBackend {
         let fetched = key.clone();
         let kind = spec.kind;
         let avatar = spec.avatar;
-        // A voice note is played, not painted: ask for the original file. Every
+        // A voice note is played, not painted: ask for the original file. A
+        // file card is saved on demand, so it asks for the original too. Every
         // other kind is a picture the bubble draws, so a thumbnail is enough. A
         // lightbox strip thumb (`view:thumb:`) is thumbnail-only: a refused
         // thumbnail must not turn a row of 112 px cells into full downloads.
-        let mode = if kind == Media::Voice {
+        let mode = if matches!(kind, Media::Voice | Media::File) {
             Fetch::File
         } else if key.starts_with("view:thumb:") {
             Fetch::ThumbnailOnly

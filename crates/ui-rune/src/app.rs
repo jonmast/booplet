@@ -218,8 +218,12 @@ pub enum AppMsg {
     /// Copy the selected message's text (Ctrl+Shift+C).
     CopySelected,
     /// Open the selected message's media in the lightbox, or play its voice note
-    /// (Ctrl+Shift+O).
+    /// (Ctrl+Shift+O). A file attachment is saved through the same handler as
+    /// its card (booplet-x0u.2).
     OpenSelectedMedia,
+    /// Save this file attachment: the card, the message menu and Ctrl+Shift+O
+    /// all land here (booplet-x0u.2).
+    SaveFile(String),
     /// Open the selected message's first link (Ctrl+Shift+H).
     OpenSelectedLink,
     /// Jump to the message a reply quote points at: scroll it into view and
@@ -416,6 +420,8 @@ pub struct AppState {
     pub drop_hover: bool,
     /// The attachment upload whose progress ring is walking: `(txn, started_at)`.
     upload: Option<(String, f64)>,
+    /// A file attachment's save waiting for its original bytes (booplet-x0u.2).
+    pub(crate) pending_save: Option<crate::file_save::Pending>,
     /// A live attachment sent but not yet echoed: `(txn, staged)`, restored if the
     /// backend refuses before a local echo exists.
     pending_attach: Option<(String, Staged)>,
@@ -952,6 +958,7 @@ impl AppState {
             drop_hover: false,
             upload: None,
             pending_attach: None,
+            pending_save: None,
             attach_menu: false,
             attach_seq: 0,
             scroll_at: Live::new([0.0, 0.0]),
@@ -1571,6 +1578,11 @@ impl AppState {
             AppMsg::StreamTick => self.stream_tick(),
             AppMsg::Backend(event) => self.backend_event(event, tx),
             AppMsg::MediaLoaded { key, bytes } => {
+                // A file save asked for an original, not a texture: write it and
+                // stop before the image path can call a PDF an invalid picture.
+                if crate::file_save::loaded(self, &key, &bytes) {
+                    return;
+                }
                 // A voice note is not a texture: hand the blob to the audio
                 // engine before the image path can call it an invalid picture.
                 // An `audio:` key with no pending fetch is a note whose chat
@@ -1619,6 +1631,9 @@ impl AppState {
                 }
             }
             AppMsg::MediaFailed { key } => {
+                if crate::file_save::failed(self, &key) {
+                    return;
+                }
                 if self.audio.failed(&key) {
                     let why = self
                         .audio
@@ -1726,6 +1741,7 @@ impl AppState {
             AppMsg::ReplyLast => self.reply_last(tx),
             AppMsg::CopySelected => self.copy_selected(tx),
             AppMsg::OpenSelectedMedia => self.open_selected_media(tx),
+            AppMsg::SaveFile(id) => crate::file_save::save(self, &id),
             AppMsg::OpenSelectedLink => self.open_selected_link(tx),
             AppMsg::JumpTo(id) => self.jump_to(&id, tx),
             AppMsg::DeleteLocally(id) => self.delete_locally(&id),
@@ -3565,7 +3581,9 @@ impl AppState {
                 tx,
             ),
             booplet_ui_model::model::Media::File => {
-                self.toast("This is a file — use its save control".into());
+                // The same handler the card and the menu's Save file use, so a
+                // keyboard reader reaches the pointer path's outcome exactly.
+                crate::file_save::save(self, &id);
             }
             booplet_ui_model::model::Media::None => {
                 self.toast("No media on this message".into());

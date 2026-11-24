@@ -172,6 +172,58 @@ fn the_menu_key_and_shift_f10_open_the_menu_on_a_focused_bubble() {
 }
 
 #[test]
+fn a_file_message_offers_save_file_and_return_saves_it() {
+    let mut rt = runtime(fx::media(1_763_251_200), (1000.0, 800.0));
+    settle(&mut rt, 20);
+    rt.update(|s, tx| s.update(AppMsg::MessageMenu(Some("media-8".into())), tx));
+    frame(&mut rt);
+    assert!(
+        rt.presented(MessageMenuItemKey::new("media-8-save-file").as_str())
+            .is_some(),
+        "a file message offers Save file"
+    );
+    assert!(
+        rt.presented(MessageMenuItemKey::new("media-1-save-file").as_str())
+            .is_none(),
+        "a text message does not"
+    );
+
+    // Walk the focused menu to Save file and press it. The mock row has no
+    // bytes to fetch, so the toast names the attachment (the card's sentence).
+    let mut found = false;
+    for _ in 0..30 {
+        let label = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.label);
+        if label.as_deref() == Some("Save file") {
+            found = true;
+            break;
+        }
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        settle(&mut rt, 2);
+    }
+    assert!(found, "the arrows walk to Save file");
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 4);
+    assert!(
+        rt.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("flat-12-lease.pdf")),
+        "Save file reaches the handler with the attachment: {:?}",
+        rt.state.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn my_own_message_offers_edit_and_delete_and_the_menu_aligns_trailing() {
     let mut rt = runtime(fx::reactions(1_763_251_200), (1000.0, 800.0));
     settle(&mut rt, 20);

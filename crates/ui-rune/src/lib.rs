@@ -28,6 +28,7 @@ pub mod autostart;
 pub mod compose_mode;
 pub mod emoji;
 pub mod favourites;
+pub mod file_save;
 pub mod forward;
 pub mod help;
 pub mod inbox_chrome;

@@ -451,10 +451,9 @@ pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
         Some(b) => format!("{} · {}", size_label(b), mime_short(&mime_hint(msg))),
         None => mime_short(&mime_hint(msg)),
     };
-    let download = |s: &mut AppState, _tx: &mut rune::Tx| {
-        s.quiet(AppMsg::Toast(
-            "Downloads land with the media package".into(),
-        ))
+    let download_id = msg.id.clone();
+    let download = move |s: &mut AppState, _tx: &mut rune::Tx| {
+        crate::file_save::save(s, &download_id);
     };
     row()
         .w_full()
