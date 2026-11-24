@@ -171,6 +171,33 @@ fn opening_with_unread_puts_the_divider_above_the_first_unread_row() {
 }
 
 #[test]
+fn an_empty_placeholder_page_does_not_freeze_the_divider() {
+    // booplet-wm1: the live adapter publishes an empty page at once while a slow
+    // history fetch runs, then prepends the real page. The placeholder must not
+    // decide that the visit has no unread rows.
+    let mut state = live_state();
+    open(&mut state, "A", Vec::new(), Some("$a"));
+    assert_eq!(marker_at(&state), None, "nothing to mark yet");
+
+    feed(
+        &mut state,
+        BackendEvent::TimelineChanges {
+            chat_id: "A".into(),
+            changes: vec![TimelineChange::Insert {
+                at: 0,
+                rows: vec![
+                    msg("$a", 1_700_000_000, false),
+                    msg("$b", 1_700_000_060, false),
+                    msg("$c", 1_700_000_120, false),
+                ],
+            }],
+        },
+    );
+    assert_eq!(&ids(&state)[..], ["$a", MARKER_ID, "$b", "$c"]);
+    assert_divider_above(&state, "$b");
+}
+
+#[test]
 fn a_message_arriving_while_open_never_moves_or_creates_a_divider() {
     let mut state = live_state();
     open(

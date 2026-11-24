@@ -133,6 +133,9 @@ pub enum AppMsg {
     /// Leave a live context window (a search jump into old history) and reopen
     /// the chat at its newest messages.
     BackToLatest,
+    /// Rebuild a chat's local event cache and reopen its timeline (booplet-wm1).
+    /// Local-only: the cache is a derived copy of server history.
+    ReloadHistory(String),
     OpenLightbox(String),
     CloseLightbox,
     /// The media viewer's gestures (P6): open/close, gallery steps, zoom/pan,
@@ -1563,6 +1566,7 @@ impl AppState {
             AppMsg::LoadOlder => self.load_older(),
             AppMsg::LoadNewer => self.load_newer(),
             AppMsg::BackToLatest => self.back_to_latest(tx),
+            AppMsg::ReloadHistory(id) => self.reload_history(&id, tx),
             AppMsg::OpenLightbox(id) => {
                 self.update(AppMsg::Media(crate::media_viewer::MediaMsg::Open(id)), tx)
             }
@@ -3361,6 +3365,33 @@ impl AppState {
         self.backend.request_newer(&self.selected, PAGE);
     }
 
+    /// Rebuild the open chat's local event cache and reload its newest page
+    /// (booplet-wm1). Local-only: the cache is derived from server history, and
+    /// nothing is written to the account. The mock has no cache to clear, so it
+    /// simply reopens its fixture page.
+    fn reload_history(&mut self, chat_id: &str, tx: &mut Tx) {
+        if chat_id != self.selected || chat_id.is_empty() {
+            return;
+        }
+        self.context_hit = None;
+        self.pending_context = None;
+        self.loading_newer = false;
+        self.context_at_end = false;
+        self.pages = 0;
+        self.loading_older = false;
+        self.at_top = false;
+        self.show_latest = false;
+        if self.backend.is_live() {
+            self.backend.reload_history(chat_id);
+            self.toast("Reloading this chat's history…".to_string());
+        } else {
+            self.timeline = self.open_timeline(chat_id);
+            self.begin_visit();
+            self.toast("History reloaded".to_string());
+        }
+        tx.settle();
+    }
+
     /// Return from a live context window (a search hit from months ago) to the
     /// chat's newest messages. The mock never opens one — its jump pages the
     /// timeline — so this is the live path; a mock call is a no-op reset.
@@ -3909,6 +3940,7 @@ impl AppState {
                 self.loading_newer = false;
                 self.context_at_end = false;
                 let mut rows = rows;
+                let page_empty = rows.is_empty();
                 if let Some(local) = self.sent.get(&chat_id) {
                     rows.extend(local.iter().cloned());
                     rows.sort_by_key(|m| m.ts);
@@ -3917,9 +3949,20 @@ impl AppState {
                 // The first page of a visit decides which rows are new; a later
                 // reset in the same visit is a cache repair and keeps the
                 // divider anchored where the load put it.
+                //
+                // An *empty* first page is a placeholder the live adapter sends
+                // at once while a slow history page loads (booplet-wm1). It must
+                // not freeze an empty divider membership: the first page that
+                // actually lands starts the visit's divider (the `TimelineChanges`
+                // arm below).
                 let first_page = self.divider_chat.as_deref() != Some(chat_id.as_str());
-                let read_through = self.load_read_through.take();
-                if first_page {
+                let empty_first = first_page && page_empty;
+                let read_through = if empty_first {
+                    None
+                } else {
+                    self.load_read_through.take()
+                };
+                if first_page && !empty_first {
                     self.start_divider(chat_id.clone(), read_through);
                 }
                 self.place_divider();
@@ -3956,9 +3999,16 @@ impl AppState {
                 // the same reason a TimelineReset does (the cache-repair path
                 // sends one, and a timeline restart can too).
                 let mut page = false;
+                // The live adapter publishes an empty placeholder page while a
+                // slow history fetch runs (booplet-wm1); the first real page then
+                // arrives as a prepend. That page, not the placeholder, is what
+                // decides the visit's unread membership.
+                let empty_before = self.timeline.is_empty();
+                let mut first_page_landed = false;
                 for change in changes {
                     match change {
                         TimelineChange::Replace(rows) => {
+                            let non_empty = !rows.is_empty();
                             let mut rows = rows;
                             if let Some(local) = self.sent.get(&chat_id) {
                                 rows.extend(local.iter().cloned());
@@ -3967,11 +4017,13 @@ impl AppState {
                             self.timeline = rows;
                             loaded = true;
                             page = true;
+                            first_page_landed |= non_empty;
                         }
                         TimelineChange::Insert { at, rows } => {
                             let at = at.min(self.timeline.len());
                             if at == 0 {
                                 loaded = true;
+                                first_page_landed |= !rows.is_empty();
                             }
                             self.timeline.splice(at..at, rows);
                         }
@@ -3994,6 +4046,13 @@ impl AppState {
                     }
                 }
                 if positional {
+                    if self.divider_chat.as_deref() != Some(chat_id.as_str())
+                        && empty_before
+                        && first_page_landed
+                    {
+                        let read_through = self.load_read_through.take();
+                        self.start_divider(chat_id.clone(), read_through);
+                    }
                     self.place_divider();
                     // Any page landing in a context window answers the forward
                     // request (the only one such a window makes); the edge event

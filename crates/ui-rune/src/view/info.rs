@@ -34,6 +34,7 @@ use crate::info_panel::{self, INFO_AVATAR_PT, InfoMsg, PEOPLE_PLAIN_MAX, PERSON_
 use crate::keys::{
     InfoArchiveKey, InfoBadgeKey, InfoCloseKey, InfoFindKey, InfoLeaveKey, InfoMediaKey,
     InfoMediaMoreKey, InfoMuteKey, InfoPanelKey, InfoPeopleKey, InfoPersonKey, InfoPinKey,
+    InfoReloadKey,
 };
 use crate::motion;
 use crate::search_state::SearchMsg;
@@ -289,6 +290,14 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
                 false,
                 sk,
                 AppMsg::Search(SearchMsg::FindInChat),
+            ))
+            .child(action_row(
+                InfoReloadKey::raw().as_str(),
+                text("⟳").font(TextStyle::new(14.0, 500.0)).color(sk.dim),
+                "Reload history",
+                false,
+                sk,
+                AppMsg::ReloadHistory(chat.id.clone()),
             )),
     );
 

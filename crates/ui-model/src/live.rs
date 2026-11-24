@@ -1117,39 +1117,59 @@ impl LiveBackend {
     /// around one event. A context window is the SDK's `/context` view: it can
     /// page backwards from the event but never receives new sync rows.
     fn build_room(&self, chat_id: &str, focus: Option<String>) {
-        let Some(client) = self.shared.client.lock().ok().and_then(|c| c.clone()) else {
-            if let Some(target) = focus {
-                self.shared.events.send(BackendEvent::TimelineContext {
-                    chat_id: chat_id.to_string(),
-                    target,
-                    rows: Vec::new(),
-                });
-            }
-            return;
-        };
-        let events = self.shared.events.clone();
-        let open_slot = self.shared.open.clone();
-        let generation = self.shared.generation.clone();
-        let build_task = self.shared.build_task.clone();
-        let media = self.shared.media.clone();
-        let members = self.shared.members.clone();
-        let me = self.shared.me.lock().map(|m| m.clone()).unwrap_or_default();
-        let room_id = chat_id.to_string();
-        let network = self
-            .shared
-            .chats
-            .lock()
-            .ok()
-            .and_then(|cs| cs.iter().find(|c| c.id == chat_id).map(|c| c.network))
-            .unwrap_or(Network::Other);
+        spawn_build(
+            &self.shared,
+            &self.rt.handle().clone(),
+            chat_id.to_string(),
+            focus,
+            false,
+        );
+    }
+}
 
-        // The room is already open at the right focus (and its loop is running):
-        // keep it rather than tearing it down and building it again. Dropping
-        // the open slot's cancel sender here would have ended its stream. A
-        // context window is replaced when the live tail is asked for, and vice
-        // versa, even for the same room.
-        let open_now = self
-            .shared
+/// Tear down whatever room is open and build `chat_id`.
+///
+/// `force` skips the "same room is already open" shortcut, which is what a
+/// history reload needs: the old timeline holds the cache that was just cleared.
+fn spawn_build(
+    shared: &SessionShared,
+    rt: &tokio::runtime::Handle,
+    chat_id: String,
+    focus: Option<String>,
+    force: bool,
+) {
+    let Some(client) = shared.client.lock().ok().and_then(|c| c.clone()) else {
+        if let Some(target) = focus {
+            shared.events.send(BackendEvent::TimelineContext {
+                chat_id,
+                target,
+                rows: Vec::new(),
+            });
+        }
+        return;
+    };
+    let events = shared.events.clone();
+    let open_slot = shared.open.clone();
+    let generation = shared.generation.clone();
+    let build_task = shared.build_task.clone();
+    let media = shared.media.clone();
+    let members = shared.members.clone();
+    let me = shared.me.lock().map(|m| m.clone()).unwrap_or_default();
+    let room_id = chat_id.clone();
+    let network = shared
+        .chats
+        .lock()
+        .ok()
+        .and_then(|cs| cs.iter().find(|c| c.id == chat_id).map(|c| c.network))
+        .unwrap_or(Network::Other);
+
+    // The room is already open at the right focus (and its loop is running):
+    // keep it rather than tearing it down and building it again. Dropping
+    // the open slot's cancel sender here would have ended its stream. A
+    // context window is replaced when the live tail is asked for, and vice
+    // versa, even for the same room.
+    if !force {
+        let open_now = shared
             .open
             .lock()
             .ok()
@@ -1159,61 +1179,66 @@ impl LiveBackend {
         }) {
             return;
         }
-        // Cancel the previous room's subscription before opening the next, and
-        // abort a build that is still running: it would compete with this one
-        // for the shared client and event cache, and the room the user just
-        // picked would wait behind it.
-        if let Ok(mut slot) = open_slot.lock() {
-            if let Some(old) = slot.take() {
-                let _ = old.cancel.send(());
-            }
-        }
-        cancel_media(&media);
-        if let Ok(mut task) = build_task.lock() {
-            if let Some(previous) = task.take() {
-                previous.abort();
-            }
-        }
-        // A build already in flight for an older room must not publish when it
-        // finishes; it takes the room label and never touches the slot again.
-        let build = generation.fetch_add(1, Ordering::SeqCst) + 1;
+    }
+    // Cancel the previous room's subscription before opening the next, and
+    // abort a build that is still running: it would compete with this one
+    // for the shared client and event cache, and the room the user just
+    // picked would wait behind it.
+    close_open(shared);
+    cancel_media(&media);
+    // A build already in flight for an older room must not publish when it
+    // finishes; it takes the room label and never touches the slot again.
+    let build = generation.fetch_add(1, Ordering::SeqCst) + 1;
 
-        let failed_focus = focus.clone();
-        let failed_chat = room_id.clone();
-        let handle = self.rt.spawn(async move {
-            let ctx = MapContext::new(me.clone(), network);
-            if let Err(e) = run_timeline(
-                client,
-                room_id,
-                ctx,
-                events.clone(),
-                RoomSlots {
-                    open: open_slot,
-                    members,
-                },
-                BuildTicket { generation, build },
-                focus,
-            )
-            .await
-            {
-                match failed_focus {
-                    // The jump can complete visibly instead of waiting forever.
-                    Some(target) => {
-                        events.send(BackendEvent::TimelineContext {
-                            chat_id: failed_chat,
-                            target,
-                            rows: Vec::new(),
-                        });
-                    }
-                    None => {
-                        events.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
-                    }
+    let failed_focus = focus.clone();
+    let failed_chat = room_id.clone();
+    let handle = rt.spawn(async move {
+        let ctx = MapContext::new(me.clone(), network);
+        if let Err(e) = run_timeline(
+            client,
+            room_id,
+            ctx,
+            events.clone(),
+            RoomSlots {
+                open: open_slot,
+                members,
+            },
+            BuildTicket { generation, build },
+            focus,
+        )
+        .await
+        {
+            match failed_focus {
+                // The jump can complete visibly instead of waiting forever.
+                Some(target) => {
+                    events.send(BackendEvent::TimelineContext {
+                        chat_id: failed_chat,
+                        target,
+                        rows: Vec::new(),
+                    });
+                }
+                None => {
+                    events.send(BackendEvent::Notice(format!("timeline failed: {e:#}")));
                 }
             }
-        });
-        if let Ok(mut task) = build_task.lock() {
-            *task = Some(handle);
         }
+    });
+    if let Ok(mut task) = build_task.lock() {
+        *task = Some(handle);
+    }
+}
+
+/// End the open room's loop and abort a build still in flight.
+fn close_open(shared: &SessionShared) {
+    if let Ok(mut slot) = shared.open.lock()
+        && let Some(old) = slot.take()
+    {
+        let _ = old.cancel.send(());
+    }
+    if let Ok(mut task) = shared.build_task.lock()
+        && let Some(previous) = task.take()
+    {
+        previous.abort();
     }
 }
 
@@ -1976,6 +2001,49 @@ impl Backend for LiveBackend {
         });
     }
 
+    /// Rebuild this chat's local event cache from one read-only `/messages` page
+    /// (booplet-wm1). Local-only: the cache is a derived copy of server history.
+    ///
+    /// matrix-sdk 0.19.1 has no usable *per-room* clear. `EventCache::forget_room`
+    /// clears the room in the store and reloads its state, but then removes the
+    /// room from `by_room` while its state entry remains; the next
+    /// `EventCache::room()` calls `StateLock::try_insert_once_with` and fails with
+    /// `CacheStateAlreadyExists` (`event_cache/mod.rs` `forget_room` and
+    /// `states/mod.rs`). `clear_all_rooms` is the documented path that keeps every
+    /// cache handle alive. It clears the whole event cache, so only the requested
+    /// room is reseeded here; other rooms refill from `/sync` or their next open.
+    fn reload_history(&self, chat_id: &str) {
+        let Some(client) = self.shared.client.lock().ok().and_then(|c| c.clone()) else {
+            return;
+        };
+        let Ok(id) = RoomId::parse(chat_id) else {
+            return;
+        };
+        let Some(room) = client.get_room(&id) else {
+            return;
+        };
+        let shared = self.shared.clone();
+        let rt = self.rt.handle().clone();
+        let chat = chat_id.to_string();
+        self.rt.spawn(async move {
+            // The old timeline holds the cache being cleared: end it first so it
+            // does not replay a clear into a room the reader is leaving.
+            close_open(&shared);
+            if let Err(e) = client.event_cache().clear_all_rooms().await {
+                shared.events.send(BackendEvent::Notice(format!(
+                    "could not reload this chat's history: {e:#}"
+                )));
+                return;
+            }
+            if let Err(e) = booplet_core::eventcache::seed_from_history(&client, &room).await {
+                shared.events.send(BackendEvent::Notice(format!(
+                    "could not reload this chat's history: {e:#}"
+                )));
+            }
+            spawn_build(&shared, &rt, chat, None, true);
+        });
+    }
+
     /// Page a focused context window toward the live tail (booplet-38b). The
     /// live tail has no forward page, so a room open at its tail is a no-op; the
     /// rows of a context window arrive through the same diff stream as any other
@@ -2265,12 +2333,6 @@ async fn run_timeline(
         trace(format_args!("{label}: superseded before it opened"));
         return Ok(());
     }
-    if cached_tail.is_none() && focus.is_none() {
-        // No cached timeline and therefore no pagination token: matrix-sdk would
-        // wait 3 s for a `prev_batch`. Seed the newest page from history.
-        seed_history(&client, &room, &label).await;
-    }
-
     let timeline = open_timeline(&room, focus.as_deref()).await?;
     // The user moved on while this room was building: a live matrix-sdk-ui
     // timeline keeps working from the event cache, so the room's own build must
@@ -2307,22 +2369,7 @@ async fn run_timeline(
 
     let inputs: Vec<_> = items.iter().map(|item| decode_item(item, &ctx)).collect();
     let (mut window, _) = TimelineWindow::from_inputs(ctx.clone(), inputs);
-    // A seeded room already has its newest page; only a still-empty timeline
-    // pays for history before the first paint. A context window already holds
-    // the rows around its target, and paging further back is the reader's
-    // choice (LoadOlder), never a silent fill.
     let mut at_start = false;
-    if window.visible_len() == 0 && focus.is_none() {
-        at_start = fill_initial(
-            &timeline,
-            &mut stream,
-            &mut window,
-            &mut items,
-            &ctx,
-            &label,
-        )
-        .await;
-    }
     if !current() {
         trace(format_args!("{label}: superseded before the first page"));
         return Ok(());
@@ -2330,6 +2377,11 @@ async fn run_timeline(
     // Counts only: what the room holds decides whether probe 8 can use it, and a
     // count is not private content.
     trace_media_summary(&label, &window.rows());
+    // Publish what the cache already holds (booplet-wm1). This used to wait for
+    // `fill_initial` to collect a screenful, so a room whose cache was empty but
+    // whose `/messages` page was slow showed nothing for seconds even though the
+    // UI was ready. Everything below fills the pane in the background and sends
+    // incremental prepends.
     if let Some(target) = focus.clone() {
         // A context window: the UI shows a "back to latest" banner, and the
         // target is rung by its id.
@@ -2352,6 +2404,17 @@ async fn run_timeline(
             rows: window.rows(),
         }) {
             return Ok(());
+        }
+    }
+    // No cached timeline and therefore no pagination token: matrix-sdk would
+    // wait 3 s for a `prev_batch`. Seed the newest page from history *after* the
+    // first paint; the page reaches the open timeline through the same event
+    // cache diff stream as any other back-pagination. A chat switch cancels the
+    // request instead of leaving it to finish unseen.
+    if cached_tail.is_none() && focus.is_none() {
+        tokio::select! {
+            _ = &mut cancel_rx => return Ok(()),
+            _ = seed_history(&client, &room, &label) => {}
         }
     }
     // A live reply carries only its target's event id until somebody asks the
@@ -2398,15 +2461,6 @@ async fn run_timeline(
                 Ok(()) => {
                     drain_until_cleared(&mut stream, &mut window, &mut items, &ctx).await;
                     seed_history(&client, &room, &label).await;
-                    at_start = fill_initial(
-                        &timeline,
-                        &mut stream,
-                        &mut window,
-                        &mut items,
-                        &ctx,
-                        &label,
-                    )
-                    .await;
                     let late = drain_quiet(&mut stream, &mut window, &mut items, &ctx).await;
                     trace(format_args!(
                         "{label}: repaired: {late} late batches, {} rows",
@@ -2791,46 +2845,6 @@ fn message_event_row(
     live_map::map_event(&input, ctx, &HashMap::new()).row
 }
 
-/// Page backwards until roughly a screenful of visible rows exists (state
-/// events, dividers and hidden content do not count) or the start is reached.
-/// Returns `true` when the room's start was reached.
-async fn fill_initial<S>(
-    timeline: &Timeline,
-    stream: &mut S,
-    window: &mut TimelineWindow,
-    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<TimelineItem>>,
-    ctx: &MapContext,
-    label: &str,
-) -> bool
-where
-    S: futures_util::Stream<Item = Vec<VectorDiff<Arc<TimelineItem>>>> + Unpin,
-{
-    let mut pages = 0usize;
-    while window.visible_len() < INITIAL_VISIBLE_TARGET && pages < 8 {
-        match timeline.paginate_backwards(30).await {
-            Ok(hit_start) => {
-                pages += 1;
-                drain_one_batch(stream, window, items, ctx).await;
-                if hit_start {
-                    return true;
-                }
-            }
-            Err(e) => {
-                // A room holding only hidden state events (membership, profile
-                // changes, redactions) has no visible row and may have no
-                // pagination token either; say so instead of looking blank with
-                // no clue in the trace.
-                trace(format_args!(
-                    "{label}: back-pagination failed after {pages} pages ({} rows): {e}",
-                    window.visible_len()
-                ));
-                break;
-            }
-        }
-    }
-    false
-}
-
 /// Fill an empty room cache from the end of its history in one read-only
 /// `/messages` round-trip.
 async fn seed_history(client: &matrix_sdk::Client, room: &matrix_sdk::Room, label: &str) {
@@ -2924,23 +2938,6 @@ async fn remote_tail(room: &matrix_sdk::Room) -> Option<i64> {
         Err(e) => {
             trace(format_args!("tail probe failed: {e}"));
             None
-        }
-    }
-}
-
-async fn drain_one_batch<S>(
-    stream: &mut S,
-    window: &mut TimelineWindow,
-    items: &mut matrix_sdk_ui::eyeball_im::Vector<Arc<TimelineItem>>,
-    ctx: &MapContext,
-) where
-    S: futures_util::Stream<Item = Vec<VectorDiff<Arc<TimelineItem>>>> + Unpin,
-{
-    if let Ok(Some(diffs)) =
-        tokio::time::timeout(std::time::Duration::from_secs(5), stream.next()).await
-    {
-        for diff in diffs {
-            apply_source(window, items, diff, ctx, &mut Vec::new());
         }
     }
 }
@@ -3997,5 +3994,123 @@ mod tests {
             }
         }
         panic!("the reply quote never resolved its sender and body");
+    }
+
+    /// booplet-wm1: an empty event cache plus a slow `/messages` page must not
+    /// hold the first paint. The adapter publishes the (empty) page it has at
+    /// once, then seeds and back-paginates in the background.
+    #[tokio::test]
+    async fn a_slow_history_page_does_not_delay_the_first_paint() {
+        use matrix_sdk::config::SyncSettings;
+        use matrix_sdk::ruma::{event_id, room_id as rid, user_id};
+        use matrix_sdk::test_utils::mocks::{MatrixMockServer, RoomMessagesResponseTemplate};
+        use matrix_sdk_test::{JoinedRoomBuilder, event_factory::EventFactory};
+
+        let server = MatrixMockServer::new().await;
+        let client = server.client_builder().build().await;
+        server.mock_room_state_encryption().plain().mount().await;
+
+        let room_id = rid!("!slow-history:example.org");
+        let factory = EventFactory::new()
+            .room(room_id)
+            .sender(user_id!("@mel:example.org"));
+        server
+            .mock_sync()
+            .ok(|response| {
+                response.add_joined_room(JoinedRoomBuilder::new(room_id));
+            })
+            .mount()
+            .await;
+        client
+            .sync_once(SyncSettings::default())
+            .await
+            .expect("sync");
+        client.event_cache().subscribe().expect("subscribe");
+
+        // One history page, deliberately slower than a comfortable first paint.
+        server
+            .mock_room_messages()
+            .ok(RoomMessagesResponseTemplate::default()
+                .events(vec![
+                    factory
+                        .text_msg("cached later")
+                        .event_id(event_id!("$slow"))
+                        .server_ts(1_700_000_020_000),
+                ])
+                .end_token("older-than-slow")
+                .with_delay(std::time::Duration::from_millis(1_200)))
+            .mount()
+            .await;
+
+        let (tx, rx) = channel();
+        let events = Events {
+            tx,
+            wake: Arc::new(Mutex::new(None)),
+        };
+        let (open, members) = (
+            Arc::new(Mutex::new(None)),
+            Arc::new(Mutex::new((String::new(), Vec::new()))),
+        );
+        let generation = Arc::new(AtomicU64::new(1));
+        let ticket = BuildTicket {
+            generation: generation.clone(),
+            build: 1,
+        };
+        let started = Instant::now();
+        let task = tokio::spawn(run_timeline(
+            client.clone(),
+            room_id.to_string(),
+            MapContext::new("@me:example.org", Network::WhatsApp),
+            events,
+            RoomSlots { open, members },
+            ticket,
+            None,
+        ));
+
+        // The first reset must land while `/messages` is still in flight. Poll
+        // the std channel (the backend's UI seam) rather than awaiting it.
+        let first = 'reset: loop {
+            while let Ok(event) = rx.try_recv() {
+                if let BackendEvent::TimelineReset { rows, .. } = event {
+                    break 'reset rows;
+                }
+            }
+            assert!(
+                started.elapsed() < std::time::Duration::from_millis(600),
+                "no first page within 600 ms; the slow history fetch blocked it"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        };
+        assert!(
+            first.is_empty(),
+            "the placeholder page carries what the cache had (nothing)"
+        );
+
+        // ... and the delayed page still arrives, as a background prepend.
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+        let mut arrived = false;
+        while !arrived && tokio::time::Instant::now() < deadline {
+            while let Ok(event) = rx.try_recv() {
+                match event {
+                    BackendEvent::TimelineChanges { changes, .. } => {
+                        arrived = changes.iter().any(|change| match change {
+                            TimelineChange::Insert { rows, .. } | TimelineChange::Replace(rows) => {
+                                rows.iter().any(|row| row.id == "$slow")
+                            }
+                            _ => false,
+                        });
+                    }
+                    BackendEvent::TimelineReset { rows, .. } => {
+                        arrived = rows.iter().any(|row| row.id == "$slow");
+                    }
+                    _ => {}
+                }
+            }
+            if !arrived {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        }
+        task.abort();
+        assert!(arrived, "the slow history page never reached the UI");
     }
 }

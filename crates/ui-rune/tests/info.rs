@@ -15,7 +15,7 @@ use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::info_panel::{INFO_W, INFO_WIDE_AT, InfoMsg};
 use booplet_rune::keys::{
     InfoArchiveKey, InfoBadgeKey, InfoCloseKey, InfoFindKey, InfoMediaKey, InfoMuteKey,
-    InfoPanelKey, InfoPersonKey, InfoPinKey, InfoToggleKey,
+    InfoPanelKey, InfoPersonKey, InfoPinKey, InfoReloadKey, InfoToggleKey,
 };
 use booplet_rune::{view, view::view as root_view};
 use booplet_ui_model::backend::Backend;
@@ -553,4 +553,24 @@ fn escape_does_not_close_the_docked_panel_behind_the_composer() {
     rt.frame(1.0 / 60.0);
     assert!(rt.state.composer.text.contains('h'));
     assert!(rt.state.info_open);
+}
+
+#[test]
+fn reload_history_is_a_local_action_on_the_panel() {
+    // booplet-wm1: a wedged room cache is repaired from Chat info. It is not an
+    // account write, so a read-only build offers it too.
+    let mut rt = runtime(AppState::fixture(), 1400.0, 800.0);
+    apply(&mut rt, AppMsg::Info(InfoMsg::Toggle));
+    settle(&mut rt, 20);
+    assert!(click(&mut rt, InfoReloadKey::raw().as_str()));
+    settle(&mut rt, 5);
+    assert!(
+        rt.state.toasts.iter().any(|t| t.text.contains("reloaded")),
+        "the reload says what it did: {:?}",
+        rt.state.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+    assert!(
+        !rt.state.timeline.is_empty(),
+        "the reopened chat still shows its newest page"
+    );
 }

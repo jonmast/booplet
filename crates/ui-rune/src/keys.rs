@@ -770,6 +770,12 @@ keyed!(
     "info-leave"
 );
 keyed!(
+    /// The info panel's "reload history" action (booplet-wm1): clears this
+    /// chat's local event cache and reseeds it. Local-only.
+    InfoReloadKey,
+    "info-reload"
+);
+keyed!(
     /// One participant row in the info panel; the id is the person's user id.
     InfoPersonKey,
     "info-person-"

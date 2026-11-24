@@ -351,6 +351,15 @@ pub trait Backend {
     /// [`BackendEvent::TimelinePrepend`].
     fn request_older(&self, _chat_id: &str, _limit: usize) {}
 
+    /// Rebuild a chat's local event cache and reopen its timeline (booplet-wm1).
+    ///
+    /// This is a *local* repair for a wedged cache: the live adapter clears the
+    /// store's event cache and reseeds this room from one read-only `/messages`
+    /// page. Nothing is sent to the account and no message is touched. The new
+    /// page arrives as [`BackendEvent::TimelineReset`]; the mock reopens its
+    /// fixture page synchronously and ignores this call.
+    fn reload_history(&self, _chat_id: &str) {}
+
     /// Ask a focused context window for a page of *newer* history, so a search
     /// jump into old messages can be read forward toward the live tail without
     /// leaving the window (booplet-38b). The rows arrive as

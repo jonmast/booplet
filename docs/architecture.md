@@ -246,10 +246,17 @@ layout mode, and the wide/compact decision is still re-derived every frame. The 
    sign-in through `live_auth`);
 2. paints the inbox from the warm row cache, reconciles the local store, then runs
    `ClassicRoomList` and maps `RoomDiff` to `ChatDiff` (pinned-first order preserved);
-3. opens **one** room timeline at a time. `eventcache::seed_from_history` runs first, so a chat
-   opens in one round-trip instead of matrix-sdk's 3 s `prev_batch` wait. A read-only `/messages`
-   tail probe rebuilds the cache when a sync dropped the room's newest events (the "stale tail"
-   repair);
+3. opens **one** room timeline at a time and publishes what the event cache already holds at
+   once: the first `TimelineReset` is sent before any history request, so a room with synced
+   events paints immediately. An empty cache is then seeded from one read-only `/messages` page
+   (`eventcache::seed_from_history`, which also supplies the `prev_batch` token that otherwise
+   costs matrix-sdk's 3 s wait), and a still-short pane back-paginates in the background as
+   `TimelineChanges` prepends. A read-only `/messages` tail probe rebuilds the cache when a sync
+   dropped the room's newest events (the "stale tail" repair). Chat info's **Reload history**
+   clears the local event cache and reseeds just this room; it is local-only, never an account
+   write (matrix-sdk 0.19.1's `EventCache::forget_room` leaves a state entry that breaks the
+   next `EventCache::room()`, so the adapter uses the documented `clear_all_rooms` path and
+   reseeds the requested room — other rooms refill on their next open);
 4. configures `track_read_marker_and_receipts(AllEvents)` so read state is *observed*. Nothing
    sends a receipt or read marker; `check-readonly.sh` requires the explicit tracking call and
    forbids the send APIs;
