@@ -124,6 +124,9 @@ pub(crate) struct SessionShared {
     /// same id (never happens; ids are monotonic) or a cancel flips the flag, and
     /// the task stops at its next page boundary.
     pub(crate) searches: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
+    /// In-flight media-history passes for the info panel (booplet-rb8), by the
+    /// UI's request id, with the same cancel-by-flag shape as `searches`.
+    pub(crate) media_walks: Arc<Mutex<HashMap<u64, Arc<AtomicBool>>>>,
     /// The running session task (or the last one, while it is finishing). A
     /// sign-in aborts it before it replaces the store the client holds open.
     pub(crate) session_task: Arc<Mutex<Option<tokio::task::JoinHandle<()>>>>,
@@ -163,6 +166,7 @@ impl SessionShared {
             media: Arc::new(Mutex::new(HashMap::new())),
             members: Arc::new(Mutex::new((String::new(), Vec::new()))),
             searches: Arc::new(Mutex::new(HashMap::new())),
+            media_walks: Arc::new(Mutex::new(HashMap::new())),
             avatars: Arc::new(Mutex::new(HashMap::new())),
             session_task: Arc::new(Mutex::new(None)),
             index: Arc::new(Mutex::new(None)),
@@ -228,6 +232,12 @@ impl SessionShared {
         }
         // A history walk belongs to the session that started it.
         if let Ok(mut walks) = self.searches.lock() {
+            for (_, flag) in walks.drain() {
+                flag.store(true, Ordering::SeqCst);
+            }
+        }
+        // The info panel's media pass is the same kind of session-bound walk.
+        if let Ok(mut walks) = self.media_walks.lock() {
             for (_, flag) in walks.drain() {
                 flag.store(true, Ordering::SeqCst);
             }
@@ -328,6 +338,7 @@ impl LiveBackend {
             media: Arc::new(Mutex::new(HashMap::new())),
             members: Arc::new(Mutex::new((String::new(), Vec::new()))),
             searches: Arc::new(Mutex::new(HashMap::new())),
+            media_walks: Arc::new(Mutex::new(HashMap::new())),
             avatars: Arc::new(Mutex::new(HashMap::new())),
             session_task: Arc::new(Mutex::new(None)),
             index: Arc::new(Mutex::new(None)),
@@ -1310,6 +1321,46 @@ impl Backend for LiveBackend {
         });
     }
 
+    /// The info panel's complete roster: fetch the room's `/members` even when
+    /// the local store has a few names, and publish it like any member list.
+    fn request_full_members(&self, chat_id: &str) {
+        let Ok(room_id) = OwnedRoomId::try_from(chat_id) else {
+            return;
+        };
+        let Some(client) = self
+            .shared
+            .client
+            .lock()
+            .ok()
+            .and_then(|client| client.clone())
+        else {
+            return;
+        };
+        let Some(room) = client.get_room(&room_id) else {
+            return;
+        };
+        let me = self
+            .shared
+            .me
+            .lock()
+            .map(|me| me.clone())
+            .unwrap_or_default();
+        let chat_id = chat_id.to_owned();
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            let members = room_member_list_full(&room, &me).await;
+            if members.is_empty() {
+                return;
+            }
+            if let Ok(mut slot) = shared.members.lock() {
+                *slot = (chat_id.clone(), members.clone());
+            }
+            shared
+                .events
+                .send(BackendEvent::Members { chat_id, members });
+        });
+    }
+
     fn retry_send(&self, chat_id: &str, txn_id: &str, body: &str, reply_to: Option<&str>) -> bool {
         #[cfg(feature = "live-write")]
         {
@@ -1704,7 +1755,7 @@ impl Backend for LiveBackend {
                 let rows: Vec<Msg> = page
                     .chunk
                     .iter()
-                    .filter_map(|event| search_event_row(event, &ctx))
+                    .filter_map(|event| message_event_row(event, &ctx))
                     .collect();
                 let delta = walk.feed(&rows);
                 let at_start = page.end.is_none();
@@ -1728,6 +1779,104 @@ impl Backend for LiveBackend {
 
     fn cancel_search(&self, id: u64) {
         if let Ok(mut walks) = self.shared.searches.lock()
+            && let Some(flag) = walks.remove(&id)
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Collect one bounded page of the room's grid media for the info panel
+    /// (booplet-rb8): walk `/messages` backwards — the same read-only request
+    /// the find bar uses, which decrypts an encrypted room — until the request's
+    /// tile limit, the room's start, or [`crate::media_history::MAX_PAGES`].
+    /// The batch carries the continuation, so "Load more" resumes rather than
+    /// restarting.
+    fn media_history(&self, request: crate::media_history::Request) {
+        let Some(client) = self.shared.client.lock().ok().and_then(|c| c.clone()) else {
+            end_media_walk(&self.shared.events, &request);
+            return;
+        };
+        let Ok(id) = RoomId::parse(&request.chat_id) else {
+            end_media_walk(&self.shared.events, &request);
+            return;
+        };
+        let Some(room) = client.get_room(&id) else {
+            end_media_walk(&self.shared.events, &request);
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        if let Ok(mut walks) = self.shared.media_walks.lock()
+            && let Some(old) = walks.insert(request.id, cancel.clone())
+        {
+            old.store(true, Ordering::SeqCst);
+        }
+        let events = self.shared.events.clone();
+        let walks = self.shared.media_walks.clone();
+        let me = self.shared.me.lock().map(|m| m.clone()).unwrap_or_default();
+        let network = self
+            .shared
+            .chats
+            .lock()
+            .ok()
+            .and_then(|cs| {
+                cs.iter()
+                    .find(|c| c.id == request.chat_id)
+                    .map(|c| c.network)
+            })
+            .unwrap_or(Network::Other);
+        let walk_id = request.id;
+        self.rt.spawn(async move {
+            let mut walk = crate::media_history::Walk::new(request);
+            let mut ctx = MapContext::new(me, network);
+            ctx.names = member_names(&room).await;
+            let mut from = walk.request.from.clone();
+            let mut pages = 0usize;
+            loop {
+                if cancel.load(Ordering::SeqCst) {
+                    break;
+                }
+                let mut options = MessagesOptions::backward();
+                options.limit = UInt::from(crate::media_history::PAGE as u32);
+                options.from = from.clone();
+                let page = match room.messages(options).await {
+                    Ok(page) => page,
+                    Err(_) => {
+                        // A failed page ends the pass but keeps what was found;
+                        // "Load more" can retry from the same cursor.
+                        walk.reached_start();
+                        events.send(BackendEvent::MediaBatch(walk.batch(None)));
+                        break;
+                    }
+                };
+                let rows: Vec<Msg> = page
+                    .chunk
+                    .iter()
+                    .filter_map(|event| message_event_row(event, &ctx))
+                    .collect();
+                walk.feed(&rows);
+                pages += 1;
+                let next = page.end.clone();
+                let at_start = next.is_none();
+                if at_start {
+                    walk.reached_start();
+                }
+                if walk.done || pages >= crate::media_history::MAX_PAGES {
+                    events.send(BackendEvent::MediaBatch(walk.batch(next)));
+                    break;
+                }
+                match next {
+                    Some(next) => from = Some(next),
+                    None => break,
+                }
+            }
+            if let Ok(mut walks) = walks.lock() {
+                walks.remove(&walk_id);
+            }
+        });
+    }
+
+    fn cancel_media_history(&self, id: u64) {
+        if let Ok(mut walks) = self.shared.media_walks.lock()
             && let Some(flag) = walks.remove(&id)
         {
             flag.store(true, Ordering::SeqCst);
@@ -2482,6 +2631,21 @@ fn end_search(events: &Events, request: &crate::search_history::Request) {
     }));
 }
 
+/// Answer a media request the backend cannot run (no client or room yet) with
+/// an empty, finished batch, so the panel's "Load more" row cannot sit in a
+/// loading state forever.
+fn end_media_walk(events: &Events, request: &crate::media_history::Request) {
+    events.send(BackendEvent::MediaBatch(crate::media_history::Batch {
+        id: request.id,
+        chat_id: request.chat_id.clone(),
+        tiles: Vec::new(),
+        next: None,
+        scanned: 0,
+        at_start: true,
+        done: true,
+    }));
+}
+
 /// The room's joined members by user id, for display names the event itself
 /// does not carry (reaction senders, a `/messages` row's sender, an index row's
 /// sender).
@@ -2503,11 +2667,14 @@ pub(crate) async fn member_names(room: &matrix_sdk::Room) -> HashMap<String, Str
         .unwrap_or_default()
 }
 
-/// The room's joined members, for the composer's `@` picker.
+/// The room's joined members, for the composer's `@` picker and the info panel's
+/// roster.
 ///
 /// Read-only: the local member store first, then the SDK's `/members` fetch when
-/// the store is still empty (a freshly joined room). This account itself is
-/// left out: you cannot mention yourself, and the picker is about other people.
+/// the store is still empty (a freshly joined room). Every joined member is
+/// returned, this account included and marked [`Member::is_me`]: the panel shows
+/// the full roster, while the `@` picker filters self out (you cannot mention
+/// yourself).
 pub(crate) async fn room_member_list(room: &matrix_sdk::Room, me: &str) -> Vec<Member> {
     let mut members = room
         .members_no_sync(RoomMemberships::JOIN)
@@ -2519,39 +2686,63 @@ pub(crate) async fn room_member_list(room: &matrix_sdk::Room, me: &str) -> Vec<M
             .await
             .unwrap_or_default();
     }
+    member_rows(members, me)
+}
+
+/// The room's **complete** joined members, for the info panel's roster
+/// (booplet-rb8).
+///
+/// Unlike [`room_member_list`] this always asks the SDK for `/members` (a read)
+/// instead of trusting the lazily filled local store: classic sync loads only
+/// the senders it has seen, and a room with 40 people can hold five names. It
+/// paginates internally, so a large room costs several requests once, when the
+/// panel is opened and the store is short.
+pub(crate) async fn room_member_list_full(room: &matrix_sdk::Room, me: &str) -> Vec<Member> {
+    let known = room
+        .members_no_sync(RoomMemberships::JOIN)
+        .await
+        .unwrap_or_default();
+    let members = room.members(RoomMemberships::JOIN).await.unwrap_or(known);
+    member_rows(members, me)
+}
+
+/// Map SDK members to the plain [`Member`] the UI keeps, self first.
+fn member_rows(members: Vec<matrix_sdk::room::RoomMember>, me: &str) -> Vec<Member> {
     let mut out: Vec<Member> = members
         .into_iter()
-        .filter(|member| member.user_id().as_str() != me)
         .map(|member| {
             let name = member
                 .display_name()
                 .map(str::to_owned)
                 .unwrap_or_else(|| member.user_id().localpart().to_owned());
+            let is_me = member.user_id().as_str() == me;
             Member {
                 user_id: member.user_id().to_string(),
                 name,
                 avatar: member
                     .avatar_url()
                     .map(|mxc| Avatar::plain(mxc.to_string())),
+                is_me,
             }
         })
         .collect();
     out.sort_by(|a, b| {
-        a.name
-            .to_lowercase()
-            .cmp(&b.name.to_lowercase())
+        b.is_me
+            .cmp(&a.is_me)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
             .then_with(|| a.user_id.cmp(&b.user_id))
     });
     out
 }
 
-/// Map one `/messages` event to a row for the history walk.
+/// Map one `/messages` event to a row for the history walks (the find bar's
+/// text search and the info panel's shared media).
 ///
-/// `/messages` already decrypts when it can, so an encrypted room is searched
+/// `/messages` already decrypts when it can, so an encrypted room is read
 /// exactly like a plain one. Only original room messages are candidates: a
 /// membership change, a reaction or a redaction has nothing to find, and an
 /// undecryptable event is skipped rather than sent to the UI as an empty row.
-fn search_event_row(
+fn message_event_row(
     event: &matrix_sdk::deserialized_responses::TimelineEvent,
     ctx: &MapContext,
 ) -> Option<Msg> {

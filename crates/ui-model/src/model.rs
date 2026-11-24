@@ -470,6 +470,10 @@ pub struct Member {
     pub user_id: String,
     pub name: String,
     pub avatar: Option<Avatar>,
+    /// This account itself. The member store lists every joined member (the
+    /// info panel shows the whole roster); the `@` picker filters this one out,
+    /// because you cannot mention yourself.
+    pub is_me: bool,
 }
 
 impl Member {
@@ -478,6 +482,15 @@ impl Member {
             user_id: user_id.into(),
             name: name.into(),
             avatar: None,
+            is_me: false,
+        }
+    }
+
+    /// This account itself, for the info panel's roster.
+    pub fn me(user_id: impl Into<String>, name: impl Into<String>) -> Member {
+        Member {
+            is_me: true,
+            ..Member::new(user_id, name)
         }
     }
 

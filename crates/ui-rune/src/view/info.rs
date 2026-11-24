@@ -21,22 +21,25 @@
 //! is gone). The `+ N more` line counts what the page does not show, so the grid
 //! never claims to be the whole chat.
 
-use rune::{Color, El, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text, tok};
+use std::borrow::Cow;
+use std::rc::Rc;
 
-use booplet_ui_model::model::Media;
+use rune::{Color, El, GrowthSpec, ScrollSpec, SurfaceFit, TextStyle, Tx, col, el, row, text, tok};
+
+use booplet_ui_model::model::{Media, Member};
 
 use crate::app::{AppMsg, AppState};
 use crate::inbox_row::{icon_archive, icon_bell_off, icon_inbox, icon_pin};
-use crate::info_panel::{self, InfoMsg, MEDIA_SHOWN};
+use crate::info_panel::{self, INFO_AVATAR_PT, InfoMsg, PEOPLE_PLAIN_MAX, PERSON_H};
 use crate::keys::{
     InfoArchiveKey, InfoBadgeKey, InfoCloseKey, InfoFindKey, InfoLeaveKey, InfoMediaKey,
-    InfoMuteKey, InfoPanelKey, InfoPersonKey, InfoPinKey,
+    InfoMediaMoreKey, InfoMuteKey, InfoPanelKey, InfoPeopleKey, InfoPersonKey, InfoPinKey,
 };
 use crate::motion;
 use crate::search_state::SearchMsg;
 use crate::theme::Skin;
 use crate::tooltip::Tip;
-use crate::view::widgets::{chat_avatar, icon_back, icon_search};
+use crate::view::widgets::{chat_avatar, icon_back, icon_search, member_avatar};
 
 /// The surface's header height.
 pub const HEAD_H: f32 = 52.0;
@@ -290,66 +293,65 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
     );
 
     // -- participants ----------------------------------------------------
-    let people = info_panel::people(chat);
+    let people = info_panel::people(chat, &s.members);
     let mut list = col().w_full().gap(2.0);
     if people.is_empty() {
         list = list.child(empty_line(
             sk,
             "The member list appears after the room finishes syncing.",
         ));
-    } else {
-        for name in &people.names {
-            let seed = crate::util::hash64(name);
-            list = list.child(
-                row()
-                    .key(InfoPersonKey::new(name))
-                    .w_full()
-                    .h(34.0)
-                    .gap(9.0)
-                    .items_center()
-                    .child(
-                        el().size(26.0, 26.0)
-                            .radius(13.0)
-                            .gradient(
-                                crate::theme::avatar_top(seed, sk.dark),
-                                crate::theme::avatar_color(seed, sk.dark),
+    } else if people.members.len() > PEOPLE_PLAIN_MAX {
+        // A long roster is a virtual list in the panel's own scroll: only the
+        // rows on screen are built, so a 500-member room opens like a 5-member
+        // one. Rows are keyed by user id (two people can share a display name).
+        let members = Rc::new(people.members);
+        let keys = Rc::clone(&members);
+        let rows = Rc::clone(&members);
+        let sk_c = sk.clone();
+        list = list.child(
+            col()
+                .key(InfoPeopleKey::raw())
+                .w_full()
+                .growth(GrowthSpec::default())
+                .virtual_rows(
+                    members.len(),
+                    PERSON_H,
+                    move |_: &AppState, i| {
+                        Cow::Owned(
+                            InfoPersonKey::new(
+                                keys.get(i).map(|m| m.user_id.as_str()).unwrap_or(""),
                             )
-                            .center()
-                            .child(
-                                text(crate::theme::initials(name))
-                                    .font(TextStyle::new(10.0, 600.0))
-                                    .color(Color::WHITE)
-                                    .a11y_hidden(),
-                            ),
-                    )
-                    .child(
-                        text(name.clone())
-                            .font(TextStyle::new(12.5, 450.0))
-                            .color(sk.text)
-                            .truncate()
-                            .grow(1.0)
-                            .min_w(0.0),
-                    ),
-            );
+                            .into(),
+                        )
+                    },
+                    move |s: &AppState, i| match rows.get(i) {
+                        Some(member) => person_row(s, member, &sk_c),
+                        None => el(),
+                    },
+                ),
+        );
+    } else {
+        for member in &people.members {
+            list = list.child(person_row(s, member, sk));
         }
-        if people.more > 0 {
-            list = list.child(
-                text(format!(
-                    "+ {} other member{}",
-                    people.more,
-                    if people.more == 1 { "" } else { "s" }
-                ))
-                .font(TextStyle::new(11.0, 500.0))
-                .color(sk.dim),
-            );
-        }
+    }
+    if people.more > 0 {
+        list = list.child(
+            text(format!(
+                "+ {} other member{}",
+                people.more,
+                if people.more == 1 { "" } else { "s" }
+            ))
+            .font(TextStyle::new(11.0, 500.0))
+            .color(sk.dim),
+        );
     }
     stack = stack.child(section(sk, "Participants")).child(list);
 
     // -- shared media ----------------------------------------------------
-    let media = info_panel::media(&s.timeline);
+    let media = s.info_media_tiles();
     let mut grid = col().w_full().gap(6.0);
-    if media.tiles.is_empty() {
+    if media.is_empty() {
         grid = grid.child(empty_line(
             sk,
             "Photos and videos from this chat appear here.",
@@ -361,18 +363,45 @@ fn body(s: &AppState, sk: &Skin, pw: f32) -> El {
         let tile = ((inner - 6.0 * (cols_f - 1.0)) / cols_f)
             .floor()
             .clamp(56.0, 110.0);
-        for chunk in media.tiles.chunks(cols) {
+        for chunk in media.chunks(cols) {
             let mut line = row().w_full().gap(6.0);
             for item in chunk {
                 line = line.child(tile_of(s, sk, item, tile));
             }
             grid = grid.child(line);
         }
-        if media.total > MEDIA_SHOWN {
+    }
+    // The walk's continuation. While a page is arriving the row is a plain line
+    // (no spinner: the grid fills underneath it), and once a page lands it is
+    // the "Load more" button. A panel with no pass (a scene, a fixture) never
+    // shows it.
+    if s.info_media.started && s.info_media.chat_id == s.selected {
+        if s.info_media.running {
             grid = grid.child(
-                text(format!("+ {} more", media.total - MEDIA_SHOWN))
+                text("Loading older media…")
                     .font(TextStyle::new(11.0, 500.0))
                     .color(sk.dim),
+            );
+        } else if !s.info_media.at_start {
+            grid = grid.child(
+                row()
+                    .key(InfoMediaMoreKey::raw())
+                    .w_full()
+                    .h(30.0)
+                    .items_center()
+                    .justify_center()
+                    .radius(8.0)
+                    .hover(sk.hover)
+                    .label("Load more media")
+                    .role("button")
+                    .child(
+                        text("Load more")
+                            .font(TextStyle::new(11.5, 550.0))
+                            .color(sk.accent),
+                    )
+                    .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                        s.update(AppMsg::Info(InfoMsg::MediaMore), tx)
+                    }),
             );
         }
     }
@@ -401,6 +430,27 @@ fn empty_line(sk: &Skin, message: &str) -> El {
         .font(TextStyle::new(11.5, 400.0))
         .color(sk.faint)
         .wrap()
+}
+
+/// One participant: their avatar (a live member's profile picture when it is
+/// resident, initials otherwise) and display name. Keyed by user id, because
+/// two people can share a display name.
+fn person_row(s: &AppState, member: &Member, sk: &Skin) -> El {
+    row()
+        .key(InfoPersonKey::new(&member.user_id))
+        .w_full()
+        .h(PERSON_H)
+        .gap(9.0)
+        .items_center()
+        .child(member_avatar(s, member, INFO_AVATAR_PT, sk))
+        .child(
+            text(member.name.clone())
+                .font(TextStyle::new(12.5, 450.0))
+                .color(sk.text)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
 }
 
 /// A row with a leading glyph, a label and a hand-drawn switch. The whole row is
@@ -502,16 +552,17 @@ fn switch_pill(on: bool, disabled: bool, sk: &Skin) -> El {
 }
 
 fn tile_of(s: &AppState, sk: &Skin, item: &info_panel::MediaTile, size: f32) -> El {
-    let msg_id = item.msg_id.clone();
-    let row = s.timeline.iter().find(|m| m.id == msg_id);
+    let msg_id = item.id().to_string();
     #[cfg(not(feature = "live"))]
     let mock_photo = item
-        .photo
+        .photo()
         .map(|i| i.min(s.photos.len().saturating_sub(1)))
         .and_then(|i| s.photos.get(i));
     #[cfg(feature = "live")]
     let mock_photo: Option<&rune::Pixels> = None;
-    let live = row.and_then(|m| s.bubble_image(m, size));
+    // The walk's rows need not be in the timeline: the tile carries its own row,
+    // and the bubble texture key is one fixed size for every painter.
+    let live = s.bubble_image(&item.msg, size);
     let mut tile = el()
         .key(InfoMediaKey::new(&msg_id))
         .size(size, size)
@@ -519,7 +570,7 @@ fn tile_of(s: &AppState, sk: &Skin, item: &info_panel::MediaTile, size: f32) -> 
         .clip_rounded(10.0)
         .hover(sk.hover)
         .press_scale(0.97)
-        .tip(match item.media {
+        .tip(match item.media() {
             Media::Video => "Open video",
             Media::Voice => "Open voice note",
             Media::Sticker => "Open sticker",
@@ -537,7 +588,7 @@ fn tile_of(s: &AppState, sk: &Skin, item: &info_panel::MediaTile, size: f32) -> 
             tile.gradient(tint.alpha(0.75), tint.mix(Color::BLACK, 0.35).alpha(0.75))
         }
     };
-    if item.media == Media::Video {
+    if item.media() == Media::Video {
         tile = tile.child(
             el().absolute(size / 2.0 - 11.0, size / 2.0 - 11.0)
                 .size(22.0, 22.0)

@@ -33,6 +33,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `forward.rs` | forwarding (booplet-njt): the sanitized content copy, reply-fallback stripping and the target room's capability gate |
 | `favourite_order.rs` | `m.favourite` tag order arithmetic (booplet-8af): the sort key, the midpoint plan and renormalisation |
 | `search_history.rs` | the cancellable, incremental full-history `Walk` shared by the find bar's backfill and the open chat |
+| `media_history.rs` | the bounded, resumable shared-media `Walk` behind Chat Info's grid: grid-media policy, `/messages` page size, one row per event id (booplet-rb8) |
 | `global_search.rs` | the global message-search request/batch across the backend boundary (generation, needle, continuation cursor) |
 | `live_index.rs` | the live global-search indexer: event-cache mapping to index rows, startup pass, incremental updates and the throttled `/messages` backfill |
 | `live.rs` | the live adapter (feature `live`): session, roomlist, one timeline, media, gated writes |
@@ -90,7 +91,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `media_sticker.rs` | sticker rendering (texture / emoji / labelled card) |
 | `media_heic.rs` | the viewer's HEIF consumer |
 | `media_save.rs` | Save to Downloads and the PNG encoder |
-| `info_panel.rs` | chat-info breakpoint, people and shared-media lists |
+| `info_panel.rs` | chat-info breakpoint, the full roster (virtualised when long) and the whole-chat shared-media grid |
 | `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state (the matcher itself is re-exported from `booplet_core::search_text`) |
 | `notify.rs` | notification policy, the `Desktop` seam and withdrawal |
 | `read_policy.rs` | when a chat counts as read: focus/visibility/scroll conditions, the debounce, the monotonic per-chat marker |
@@ -199,6 +200,15 @@ layout mode, and the wide/compact decision is still re-derived every frame. The 
   Both are one element, and `poll` moves its target one frame after a resize (`drawn_width`), so
   a dock↔sheet change animates instead of swapping. The `i` toggle sits inside the conversation
   column, so it is not mounted or hit-testable while the compact inbox page is showing.
+- **Chat info's lists** are the whole chat, not the loaded page (booplet-rb8). Participants come
+  from the backend's member store (the `@` picker's, booplet-ifp); when the row's joined count
+  exceeds what lazy loading put there, opening the panel asks for the complete `/members` read
+  (`Backend::request_full_members`). A long roster is a `virtual_rows` list inside the panel's
+  own scroll. Shared media is a bounded, resumable walk (`media_history.rs`) over the decrypted
+  history: the live adapter pages `/messages` on its own task and sends one `MediaBatch` per
+  request, the mock is pumped one page a frame, and the grid's "Load more" row resumes from the
+  batch's continuation. The lightbox's gallery is the walk's rows plus the timeline, so an old
+  tile opens even when the timeline has not loaded it.
 - **macOS titlebar:** the shell reads `Cx::chrome_insets` and mounts a 28 pt `.window_drag()`
   band. The inset is 0 on Linux, so goldens do not change.
 

@@ -501,8 +501,11 @@ Open, tracked:
   need the user's hover check.
 - No in-app video playback: booplet-28h.
 - Legacy passphrase stores still open on the slow KDF (~4.6 s): booplet-kz1.
-- Chat Info in live shows at most 5 member names and media only from loaded
-  pages: booplet-rb8.
+- Chat Info lists the whole roster and pages the whole chat's shared media
+  (booplet-rb8) and needs the user's read-only live check: the member list comes
+  from an on-demand `/members` read when lazy loading left the store short, and
+  the media grid walks `/messages` one bounded batch at a time with "Load more".
+  The mock covers both in tests; the live path is untested against the account.
 - Performance gaps: booplet-6yv, booplet-fcu, booplet-wm1.
 
 Not planned for now (owner: low priority): adding or reconnecting networks in

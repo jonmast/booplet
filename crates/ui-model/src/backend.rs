@@ -243,6 +243,11 @@ pub enum BackendEvent {
     /// the mock's synchronous pages are pumped by the UI into the same shape, so
     /// the find bar merges results one way.
     HistoryBatch(crate::search_history::Batch),
+    /// One bounded page of a chat's grid media for the Chat Info panel
+    /// (booplet-rb8). The live adapter answers a
+    /// [`Backend::media_history`] request; the mock is pumped by the UI through
+    /// [`Backend::older`] and never sends one.
+    MediaBatch(crate::media_history::Batch),
     /// One page of global message search (booplet-2th). The live adapter answers
     /// from its local, encrypted-at-rest index; the generation and needle let the
     /// UI drop a batch for a query the reader has already typed past.
@@ -370,6 +375,21 @@ pub trait Backend {
     /// late batches by id; this releases the network work.
     fn cancel_search(&self, _id: u64) {}
 
+    /// Collect one bounded page of a chat's grid media for the info panel,
+    /// answered as [`BackendEvent::MediaBatch`].
+    ///
+    /// The live adapter walks `/messages` backwards on its own task (the same
+    /// read-only, decrypting request the find bar uses) until it has
+    /// `request.limit` tiles or reaches the room's start; the batch carries the
+    /// continuation the panel's "Load more" row resumes from. A synchronous
+    /// backend may do nothing here: [`Backend::is_live`] tells the UI to pump
+    /// [`Backend::older`] pages itself, exactly as it does for the find bar.
+    fn media_history(&self, _request: crate::media_history::Request) {}
+
+    /// Stop a media pass started with [`Backend::media_history`]. The UI
+    /// discards late batches by id; this releases the network work.
+    fn cancel_media_history(&self, _id: u64) {}
+
     /// Whether this backend can search messages in chats that are not open, from
     /// its own local index (booplet-2th). A backend that says no keeps global
     /// search to chats and the open chat's loaded timeline.
@@ -434,6 +454,16 @@ pub trait Backend {
     /// The answer arrives as [`BackendEvent::Members`]; the UI keeps the last
     /// list it was given and drops one for a chat it has left.
     fn request_members(&self, _chat_id: &str) {}
+
+    /// Ask for the room's **complete** joined-member list, for the Chat Info
+    /// panel's roster (booplet-rb8).
+    ///
+    /// [`Backend::request_members`] answers from the local member store, which
+    /// lazy loading may have only partly filled; this one is allowed to fetch
+    /// the room's `/members` (a read) so the panel can list the whole chat. The
+    /// answer is the same [`BackendEvent::Members`], and the UI only calls it
+    /// when the store is shorter than the row's own joined count.
+    fn request_full_members(&self, _chat_id: &str) {}
 
     /// Send a composed message, including its mention pills.
     ///

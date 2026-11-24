@@ -64,14 +64,20 @@ pub fn active_query(text: &str, cursor: usize) -> Option<Trigger> {
 ///
 /// Both the display name and the localpart (`alice` in `@alice:server`) are
 /// scored; a display-name hit wins a tie, because that is what the person is
-/// called. An empty query is the roster in the backend's order.
+/// called. An empty query is the roster in the backend's order. This account is
+/// never offered: you cannot mention yourself.
 pub fn matches(members: &[Member], query: &str) -> Vec<Member> {
+    let members: Vec<&Member> = members.iter().filter(|member| !member.is_me).collect();
     let query = query.trim();
     if query.is_empty() {
-        return members.iter().take(MAX_ROWS).cloned().collect();
+        return members
+            .iter()
+            .take(MAX_ROWS)
+            .map(|m| (*m).clone())
+            .collect();
     }
     let mut scored: Vec<(i32, &Member)> = members
-        .iter()
+        .into_iter()
         .filter_map(|member| {
             let name = fuzzy(query, &member.name);
             let local = fuzzy(query, member.localpart()).map(|score| score - 4);

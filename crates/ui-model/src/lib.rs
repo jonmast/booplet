@@ -15,6 +15,7 @@ pub mod fuzzy;
 pub mod global_search;
 pub mod live_diff;
 pub mod live_map;
+pub mod media_history;
 pub mod mock;
 pub mod model;
 pub mod new_chat;

@@ -753,14 +753,24 @@ keyed!(
     "info-leave"
 );
 keyed!(
-    /// One participant row in the info panel; the id is the person's name.
+    /// One participant row in the info panel; the id is the person's user id.
     InfoPersonKey,
     "info-person-"
+);
+keyed!(
+    /// The info panel's virtualised participant list (a long roster).
+    InfoPeopleKey,
+    "info-people"
 );
 keyed!(
     /// One shared-media tile in the info panel; the id is the message id.
     InfoMediaKey,
     "info-media-"
+);
+keyed!(
+    /// The shared-media grid's "Load more" row (one more bounded history pass).
+    InfoMediaMoreKey,
+    "info-media-more"
 );
 keyed!(
     /// The info panel's read-only badge (live builds).

@@ -494,6 +494,30 @@ impl MediaState {
         self.requests.inflight_len()
     }
 
+    /// Plan one Chat Info grid tile's thumbnail (booplet-rb8).
+    ///
+    /// The grid's rows can be older than any loaded timeline row, so the
+    /// timeline's viewport plan never sees them. This asks at the same bubble
+    /// size every painter uses ([`BUBBLE_PX`]) through the same request ledger,
+    /// so a tile already resident, in flight or failed is not asked again. A
+    /// tile paints its gradient until the texture lands: nothing waits on the
+    /// fetch.
+    pub fn plan_info_row(&mut self, msg: &Msg) -> Option<MediaRequest> {
+        let spec = msg.media_spec.as_ref().filter(|spec| pictorial(spec))?;
+        let px = bubble_px(0.0, REQUEST_SCALE);
+        if self.textures.contains(&spec.cache_key(px)) {
+            return None;
+        }
+        let key = self.requests.want(spec, px)?;
+        self.sizes
+            .insert(key.clone(), texture_bytes(px, spec.aspect, spec.avatar));
+        Some(MediaRequest {
+            key,
+            spec: spec.clone(),
+            px,
+        })
+    }
+
     pub fn window(&self) -> Option<Range<usize>> {
         self.window.clone()
     }

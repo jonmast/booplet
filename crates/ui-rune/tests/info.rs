@@ -256,40 +256,136 @@ fn the_breakpoint_is_the_shells_plus_the_panels_own_width() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn a_group_lists_its_members_and_folds_the_rest() {
+fn a_group_lists_its_whole_roster_not_the_lazy_loaded_five() {
+    // booplet-rb8: the live row carries at most five names (roomlist's
+    // `take(5)`), so the panel used to fold everything else into "+ N other
+    // members". The member store (booplet-ifp) is the full joined list; the
+    // panel shows it and folds nothing.
     let mut state = AppState::fixture();
     let group = state
         .chats
         .iter()
-        .find(|c| !c.is_dm && c.member_names.len() >= 2)
-        .map(|c| (c.id.clone(), c.member_names.clone(), c.members))
-        .or_else(|| {
-            state
-                .chats
-                .iter()
-                .find(|c| !c.is_dm)
-                .map(|c| (c.id.clone(), c.member_names.clone(), c.members))
-        });
-    let Some((id, names, members)) = group else {
+        .find(|c| !c.is_dm && c.members > 8)
+        .or_else(|| state.chats.iter().find(|c| !c.is_dm))
+        .map(|c| (c.id.clone(), c.members));
+    let Some((id, members)) = group else {
         return; // the fixture has no group; the unit tests cover `people`
     };
     let mut tx = rune::Tx::default();
     state.update(AppMsg::Select(id.clone()), &mut tx);
-    state.info_open = true;
-    let rt = runtime(state, 1400.0, 800.0);
-    for name in names.iter().take(booplet_rune::info_panel::PEOPLE_SHOWN) {
+    assert_eq!(
+        state.members.len() as u32,
+        members,
+        "the mock backend fills the whole roster"
+    );
+    assert!(state.members.len() > 5, "the case the issue is about");
+
+    let mut rt = runtime(state, 1400.0, 800.0);
+    apply(&mut rt, AppMsg::Info(InfoMsg::Toggle));
+    settle(&mut rt, 30);
+    let rows: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter_map(|e| e.key)
+        .filter(|k| k.starts_with("info-person-"))
+        .collect();
+    assert!(
+        rows.len() > 5,
+        "more than five participant rows are built: {rows:?}"
+    );
+    for row in &rows {
         assert!(
-            rect(&rt, InfoPersonKey::new(name).as_str()).is_some(),
-            "{name} is listed"
+            rt.state
+                .members
+                .iter()
+                .any(|m| InfoPersonKey::new(&m.user_id).as_str() == row),
+            "every built row is a member: {row}"
         );
     }
     let texts: Vec<String> = rt.elements().into_iter().filter_map(|e| e.text).collect();
-    if members > names.len() as u32 {
+    assert!(
+        !texts.iter().any(|t| t.contains("other member")),
+        "a full roster folds nothing: {texts:?}"
+    );
+}
+
+#[test]
+fn the_mock_media_pass_pages_the_whole_history_and_dedupes() {
+    // Opening the panel starts one bounded pass. The mock is pumped a page per
+    // frame, so a few frames collect the first batch from beyond the loaded
+    // timeline; "Load more" continues from the cursor and never repeats an
+    // event.
+    let mut rt = runtime(AppState::fixture(), 1400.0, 800.0);
+    apply(&mut rt, AppMsg::Info(InfoMsg::Toggle));
+    settle(&mut rt, 30);
+    assert!(rt.state.info_open);
+    assert!(rt.state.info_media.started, "opening starts a pass");
+    assert!(
+        !rt.state.info_media.older.is_empty(),
+        "the walk found media below the loaded page"
+    );
+    let timeline: Vec<String> = rt.state.timeline.iter().map(|m| m.id.clone()).collect();
+    assert!(
+        rt.state
+            .info_media
+            .older
+            .iter()
+            .any(|m| !timeline.contains(&m.id)),
+        "at least one row is older than the timeline"
+    );
+    let first: Vec<String> = rt
+        .state
+        .info_media
+        .older
+        .iter()
+        .map(|m| m.id.clone())
+        .collect();
+    let unique: std::collections::HashSet<&String> = first.iter().collect();
+    assert_eq!(unique.len(), first.len(), "one row per event id");
+
+    // A second pass appends more and keeps the first batch exactly once.
+    if !rt.state.info_media.at_start {
+        apply(&mut rt, AppMsg::Info(InfoMsg::MediaMore));
+        settle(&mut rt, 30);
+        let second: Vec<String> = rt
+            .state
+            .info_media
+            .older
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        assert!(second.len() >= first.len());
+        let unique: std::collections::HashSet<&String> = second.iter().collect();
+        assert_eq!(unique.len(), second.len(), "still one row per event");
         assert!(
-            texts.iter().any(|t| t.contains("other member")),
-            "the folded count is drawn: {texts:?}"
+            first.iter().all(|id| second.contains(id)),
+            "the first batch is not dropped"
         );
     }
+
+    // The grid is the timeline plus the walk, one tile per event.
+    let tiles = rt.state.info_media_tiles();
+    let ids: Vec<&str> = tiles.iter().map(|t| t.id()).collect();
+    let unique: std::collections::HashSet<&&str> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "no duplicate tile");
+}
+
+#[test]
+fn a_panel_set_open_without_a_pass_shows_the_loaded_media_only() {
+    // Scenes and fixtures set `info_open` directly. That must not claim a
+    // pass is running (no "Load more"), and the grid still shows the loaded
+    // timeline's pictures.
+    let mut state = AppState::fixture();
+    state.info_open = true;
+    let tiles = state.info_media_tiles();
+    let expected = state
+        .timeline
+        .iter()
+        .filter(|m| !m.redacted && booplet_rune::info_panel::is_grid_media(m.media))
+        .count();
+    assert_eq!(tiles.len(), expected);
+    assert!(!state.info_media.started);
+    assert!(!state.info_media.running);
 }
 
 #[test]

@@ -398,16 +398,44 @@ fn member_id(name: &str) -> String {
     format!("@{local}:mock.local")
 }
 
-/// Fixture members for the composer's `@` picker. A group offers the names the
-/// timeline fixtures use; a DM offers its one counterpart.
+/// Fixture members for the composer's `@` picker and the info panel's roster.
+///
+/// A group offers the names the timeline fixtures use, then fills the rest of
+/// the chat's joined count with deterministic names, so the panel can list the
+/// whole roster the row claims. This account itself is the last row
+/// ([`Member::me`]): the picker filters it out, the panel shows it.
 fn members_of(chat: &Chat) -> Vec<Member> {
     if chat.is_dm {
-        return vec![Member::new(member_id(&chat.name), chat.name.clone())];
+        return vec![
+            Member::new(member_id(&chat.name), chat.name.clone()),
+            Member::me("@you:mock.local", "You"),
+        ];
     }
-    chat.member_names
+    let others = (chat.members as usize).saturating_sub(1);
+    let mut out: Vec<Member> = chat
+        .member_names
         .iter()
+        .take(others)
         .map(|name| Member::new(member_id(name), name.clone()))
-        .collect()
+        .collect();
+    let mut rng = Rng::new(hash64(&format!("roster-{}", chat.id)));
+    let mut guard = 0;
+    while out.len() < others && guard < others * 8 + 32 {
+        guard += 1;
+        let name = format!("{} {}", rng.pick(FIRST), rng.pick(LAST));
+        if out.iter().any(|member| member.name == name) {
+            continue;
+        }
+        out.push(Member::new(member_id(&name), name));
+    }
+    // The fixture's name pools can collide: finish the roster with numbered
+    // names rather than handing the panel fewer people than the row claims.
+    while out.len() < others {
+        let name = format!("Member {}", out.len() + 1);
+        out.push(Member::new(member_id(&name), name));
+    }
+    out.push(Member::me("@you:mock.local", "You"));
+    out
 }
 
 // ---------------------------------------------------------------------------

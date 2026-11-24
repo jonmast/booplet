@@ -726,7 +726,12 @@ pub fn voice_loaded(s: &mut AppState, id: &str, tx: &mut rune::Tx) {
 pub fn apply(s: &mut AppState, msg: MediaMsg, tx: &mut rune::Tx) {
     match msg {
         MediaMsg::Open(id) => {
-            let items = Item::gallery(&s.timeline);
+            // The info panel's grid can name a row below the loaded timeline
+            // (booplet-rb8): its gallery is the walk's rows plus the timeline,
+            // so opening an old tile shows that picture and stepping visits the
+            // whole chat. With the panel closed this is just the timeline.
+            let gallery = s.info_media_gallery();
+            let items = Item::gallery(&gallery);
             if items.is_empty() {
                 s.toast("No photos in this conversation".into());
                 return;

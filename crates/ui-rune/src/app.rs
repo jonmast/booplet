@@ -352,9 +352,11 @@ pub struct AppState {
     #[cfg(not(feature = "live"))]
     pub photos: Vec<Pixels>,
     /// Live timeline media: the visible-row planner, the decoded-texture LRU and
-    /// the requests in flight (P8). Private: the view reads it through
-    /// `bubble_image`/`preview_image`/`avatar_image`, never the raw store.
-    media: crate::media_live::MediaState,
+    /// the requests in flight (P8). The view reads it through
+    /// `bubble_image`/`preview_image`/`avatar_image`, never the raw store; the
+    /// info panel's grid planner asks it for a row's thumbnail
+    /// (`plan_info_row`, booplet-rb8).
+    pub(crate) media: crate::media_live::MediaState,
     /// The inbox rows the virtual list last reported visible, so an avatar
     /// delivery can plan the next batch (the in-flight cap makes it batches).
     inbox_avatar_window: Option<std::ops::Range<usize>>,
@@ -541,6 +543,9 @@ pub struct AppState {
     last_chat: Option<String>,
     /// The chat info surface (P11): docked or a sheet, decided by the width.
     pub info_open: bool,
+    /// The info panel's shared-media pass (booplet-rb8): the timeline's own
+    /// pictures plus the bounded walk below them, and its cursor.
+    pub info_media: crate::info_panel::SharedMedia,
     /// The find bar and the global search layer (P11).
     pub search: crate::search_state::Search,
     /// The message a live context window is centred on: a search hit was older
@@ -986,6 +991,7 @@ impl AppState {
             recent_at: 0,
             info_open: false,
             search: crate::search_state::Search::new(),
+            info_media: crate::info_panel::SharedMedia::default(),
             context_hit: None,
             pending_context: None,
             loading_newer: false,
@@ -1965,6 +1971,11 @@ impl AppState {
             self.members = self.backend.members(id);
             self.plan_member_avatars();
             self.backend.request_members(id);
+            // The info panel's shared-media pass belongs to the chat it was
+            // started for: a switch while the panel is open restarts it.
+            if self.info_open {
+                self.info_media_start();
+            }
             // Popovers belong to the chat they were opened in.
             self.menus.close();
             self.forward.close();
@@ -3097,23 +3108,32 @@ impl AppState {
     /// Fetch the `@` picker's avatars at the size its rows draw them. The live
     /// backend de-duplicates by cache key, so a redraw cannot start a second
     /// request; a member with no profile picture keeps the initials disc.
-    fn plan_member_avatars(&mut self) {
+    pub(crate) fn plan_member_avatars(&mut self) {
         if !self.backend.is_live() || self.members.is_empty() {
             return;
         }
-        let px = crate::media_live::avatar_px(
-            crate::view::composer::MENTION_AVATAR_PT,
-            crate::media_live::REQUEST_SCALE,
-        );
+        // The picker's rows and the info panel's roster draw the same people at
+        // different sizes. The panel's size is only fetched while it is open.
+        let mut sizes = vec![crate::view::composer::MENTION_AVATAR_PT];
+        if self.info_open {
+            sizes.push(crate::info_panel::INFO_AVATAR_PT);
+        }
         let mut requests = Vec::new();
         for member in &self.members {
             let Some(avatar) = member.avatar.as_ref().filter(|avatar| !avatar.is_empty()) else {
                 continue;
             };
             let spec = avatar.spec();
-            let key = spec.cache_key(px);
-            if self.media.image(&key).is_none() {
-                requests.push(booplet_ui_model::MediaRequest { key, spec, px });
+            for &pt in &sizes {
+                let px = crate::media_live::avatar_px(pt, crate::media_live::REQUEST_SCALE);
+                let key = spec.cache_key(px);
+                if self.media.image(&key).is_none() {
+                    requests.push(booplet_ui_model::MediaRequest {
+                        key,
+                        spec: spec.clone(),
+                        px,
+                    });
+                }
             }
         }
         for request in requests {
@@ -3935,6 +3955,11 @@ impl AppState {
                     tx.settle();
                 }
             }
+            BackendEvent::MediaBatch(batch) => {
+                if self.apply_media_batch(batch) {
+                    tx.settle();
+                }
+            }
             BackendEvent::MessageSearch(batch) => {
                 if self.apply_global_batch(batch) {
                     tx.settle();
@@ -4249,6 +4274,12 @@ impl AppState {
         // knowing search exists. Hits are held by id, so this updates the count,
         // never the reader's place.
         if self.search_tick() {
+            changed = true;
+        }
+        // The Chat Info panel's shared-media pass: the mock is pumped one page a
+        // frame, and a live grid plans its thumbnails. Paint-only for live, so a
+        // scroll or a delivery does not ask for an extra view pass.
+        if self.info_media_tick() {
             changed = true;
         }
 

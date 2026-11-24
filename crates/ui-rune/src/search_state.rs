@@ -356,8 +356,8 @@ impl AppState {
                 self.search.find = true;
                 self.search.open = false;
                 // The two share the conversation's top corner: opening one closes
-                // the other, whichever control asked.
-                self.info_open = false;
+                // the other, and the info panel's media pass stops with it.
+                self.info_close();
                 self.close_composer_layers();
                 // A fresh bar starts at the first hit of what is already typed.
                 self.search.current = None;
