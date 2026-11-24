@@ -2077,6 +2077,55 @@ async fn a_target_without_the_media_type_refuses_and_sends_nothing() {
     );
 }
 
+/// A multi-target forward is one `send_raw` per target room, so two checked
+/// chats post two events (and no upload: the copy reuses the source blob).
+#[tokio::test]
+async fn forwarding_to_two_targets_posts_one_event_to_each_room() {
+    let (server, first) = setup().await;
+    let client = first.client().clone();
+    let second_id = room_id!("!second:example.org");
+    let second = server
+        .sync_room(&client, JoinedRoomBuilder::new(second_id))
+        .await;
+    server
+        .mock_room_send()
+        .ok(event_id!("$forwarded"))
+        .expect(2)
+        .mount()
+        .await;
+    let shaped = ForwardContent::from_message(&json!({
+        "msgtype": "m.text",
+        "body": "hello",
+    }))
+    .expect("forwardable text");
+
+    forward(&first, &shaped).await.expect("first target");
+    forward(&second, &shaped).await.expect("second target");
+
+    wait_for_sends(&server, 2).await;
+    let requests = server.received_requests().await.expect("recorded requests");
+    let mut rooms: Vec<String> = requests
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .filter(|path| path.contains("/send/m.room.message"))
+        .collect();
+    rooms.sort();
+    assert_eq!(rooms.len(), 2, "one event per target: {rooms:?}");
+    assert!(
+        rooms.iter().any(|path| path.contains("live-write")),
+        "the first room got one: {rooms:?}"
+    );
+    assert!(
+        rooms.iter().any(|path| path.contains("second")),
+        "the second room got one: {rooms:?}"
+    );
+    assert_eq!(
+        upload_requests(&server).await,
+        0,
+        "a forward never re-uploads the blob"
+    );
+}
+
 /// A favourite reorder is one `m.favourite` tag write whose body is the new
 /// `order`; Beeper Desktop and mobile read the same field.
 #[tokio::test]

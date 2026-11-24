@@ -94,6 +94,8 @@ pub enum Action {
     /// The forward picker's arrows and Return (booplet-njt).
     ForwardMove(i32),
     ForwardAccept,
+    /// Ctrl+Enter in the forward picker: send to every checked chat (booplet-njt.1).
+    ForwardAcceptAll,
     /// Escape: pop exactly one layer.
     CloseLayer,
     /// The message menu from the keyboard (Menu key / Shift+F10).
@@ -260,6 +262,14 @@ pub static ROWS: &[Shortcut] = &[
         When::Forward,
         "Forward to the highlighted chat",
         "The message menu's Forward action opens this picker",
+    ),
+    row(
+        Action::ForwardAcceptAll,
+        "mod+enter",
+        Group::Lists,
+        When::Forward,
+        "Send to every checked chat",
+        "Space checks a row; with none checked this is the highlighted chat",
     ),
     row(
         Action::CloseLayer,
@@ -1117,6 +1127,10 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
         }
         Action::ForwardAccept => {
             s.update(AppMsg::Forward(crate::forward::ForwardMsg::Accept), tx);
+            true
+        }
+        Action::ForwardAcceptAll => {
+            s.update(AppMsg::Forward(crate::forward::ForwardMsg::AcceptAll), tx);
             true
         }
         Action::CloseLayer => close_layer(s, tx),

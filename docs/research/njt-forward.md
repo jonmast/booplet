@@ -93,14 +93,26 @@ The picker shows every target — greyed with the sentence, never hidden — and
 transport re-reads the event from the target room before posting, so a stale
 inbox row cannot make an unsupported write.
 
+## Multi-target forwarding (booplet-njt.1)
+
+The picker checks any number of targets: **Space** on a focused row (or a press
+on its check box) toggles it, and **Ctrl+Enter** or the **Send to N** button
+sends one copy to every checked chat. The checked set survives a filter change
+(a chat checked before another filter was typed is still sent), and the send
+order is the order the reader checked them, so the toast is deterministic. Each
+target still goes through the same per-room gate as a single forward: a greyed
+row cannot be checked, and the transport re-reads its capabilities. A live build
+posts one `send_raw` per target; the mock keeps one local copy per target. A
+partial failure names the targets that failed in one toast and keeps the copies
+that did go out; a full failure keeps the picker open. A read-only build still
+greys Forward with the standard "This build cannot send" reason.
+
 ## Scope of v1
 
-- One target per forward. Beeper Desktop's multi-network picker and its
-  `Ctrl+Enter` send (`docs/design/ux-spec.md` #24) are a follow-up; the picker's
-  rows and state already carry one target, so multi-select is additive.
-- The picker lists joined chats only (the inbox rows), recent chats first, then
-  inbox order, filtered by a case-insensitive name substring. The same rule the
-  Ctrl+K switcher uses for its rows.
+- One target per Enter press; **Ctrl+Enter** (or the **Send to N** button) is the
+  multi-target send. The picker lists joined chats only (the inbox rows), recent
+  chats first, then inbox order, filtered by a case-insensitive name substring.
+  The same rule the Ctrl+K switcher uses for its rows.
 - A read-only build shows Forward greyed with the standard "This build cannot
   send" reason; the mock applies a local copy and the live-write build makes one
-  `send_raw` request per forward.
+  `send_raw` request per target.

@@ -416,12 +416,15 @@ copy's `url`/`file` is the source event's, so a picture or file is **not**
 downloaded or re-uploaded; the target bridge fetches the same mxc from the local
 homeserver. Each target row carries the room's `com.beeper.room_features` reason
 when it cannot accept the msgtype, or a caption the bridge rejects at `-2`; a
-greyed row stays visible and its press toasts the same sentence. The transport
-(`live_write::forward`) re-reads the target's event and posts one `send_raw`
-`m.room.message`/`m.sticker`, so unknown newer media fields travel untouched and
-an encrypted room still encrypts the event. A read-only build greys Forward
-with "This build cannot send"; the mock keeps a local copy.
-Research: [`research/njt-forward.md`](research/njt-forward.md).
+greyed row stays visible and its press toasts the same sentence. **Space** on a
+row (or its check box) checks it and **Ctrl+Enter** (or the **Send to N** button)
+sends the checked set, one copy per target; a checked chat stays in the set when
+a later filter hides it, and a partial failure names the targets that failed
+(booplet-njt.1). The transport (`live_write::forward`) re-reads the target's
+event and posts one `send_raw` `m.room.message`/`m.sticker`, so unknown newer
+media fields travel untouched and an encrypted room still encrypts the event. A
+read-only build greys Forward with "This build cannot send"; the mock keeps a
+local copy. Research: [`research/njt-forward.md`](research/njt-forward.md).
 
 **Arrivals and notifications (booplet-184).** A live backend publishes inbox *diffs*, not
 timeline appends, so "a message arrived" is detected where the row is rebuilt:

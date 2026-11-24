@@ -210,6 +210,16 @@ keyed!(
     "forward-row-"
 );
 keyed!(
+    /// A forward target's check box; the id is the chat id.
+    ForwardCheckKey,
+    "forward-check-"
+);
+keyed!(
+    /// The forward picker's "Send to N" button (booplet-njt.1).
+    ForwardSendKey,
+    "forward-send"
+);
+keyed!(
     /// The "older messages" loading chip at the top of the timeline.
     OlderKey,
     "older"

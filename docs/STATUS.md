@@ -191,10 +191,9 @@ homeserver de-duplicates a send that actually arrived). A send that failed
 reopens as a failed local echo in its chat; `note_echoes` re-registers its
 handle and the bubble's retry unwedges it in place.
 
-Known refinements are tracked separately: booplet-njt.1 adds multi-target
-forwarding. Multi-file sends go as one media event per file, not an MSC4274
-gallery event. Agents test write paths against mock servers only; the user
-verifies them live.
+Known refinements are tracked separately. Multi-file sends go as one media
+event per file, not an MSC4274 gallery event. Agents test write paths against
+mock servers only; the user verifies them live.
 
 ## Forwarding and favourite order
 
@@ -205,8 +204,10 @@ removed; the media `url`/`file` and `info` are kept, so a picture or file is not
 downloaded or re-uploaded (the target bridge fetches the same blob). Each target
 row carries its room's `com.beeper.room_features` reason when it cannot accept
 the msgtype or a caption at `-2`; the transport re-reads the target event and
-posts one `send_raw` message. A read-only build greys Forward; the mock keeps a
-local copy. Details and citations: [research/njt-forward.md](research/njt-forward.md).
+posts one `send_raw` message. Space checks a row and Ctrl+Enter (or **Send to
+N**) sends every checked chat, one copy per target; a partial failure names the
+failed targets (booplet-njt.1). A read-only build greys Forward; the mock keeps
+a local copy. Details and citations: [research/njt-forward.md](research/njt-forward.md).
 
 **Favourite order (booplet-8af).** The favourites strip is ordered by the
 `m.favourite` tag's `order` (an unordered pin last, recency as the tie-break).

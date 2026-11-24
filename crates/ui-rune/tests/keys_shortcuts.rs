@@ -252,6 +252,12 @@ fn assert_action(
         Action::ForwardAccept => {
             assert!(claimed, "{what}: Enter in the forward picker is the app's");
         }
+        Action::ForwardAcceptAll => {
+            assert!(
+                claimed,
+                "{what}: Ctrl+Enter in the forward picker is the app's"
+            );
+        }
         Action::FindInChat => {
             assert!(claimed && after.search.find, "{what}: the find bar opens");
             assert!(!after.switcher_open, "{what}: and not the switcher");
@@ -487,6 +493,10 @@ fn every_chord_presses_through_the_runtime() {
                 Action::ForwardAccept => {
                     // Accept forwards to the highlighted row (or closes when the
                     // list is empty); either way the key was the app's.
+                }
+                Action::ForwardAcceptAll => {
+                    // Ctrl+Enter sends the checked set, or the highlighted row
+                    // when nothing is checked; claimed either way.
                 }
                 Action::FindInChat => {
                     assert!(rt.state.search.find, "{what}: find bar");

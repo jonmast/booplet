@@ -34,8 +34,12 @@ pub enum ForwardMsg {
     Move(i32),
     /// Click a target row by its visible index.
     Pick(usize),
+    /// Space on a row (or its checkbox): check or uncheck it.
+    Toggle(usize),
     /// Enter: forward to the highlighted target.
     Accept,
+    /// Ctrl+Enter or the "Send to N" button: forward to every checked target.
+    AcceptAll,
 }
 
 /// One row the picker can draw and Enter can act on.
@@ -65,6 +69,9 @@ pub struct ForwardPicker {
     pub content: Option<ForwardContent>,
     pub query: TextEdit,
     pub active: usize,
+    /// The chats checked for a multi-target forward, in the order they were
+    /// checked. A disabled target never enters this list.
+    pub checked: Vec<String>,
 }
 
 impl Default for ForwardPicker {
@@ -75,6 +82,7 @@ impl Default for ForwardPicker {
             content: None,
             query: TextEdit::new(""),
             active: 0,
+            checked: Vec::new(),
         }
     }
 }
@@ -87,6 +95,7 @@ impl ForwardPicker {
         self.query = TextEdit::new("");
         self.query.focused = true;
         self.active = 0;
+        self.checked.clear();
     }
 
     pub fn close(&mut self) {
@@ -133,6 +142,40 @@ impl ForwardPicker {
     /// Clamp the highlight after the list or the filter changed.
     pub fn clamp(&mut self, len: usize) {
         self.active = self.active.min(len.saturating_sub(1));
+    }
+
+    /// Whether `chat_id` is checked for a multi-target forward.
+    pub fn is_checked(&self, chat_id: &str) -> bool {
+        self.checked.iter().any(|id| id == chat_id)
+    }
+
+    /// Check or uncheck one target. The checked order is the order the reader
+    /// picked them, so the send order and the toast names are deterministic.
+    pub fn toggle(&mut self, chat_id: &str) {
+        if let Some(index) = self.checked.iter().position(|id| id == chat_id) {
+            self.checked.remove(index);
+        } else {
+            self.checked.push(chat_id.to_owned());
+        }
+    }
+
+    /// The checked targets, resolved from every joined chat (not the filtered
+    /// window): a chat checked before the reader typed another filter stays in
+    /// the set. The per-target capability reason is recomputed from the same
+    /// content, so the batch gate cannot drift from the row's.
+    pub fn checked_targets(&self, chats: &[Chat]) -> Vec<Target> {
+        let content = self.content.as_ref();
+        self.checked
+            .iter()
+            .filter_map(|id| {
+                chats.iter().find(|chat| &chat.id == id).map(|chat| Target {
+                    chat_id: chat.id.clone(),
+                    name: chat.name.clone(),
+                    network: chat.network,
+                    reason: content.and_then(|content| content.block(&chat.caps)),
+                })
+            })
+            .collect()
     }
 }
 
@@ -194,14 +237,39 @@ impl AppState {
                 let Some(target) = self.forward.selected(&rows).cloned() else {
                     return;
                 };
-                self.forward_to(&target, tx);
+                self.forward_one(&target, tx);
+            }
+            Toggle(index) => {
+                self.forward.active = index;
+                let rows = self.forward_rows();
+                let Some(target) = self.forward.selected(&rows).cloned() else {
+                    return;
+                };
+                if let Some(reason) = target.reason {
+                    // A greyed target explains itself, never silently ignores
+                    // the Space press.
+                    self.toast(reason.into());
+                    return;
+                }
+                self.forward.toggle(&target.chat_id);
             }
             Accept => {
                 let rows = self.forward_rows();
                 let Some(target) = self.forward.selected(&rows).cloned() else {
                     return;
                 };
-                self.forward_to(&target, tx);
+                self.forward_one(&target, tx);
+            }
+            AcceptAll => {
+                // The checked set is the batch; with nothing checked, Ctrl+Enter
+                // is the highlighted row's single forward (the same as Enter).
+                let targets = if self.forward.checked.is_empty() {
+                    let rows = self.forward_rows();
+                    self.forward.selected(&rows).cloned().into_iter().collect()
+                } else {
+                    self.forward.checked_targets(&self.chats)
+                };
+                self.forward_many(&targets, tx);
             }
         }
     }
@@ -225,30 +293,82 @@ impl AppState {
         tx.focus(ForwardInputKey::raw().as_str(), false);
     }
 
-    /// Send the picked copy: a live `send_raw` request, or the mock's local row.
-    fn forward_to(&mut self, target: &Target, tx: &mut Tx) {
-        if let Some(reason) = target.reason {
-            self.toast(reason.into());
+    /// Send one picked copy and close the picker on success. A refused target
+    /// keeps the picker open with the same sentence the row carries.
+    fn forward_one(&mut self, target: &Target, tx: &mut Tx) {
+        match self.forward_to(target, tx) {
+            Ok(()) => {
+                self.toast(format!("Forwarded to {}", target.name));
+                self.forward.close();
+                self.composer.focused = true;
+            }
+            Err(reason) => self.toast(reason.into()),
+        }
+    }
+
+    /// Send the checked set: one copy per target, through the same per-target
+    /// gate as a single forward. A partial failure reports the targets that
+    /// failed by name; a success closes the picker.
+    fn forward_many(&mut self, targets: &[Target], tx: &mut Tx) {
+        if targets.is_empty() {
             return;
+        }
+        let mut sent = 0usize;
+        let mut failed = Vec::new();
+        for target in targets {
+            match self.forward_to(target, tx) {
+                Ok(()) => sent += 1,
+                Err(_) => failed.push(target.name.clone()),
+            }
+        }
+        if failed.is_empty() {
+            if targets.len() == 1 {
+                self.toast(format!("Forwarded to {}", targets[0].name));
+            } else {
+                self.toast(format!("Forwarded to {} chats", sent));
+            }
+        } else if sent == 0 {
+            self.toast(format!("Could not forward to {}", failed.join(", ")));
+        } else {
+            self.toast(format!(
+                "Forwarded to {} of {} chats; failed: {}",
+                sent,
+                targets.len(),
+                failed.join(", ")
+            ));
+        }
+        if sent > 0 {
+            self.forward.close();
+            self.composer.focused = true;
+        }
+    }
+
+    /// Send the picked copy: a live `send_raw` request, or the mock's local row.
+    /// No toast here: the single and batch callers decide how to report.
+    fn forward_to(&mut self, target: &Target, tx: &mut Tx) -> Result<(), &'static str> {
+        if let Some(reason) = target.reason {
+            return Err(reason);
         }
         if !self.can_write() {
-            self.toast("This build cannot send".into());
-            return;
+            return Err("This build cannot send");
         }
         let Some(content) = self.forward.content.clone() else {
-            return;
+            return Err("Nothing to forward");
         };
         if self.backend.is_live() {
             if !crate::write_live::submit_forward(&*self.backend, &target.chat_id, &content) {
-                self.toast("Could not forward this message — try again".into());
-                return;
+                return Err("the send failed");
             }
         } else {
+            // The mock backend answers true and the UI keeps the local copy;
+            // a test backend can answer false for one target, which is how the
+            // partial-failure toast is exercised without a network.
+            if !self.backend.forward(&target.chat_id, &content) {
+                return Err("the send failed");
+            }
             self.forward_local(&target.chat_id, &content, tx);
         }
-        self.toast(format!("Forwarded to {}", target.name));
-        self.forward.close();
-        self.composer.focused = true;
+        Ok(())
     }
 
     /// The mock's forward: a copy of the row sent as this account, appended to

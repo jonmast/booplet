@@ -63,6 +63,7 @@ through the row's `on_secondary_press`, so pointer and keyboard cannot drift.
 | Reply | **Ctrl+Shift+R** — the selected message, else the newest; focuses the composer, Enter sends the quote |
 | React | Open the menu (Ctrl+Shift+M) and Return on a quick reaction; **React…** opens the focused picker |
 | Forward | **Ctrl+Shift+M**, arrow to **Forward**, Return; the picker's own arrows and Return choose the chat (booplet-njt) |
+| Forward to several chats | In the picker, **Space** on a focused row checks it (the row's check box is the pointer twin); **Ctrl+Enter** or the **Send to N** button sends every checked chat (booplet-njt.1) |
 | Copy the text | **Ctrl+Shift+C** |
 | Open media / save a file | **Ctrl+Shift+O** — a picture/video/sticker opens the lightbox; a voice note plays/pauses; a file attachment saves through the same handler as its card (booplet-x0u.2) |
 | Seek a voice note | Tab to its waveform (a slider): ←/→ step one bar, Page Up/Page Down ten, Home/End the ends; a seek starts the note there (booplet-x0u.3) |
@@ -121,6 +122,7 @@ selected-message menu and Tab-visible inline buttons, not made groups.
 |---|---|
 | `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); the attachments menu (first item focused, arrows, Return stages a file, Escape returns to the composer); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, forward, reply+send, copy, open media, save a selected file or voice note, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
 | `tests/timeline_menu.rs` | The message menu's items per message kind, including **Save file** on a file and **Save voice message** on a voice note (arrows reach them, Return runs the shared save handler), and the pointer/keyboard menu paths agreeing |
+| `tests/forward.rs` | The picker filters, a single forward lands one copy, a gated target refuses with its reason, and the checked set sends one copy per target (Space, the check box, **Send to N**, Ctrl+Enter); a hidden checked target still sends; a partial failure names the failed targets (booplet-njt.1) |
 | `tests/media.rs` | The voice waveform's slider semantics: arrows step one bar, Home/End clamp to 0 and the duration, and a seek starts the note at that point (booplet-x0u.3) |
 | `tests/keys_shortcuts.rs` | Every chord parses and dispatches on Linux **and** macOS; every action applies; every chord presses through the runtime; no chord is bound twice where both rows can apply; the field's own chords stay in the field |
 | `tests/search.rs` | A live `/context` window is read-only with a banner; Escape closes the find bar, then a menu, then the window, one per press; Back to latest restores a writable composer; Ctrl+Shift+N pages toward the tail and retires the affordance at the room's newest event; the floating pill says **Newest here** and pages forward when pressed at the window's bottom (booplet-us9) |

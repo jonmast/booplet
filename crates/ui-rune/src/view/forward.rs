@@ -5,11 +5,14 @@
 //! message stays visible and greyed (Beeper's rule: explain, never hide), and a
 //! press toasts the same sentence the row carries.
 
-use rune::{Color, El, TextStyle, Tx, col, el, row, text};
+use rune::{Color, El, Key, TextStyle, Tx, col, el, row, text};
 
 use crate::app::{AppMsg, AppState};
 use crate::forward::{ForwardMsg, Target};
-use crate::keys::{ForwardInputKey, ForwardPickerCardKey, ForwardPickerKey, ForwardRowKey};
+use crate::keys::{
+    ForwardCheckKey, ForwardInputKey, ForwardPickerCardKey, ForwardPickerKey, ForwardRowKey,
+    ForwardSendKey,
+};
 use crate::motion;
 use crate::theme::Skin;
 use crate::tooltip::Tip;
@@ -99,28 +102,7 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
         )
         .child(el().h(1.0).w_full().fill(sk.border))
         .child(list)
-        .child(
-            row()
-                .w_full()
-                .pt(4.0)
-                .px(8.0)
-                .gap(10.0)
-                .child(
-                    text("↑↓ choose")
-                        .font(TextStyle::new(10.0, 500.0))
-                        .color(sk.faint),
-                )
-                .child(
-                    text("↵ forward")
-                        .font(TextStyle::new(10.0, 500.0))
-                        .color(sk.faint),
-                )
-                .child(
-                    text("esc close")
-                        .font(TextStyle::new(10.0, 500.0))
-                        .color(sk.faint),
-                ),
-        );
+        .child(footer(s, sk));
 
     el().key(ForwardPickerKey::raw().as_str())
         .absolute(0.0, 0.0)
@@ -134,6 +116,51 @@ pub fn dialog(s: &AppState, sk: &Skin, window_w: f32) -> El {
             s.quiet(AppMsg::Forward(ForwardMsg::Close))
         })
         .child(card)
+}
+
+/// The card's footer: the key hints, and the batch send once at least one chat
+/// is checked. The button is the pointer path for Ctrl+Enter.
+fn footer(s: &AppState, sk: &Skin) -> El {
+    let hint = |text: &str| {
+        rune::text(text)
+            .font(TextStyle::new(10.0, 500.0))
+            .color(sk.faint)
+    };
+    let checked = s.forward.checked.len();
+    let mut row_el = row()
+        .w_full()
+        .pt(4.0)
+        .px(8.0)
+        .gap(10.0)
+        .items_center()
+        .child(hint("↑↓ choose"))
+        .child(hint("space select"))
+        .child(hint("↵ forward"))
+        .child(hint("ctrl+↵ send"))
+        .child(hint("esc close"));
+    if checked > 0 {
+        row_el = row_el.child(el().grow(1.0)).child(
+            el().key(ForwardSendKey::raw().as_str())
+                .h(26.0)
+                .px(12.0)
+                .radius(13.0)
+                .fill(sk.accent)
+                .hover(sk.accent.mix(Color::WHITE, 0.12))
+                .center()
+                .press_scale(0.96)
+                .tip(format!("Send to {checked} chats"))
+                .button()
+                .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                    s.update(AppMsg::Forward(ForwardMsg::AcceptAll), tx)
+                })
+                .child(
+                    text(format!("Send to {checked}"))
+                        .font(TextStyle::new(11.0, 650.0))
+                        .color(Color::WHITE),
+                ),
+        );
+    }
+    row_el
 }
 
 /// A short description of what is being forwarded, for the title bar.
@@ -152,15 +179,18 @@ fn message_label(s: &AppState) -> String {
 fn target_row(s: &AppState, target: &Target, index: usize, sk: &Skin) -> El {
     let active = index == s.forward.active;
     let enabled = target.enabled();
+    let checked = s.forward.is_checked(&target.chat_id);
     let reason = target.reason;
-    let label = if enabled {
-        format!("Forward to {}", target.name)
-    } else {
+    let label = if !enabled {
         format!(
             "Forward to {} — {}",
             target.name,
             reason.unwrap_or("This chat cannot accept it")
         )
+    } else if checked {
+        format!("Forward to {}, selected", target.name)
+    } else {
+        format!("Forward to {}", target.name)
     };
     let row_el = row()
         .key(ForwardRowKey::new(&target.chat_id))
@@ -178,8 +208,23 @@ fn target_row(s: &AppState, target: &Target, index: usize, sk: &Skin) -> El {
         })
         .press_scale(if enabled { 1.0 } else { 0.985 })
         // The reason is the accessible label, so a greyed row explains itself
-        // to a pointer and to a screen reader alike.
+        // to a pointer and to a screen reader alike. A checked row says so too.
         .tip_blocked(&label, reason)
+        // Space is the check box's activation key (the pointer has its own
+        // check control below); Return still forwards to this row alone.
+        .on_key(move |s: &mut AppState, e: &rune::KeyEvent, tx: &mut Tx| {
+            if matches!(&e.key, Key::Text(t) if t == " ")
+                && !e.mods.cmd
+                && !e.mods.ctrl
+                && !e.mods.alt
+                && !e.mods.shift
+            {
+                s.update(AppMsg::Forward(ForwardMsg::Toggle(index)), tx);
+                true
+            } else {
+                false
+            }
+        })
         .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
             s.update(AppMsg::Forward(ForwardMsg::Pick(index)), tx)
         });
@@ -207,6 +252,7 @@ fn target_row(s: &AppState, target: &Target, index: usize, sk: &Skin) -> El {
             );
     }
     row_el
+        .child(check_box(target, index, checked, enabled, sk))
         .child(avatar)
         .child(
             col()
@@ -228,9 +274,56 @@ fn target_row(s: &AppState, target: &Target, index: usize, sk: &Skin) -> El {
                 .fill(sk.card)
                 .center()
                 .child(
-                    text(if enabled { "↵" } else { "—" })
-                        .font(TextStyle::new(9.5, 500.0))
-                        .color(sk.faint),
+                    text(if checked {
+                        "✓"
+                    } else if enabled {
+                        "↵"
+                    } else {
+                        "—"
+                    })
+                    .font(TextStyle::new(9.5, 500.0))
+                    .color(if checked { sk.accent } else { sk.faint }),
                 ),
         )
+}
+
+/// The row's check control. It is a pointer target of its own (a press here
+/// toggles without forwarding); the row's Space press is the keyboard twin.
+fn check_box(target: &Target, index: usize, checked: bool, enabled: bool, sk: &Skin) -> El {
+    let mut check = el()
+        .key(ForwardCheckKey::new(&target.chat_id).as_str())
+        .size(16.0, 16.0)
+        .radius(4.0)
+        .border(
+            1.5,
+            if checked {
+                sk.accent
+            } else if enabled {
+                sk.dim
+            } else {
+                sk.faint.alpha(0.5)
+            },
+        )
+        .fill(if checked {
+            sk.accent
+        } else {
+            Color::TRANSPARENT
+        })
+        .center()
+        .focusable(false);
+    if enabled {
+        check = check.on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+            s.update(AppMsg::Forward(ForwardMsg::Toggle(index)), tx)
+        });
+    }
+    if checked {
+        check.child(
+            text("✓")
+                .font(TextStyle::new(10.0, 700.0))
+                .color(Color::WHITE)
+                .a11y_hidden(),
+        )
+    } else {
+        check
+    }
 }
