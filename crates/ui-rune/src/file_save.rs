@@ -1,4 +1,4 @@
-//! Saving a file attachment from the keyboard (booplet-x0u.2).
+//! Saving an attachment's original from the keyboard (booplet-x0u.2/x0u.3).
 //!
 //! A file card draws no picture, so the timeline's media planner never fetches
 //! its blob (see `docs/qa/rune-live-media.md` §6: voice notes and file cards
@@ -6,10 +6,11 @@
 //! demand with a `save:<id>` key, writes it through [`crate::media_save`] and
 //! toasts the outcome.
 //!
-//! The pointer card's download control, the message menu's **Save file** item
-//! and **Ctrl+Shift+O** on a selected file all call [`save`], so the paths
-//! cannot drift. A mock row has no bytes to fetch: it says what the card has
-//! always said. A live row asks the backend once; the bytes arrive as
+//! The pointer card's download control, the message menu's **Save file** /
+//! **Save voice message** items, **Ctrl+Shift+O** on a selected file and
+//! **Ctrl+Shift+S** on a selected file or voice note all call [`save`], so the
+//! paths cannot drift. A mock row has no bytes to fetch: it says what the card
+//! has always said. A live row asks the backend once; the bytes arrive as
 //! `AppMsg::MediaLoaded` and are written then.
 
 use booplet_ui_model::backend::MediaRequest;
@@ -36,7 +37,8 @@ pub fn key(id: &str) -> String {
 
 /// The local file name for an attachment: the sender's own name when it is a
 /// plain file name, else the id-based fallback. The extension comes from the
-/// MIME type, so a name without one still opens with its own application.
+/// MIME type, so a name without one still opens with its own application. A
+/// voice note has no sender-supplied name, so it gets the `voice` kind.
 pub fn local_name(msg: &Msg, ext: &str) -> String {
     let raw = msg.body.trim();
     let cleaned: String = raw
@@ -51,7 +53,12 @@ pub fn local_name(msg: &Msg, ext: &str) -> String {
         .collect();
     let cleaned = cleaned.trim().trim_start_matches('.');
     if cleaned.is_empty() {
-        return media_save::file_name("file", &msg.id, ext);
+        let kind = if msg.media == Media::Voice {
+            "voice"
+        } else {
+            "file"
+        };
+        return media_save::file_name(kind, &msg.id, ext);
     }
     if cleaned.contains('.') {
         cleaned.to_string()
@@ -60,14 +67,15 @@ pub fn local_name(msg: &Msg, ext: &str) -> String {
     }
 }
 
-/// Save the file attachment `id`: ask the backend for its original, or say why
-/// this row has nothing to fetch. The pointer card and the keyboard both call
-/// this one handler.
+/// Save the attachment `id`'s original: a file card, or a voice note's audio.
+/// Ask the backend for its original, or say why this row has nothing to fetch.
+/// The pointer card, the message menu and the keyboard all call this one
+/// handler.
 pub fn save(s: &mut AppState, id: &str) {
     let Some(msg) = s.timeline.iter().find(|m| m.id == id) else {
         return;
     };
-    if msg.media != Media::File {
+    if !matches!(msg.media, Media::File | Media::Voice) {
         s.toast("No file on this message".into());
         return;
     }
@@ -139,7 +147,7 @@ pub fn failed(s: &mut AppState, key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::local_name;
-    use booplet_ui_model::model::Msg;
+    use booplet_ui_model::model::{Media, Msg};
 
     #[test]
     fn a_plain_attachment_name_is_kept_and_paths_are_neutralised() {
@@ -151,5 +159,8 @@ mod tests {
         assert_eq!(local_name(&msg, "bin"), "_.._etc_passwd");
         msg.body = "   ".into();
         assert_eq!(local_name(&msg, "pdf"), "booplet-file-f1.pdf");
+        msg.media = Media::Voice;
+        msg.body = String::new();
+        assert_eq!(local_name(&msg, "ogg"), "booplet-voice-f1.ogg");
     }
 }

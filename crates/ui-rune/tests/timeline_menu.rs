@@ -223,6 +223,58 @@ fn a_file_message_offers_save_file_and_return_saves_it() {
     );
 }
 
+/// booplet-x0u.3: a voice note offers Save voice message, and Return on it
+/// reaches the same save handler as a file (the mock names the download).
+#[test]
+fn a_voice_note_offers_save_voice_message() {
+    let mut rt = runtime(fx::media(1_763_251_200), (1000.0, 800.0));
+    settle(&mut rt, 20);
+    rt.update(|s, tx| s.update(AppMsg::MessageMenu(Some("media-6".into())), tx));
+    frame(&mut rt);
+    assert!(
+        rt.presented(MessageMenuItemKey::new("media-6-save-voice").as_str())
+            .is_some(),
+        "a voice note offers Save voice message"
+    );
+    assert!(
+        rt.presented(MessageMenuItemKey::new("media-8-save-voice").as_str())
+            .is_none(),
+        "a file message does not offer the voice item"
+    );
+
+    let mut found = false;
+    for _ in 0..30 {
+        let label = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.label);
+        if label.as_deref() == Some("Save voice message") {
+            found = true;
+            break;
+        }
+        rt.key(KeyEvent {
+            key: Key::Down,
+            mods: Mods::default(),
+        });
+        settle(&mut rt, 2);
+    }
+    assert!(found, "the arrows walk to Save voice message");
+    rt.key(KeyEvent {
+        key: Key::Enter,
+        mods: Mods::default(),
+    });
+    settle(&mut rt, 4);
+    assert!(
+        rt.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("booplet-voice-media-6")),
+        "Save voice message reaches the handler: {:?}",
+        rt.state.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn my_own_message_offers_edit_and_delete_and_the_menu_aligns_trailing() {
     let mut rt = runtime(fx::reactions(1_763_251_200), (1000.0, 800.0));

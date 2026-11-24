@@ -224,6 +224,9 @@ pub enum AppMsg {
     /// Save this file attachment: the card, the message menu and Ctrl+Shift+O
     /// all land here (booplet-x0u.2).
     SaveFile(String),
+    /// Save the selected message's original file or voice note (Ctrl+Shift+S),
+    /// through the same handler (booplet-x0u.3).
+    SaveSelected,
     /// Open the selected message's first link (Ctrl+Shift+H).
     OpenSelectedLink,
     /// Jump to the message a reply quote points at: scroll it into view and
@@ -1742,6 +1745,7 @@ impl AppState {
             AppMsg::CopySelected => self.copy_selected(tx),
             AppMsg::OpenSelectedMedia => self.open_selected_media(tx),
             AppMsg::SaveFile(id) => crate::file_save::save(self, &id),
+            AppMsg::SaveSelected => self.save_selected(),
             AppMsg::OpenSelectedLink => self.open_selected_link(tx),
             AppMsg::JumpTo(id) => self.jump_to(&id, tx),
             AppMsg::DeleteLocally(id) => self.delete_locally(&id),
@@ -3589,6 +3593,16 @@ impl AppState {
                 self.toast("No media on this message".into());
             }
         }
+    }
+
+    /// Ctrl+Shift+S: save the selected message's original file (a file
+    /// attachment or a voice note's audio) through the one save handler.
+    fn save_selected(&mut self) {
+        let Some(id) = self.keyboard_target() else {
+            self.toast("No message selected".into());
+            return;
+        };
+        crate::file_save::save(self, &id);
     }
 
     /// Ctrl+Shift+H: open the first link the selected message offers.

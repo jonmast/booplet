@@ -65,7 +65,10 @@ through the row's `on_secondary_press`, so pointer and keyboard cannot drift.
 | Forward | **Ctrl+Shift+M**, arrow to **Forward**, Return; the picker's own arrows and Return choose the chat (booplet-njt) |
 | Copy the text | **Ctrl+Shift+C** |
 | Open media / save a file | **Ctrl+Shift+O** — a picture/video/sticker opens the lightbox; a voice note plays/pauses; a file attachment saves through the same handler as its card (booplet-x0u.2) |
+| Seek a voice note | Tab to its waveform (a slider): ←/→ step one bar, Page Up/Page Down ten, Home/End the ends; a seek starts the note there (booplet-x0u.3) |
+| Save a file or voice note's original | **Ctrl+Shift+S** — the selected message's attachment, through the same handler as the card (booplet-x0u.3) |
 | Save a file attachment from the menu | **Ctrl+Shift+M**, arrow to **Save file**, Return (the item appears only on a file message) |
+| Save a voice note from the menu | **Ctrl+Shift+M**, arrow to **Save voice message**, Return (the item appears only on a voice note) |
 | Open the first link | **Ctrl+Shift+H** |
 | Leave a live search window / page newer | **Escape** returns to the live tail with the composer writable; **Ctrl+Shift+N** (or the banner's **Newer** button) pages toward the newest messages without leaving the window; the affordance retires at the room's newest event (booplet-38b). The floating pill says **Newest here** and, pressed at the window's bottom, pages forward too (booplet-us9) |
 | Jump to a reply's original | Tab to the reply quote (a button) and press |
@@ -73,7 +76,9 @@ through the row's `on_secondary_press`, so pointer and keyboard cannot drift.
 
 Message bubbles, pictures, reaction pills and file/voice controls are **not**
 individual Tab stops: a timeline with 200 messages would otherwise have 600.
-Their keyboard path is the selected message plus its bar/menu/chords.
+Their keyboard path is the selected message plus its bar/menu/chords. The one
+exception is a voice note's waveform: it is a slider (`El::on_step` /
+`on_step_limit`), so Tab reaches it and the arrows seek the note.
 
 ## Composer, pickers and layers
 
@@ -99,7 +104,6 @@ Rune itself also warns (debug builds) about an unnamed focusable control.
 
 | Issue | Gap |
 |---|---|
-| booplet-x0u.3 | **Voice-note** seeking and original download in the lightbox are pointer-only |
 | booplet-x0u.5 | **macOS** has not had a real-session pass (⌘ spellings, ring contrast, VoiceOver) |
 | booplet-x0u.6 | Shortcuts are **not user-remappable** (ux-spec parity) |
 
@@ -115,8 +119,9 @@ selected-message menu and Tab-visible inline buttons, not made groups.
 
 | File | What it proves |
 |---|---|
-| `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); the attachments menu (first item focused, arrows, Return stages a file, Escape returns to the composer); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, forward, reply+send, copy, open media, save a selected file, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
-| `tests/timeline_menu.rs` | The message menu's items per message kind, including **Save file** on a file (arrows reach it, Return runs the shared save handler), and the pointer/keyboard menu paths agreeing |
+| `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); the attachments menu (first item focused, arrows, Return stages a file, Escape returns to the composer); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, forward, reply+send, copy, open media, save a selected file or voice note, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
+| `tests/timeline_menu.rs` | The message menu's items per message kind, including **Save file** on a file and **Save voice message** on a voice note (arrows reach them, Return runs the shared save handler), and the pointer/keyboard menu paths agreeing |
+| `tests/media.rs` | The voice waveform's slider semantics: arrows step one bar, Home/End clamp to 0 and the duration, and a seek starts the note at that point (booplet-x0u.3) |
 | `tests/keys_shortcuts.rs` | Every chord parses and dispatches on Linux **and** macOS; every action applies; every chord presses through the runtime; no chord is bound twice where both rows can apply; the field's own chords stay in the field |
 | `tests/search.rs` | A live `/context` window is read-only with a banner; Escape closes the find bar, then a menu, then the window, one per press; Back to latest restores a writable composer; Ctrl+Shift+N pages toward the tail and retires the affordance at the room's newest event; the floating pill says **Newest here** and pages forward when pressed at the window's bottom (booplet-us9) |
 | `tests/layout.rs` | The compact chat keeps the message-menu chord (the page is not a modal) |
@@ -139,3 +144,5 @@ selected-message menu and Tab-visible inline buttons, not made groups.
 7. Tab to the attach button and press Space: the menu's first kind takes focus;
    ↓ roves, Return stages the file, and reopening then Escape returns the
    keyboard to the composer.
+8. Tab to a voice note's waveform: ←/→ seek one bar, Home/End the ends, and
+   Ctrl+Shift+S (or the menu's **Save voice message**) downloads the original.

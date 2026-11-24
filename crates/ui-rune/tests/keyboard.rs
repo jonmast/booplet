@@ -469,6 +469,26 @@ fn ctrl_shift_o_saves_the_selected_file_attachment() {
     );
 }
 
+/// booplet-x0u.3: Ctrl+Shift+S saves the selected voice note's original through
+/// the same handler as a file attachment (the mock names the download).
+#[test]
+fn ctrl_shift_s_saves_the_selected_voice_note() {
+    let mut rt = runtime(1000.0, 800.0);
+    let mut voice = Msg::new("voice-1", "Maya", "", false, 0);
+    voice.media = Media::Voice;
+    rt.state.timeline = vec![voice];
+    rt.state.actions_msg = Some("voice-1".into());
+    press(&mut rt, Key::Command('S'), cmd_shift());
+    assert!(
+        rt.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("booplet-voice-voice-1")),
+        "the chord reaches the voice note's save handler: {:?}",
+        rt.state.toasts.iter().map(|t| &t.text).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn forward_is_reachable_from_the_message_menu() {
     let mut rt = runtime(1000.0, 800.0);

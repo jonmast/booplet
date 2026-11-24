@@ -18,7 +18,7 @@ use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::keys::{
     InfoMediaKey, MatchedPhotoKey, MediaFilmKey, MediaKey, MediaNextKey, MediaOpenKey,
     MediaPrevKey, MediaSaveKey, MediaThumbImageKey, MediaThumbKey, MediaTitleKey,
-    MediaZoomLabelKey, TimelineKey, VoicePlayKey, VoiceTimeKey,
+    MediaZoomLabelKey, TimelineKey, VoicePlayKey, VoiceTimeKey, VoiceWaveKey,
 };
 use booplet_rune::media_audio::FakeLog;
 use booplet_rune::media_live::BUBBLE_PX;
@@ -493,10 +493,79 @@ fn a_voice_note_plays_pauses_and_rests() {
     assert!(moving(&rt).is_empty());
 }
 
+/// booplet-x0u.3: the waveform is a slider. Tab to it (or `tx.focus`) and the
+/// arrows step one bar, Page keys ten, Home/End go to the ends; every seek is
+/// clamped to the note's duration.
+#[test]
+fn the_waveform_is_a_keyboard_slider_bounded_at_both_ends() {
+    let mut rt = media((1000.0, 1400.0));
+    settle(&mut rt, 8);
+    let wave = VoiceWaveKey::new("media-6").as_str().to_string();
+    rt.update(|_, tx| tx.focus(&wave, true));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        rt.elements()
+            .into_iter()
+            .any(|e| e.key.as_deref() == Some(wave.as_str()) && e.focused),
+        "the waveform takes keyboard focus"
+    );
+    assert!(
+        !rt.state.voice.is_current("media-6"),
+        "focus alone plays nothing"
+    );
+
+    // End: the end of the note, and playback starts there (the note runs out).
+    press(&mut rt, Key::End);
+    settle(&mut rt, 2);
+    assert!(rt.state.voice.is_current("media-6"));
+    let end = rt.state.voice.position_ms(rt.state.clock());
+    assert!(
+        (end - 12_400.0).abs() < 40.0,
+        "End reaches the duration: {end}"
+    );
+
+    // Home: the start, clamped, never negative.
+    press(&mut rt, Key::Home);
+    settle(&mut rt, 1);
+    let start = rt.state.voice.position_ms(rt.state.clock());
+    assert!(start < 40.0, "Home returns to the start: {start}");
+
+    // One arrow is one bar of the 25-bar waveform (about 496 ms here).
+    press(&mut rt, Key::Right);
+    settle(&mut rt, 1);
+    let one = rt.state.voice.position_ms(rt.state.clock());
+    assert!(
+        (one - 12_400.0 / 25.0).abs() < 80.0,
+        "one arrow is one bar: {one}"
+    );
+    press(&mut rt, Key::Right);
+    settle(&mut rt, 1);
+    let two = rt.state.voice.position_ms(rt.state.clock());
+    assert!(
+        (two - 2.0 * 12_400.0 / 25.0).abs() < 120.0,
+        "two bars: {two}"
+    );
+
+    // Left past the start stays at the start.
+    for _ in 0..30 {
+        press(&mut rt, Key::Left);
+    }
+    let low = rt.state.voice.position_ms(rt.state.clock());
+    assert_eq!(low, 0.0, "seeking before the start clamps to 0: {low}");
+
+    // End again, then Right past the end stays at the duration.
+    press(&mut rt, Key::End);
+    press(&mut rt, Key::Right);
+    let high = rt.state.voice.position_ms(rt.state.clock());
+    assert!(
+        (high - 12_400.0).abs() < 40.0,
+        "seeking past the end clamps to the duration: {high}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Voice audio (Batch C)
 // ---------------------------------------------------------------------------
-
 fn fixture_bytes(name: &str) -> Vec<u8> {
     std::fs::read(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))

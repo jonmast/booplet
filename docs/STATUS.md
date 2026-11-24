@@ -503,8 +503,11 @@ and the scripted run is `crates/ui-rune/tests/keyboard.rs`).
   message's menu focused on its first item (Return on a quick reaction reacts),
   **Ctrl+Shift+R** replies to the selected/newest message, **Ctrl+Shift+C** copies
   its text, **Ctrl+Shift+O** opens its picture/clip/voice note or saves a file
-  attachment (the menu's **Save file** item is the same handler), **Ctrl+Shift+H**
-  opens its first link. **Ctrl+Shift+T** flips light/dark.
+  attachment (the menu's **Save file** item is the same handler), **Ctrl+Shift+S**
+  saves a file or voice note's original (the menu's **Save voice message** is the
+  same handler), **Ctrl+Shift+H** opens its first link. A voice note's waveform is
+  a keyboard slider (arrows one bar, Page keys ten, Home/End the ends;
+  booplet-x0u.3). **Ctrl+Shift+T** flips light/dark.
 - **Composer:** Tab to the attach button and Space opens the attachments menu
   focused on its first kind; arrows rove, Return stages, Escape returns to the
   composer (booplet-x0u.4).
@@ -512,9 +515,8 @@ and the scripted run is `crates/ui-rune/tests/keyboard.rs`).
   source sheet and help sheet are Rune modals: focus is trapped while they are up
   and returns to the opener on close, and Escape closes exactly one layer per
   press (the message menu and the reaction picker are separate layers).
-- **Open:** forward has no implementation (booplet-x0u.1), voice-note seeking and
-  original download are pointer-only (x0u.3), macOS needs a real session pass
-  (x0u.5), and bindings are not user-remappable (x0u.6).
+- **Open:** macOS needs a real session pass (x0u.5), and bindings are not
+  user-remappable (x0u.6).
 
 ## Known limits
 

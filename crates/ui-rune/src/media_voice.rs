@@ -245,13 +245,42 @@ pub fn bubble(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
         );
 
     let wave_id = msg.id.clone();
+    let step_id = msg.id.clone();
+    let limit_id = msg.id.clone();
     let wave = row()
         .key(VoiceWaveKey::new(&msg.id).as_str())
         .w(WAVE_W)
         .h(24.0)
         .items_center()
         .gap(BAR_GAP)
-        .label("Voice message waveform")
+        .label("Voice message position")
+        .on_step(move |s: &mut AppState, delta: i32, tx: &mut rune::Tx| {
+            // NSSlider semantics: one arrow is one bar, Page Up/Down ten bars.
+            // A seek on a note that is not current starts it there, exactly as a
+            // press on the waveform does (the one `VoiceSeek` handler).
+            let start = if s.voice.is_current(&step_id) {
+                s.voice.progress(s.clock())
+            } else {
+                0.0
+            };
+            let fraction = (start + delta as f32 / BARS as f32).clamp(0.0, 1.0);
+            s.update(
+                AppMsg::Media(crate::media_viewer::MediaMsg::VoiceSeek {
+                    id: step_id.clone(),
+                    fraction,
+                }),
+                tx,
+            );
+        })
+        .on_step_limit(move |s: &mut AppState, max: bool, tx: &mut rune::Tx| {
+            s.update(
+                AppMsg::Media(crate::media_viewer::MediaMsg::VoiceSeek {
+                    id: limit_id.clone(),
+                    fraction: if max { 1.0 } else { 0.0 },
+                }),
+                tx,
+            );
+        })
         .on_drag(
             move |s: &mut AppState, d: &mut rune::Drag, tx: &mut rune::Tx| {
                 if d.w <= 0.0 {

@@ -108,6 +108,8 @@ pub enum Action {
     CopySelected,
     /// Open the selected message's media (⌘⇧O).
     OpenSelectedMedia,
+    /// Save the selected message's original file or voice note (⌘⇧S).
+    SaveSelected,
     /// Open the selected message's first link (⌘⇧H).
     OpenSelectedLink,
     /// Page a live context window toward the newest messages (⌘⇧N).
@@ -567,6 +569,14 @@ pub static ROWS: &[Shortcut] = &[
         "The lightbox for a picture or clip; a voice note plays; a file saves",
     ),
     row(
+        Action::SaveSelected,
+        "mod+shift+s",
+        Group::Timeline,
+        When::Anywhere,
+        "Save the selected message's file",
+        "A file attachment or a voice note's audio, into Downloads",
+    ),
+    row(
         Action::OpenSelectedLink,
         "mod+shift+h",
         Group::Timeline,
@@ -925,6 +935,7 @@ pub fn action_for_on(e: &KeyEvent, s: &AppState, platform: KeyPlatform) -> Optio
                     | Action::ReplyLast
                     | Action::CopySelected
                     | Action::OpenSelectedMedia
+                    | Action::SaveSelected
                     | Action::OpenSelectedLink
                     | Action::ToggleArchiveSpace
                     | Action::FocusInbox
@@ -1140,6 +1151,10 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
         }
         Action::OpenSelectedMedia => {
             s.update(AppMsg::OpenSelectedMedia, tx);
+            true
+        }
+        Action::SaveSelected => {
+            s.update(AppMsg::SaveSelected, tx);
             true
         }
         Action::OpenSelectedLink => {

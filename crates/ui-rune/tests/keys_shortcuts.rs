@@ -403,7 +403,10 @@ fn assert_action(
             assert!(claimed, "{what}: reply-to-last is claimed");
             assert!(after.mode.is_some(), "{what}: reply mode started");
         }
-        Action::CopySelected | Action::OpenSelectedMedia | Action::OpenSelectedLink => {
+        Action::CopySelected
+        | Action::OpenSelectedMedia
+        | Action::SaveSelected
+        | Action::OpenSelectedLink => {
             assert!(claimed, "{what}: claimed")
         }
         Action::Newer => {
@@ -590,7 +593,10 @@ fn every_chord_presses_through_the_runtime() {
                 Action::ReplyLast => {
                     assert!(rt.state.mode.is_some(), "{what}: reply mode started");
                 }
-                Action::CopySelected | Action::OpenSelectedMedia | Action::OpenSelectedLink => {
+                Action::CopySelected
+                | Action::OpenSelectedMedia
+                | Action::SaveSelected
+                | Action::OpenSelectedLink => {
                     // Claimed; the effect depends on the newest message's body
                     // and media, which `keyboard.rs` pins in its media test.
                 }

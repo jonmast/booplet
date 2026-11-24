@@ -70,7 +70,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `timeline_rows.rs` | row planning: sender runs, gaps, day dividers, galleries, reply targets |
 | `timeline_bubble.rs` | one bubble: quote, body/links, media variant, link card, meta, reactions, action bar |
 | `timeline_media.rs` | image/gallery/video/voice/sticker/file bubbles |
-| `file_save.rs` | saving a file attachment on demand (booplet-x0u.2): the card, the message menu and Ctrl+Shift+O share one handler; the original is fetched only when Save is pressed |
+| `file_save.rs` | saving an attachment's original on demand (booplet-x0u.2/x0u.3): a file card or a voice note's audio; the card, the menu and the chords share one handler; the original is fetched only when Save is pressed |
 | `timeline_reactions.rs` | reaction pills, the mine ring, the overflow chip |
 | `timeline_scroll.rs` | the scrollbar (Rune has none) |
 | `timeline_typing.rs` | the received typing indicator |
@@ -336,7 +336,8 @@ tested over recorded JSON in `ui-model/tests/live_mapping.rs`.
   (used by the lightbox filmstrip) never falls back to originals. A voice note and a file
   attachment ask for the original (`Fetch::File`) only when they need it: playback for a note,
   Save for a file. A file's Save (its card, the menu's **Save file** item or **Ctrl+Shift+O**)
-  goes through `file_save.rs`, which requests a `save:<id>` key and writes the bytes with
+  and a voice note's original (the menu's **Save voice message** item or **Ctrl+Shift+S**)
+  go through `file_save.rs`, which requests a `save:<id>` key and writes the bytes with
   `media_save`; a mock row has no blob and says so.
 
 **Room capabilities (`com.beeper.room_features`):** `booplet_core::features` parses
@@ -509,10 +510,13 @@ headless runs open **no** store.
   inbox gate). In the timeline **Ctrl+Shift+↑/↓** move the message selection (the pinned action
   bar is the cursor) without taking focus from the composer; **Ctrl+Shift+M** opens the selected
   message's menu focused on its first item, **Ctrl+Shift+R** replies to it (else the newest),
-  **Ctrl+Shift+C** copies its text, **Ctrl+Shift+O** opens its media or plays its voice note, and
-  **Ctrl+Shift+H** opens its first link. **Ctrl+Shift+T** flips light/dark. The hover action bars,
-  pictures, reaction pills and file/voice controls are not individual Tab stops: their keyboard
-  path is the selection plus these chords.
+  **Ctrl+Shift+C** copies its text, **Ctrl+Shift+O** opens its media or plays its voice note,
+  **Ctrl+Shift+S** saves its original file (a file attachment or a voice note's audio, through
+  `file_save.rs`), and **Ctrl+Shift+H** opens its first link. **Ctrl+Shift+T** flips light/dark.
+  The hover action bars, pictures, reaction pills and file/voice controls are not individual Tab
+  stops: their keyboard path is the selection plus these chords. A voice note's waveform is the
+  one exception: it is a slider (`El::on_step`/`on_step_limit`), so Tab reaches it and the arrows
+  seek one bar, Page keys ten, Home/End the ends (booplet-x0u.3).
 - **Escape is one stack:** `shortcuts::layers(&state)` lists the open layers bottom to top
   (`CompactChat`, `Context`, `ComposerMode`, `Completion`, `AttachMenu`, `Picker`, `MessageMenu`,
   `ReactionPicker`, `Reactors`, `Find`, `Info`, `GlobalSearch`, `Switcher`, `NewChat`,

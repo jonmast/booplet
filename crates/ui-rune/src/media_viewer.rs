@@ -848,11 +848,15 @@ pub fn apply(s: &mut AppState, msg: MediaMsg, tx: &mut rune::Tx) {
         }
         MediaMsg::VoiceSeek { id, fraction } => {
             if !s.voice.is_current(&id) {
-                s.update(AppMsg::Media(MediaMsg::VoiceToggle(id)), tx);
-                return;
+                s.update(AppMsg::Media(MediaMsg::VoiceToggle(id.clone())), tx);
+                // A live note has no transport until its bytes arrive; there is
+                // nothing to seek yet. The mock starts it synchronously.
+                if !s.voice.is_current(&id) {
+                    return;
+                }
             }
-            // A press on the waveform plays from that point, as Beeper's does;
-            // a drag keeps seeking without restarting.
+            // A press or a key on the waveform plays from that point, as
+            // Beeper's does; a drag keeps seeking without restarting.
             if !s.voice.is_playing() {
                 s.update(AppMsg::Media(MediaMsg::VoiceToggle(id)), tx);
             }

@@ -347,6 +347,19 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             move |s, _tx| crate::file_save::save(s, &save_id),
         ));
     }
+    if msg.media == booplet_ui_model::model::Media::Voice {
+        let save_id = msg.id.clone();
+        menu = menu.child(item(
+            &msg.id,
+            "save-voice",
+            "⤓",
+            "Save voice message",
+            None,
+            false,
+            sk,
+            move |s, _tx| crate::file_save::save(s, &save_id),
+        ));
+    }
     let source_id = msg.id.clone();
     menu = menu.child(item(
         &msg.id,
