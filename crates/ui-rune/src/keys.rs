@@ -824,6 +824,12 @@ keyed!(
     "find-hit-"
 );
 keyed!(
+    /// The find bar's "+ N more in this conversation" line (the matches the card
+    /// does not list).
+    FindMoreKey,
+    "find-more"
+);
+keyed!(
     /// The find bar's progress line for the full-history walk.
     FindProgressKey,
     "find-progress"

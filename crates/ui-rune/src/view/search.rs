@@ -27,8 +27,8 @@ use crate::app::{AppMsg, AppState};
 use crate::info_panel;
 use crate::keys::{
     FindAllKey, FindBarKey, FindCloseKey, FindCountKey, FindEmptyKey, FindHitKey, FindInputKey,
-    FindMarkKey, FindNextKey, FindPrevKey, FindProgressKey, FindStopKey, SearchCloseKey,
-    SearchEmptyKey, SearchInputKey, SearchKey, SearchRowKey, SearchScopeKey,
+    FindMarkKey, FindMoreKey, FindNextKey, FindPrevKey, FindProgressKey, FindStopKey,
+    SearchCloseKey, SearchEmptyKey, SearchInputKey, SearchKey, SearchRowKey, SearchScopeKey,
 };
 use crate::motion;
 use crate::search_hits::Hit;
@@ -42,9 +42,28 @@ use crate::view::widgets::{self, chat_avatar, icon_search};
 pub const FIND_MAX_W: f32 = 420.0;
 /// Rows the find card lists before it stops (the count still says the rest).
 pub const FIND_ROWS: usize = 5;
+/// Rows a short window lists: the card hangs under the header and must not
+/// reach the composer, so a window under [`FIND_SHORT_H`] shows three.
+pub const FIND_ROWS_SHORT: usize = 3;
+/// The height below which the find card uses [`FIND_ROWS_SHORT`].
+pub const FIND_SHORT_H: f32 = 560.0;
 /// The global card's width and how many rows it lists.
 pub const SEARCH_W: f32 = 580.0;
 pub const SEARCH_ROWS: usize = 14;
+
+/// How many hit rows the find card draws in a window `h` points tall.
+///
+/// The one source of truth: the view draws this many rows *and* the "+ N more"
+/// line subtracts the same number. The two used to disagree on short windows
+/// (three rows drawn, five subtracted), so the line under-counted the hidden
+/// matches (booplet-m3e).
+pub fn find_rows_for(h: f32) -> usize {
+    if h < FIND_SHORT_H {
+        FIND_ROWS_SHORT
+    } else {
+        FIND_ROWS
+    }
+}
 
 /// The in-chat find bar. Nothing is mounted while it is closed.
 pub fn find_bar(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
@@ -57,7 +76,7 @@ pub fn find_bar(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
     let x = left + chat_w - bar_w - 12.0;
     let y = info_panel::header_h(wide) + 6.0;
     // A short window shows fewer rows: the bar must never reach the composer.
-    let rows = if h < 560.0 { 3 } else { FIND_ROWS };
+    let rows = find_rows_for(h);
 
     let current = s.search.current_hit();
     let count = s.search.count_label();
@@ -170,12 +189,13 @@ pub fn find_bar(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
             let active = current.is_some_and(|c| c.msg_id == hit.msg_id);
             list = list.child(hit_row(sk, hit, active, bar_w));
         }
-        if s.search.hits.len() > FIND_ROWS {
+        if s.search.hits.len() > rows {
             list = list.child(
                 text(format!(
                     "+ {} more in this conversation",
                     s.search.hits.len() - rows
                 ))
+                .key(FindMoreKey::raw())
                 .font(TextStyle::new(10.0, 500.0))
                 .color(sk.faint)
                 .px(12.0)

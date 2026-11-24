@@ -16,11 +16,12 @@
 use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::keys::{
     BackToLatestKey, ContextBannerKey, ContextNewerKey, FindAllKey, FindBarKey, FindCloseKey,
-    FindCountKey, FindEmptyKey, FindHitKey, FindInputKey, FindMarkKey, FindNextKey,
+    FindCountKey, FindEmptyKey, FindHitKey, FindInputKey, FindMarkKey, FindMoreKey, FindNextKey,
     FindProgressKey, FindStopKey, MessageRowKey, SearchEmptyKey, SearchInputKey, SearchKey,
     SearchRowKey, TimelineKey,
 };
 use booplet_rune::search_state::{HistoryState, Row, SearchMsg};
+use booplet_rune::view::search::{FIND_ROWS, FIND_ROWS_SHORT};
 use booplet_rune::{view, view::view as root_view};
 use booplet_ui_model::backend::BackendEvent;
 use booplet_ui_model::live_diff::TimelineChange;
@@ -124,6 +125,59 @@ fn settle_history(rt: &mut Runtime<AppState>, frames: usize) -> bool {
 // ---------------------------------------------------------------------------
 // The find bar
 // ---------------------------------------------------------------------------
+
+/// The hit rows the find card actually built, in order.
+fn hit_rows(rt: &Runtime<AppState>) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter_map(|e| e.key)
+        .filter(|k| k.starts_with("find-hit-"))
+        .collect()
+}
+
+/// The "+ N more in this conversation" line, when the card draws one.
+fn more_line(rt: &Runtime<AppState>) -> Option<String> {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(FindMoreKey::raw().as_str()))
+        .and_then(|e| e.text)
+}
+
+#[test]
+fn the_more_line_counts_the_rows_the_card_hides_at_each_height() {
+    // booplet-m3e: a short window draws three rows but the "+ N more" line used
+    // to subtract the normal five, so it under-counted the hidden matches. The
+    // cap is one function now, and this test reads both the drawn rows and the
+    // line from the same frame.
+    for (h, cap) in [(800.0, FIND_ROWS), (500.0, FIND_ROWS_SHORT)] {
+        let mut rt = runtime(AppState::fixture(), 1000.0, h);
+        search(&mut rt, SearchMsg::FindInChat);
+        with_query(&mut rt, NEEDLE);
+        settle(&mut rt, 20);
+        let hits = rt.state.search.hits.len();
+        assert!(
+            hits > cap,
+            "the fixture repeats the term ({hits} at {h} pt)"
+        );
+
+        let drawn = hit_rows(&rt).len();
+        assert_eq!(drawn, cap, "the card draws its cap at {h} pt");
+        let line = more_line(&rt).unwrap_or_else(|| panic!("a more line at {h} pt"));
+        assert_eq!(
+            line,
+            format!("+ {} more in this conversation", hits - cap),
+            "the line counts what the card does not draw at {h} pt"
+        );
+        // Every match is either one of the drawn rows or part of the count.
+        let hidden: usize = line
+            .trim_start_matches("+ ")
+            .split(' ')
+            .next()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0);
+        assert_eq!(drawn + hidden, hits, "drawn + hidden = every match");
+    }
+}
 
 #[test]
 fn the_find_bar_mounts_with_its_own_keys_and_escape_returns_to_the_composer() {
