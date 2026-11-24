@@ -502,16 +502,19 @@ and the scripted run is `crates/ui-rune/tests/keyboard.rs`).
   selection, the composer keeps focus), **Ctrl+Shift+M** opens the selected
   message's menu focused on its first item (Return on a quick reaction reacts),
   **Ctrl+Shift+R** replies to the selected/newest message, **Ctrl+Shift+C** copies
-  its text, **Ctrl+Shift+O** opens its picture/clip/voice note, **Ctrl+Shift+H**
+  its text, **Ctrl+Shift+O** opens its picture/clip/voice note or saves a file
+  attachment (the menu's **Save file** item is the same handler), **Ctrl+Shift+H**
   opens its first link. **Ctrl+Shift+T** flips light/dark.
+- **Composer:** Tab to the attach button and Space opens the attachments menu
+  focused on its first kind; arrows rove, Return stages, Escape returns to the
+  composer (booplet-x0u.4).
 - **Layers:** the settings surface, switcher, new-chat dialog, wizard, lightbox,
   source sheet and help sheet are Rune modals: focus is trapped while they are up
   and returns to the opener on close, and Escape closes exactly one layer per
   press (the message menu and the reaction picker are separate layers).
-- **Open:** forward has no implementation (booplet-x0u.1), a file attachment's
-  save/open and voice-note seeking/download are pointer-only (x0u.2, x0u.3), the
-  attachments menu does not take focus when it opens (x0u.4), macOS needs a real
-  session pass (x0u.5), and bindings are not user-remappable (x0u.6).
+- **Open:** forward has no implementation (booplet-x0u.1), voice-note seeking and
+  original download are pointer-only (x0u.3), macOS needs a real session pass
+  (x0u.5), and bindings are not user-remappable (x0u.6).
 
 ## Known limits
 
@@ -533,7 +536,9 @@ Open, tracked:
   throttled `/messages` backfill, so a chat the backfill has not reached yet has chat-name
   results only. A live hit older than the loaded page opens a read-only `/context` window:
   Escape returns to the newest messages with a writable composer, and Ctrl+Shift+N (or the
-  banner's Newer) pages the window toward the tail (booplet-38b). The global layer's filter row
+  banner's Newer) pages the window toward the tail (booplet-38b). The floating pill in that
+  window says **Newest here** and pages forward when pressed at the window's bottom (booplet-us9);
+  the live timeline keeps its **Latest** label. The global layer's filter row
   (booplet-cup) narrows both chats and messages by network, DM vs group and a time window
   (any/day/week/month/year); the index filters in SQL over `rooms.network`, `rooms.is_dm` and
   `messages.ts`, and the continuation repeats the request's filter snapshot. Schema v2 added
