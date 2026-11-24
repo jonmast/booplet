@@ -38,6 +38,7 @@
 //! composer's picker does), so the bar works today without touching the table.
 
 use booplet_ui_model::global_search;
+use booplet_ui_model::model::{Chat, Network};
 use booplet_ui_model::search_history::{self, Batch, Request, Walk};
 use rune::{TextEdit, Tx};
 
@@ -130,6 +131,107 @@ impl Scope {
     }
 }
 
+/// The DM/group filter (booplet-cup): a stored room kind, never a membership
+/// guess, so a bridge room with two members still counts as a group.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ChatKind {
+    #[default]
+    Any,
+    Dms,
+    Groups,
+}
+
+impl ChatKind {
+    pub const ALL: [ChatKind; 3] = [ChatKind::Any, ChatKind::Dms, ChatKind::Groups];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ChatKind::Any => "Any chat",
+            ChatKind::Dms => "DMs",
+            ChatKind::Groups => "Groups",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ChatKind::Any => "any",
+            ChatKind::Dms => "dms",
+            ChatKind::Groups => "groups",
+        }
+    }
+
+    /// The index's `dm` bound: `Some(true)` DMs, `Some(false)` groups.
+    pub fn dm(self) -> Option<bool> {
+        match self {
+            ChatKind::Any => None,
+            ChatKind::Dms => Some(true),
+            ChatKind::Groups => Some(false),
+        }
+    }
+
+    pub fn matches(self, chat: &Chat) -> bool {
+        match self {
+            ChatKind::Any => true,
+            ChatKind::Dms => chat.is_dm,
+            ChatKind::Groups => !chat.is_dm,
+        }
+    }
+}
+
+/// The time window of the global search (booplet-cup). Anchored at the frame's
+/// clock, so a frozen mock clock and a live wall clock take the same path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TimeRange {
+    #[default]
+    Any,
+    Day,
+    Week,
+    Month,
+    Year,
+}
+
+impl TimeRange {
+    pub const ALL: [TimeRange; 5] = [
+        TimeRange::Any,
+        TimeRange::Day,
+        TimeRange::Week,
+        TimeRange::Month,
+        TimeRange::Year,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeRange::Any => "Any time",
+            TimeRange::Day => "Past day",
+            TimeRange::Week => "Past week",
+            TimeRange::Month => "Past month",
+            TimeRange::Year => "Past year",
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            TimeRange::Any => "any",
+            TimeRange::Day => "day",
+            TimeRange::Week => "week",
+            TimeRange::Month => "month",
+            TimeRange::Year => "year",
+        }
+    }
+
+    /// The inclusive lower bound in seconds, or `None` for "any time".
+    pub fn since_secs(self, now: i64) -> Option<i64> {
+        let days = match self {
+            TimeRange::Any => return None,
+            TimeRange::Day => 1,
+            TimeRange::Week => 7,
+            TimeRange::Month => 30,
+            TimeRange::Year => 365,
+        };
+        Some(now.saturating_sub(days * 86_400))
+    }
+}
+
 /// Everything the two surfaces can ask for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchMsg {
@@ -144,6 +246,12 @@ pub enum SearchMsg {
     Changed,
     /// Pick what the global layer searches.
     Scope(Scope),
+    /// Narrow the global results to one network (`None` is every network).
+    FilterNetwork(Option<Network>),
+    /// Narrow the global results to DMs or groups.
+    FilterKind(ChatKind),
+    /// Narrow the global results to a time window.
+    FilterTime(TimeRange),
     /// Next / previous hit in the chat (Enter / Shift+Enter, or the arrows).
     Next,
     Prev,
@@ -220,6 +328,9 @@ pub struct Remote {
     pub hits: Vec<Hit>,
     /// The continuation cursor, when the bounded scan stopped early.
     pub next: Option<global_search::Cursor>,
+    /// The filters this list was requested with. A continuation repeats them;
+    /// a chip change is a new list with a new generation.
+    pub filters: global_search::Filters,
     /// Messages decrypted and examined so far.
     pub scanned: usize,
 }
@@ -231,6 +342,15 @@ pub struct Search {
     /// The in-chat find bar is up.
     pub find: bool,
     pub scope: Scope,
+    /// The global layer's filters (booplet-cup). Session state, like the scope:
+    /// they stay across opens for the life of the app, not across launches.
+    pub network: Option<Network>,
+    pub kind: ChatKind,
+    pub time: TimeRange,
+    /// The instant the current time window is measured from. Set when the layer
+    /// opens and when a time chip is picked, so a query and its continuation use
+    /// one absolute bound (and the window does not creep while typing).
+    pub time_anchor: i64,
     pub query: TextEdit,
     /// In-chat hits over the loaded timeline, oldest first.
     pub hits: Vec<Hit>,
@@ -263,6 +383,10 @@ impl Search {
             open: false,
             find: false,
             scope: Scope::All,
+            network: None,
+            kind: ChatKind::Any,
+            time: TimeRange::Any,
+            time_anchor: 0,
             query,
             hits: Vec::new(),
             current: None,
@@ -341,6 +465,11 @@ impl Search {
         let current = self.current.as_deref()?;
         self.hits.iter().find(|h| h.msg_id == current)
     }
+
+    /// Whether every filter is at its widest (no chip is narrowing).
+    pub fn filters_any(&self) -> bool {
+        self.network.is_none() && self.kind == ChatKind::Any && self.time == TimeRange::Any
+    }
 }
 
 impl Default for Search {
@@ -368,6 +497,9 @@ impl AppState {
                 self.search.open = true;
                 self.search.find = false;
                 self.close_composer_layers();
+                // The time window is measured from the moment the layer opened,
+                // not from every keystroke.
+                self.search.time_anchor = self.now;
                 self.build_index();
                 self.search.active = 0;
                 self.run_global();
@@ -395,6 +527,38 @@ impl AppState {
             }
             SearchMsg::Scope(scope) => {
                 self.search.scope = scope;
+                self.search.active = 0;
+                self.run_global();
+            }
+            SearchMsg::FilterNetwork(network) => {
+                // A second press on the active network clears it: one chip is
+                // both the filter and its own off switch.
+                self.search.network = if self.search.network == network {
+                    None
+                } else {
+                    network
+                };
+                self.search.active = 0;
+                self.run_global();
+            }
+            SearchMsg::FilterKind(kind) => {
+                self.search.kind = if self.search.kind == kind {
+                    ChatKind::Any
+                } else {
+                    kind
+                };
+                self.search.active = 0;
+                self.run_global();
+            }
+            SearchMsg::FilterTime(time) => {
+                self.search.time = if self.search.time == time {
+                    TimeRange::Any
+                } else {
+                    time
+                };
+                // Picking a window starts it now, so "past day" means the day
+                // before the press, not the day before some later keystroke.
+                self.search.time_anchor = self.now;
                 self.search.active = 0;
                 self.run_global();
             }
@@ -820,6 +984,41 @@ impl AppState {
         self.compose_global_rows();
     }
 
+    /// The filter set the backend is asked for. The time chip is turned into an
+    /// absolute bound here, once per query, so a page and its continuation use
+    /// the same instant.
+    pub fn search_filters(&self) -> global_search::Filters {
+        global_search::Filters {
+            network: self.search.network,
+            dm: self.search.kind.dm(),
+            since_ts: self
+                .search
+                .time
+                .since_secs(self.search.time_anchor)
+                .map(|secs| secs.saturating_mul(1000)),
+        }
+    }
+
+    /// Whether a chat survives the layer's network and DM/group filters.
+    fn chat_matches_kind_filters(&self, chat: &Chat) -> bool {
+        self.search
+            .network
+            .is_none_or(|network| chat.network == network)
+            && self.search.kind.matches(chat)
+    }
+
+    /// Whether a chat row survives every filter. A chat's own clock is its newest
+    /// activity (`Chat::ts`); a *message* row is bounded by its own timestamp in
+    /// the scan, so an old chat can still show a recent message.
+    pub fn chat_matches_filters(&self, chat: &Chat) -> bool {
+        self.chat_matches_kind_filters(chat)
+            && self
+                .search
+                .time
+                .since_secs(self.search.time_anchor)
+                .is_none_or(|since| chat.ts >= since)
+    }
+
     /// Ask the backend's index for a page when the query (or the scope) needs
     /// one. A backend without an index (the mock, or a live session whose index
     /// has not opened yet) is left to the in-memory path.
@@ -835,14 +1034,19 @@ impl AppState {
         }
         if self.search.scope == Scope::Chats {
             // The messages are not shown; keep a ready list for when the reader
-            // switches back to All/Messages, but never leave a stale needle.
-            if self.search.remote.needle != needle {
+            // switches back to All/Messages, but never leave a stale needle or
+            // a stale filter set behind it.
+            if self.search.remote.needle != needle
+                || self.search.remote.filters != self.search_filters()
+            {
                 self.search.remote = Remote::default();
             }
             return;
         }
-        let same_needle = self.search.remote.needle == needle;
-        if same_needle
+        let filters = self.search_filters();
+        let same_query =
+            self.search.remote.needle == needle && self.search.remote.filters == filters;
+        if same_query
             && matches!(
                 self.search.remote.state,
                 IndexState::Running | IndexState::Ready
@@ -856,6 +1060,7 @@ impl AppState {
             state: IndexState::Running,
             generation,
             needle: needle.clone(),
+            filters,
             ..Remote::default()
         };
         self.backend.search_messages(global_search::Request {
@@ -863,10 +1068,14 @@ impl AppState {
             needle,
             after: None,
             limit: GLOBAL_MESSAGE_ROWS,
+            filters,
         });
     }
 
-    /// The "search older" continuation: one more page below the cursor.
+    /// The "search older" continuation: one more page below the cursor, with the
+    /// filters the list was requested with — never the chips' current state, so
+    /// a page can never mix two filter sets. A chip change has already replaced
+    /// `remote` (new generation, no cursor), so a stale continuation cannot run.
     fn search_older(&mut self) -> bool {
         let Some(next) = self.search.remote.next.clone() else {
             return false;
@@ -884,38 +1093,69 @@ impl AppState {
             needle,
             after: Some(next),
             limit: GLOBAL_MESSAGE_ROWS,
+            filters: self.search.remote.filters,
         });
         true
     }
 
     fn compose_global_rows(&mut self) {
         let needle = self.search.query.text.trim().to_string();
+        let filtered = !self.search.filters_any();
         let mut rows: Vec<Row> = Vec::new();
         if self.search.scope != Scope::Messages {
-            for hit in search_hits::chats(&self.chats, &needle, GLOBAL_CHAT_ROWS) {
-                rows.push(Row::Chat(hit));
-            }
+            let hits = if filtered {
+                search_hits::chats_where(&self.chats, &needle, GLOBAL_CHAT_ROWS, |chat| {
+                    self.chat_matches_filters(chat)
+                })
+            } else {
+                search_hits::chats(&self.chats, &needle, GLOBAL_CHAT_ROWS)
+            };
+            rows.extend(hits.into_iter().map(Row::Chat));
         }
         let mut more = false;
         if self.search.scope != Scope::Chats && !needle.is_empty() {
+            let since = self.search.time.since_secs(self.search.time_anchor);
             // Index hits first, then the loaded page over them: the page is the
             // authoritative copy of an edited body.
             let mut messages: Vec<Hit> = self.search.remote.hits.clone();
-            if let Some(chat) = self.selected_chat() {
+            if let Some(chat) = self.selected_chat()
+                && (!filtered || self.chat_matches_kind_filters(chat))
+            {
                 merge_hits(
                     &mut messages,
                     search_hits::in_chat(chat, &self.timeline, &needle)
                         .into_iter()
+                        .filter(|hit| since.is_none_or(|since| hit.ts >= since))
                         .take(GLOBAL_MESSAGE_ROWS),
                 );
             }
             if self.backend.can_search_messages() {
                 more = self.search.remote.next.is_some();
             } else {
+                // The mock's in-memory index has no columns to filter in SQL, so
+                // narrow it by its chat's row and its own timestamp before the
+                // matcher runs (the same bounds the index applies in SQL).
+                let narrowed: Vec<Indexed>;
+                let index: &[Indexed] = if filtered {
+                    narrowed = self
+                        .search
+                        .index
+                        .iter()
+                        .filter(|row| {
+                            self.chat(&row.chat_id)
+                                .is_some_and(|chat| self.chat_matches_kind_filters(chat))
+                                && since.is_none_or(|since| row.ts >= since)
+                        })
+                        .cloned()
+                        .collect();
+                    &narrowed
+                } else {
+                    &self.search.index
+                };
                 merge_hits(
                     &mut messages,
                     search_hits::messages(
-                        &self.search.index,
+                        index,
                         &needle,
                         Some(self.selected.as_str()),
                         GLOBAL_MESSAGE_ROWS,

@@ -874,6 +874,11 @@ keyed!(
     "search-scope-"
 );
 keyed!(
+    /// One filter chip (network / DMs / groups / time); the id names the filter.
+    SearchFilterKey,
+    "search-filter-"
+);
+keyed!(
     /// The global search layer's close button.
     SearchCloseKey,
     "search-close"

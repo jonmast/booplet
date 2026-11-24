@@ -453,11 +453,16 @@ fn room_meta(shared: &SessionShared, room: &Room) -> Option<RoomMeta> {
         .filter(|n| !n.trim().is_empty())
         .or_else(|| room.name())
         .unwrap_or_else(|| "Chat".to_string());
+    // The inbox's own classification is the one the UI draws; a joined room the
+    // row cache does not know yet is treated as a group (the safe default for a
+    // DM/group filter: a DM never hides behind "groups").
+    let is_dm = chat.as_ref().is_some_and(|c| c.is_dm);
     let network = chat.map(|c| c.network.label().to_string());
     Some(RoomMeta {
         room_id,
         name,
         network,
+        is_dm,
     })
 }
 
@@ -588,18 +593,23 @@ fn redaction_target(raw: &Value) -> Option<String> {
 }
 
 /// Query the persistent index for one page. Shared by the backend's
-/// [`crate::backend::Backend::search_messages`] implementation.
+/// [`crate::backend::Backend::search_messages`] implementation. The filters are
+/// the request's own snapshot, so a continuation repeats them exactly.
 pub fn query(
     index: &SearchIndex,
     needle: &str,
     after: Option<(i64, String)>,
     limit: usize,
+    filters: &crate::global_search::Filters,
 ) -> booplet_core::search_index::Page {
     let cursor = after.map(|(ts, event_id)| booplet_core::search_index::Cursor { ts, event_id });
     index
         .query(&booplet_core::search_index::Query {
             needle,
             room: None,
+            network: filters.network.map(|network| network.label()),
+            dm: filters.dm,
+            since_ts: filters.since_ts,
             after: cursor.as_ref(),
             limit,
             scan_cap: DEFAULT_SCAN_CAP,

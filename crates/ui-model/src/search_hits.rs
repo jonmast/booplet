@@ -203,12 +203,24 @@ pub struct ChatHit {
 /// Chats whose name or preview matches, best first. A name hit always beats a
 /// preview hit: typing "maya" should open Maya, not the chat that mentions her.
 pub fn chats(chats: &[Chat], needle: &str, limit: usize) -> Vec<ChatHit> {
+    chats_where(chats, needle, limit, |_| true)
+}
+
+/// [`chats`] with a predicate for the global search layer's filters (booplet-cup):
+/// a network, DM/group or time chip narrows the chat rows too, not only the
+/// message rows.
+pub fn chats_where(
+    chats: &[Chat],
+    needle: &str,
+    limit: usize,
+    keep: impl Fn(&Chat) -> bool,
+) -> Vec<ChatHit> {
     let needle = needle.trim();
     if needle.is_empty() {
         return Vec::new();
     }
     let mut out: Vec<ChatHit> = Vec::new();
-    for chat in chats.iter().filter(|c| !c.archived) {
+    for chat in chats.iter().filter(|c| !c.archived).filter(|c| keep(c)) {
         let name_hit = ranges(&chat.name, needle);
         let preview_hit = ranges(&chat.preview, needle);
         let network_hit = ranges(chat.network.label(), needle);

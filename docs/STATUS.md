@@ -533,9 +533,12 @@ Open, tracked:
   throttled `/messages` backfill, so a chat the backfill has not reached yet has chat-name
   results only. A live hit older than the loaded page opens a read-only `/context` window:
   Escape returns to the newest messages with a writable composer, and Ctrl+Shift+N (or the
-  banner's Newer) pages the window toward the tail (booplet-38b). Filters by
-  network/DM/group/time are a follow-up (booplet-cup); scanning and backfill tuning is
-  booplet-8id.
+  banner's Newer) pages the window toward the tail (booplet-38b). The global layer's filter row
+  (booplet-cup) narrows both chats and messages by network, DM vs group and a time window
+  (any/day/week/month/year); the index filters in SQL over `rooms.network`, `rooms.is_dm` and
+  `messages.ts`, and the continuation repeats the request's filter snapshot. Schema v2 added
+  `rooms.is_dm`; a v1 index file migrates in place without losing rows. Filters are session
+  state, not persisted. Scanning and backfill tuning is booplet-8id.
 - New chat from the + button is implemented (see "New chat (start a DM)"): it
   needs a configured bridge provisioning base for a live account, and its create
   path waits on the user's live check. Contact avatars use the bridge's

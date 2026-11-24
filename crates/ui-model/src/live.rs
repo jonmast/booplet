@@ -1918,8 +1918,9 @@ impl Backend for LiveBackend {
             let needle = request.needle.clone();
             let after = request.after.as_ref().map(|c| (c.ts, c.event_id.clone()));
             let limit = request.limit;
+            let filters = request.filters;
             let page = tokio::task::spawn_blocking(move || {
-                crate::live_index::query(&index, &needle, after, limit)
+                crate::live_index::query(&index, &needle, after, limit, &filters)
             })
             .await
             .unwrap_or_default();

@@ -17,15 +17,15 @@ use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::keys::{
     BackToLatestKey, ContextBannerKey, ContextNewerKey, FindAllKey, FindBarKey, FindCloseKey,
     FindCountKey, FindEmptyKey, FindHitKey, FindInputKey, FindMarkKey, FindMoreKey, FindNextKey,
-    FindProgressKey, FindStopKey, MessageRowKey, SearchEmptyKey, SearchInputKey, SearchKey,
-    SearchRowKey, TimelineKey,
+    FindProgressKey, FindStopKey, MessageRowKey, SearchEmptyKey, SearchFilterKey, SearchInputKey,
+    SearchKey, SearchRowKey, TimelineKey,
 };
-use booplet_rune::search_state::{HistoryState, Row, SearchMsg};
+use booplet_rune::search_state::{ChatKind, HistoryState, Row, SearchMsg, TimeRange};
 use booplet_rune::view::search::{FIND_ROWS, FIND_ROWS_SHORT};
 use booplet_rune::{view, view::view as root_view};
 use booplet_ui_model::backend::BackendEvent;
 use booplet_ui_model::live_diff::TimelineChange;
-use booplet_ui_model::model::Msg;
+use booplet_ui_model::model::{Msg, Network};
 use booplet_ui_model::search_hits::Hit;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
 
@@ -1451,4 +1451,249 @@ fn a_live_index_answer_is_ignored_for_a_different_needle() {
     .expect("the event channel is open");
     settle(&mut rt, 3);
     assert_eq!(message_ids(&rt), vec!["$b"]);
+}
+
+// ---------------------------------------------------------------------------
+// Filter chips over the global results (booplet-cup)
+// ---------------------------------------------------------------------------
+
+/// Every row's chat, when the UI still knows it.
+fn row_chats(rt: &Runtime<AppState>) -> Vec<&booplet_ui_model::model::Chat> {
+    rt.state
+        .search
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Chat(hit) => rt.state.chat(&hit.chat_id),
+            Row::Message(hit) => rt.state.chat(&hit.chat_id),
+            Row::Older => None,
+        })
+        .collect()
+}
+
+#[test]
+fn network_and_kind_chips_narrow_the_chat_and_message_lists() {
+    let mut rt = runtime(AppState::fixture(), 1200.0, 900.0);
+    search(&mut rt, SearchMsg::Open);
+    settle(&mut rt, 10);
+    with_query(&mut rt, NEEDLE);
+    settle(&mut rt, 6);
+
+    // The filter row is drawn: a network choice, a DM/group choice and a time
+    // window, each a named button (a Tab stop and a press).
+    for key in [
+        SearchFilterKey::new("network-any"),
+        SearchFilterKey::new("kind-dms"),
+        SearchFilterKey::new("kind-groups"),
+        SearchFilterKey::new("time-day"),
+        SearchFilterKey::new("time-year"),
+    ] {
+        assert!(
+            rect(&rt, key.as_str()).is_some(),
+            "{} is mounted",
+            key.as_str()
+        );
+    }
+    assert!(
+        !rt.state.search.rows.is_empty(),
+        "the unfiltered list has rows to narrow"
+    );
+
+    // One network: every remaining row belongs to a chat on it. The network is
+    // taken from the list itself, so the chosen filter must keep at least the
+    // row it came from.
+    let network = row_chats(&rt)
+        .first()
+        .map(|chat| chat.network)
+        .expect("the unfiltered list has rows");
+    search(&mut rt, SearchMsg::FilterNetwork(Some(network)));
+    settle(&mut rt, 4);
+    assert_eq!(rt.state.search.network, Some(network));
+    assert!(
+        !row_chats(&rt).is_empty(),
+        "the chosen network keeps its own row"
+    );
+    assert!(
+        row_chats(&rt).iter().all(|chat| chat.network == network),
+        "every row is on the chosen network"
+    );
+
+    // DMs only, on the same network. Empty is fine; a row that is there must be
+    // a DM.
+    search(&mut rt, SearchMsg::FilterKind(ChatKind::Dms));
+    settle(&mut rt, 4);
+    assert!(
+        row_chats(&rt).iter().all(|chat| chat.is_dm),
+        "a DM filter never shows a group"
+    );
+    search(&mut rt, SearchMsg::FilterKind(ChatKind::Groups));
+    settle(&mut rt, 4);
+    assert!(
+        row_chats(&rt).iter().all(|chat| !chat.is_dm),
+        "a group filter never shows a DM"
+    );
+
+    // A second press on the active chip clears that filter; clearing the network
+    // chip too leaves everything (the chip is its own off switch).
+    search(&mut rt, SearchMsg::FilterKind(ChatKind::Groups));
+    search(&mut rt, SearchMsg::FilterNetwork(None));
+    settle(&mut rt, 4);
+    assert_eq!(rt.state.search.kind, ChatKind::Any);
+    assert_eq!(rt.state.search.network, None);
+    assert!(!rt.state.search.rows.is_empty());
+}
+
+#[test]
+fn a_time_chip_bounds_message_rows_by_their_own_timestamp() {
+    let mut rt = runtime(AppState::fixture(), 1200.0, 900.0);
+    search(&mut rt, SearchMsg::Open);
+    settle(&mut rt, 10);
+
+    // A row the mock history does not have: an archived radiator mention ten
+    // days old, in a chat the index already holds. Only the time filter can
+    // decide whether it is a hit.
+    let now = rt.state.now;
+    let selected = rt.state.selected.clone();
+    let mut old = rt
+        .state
+        .search
+        .index
+        .iter()
+        .find(|row| row.chat_id != selected)
+        .cloned()
+        .expect("the mock index has a row in another chat");
+    old.msg_id = "$archived-radiator".to_string();
+    old.body = "archived radiator note".to_string();
+    old.ts = now - 10 * 86_400;
+    rt.state.search.index.push(old);
+    with_query(&mut rt, "archived radiator");
+    settle(&mut rt, 4);
+    assert_eq!(
+        message_ids(&rt),
+        vec!["$archived-radiator"],
+        "the old row is found with no window"
+    );
+
+    search(&mut rt, SearchMsg::FilterTime(TimeRange::Day));
+    settle(&mut rt, 4);
+    assert!(
+        message_ids(&rt).is_empty(),
+        "a ten-day-old row is outside 'past day'"
+    );
+    assert!(
+        rect(&rt, SearchEmptyKey::raw().as_str()).is_some(),
+        "the empty state replaces the list"
+    );
+
+    // Past year includes it again: the filter is a window, not a switch-off.
+    search(&mut rt, SearchMsg::FilterTime(TimeRange::Year));
+    settle(&mut rt, 4);
+    assert_eq!(message_ids(&rt), vec!["$archived-radiator"]);
+
+    // A chat whose newest activity is older than the window is not a chat row.
+    let target = rt
+        .state
+        .chats
+        .iter_mut()
+        .find(|chat| !chat.archived)
+        .expect("a chat");
+    let name = target.name.clone();
+    target.ts = now - 10 * 86_400;
+    with_query(&mut rt, &name);
+    settle(&mut rt, 4);
+    search(&mut rt, SearchMsg::FilterTime(TimeRange::Day));
+    settle(&mut rt, 4);
+    assert!(
+        !rt.state
+            .search
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Chat(hit) if hit.name == name)),
+        "a chat older than the window has no chat row"
+    );
+}
+
+#[test]
+fn a_filter_change_asks_the_index_and_the_continuation_keeps_it() {
+    let script = Rc::new(std::cell::RefCell::new(IndexScript::default()));
+    let backend = Rc::new(IndexedLive {
+        script: Rc::clone(&script),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut rt = runtime(
+        AppState::with_backend_for_test(backend, Some(rx)),
+        1000.0,
+        800.0,
+    );
+    search(&mut rt, SearchMsg::Open);
+    settle(&mut rt, 4);
+    with_query(&mut rt, "radiator");
+    settle(&mut rt, 4);
+
+    let first = script
+        .borrow()
+        .requests
+        .first()
+        .cloned()
+        .expect("the first page");
+    assert_eq!(
+        first.filters,
+        booplet_ui_model::global_search::Filters::default()
+    );
+
+    // A chip is a new query: a new generation, no cursor, the filter attached.
+    search(&mut rt, SearchMsg::FilterNetwork(Some(Network::Signal)));
+    settle(&mut rt, 4);
+    let filtered = script
+        .borrow()
+        .requests
+        .last()
+        .cloned()
+        .expect("the filtered page");
+    assert_ne!(filtered.generation, first.generation);
+    assert_eq!(filtered.after, None);
+    assert_eq!(filtered.filters.network, Some(Network::Signal));
+
+    search(&mut rt, SearchMsg::FilterTime(TimeRange::Week));
+    settle(&mut rt, 4);
+    let timed = script
+        .borrow()
+        .requests
+        .last()
+        .cloned()
+        .expect("the timed page");
+    assert!(timed.filters.since_ts.is_some());
+    assert_eq!(timed.filters.network, Some(Network::Signal));
+
+    // The answer offers a continuation; "search older" repeats the same filters
+    // and generation instead of asking with the chips' current state.
+    let cursor = booplet_ui_model::global_search::Cursor {
+        ts: 200_000,
+        event_id: "$new".to_string(),
+    };
+    tx.send(batch(
+        timed.generation,
+        vec![indexed_hit(
+            "live-2",
+            "Family",
+            "$new",
+            200,
+            "the radiator hums",
+        )],
+        true,
+        Some(cursor.clone()),
+    ))
+    .expect("the event channel is open");
+    settle(&mut rt, 4);
+    search(&mut rt, SearchMsg::Older);
+    settle(&mut rt, 3);
+    let continuation = script
+        .borrow()
+        .requests
+        .last()
+        .cloned()
+        .expect("the continuation");
+    assert_eq!(continuation.after, Some(cursor));
+    assert_eq!(continuation.generation, timed.generation);
+    assert_eq!(continuation.filters, timed.filters);
 }

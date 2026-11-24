@@ -282,8 +282,18 @@ ranking and paging. Room names stay plaintext, like the Matrix metadata they com
 `(room_id, event_id)` so re-indexing is idempotent; an `m.replace` edit is written under the
 target event id and a redaction deletes it. Queries are newest first over a bounded scan
 (`DEFAULT_SCAN_CAP = 20 000` rows), with a keyset `(ts, event_id)` cursor behind the **Search
-older messages** row. Bounds are 365 days, 150 000 rows and 200 MB, enforced by `prune` at
-startup and every 5 000 backfilled messages. The live indexer (`ui-model/src/live_index.rs`)
+older messages** row. The layer's filter row (booplet-cup) narrows both lists: a network chip
+(`rooms.network`), DM/group chips (`rooms.is_dm`, written from the inbox row's own kind) and a
+time window (`messages.ts >= since`, inclusive). All three are plain `WHERE` terms over columns
+that already exist, so a filter adds no decryption, and the continuation repeats the request's
+filter snapshot rather than reading the chips again. The time window is anchored when the layer
+opens or a time chip is picked, so it cannot creep while the reader types. Chat rows use the same
+network/kind/time predicate on their own newest activity (`Chat::ts`); message rows are bounded
+by their own timestamp. Schema v2 added `rooms.is_dm`; a v1 file is migrated in place (the rows
+are kept, and the indexer's startup `touch_room` pass records each room's kind) — only a key or
+owner mismatch rebuilds the file. Bounds are 365 days, 150 000 rows and 200 MB, enforced by
+`prune` at startup and every 5 000 backfilled messages. The live indexer
+(`ui-model/src/live_index.rs`)
 indexes every joined room's decrypted event cache at startup, re-reads a room on
 `subscribe_to_room_generic_updates` (with a one-hour overlap for late decryption), and backfills
 older history with one read-only `/messages` page per 250 ms in inbox order, resuming from the

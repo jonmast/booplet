@@ -28,14 +28,16 @@ use crate::info_panel;
 use crate::keys::{
     FindAllKey, FindBarKey, FindCloseKey, FindCountKey, FindEmptyKey, FindHitKey, FindInputKey,
     FindMarkKey, FindMoreKey, FindNextKey, FindPrevKey, FindProgressKey, FindStopKey,
-    SearchCloseKey, SearchEmptyKey, SearchInputKey, SearchKey, SearchRowKey, SearchScopeKey,
+    SearchCloseKey, SearchEmptyKey, SearchFilterKey, SearchInputKey, SearchKey, SearchRowKey,
+    SearchScopeKey,
 };
 use crate::motion;
 use crate::search_hits::Hit;
-use crate::search_state::{IndexState, Row, Scope, SearchMsg};
+use crate::search_state::{ChatKind, IndexState, Row, Scope, SearchMsg, TimeRange};
 use crate::theme::Skin;
 use crate::tooltip::Tip;
 use crate::view::widgets::{self, chat_avatar, icon_search};
+use booplet_ui_model::model::Network;
 
 /// The find card's widest form. Narrower chats get the chat's width minus the
 /// margins, so it never hangs over the inbox.
@@ -50,6 +52,9 @@ pub const FIND_SHORT_H: f32 = 560.0;
 /// The global card's width and how many rows it lists.
 pub const SEARCH_W: f32 = 580.0;
 pub const SEARCH_ROWS: usize = 14;
+/// The extra height the filter row takes: two lines of chips, so the row
+/// calculation leaves room for it.
+pub const FILTER_ROW_H: f32 = 58.0;
 
 /// How many hit rows the find card draws in a window `h` points tall.
 ///
@@ -345,9 +350,12 @@ pub fn global_key(s: &mut AppState, e: &rune::KeyEvent, tx: &mut Tx) -> bool {
 pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
     let card_w = SEARCH_W.min((w - 48.0).max(280.0));
     // The card must not run off the bottom of the window: rows are 46 pt, plus the
-    // field, the scopes, the group headers and the footer.
+    // field, the scopes, the filter row (when the scope shows messages), the
+    // group headers and the footer.
     let top = (h * 0.12).clamp(24.0, 140.0);
-    let rows = ((h - top - 170.0) / 46.0).floor().max(3.0) as usize;
+    let filters_up = s.search.scope != Scope::Chats;
+    let filter_h = if filters_up { FILTER_ROW_H } else { 0.0 };
+    let rows = ((h - top - 170.0 - filter_h) / 46.0).floor().max(3.0) as usize;
     let rows = rows.min(SEARCH_ROWS);
     let field_row = row()
         .w_full()
@@ -400,37 +408,19 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
     // Scope chips: what the list covers, in one click.
     let mut scopes = row().w_full().px(12.0).pb(6.0).gap(6.0);
     for scope in Scope::ALL {
-        let active = s.search.scope == scope;
-        scopes = scopes.child(
-            el().key(SearchScopeKey::new(scope.id()))
-                .h(24.0)
-                .px(9.0)
-                .radius(12.0)
-                .center()
-                .fill(if active { sk.card } else { Color::TRANSPARENT })
-                .border(
-                    1.0,
-                    if active {
-                        sk.border
-                    } else {
-                        Color::TRANSPARENT
-                    },
-                )
-                .hover(if active { Color::TRANSPARENT } else { sk.hover })
-                .press_scale(0.95)
-                .label(format!("Search {}", scope.label().to_lowercase()))
-                .role("button")
-                .transition(motion::pop_in(0.9))
-                .child(
-                    text(scope.label())
-                        .font(TextStyle::new(10.5, if active { 600.0 } else { 500.0 }))
-                        .color(if active { sk.text } else { sk.dim }),
-                )
-                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
-                    s.update(AppMsg::Search(SearchMsg::Scope(scope)), tx)
-                }),
-        );
+        let key = SearchScopeKey::new(scope.id());
+        scopes = scopes.child(chip(
+            sk,
+            key.as_str(),
+            scope.label(),
+            format!("Search {}", scope.label().to_lowercase()),
+            s.search.scope == scope,
+            SearchMsg::Scope(scope),
+        ));
     }
+    // Filters narrow both lists (booplet-cup). They are only meaningful where
+    // messages are shown, so the Chats scope keeps its old height.
+    let filters = filters_up.then(|| filter_row(s, sk));
 
     let mut list = col().w_full().gap(1.0);
     let searching = s.search.remote.state == IndexState::Running;
@@ -447,6 +437,8 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
                         "Type to search every chat"
                     } else if searching {
                         "Searching your messages…"
+                    } else if !s.search.filters_any() {
+                        "Nothing matches those filters"
                     } else {
                         "Nothing matches that"
                     })
@@ -515,57 +507,60 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .transition(motion::switcher_card())
         .child(field_row)
         .child(el().h(1.0).w_full().fill(sk.border))
-        .child(scopes)
-        .child(list)
-        .child(
-            row()
-                .w_full()
-                .px(14.0)
-                .pt(4.0)
-                .gap(10.0)
-                .child(
-                    text("↑↓ choose")
-                        .font(TextStyle::new(10.0, 500.0))
-                        .color(sk.faint),
-                )
-                .child(
-                    text("↵ open")
-                        .font(TextStyle::new(10.0, 500.0))
-                        .color(sk.faint),
-                )
-                .child(
-                    text("esc close")
-                        .font(TextStyle::new(10.0, 500.0))
-                        .color(sk.faint),
-                )
-                .child(el().grow(1.0))
-                .child(
-                    text({
-                        #[cfg(feature = "live")]
-                        {
+        .child(scopes);
+    let card = match filters {
+        Some(filters) => card.child(filters),
+        None => card,
+    };
+    let card = card.child(list).child(
+        row()
+            .w_full()
+            .px(14.0)
+            .pt(4.0)
+            .gap(10.0)
+            .child(
+                text("↑↓ choose")
+                    .font(TextStyle::new(10.0, 500.0))
+                    .color(sk.faint),
+            )
+            .child(
+                text("↵ open")
+                    .font(TextStyle::new(10.0, 500.0))
+                    .color(sk.faint),
+            )
+            .child(
+                text("esc close")
+                    .font(TextStyle::new(10.0, 500.0))
+                    .color(sk.faint),
+            )
+            .child(el().grow(1.0))
+            .child(
+                text({
+                    #[cfg(feature = "live")]
+                    {
+                        if s.backend.can_send() {
+                            "live"
+                        } else {
+                            "read-only"
+                        }
+                    }
+                    #[cfg(not(feature = "live"))]
+                    {
+                        if s.backend.is_live() {
                             if s.backend.can_send() {
                                 "live"
                             } else {
                                 "read-only"
                             }
+                        } else {
+                            "mock"
                         }
-                        #[cfg(not(feature = "live"))]
-                        {
-                            if s.backend.is_live() {
-                                if s.backend.can_send() {
-                                    "live"
-                                } else {
-                                    "read-only"
-                                }
-                            } else {
-                                "mock"
-                            }
-                        }
-                    })
-                    .font(TextStyle::new(10.0, 500.0))
-                    .color(sk.faint),
-                ),
-        );
+                    }
+                })
+                .font(TextStyle::new(10.0, 500.0))
+                .color(sk.faint),
+            ),
+    );
 
     el().key(SearchKey::raw())
         .absolute(0.0, 0.0)
@@ -581,6 +576,106 @@ pub fn layer(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         // outer `el()` is a row, where the same call would centre vertically and
         // leave the card at the leading edge).
         .child(col().w_full().h_full().pt(top).items_center().child(card))
+}
+
+/// One chip in the scope or filter rows: the drawn text, the accessible name and
+/// the message a press sends are all named here, so a chip can never be a glyph
+/// with no label.
+fn chip(sk: &Skin, key: &str, label: &str, a11y: String, active: bool, msg: SearchMsg) -> El {
+    el().key(key)
+        .h(24.0)
+        .px(9.0)
+        .radius(12.0)
+        .center()
+        .fill(if active { sk.card } else { Color::TRANSPARENT })
+        .border(
+            1.0,
+            if active {
+                sk.border
+            } else {
+                Color::TRANSPARENT
+            },
+        )
+        .hover(if active { Color::TRANSPARENT } else { sk.hover })
+        .press_scale(0.95)
+        .label(a11y)
+        .role("button")
+        .transition(motion::pop_in(0.9))
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(10.5, if active { 600.0 } else { 500.0 }))
+                .color(if active { sk.text } else { sk.dim }),
+        )
+        .on_press_tx(move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Search(msg.clone()), tx))
+}
+
+/// The network / DM-or-group / time chips under the scopes. One row, wrapped: the
+/// card is 580 pt wide and a narrow window shrinks it, so three groups on one line
+/// must fold instead of clipping. Every chip is a Tab stop and a press; a second
+/// press on the active chip clears that filter.
+fn filter_row(s: &AppState, sk: &Skin) -> El {
+    let mut row_el = row().w_full().px(12.0).pb(6.0).gap(4.0).flex_wrap();
+
+    // Networks with a chat in the inbox: a filter that can only ever return
+    // nothing is not offered.
+    let any_key = SearchFilterKey::new("network-any");
+    row_el = row_el.child(chip(
+        sk,
+        any_key.as_str(),
+        "Any network",
+        "Any network".to_string(),
+        s.search.network.is_none(),
+        SearchMsg::FilterNetwork(None),
+    ));
+    for network in networks_present(s) {
+        let key = SearchFilterKey::new(format!("network-{}", network.id()));
+        row_el = row_el.child(chip(
+            sk,
+            key.as_str(),
+            network.label(),
+            format!("Only {} chats", network.label()),
+            s.search.network == Some(network),
+            SearchMsg::FilterNetwork(Some(network)),
+        ));
+    }
+
+    for kind in ChatKind::ALL {
+        let key = SearchFilterKey::new(format!("kind-{}", kind.id()));
+        row_el = row_el.child(chip(
+            sk,
+            key.as_str(),
+            kind.label(),
+            format!("Filter: {}", kind.label()),
+            s.search.kind == kind,
+            SearchMsg::FilterKind(kind),
+        ));
+    }
+
+    for time in TimeRange::ALL {
+        let key = SearchFilterKey::new(format!("time-{}", time.id()));
+        row_el = row_el.child(chip(
+            sk,
+            key.as_str(),
+            time.label(),
+            format!("Filter: {}", time.label()),
+            s.search.time == time,
+            SearchMsg::FilterTime(time),
+        ));
+    }
+    row_el
+}
+
+/// The networks the inbox actually holds, in the rail's order. `Other` is
+/// appended only when a chat is on a bridge outside the six first-class ones.
+fn networks_present(s: &AppState) -> Vec<Network> {
+    let mut out: Vec<Network> = Network::ALL
+        .into_iter()
+        .filter(|network| s.chats.iter().any(|chat| chat.network == *network))
+        .collect();
+    if s.chats.iter().any(|chat| chat.network == Network::Other) {
+        out.push(Network::Other);
+    }
+    out
 }
 
 fn group_header(sk: &Skin, title: &str) -> El {

@@ -8,8 +8,8 @@
 //!
 //! ## What is stored
 //!
-//! * `rooms` — the display name and network at index time, the newest indexed
-//!   timestamp and the `/messages` backfill token/progress;
+//! * `rooms` — the display name, network and DM/group kind at index time, the
+//!   newest indexed timestamp and the `/messages` backfill token/progress;
 //! * `messages` — `(room_id, event_id)` as the primary key, `ts` in
 //!   milliseconds, and a `payload` blob that is
 //!   `nonce(12) || ChaCha20-Poly1305(sender \0 body)` with `room_id \0 event_id`
@@ -28,6 +28,13 @@
 //! [`Page::next`] is a keyset cursor (`(ts, event_id)` descending) for the
 //! "search older" continuation. That is the same newest-first, no-renumbering
 //! contract the find bar has.
+//!
+//! A query can also be narrowed (booplet-cup): [`Query::network`],
+//! [`Query::dm`] and [`Query::since_ts`] become plain `WHERE` clauses over
+//! columns that already exist (`rooms.network`, `rooms.is_dm`, `messages.ts`),
+//! so a filter costs no extra decryption and the time bound stays a range on
+//! the `messages_ts` index. The continuation cursor carries the same bounds:
+//! paging older never widens a filtered search.
 //!
 //! ## Bounds
 //!
@@ -56,8 +63,10 @@ use crate::search_text;
 
 /// File name inside the data dir; also what [`Config::remove_stores`] deletes.
 pub const INDEX_FILE: &str = "search-index.sqlite3";
-/// Schema version stored in `meta`; a mismatch rebuilds the file.
-pub const SCHEMA_VERSION: &str = "1";
+/// Schema version stored in `meta`; a mismatch rebuilds the file. Version 2
+/// added `rooms.is_dm` (booplet-cup) and migrates a v1 file in place, keeping
+/// its rows.
+pub const SCHEMA_VERSION: &str = "2";
 /// One message body is truncated at this many bytes before encrypting.
 pub const MAX_BODY_BYTES: usize = 8 * 1024;
 /// Rows one query may decrypt by default (~a few milliseconds).
@@ -88,8 +97,10 @@ pub struct Message {
 pub struct RoomMeta {
     pub room_id: String,
     pub name: String,
-    /// `whatsapp`, `signal`, ... for the (future) network filter.
+    /// `whatsapp`, `signal`, ... for the network filter.
     pub network: Option<String>,
+    /// Whether the room is a one-to-one chat, for the DM/group filter.
+    pub is_dm: bool,
 }
 
 /// One search hit: plain data, ready to draw.
@@ -121,6 +132,12 @@ pub struct Query<'a> {
     pub needle: &'a str,
     /// `Some(room)` restricts the scan to one room (in-chat re-use).
     pub room: Option<&'a str>,
+    /// Only rooms on this network (`rooms.network`, the label the inbox shows).
+    pub network: Option<&'a str>,
+    /// `Some(true)` keeps DMs, `Some(false)` keeps groups, `None` keeps both.
+    pub dm: Option<bool>,
+    /// Inclusive lower bound on `messages.ts`, in milliseconds.
+    pub since_ts: Option<i64>,
     /// Continue strictly older than this cursor.
     pub after: Option<&'a Cursor>,
     pub limit: usize,
@@ -132,6 +149,9 @@ impl<'a> Query<'a> {
         Query {
             needle,
             room: None,
+            network: None,
+            dm: None,
+            since_ts: None,
             after: None,
             limit,
             scan_cap: DEFAULT_SCAN_CAP,
@@ -157,6 +177,7 @@ pub struct RoomProgress {
     pub room_id: String,
     pub name: String,
     pub network: Option<String>,
+    pub is_dm: bool,
     pub newest_ts: i64,
     /// `/messages` pagination token to resume from.
     pub token: Option<String>,
@@ -235,10 +256,20 @@ impl SearchIndex {
         };
         if let Some(existing) = conn.as_mut()
             && !rebuild
-            && !meta_matches(existing, &fingerprint, owner)
         {
-            debug!("search index belongs to another key or account; rebuilding it");
-            rebuild = true;
+            match meta_state(existing, &fingerprint, owner) {
+                MetaState::Current => {}
+                MetaState::Migrate => {
+                    if let Err(e) = migrate(existing) {
+                        debug!(%e, "search index migration failed; rebuilding it");
+                        rebuild = true;
+                    }
+                }
+                MetaState::Rebuild => {
+                    debug!("search index belongs to another key or account; rebuilding it");
+                    rebuild = true;
+                }
+            }
         }
         if rebuild {
             drop(conn.take());
@@ -295,12 +326,13 @@ impl SearchIndex {
     pub fn touch_room(&self, room: &RoomMeta) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "INSERT INTO rooms (room_id, name, network, newest_ts)
-                 VALUES (?1, ?2, ?3, 0)
+                "INSERT INTO rooms (room_id, name, network, is_dm, newest_ts)
+                 VALUES (?1, ?2, ?3, ?4, 0)
                  ON CONFLICT(room_id) DO UPDATE SET
                     name = excluded.name,
-                    network = COALESCE(excluded.network, rooms.network)",
-                params![room.room_id, room.name, room.network],
+                    network = COALESCE(excluded.network, rooms.network),
+                    is_dm = excluded.is_dm",
+                params![room.room_id, room.name, room.network, flag(room.is_dm)],
             )?;
             Ok(())
         })
@@ -317,13 +349,20 @@ impl SearchIndex {
         self.with(|conn| {
             let tx = conn.transaction()?;
             tx.execute(
-                "INSERT INTO rooms (room_id, name, network, newest_ts)
-                 VALUES (?1, ?2, ?3, ?4)
+                "INSERT INTO rooms (room_id, name, network, is_dm, newest_ts)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(room_id) DO UPDATE SET
                     name = excluded.name,
                     network = COALESCE(excluded.network, rooms.network),
+                    is_dm = excluded.is_dm,
                     newest_ts = MAX(rooms.newest_ts, excluded.newest_ts)",
-                params![room.room_id, room.name, room.network, newest],
+                params![
+                    &room.room_id,
+                    &room.name,
+                    room.network,
+                    flag(room.is_dm),
+                    newest
+                ],
             )?;
             let mut written = 0;
             {
@@ -391,19 +430,10 @@ impl SearchIndex {
     pub fn rooms(&self) -> Result<Vec<RoomProgress>> {
         self.with(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT room_id, name, network, newest_ts, backfill_token, backfill_done
+                "SELECT room_id, name, network, is_dm, newest_ts, backfill_token, backfill_done
                  FROM rooms ORDER BY newest_ts DESC",
             )?;
-            let rows = stmt.query_map([], |row| {
-                Ok(RoomProgress {
-                    room_id: row.get(0)?,
-                    name: row.get(1)?,
-                    network: row.get(2)?,
-                    newest_ts: row.get(3)?,
-                    token: row.get(4)?,
-                    done: row.get::<_, i64>(5)? != 0,
-                })
-            })?;
+            let rows = stmt.query_map([], room_progress_row)?;
             rows.collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(Into::into)
         })
@@ -413,19 +443,10 @@ impl SearchIndex {
     pub fn progress(&self, room_id: &str) -> Result<Option<RoomProgress>> {
         self.with(|conn| {
             conn.query_row(
-                "SELECT room_id, name, network, newest_ts, backfill_token, backfill_done
+                "SELECT room_id, name, network, is_dm, newest_ts, backfill_token, backfill_done
                  FROM rooms WHERE room_id = ?1",
                 params![room_id],
-                |row| {
-                    Ok(RoomProgress {
-                        room_id: row.get(0)?,
-                        name: row.get(1)?,
-                        network: row.get(2)?,
-                        newest_ts: row.get(3)?,
-                        token: row.get(4)?,
-                        done: row.get::<_, i64>(5)? != 0,
-                    })
-                },
+                room_progress_row,
             )
             .optional()
             .map_err(Into::into)
@@ -439,12 +460,21 @@ impl SearchIndex {
     pub fn set_backfill(&self, room: &RoomMeta, token: Option<&str>, done: bool) -> Result<()> {
         self.with(|conn| {
             conn.execute(
-                "INSERT INTO rooms (room_id, name, network, newest_ts, backfill_token, backfill_done)
-                 VALUES (?1, ?2, ?3, 0, ?4, ?5)
+                "INSERT INTO rooms (room_id, name, network, is_dm, newest_ts, backfill_token, backfill_done)
+                 VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)
                  ON CONFLICT(room_id) DO UPDATE SET
+                    network = COALESCE(excluded.network, rooms.network),
+                    is_dm = excluded.is_dm,
                     backfill_token = excluded.backfill_token,
                     backfill_done = excluded.backfill_done",
-                params![room.room_id, room.name, room.network, token, i64::from(done)],
+                params![
+                    &room.room_id,
+                    &room.name,
+                    room.network,
+                    flag(room.is_dm),
+                    token,
+                    i64::from(done)
+                ],
             )?;
             Ok(())
         })
@@ -458,21 +488,32 @@ impl SearchIndex {
         }
         let after = query.after.map(|c| (c.ts, c.event_id.as_str()));
         let room = query.room;
+        let network = query.network;
+        let dm = query.dm.map(flag);
+        let since = query.since_ts;
         self.with(|conn| {
             // `WITHOUT ROWID` + `messages_ts` scans the newest rows first; the
             // keyset cursor keeps ties (same millisecond) from skipping or
-            // repeating a row between pages.
+            // repeating a row between pages. The filters are residual `WHERE`
+            // terms over indexed/plain columns, so they never add a decryption;
+            // the time bound is a range on the same index the order uses.
             let mut stmt = conn.prepare(
                 "SELECT m.room_id, r.name, m.event_id, m.ts, m.payload
                  FROM messages m JOIN rooms r ON r.room_id = m.room_id
                  WHERE (?1 IS NULL OR m.room_id = ?1)
-                   AND (?2 IS NULL OR m.ts < ?2 OR (m.ts = ?2 AND m.event_id < ?3))
+                   AND (?2 IS NULL OR r.network = ?2)
+                   AND (?3 IS NULL OR r.is_dm = ?3)
+                   AND (?4 IS NULL OR m.ts >= ?4)
+                   AND (?5 IS NULL OR m.ts < ?5 OR (m.ts = ?5 AND m.event_id < ?6))
                  ORDER BY m.ts DESC, m.event_id DESC
-                 LIMIT ?4",
+                 LIMIT ?7",
             )?;
             let cap = i64::try_from(query.scan_cap).unwrap_or(i64::MAX);
             let mut rows = stmt.query(params![
                 room,
+                network,
+                dm,
+                since,
                 after.map(|(ts, _)| ts),
                 after.map(|(_, id)| id),
                 cap
@@ -687,6 +728,7 @@ fn configure(conn: &Connection) -> Result<()> {
              room_id        TEXT PRIMARY KEY,
              name           TEXT NOT NULL,
              network        TEXT,
+             is_dm          INTEGER NOT NULL DEFAULT 0,
              newest_ts      INTEGER NOT NULL DEFAULT 0,
              backfill_token TEXT,
              backfill_done  INTEGER NOT NULL DEFAULT 0
@@ -700,12 +742,22 @@ fn configure(conn: &Connection) -> Result<()> {
          ) WITHOUT ROWID;
          CREATE INDEX IF NOT EXISTS messages_ts ON messages(ts DESC);
          CREATE INDEX IF NOT EXISTS messages_room_ts ON messages(room_id, ts DESC);
-         PRAGMA user_version = 1;",
+         PRAGMA user_version = 2;",
     )
     .context("creating the search index schema")
 }
 
-fn meta_matches(conn: &Connection, fingerprint: &str, owner: &str) -> bool {
+/// Whether an existing file can be read as-is, migrated, or must be rebuilt.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum MetaState {
+    Current,
+    /// An older schema this build knows how to upgrade in place.
+    Migrate,
+    /// Another key/account, or a schema this build cannot read.
+    Rebuild,
+}
+
+fn meta_state(conn: &Connection, fingerprint: &str, owner: &str) -> MetaState {
     let read = |key: &str| -> Option<String> {
         conn.query_row("SELECT v FROM meta WHERE k = ?1", params![key], |row| {
             row.get(0)
@@ -714,9 +766,75 @@ fn meta_matches(conn: &Connection, fingerprint: &str, owner: &str) -> bool {
         .ok()
         .flatten()
     };
-    read("key_fingerprint").as_deref() == Some(fingerprint)
-        && read("owner").as_deref() == Some(owner)
-        && read("schema").as_deref() == Some(SCHEMA_VERSION)
+    // The key/owner check is the security boundary: a file that belongs to
+    // another account is deleted, never migrated or read.
+    if read("key_fingerprint").as_deref() != Some(fingerprint)
+        || read("owner").as_deref() != Some(owner)
+    {
+        return MetaState::Rebuild;
+    }
+    match read("schema").as_deref() {
+        Some(SCHEMA_VERSION) => MetaState::Current,
+        Some("1") => MetaState::Migrate,
+        _ => MetaState::Rebuild,
+    }
+}
+
+/// v1 → v2: `rooms` gains `is_dm` (booplet-cup). The rows are kept; a room's
+/// kind is refreshed by the next `touch_room`/`index`, and the indexer's startup
+/// pass touches every joined room, so an upgraded file is correct after one
+/// launch. A file whose `rooms` table is missing is left to [`configure`], which
+/// creates it with the column.
+fn migrate(conn: &Connection) -> Result<()> {
+    if !has_table(conn, "rooms")? || has_column(conn, "rooms", "is_dm")? {
+        return Ok(());
+    }
+    conn.execute(
+        "ALTER TABLE rooms ADD COLUMN is_dm INTEGER NOT NULL DEFAULT 0",
+        [],
+    )
+    .context("adding rooms.is_dm")?;
+    Ok(())
+}
+
+fn has_table(conn: &Connection, table: &str) -> Result<bool> {
+    let found: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            params![table],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> Result<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name == column {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// SQLite has no bool: one integer flag, both ways.
+fn flag(value: bool) -> i64 {
+    if value { 1 } else { 0 }
+}
+
+fn room_progress_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoomProgress> {
+    Ok(RoomProgress {
+        room_id: row.get(0)?,
+        name: row.get(1)?,
+        network: row.get(2)?,
+        is_dm: row.get::<_, i64>(3)? != 0,
+        newest_ts: row.get(4)?,
+        token: row.get(5)?,
+        done: row.get::<_, i64>(6)? != 0,
+    })
 }
 
 fn file_bytes(conn: &Connection) -> Result<i64> {
@@ -784,6 +902,16 @@ mod tests {
             room_id: "!room:beeper.com".to_string(),
             name: "Maya Chen".to_string(),
             network: Some("whatsapp".to_string()),
+            is_dm: true,
+        }
+    }
+
+    fn group() -> RoomMeta {
+        RoomMeta {
+            room_id: "!other:beeper.com".to_string(),
+            name: "Family".to_string(),
+            network: Some("signal".to_string()),
+            is_dm: false,
         }
     }
 
@@ -940,11 +1068,6 @@ mod tests {
     fn hits_rank_newest_first_across_rooms() {
         let dir = TempDir::new("rank");
         let index = open(&dir);
-        let other = RoomMeta {
-            room_id: "!other:beeper.com".to_string(),
-            name: "Family".to_string(),
-            network: Some("signal".to_string()),
-        };
         index
             .index(
                 &room(),
@@ -955,7 +1078,7 @@ mod tests {
             )
             .expect("room");
         index
-            .index(&other, &[message("$mid", 2_000, "the radiator again")])
+            .index(&group(), &[message("$mid", 2_000, "the radiator again")])
             .expect("other");
         let hits = index.query(&query("radiator", 10)).expect("query").hits;
         assert_eq!(
@@ -1028,16 +1151,11 @@ mod tests {
     fn queries_are_case_insensitive_and_can_restrict_to_one_room() {
         let dir = TempDir::new("scope");
         let index = open(&dir);
-        let other = RoomMeta {
-            room_id: "!other:beeper.com".to_string(),
-            name: "Family".to_string(),
-            network: Some("signal".to_string()),
-        };
         index
             .index(&room(), &[message("$a", 1_000, "The RADIATOR")])
             .expect("room");
         index
-            .index(&other, &[message("$b", 2_000, "the radiator")])
+            .index(&group(), &[message("$b", 2_000, "the radiator")])
             .expect("other");
         assert_eq!(
             index.query(&query("radiator", 9)).expect("all").hits.len(),
@@ -1126,5 +1244,154 @@ mod tests {
             .expect("some");
         assert!(progress.done);
         assert_eq!(index.rooms().expect("rooms").len(), 1);
+    }
+
+    #[test]
+    fn network_dm_and_time_filters_narrow_the_scan() {
+        let dir = TempDir::new("filters");
+        let index = open(&dir);
+        index
+            .index(
+                &room(),
+                &[
+                    message("$dm-old", 1_000, "the radiator"),
+                    message("$dm-new", 9_000, "the radiator again"),
+                ],
+            )
+            .expect("dm");
+        index
+            .index(&group(), &[message("$grp", 5_000, "the radiator")])
+            .expect("group");
+
+        let ids = |q: &Query<'_>| {
+            index
+                .query(q)
+                .expect("query")
+                .hits
+                .into_iter()
+                .map(|h| h.event_id)
+                .collect::<Vec<_>>()
+        };
+
+        // One network only: the room rows carry the label the inbox shows.
+        let mut q = query("radiator", 10);
+        q.network = Some("signal");
+        assert_eq!(ids(&q), vec!["$grp"]);
+        q.network = Some("whatsapp");
+        assert_eq!(ids(&q), vec!["$dm-new", "$dm-old"]);
+
+        // DM vs group is a stored column, not a membership guess.
+        let mut q = query("radiator", 10);
+        q.dm = Some(true);
+        assert_eq!(ids(&q), vec!["$dm-new", "$dm-old"]);
+        q.dm = Some(false);
+        assert_eq!(ids(&q), vec!["$grp"]);
+
+        // Time is inclusive and on the same `ts` the order uses.
+        let mut q = query("radiator", 10);
+        q.since_ts = Some(5_000);
+        assert_eq!(ids(&q), vec!["$dm-new", "$grp"]);
+        q.since_ts = Some(9_000);
+        assert_eq!(ids(&q), vec!["$dm-new"]);
+        q.since_ts = Some(9_001);
+        assert!(ids(&q).is_empty(), "nothing newer than the newest row");
+
+        // The bounds combine (an AND of every filter).
+        let mut q = query("radiator", 10);
+        q.network = Some("whatsapp");
+        q.dm = Some(true);
+        q.since_ts = Some(2_000);
+        assert_eq!(ids(&q), vec!["$dm-new"]);
+    }
+
+    #[test]
+    fn a_filtered_continuation_never_widens_the_search() {
+        let dir = TempDir::new("filter-cursor");
+        let index = open(&dir);
+        let dm_rows: Vec<Message> = (0..6)
+            .map(|i| message(&format!("$dm{i}"), 1_000 + i * 2, "the radiator"))
+            .collect();
+        let group_rows: Vec<Message> = (0..6)
+            .map(|i| message(&format!("$grp{i}"), 1_001 + i * 2, "the radiator"))
+            .collect();
+        index.index(&room(), &dm_rows).expect("dm");
+        index.index(&group(), &group_rows).expect("group");
+
+        let mut seen = Vec::new();
+        let mut after: Option<Cursor> = None;
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            let mut q = query("radiator", 1);
+            q.scan_cap = 2;
+            q.dm = Some(true);
+            q.after = after.as_ref();
+            let page = index.query(&q).expect("page");
+            assert!(page.scanned <= 2, "the scan cap still bounds each page");
+            seen.extend(page.hits.into_iter().map(|h| h.event_id));
+            if !page.more {
+                break;
+            }
+            after = page.next;
+            assert!(pages < 20, "the continuation looped");
+        }
+        assert!(
+            seen.iter().all(|id| id.starts_with("$dm")),
+            "a continuation keeps the DM filter: {seen:?}"
+        );
+        assert_eq!(seen.len(), 6, "every DM row once: {seen:?}");
+    }
+
+    #[test]
+    fn a_v1_index_migrates_in_place_without_losing_rows() {
+        let dir = TempDir::new("migrate");
+        {
+            let index = open(&dir);
+            index
+                .index(&room(), &[message("$a", 1_000, "the radiator")])
+                .expect("index");
+            // Put the file back in the v1 shape: no `is_dm` column, schema 1.
+            index
+                .with(|conn| {
+                    conn.execute_batch(
+                        "ALTER TABLE rooms DROP COLUMN is_dm;
+                         UPDATE meta SET v = '1' WHERE k = 'schema';",
+                    )?;
+                    Ok(())
+                })
+                .expect("rewind to v1");
+        }
+
+        let migrated = open(&dir);
+        assert_eq!(
+            migrated.stats().expect("stats").0,
+            1,
+            "the message row survived the upgrade"
+        );
+        let hits = migrated.query(&query("radiator", 5)).expect("query").hits;
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].event_id, "$a");
+
+        // The new column exists and defaults to group; the indexer's next
+        // `touch_room` (the startup pass does every joined room) corrects it.
+        let progress = migrated
+            .progress(&room().room_id)
+            .expect("progress")
+            .expect("a room row");
+        assert!(!progress.is_dm, "an upgraded row defaults to group");
+        migrated.touch_room(&room()).expect("touch");
+        assert!(
+            migrated
+                .progress(&room().room_id)
+                .expect("progress")
+                .expect("a room row")
+                .is_dm,
+            "touching the room records its kind"
+        );
+        // The key/owner check still rebuilds rather than migrates.
+        let other =
+            SearchIndex::open_at(&dir.db(), b"a-different-secret", OWNER, Bounds::default())
+                .expect("open with another key");
+        assert_eq!(other.stats().expect("stats").0, 0);
     }
 }

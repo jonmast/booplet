@@ -323,12 +323,32 @@ If qcv ships first with an event-cache-only, in-memory implementation, keep its
 UI and replace its data source with `SearchIndex::query`; the hit shape above
 is chosen to make that a small change.
 
-## 6. Filters (nice to have, ux-spec #15)
+## 6. Filters (ux-spec #15) — implemented by booplet-cup
 
-`rooms.network` plus `Chat.is_dm`/`members` give network/DM/group filters without
-touching `messages`: resolve room ids from `rooms`, then constrain the query.
-Time is `ts` bounds (already needed for paging). Add these after the core lands;
-they are one `WHERE` clause each.
+The global layer has a filter row under the scope chips: one network chip per network the inbox
+holds, DM/group chips and a time window (any / past day / week / month / year). Chat results and
+message results are both narrowed.
+
+- **Network** is `rooms.network`, the label the inbox row shows (`Chat.network.label()`).
+- **DM vs group** needed a stored flag, because a bridge group can have two members. Schema v2
+  adds `rooms.is_dm INTEGER NOT NULL DEFAULT 0`; `RoomMeta` carries the inbox row's `is_dm` and
+  every write path (`touch_room`, `index`, `set_backfill`) refreshes it. A v1 file is **migrated
+  in place** (`ALTER TABLE rooms ADD COLUMN`, rows kept) rather than rebuilt: the key/owner
+  fingerprint check still decides rebuild-vs-read, and a migrated row's kind is corrected by the
+  indexer's startup `touch_room` pass. Only a key or owner mismatch (or a schema this build does
+  not know) rebuilds.
+- **Time** is `messages.ts >= since` (inclusive) on the same `messages_ts` index the newest-first
+  order uses; it is computed once when the layer opens or a time chip is picked
+  (`Search::time_anchor`), so a query and its continuation share one absolute bound.
+- **Continuation** repeats the request's `Filters` snapshot (stored in `Remote`), and a chip
+  change is a new generation with no cursor, so "search older" can never widen a filtered list.
+- **Mock** has no SQL: the same predicate narrows its in-memory index by chat row and by each
+  row's own `ts`, so a mock test and a live query agree.
+- Filters are session state (like the scope), not persisted in `ui-settings.json`. Persisting
+  them is a cheap follow-up if it turns out to matter.
+
+Cost: one residual `WHERE` per filter over at most `DEFAULT_SCAN_CAP` rows; no extra
+decryption. A filtered scan is never more expensive than the unfiltered one it replaces.
 
 ## 7. Tests
 
