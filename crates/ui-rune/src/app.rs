@@ -599,6 +599,11 @@ pub struct AppState {
     /// window's placement through it on close (booplet-4da). `None` where there
     /// is no window.
     window_handle: Option<rune::WindowHandle>,
+    /// The XDG autostart directory (`$XDG_CONFIG_HOME/autostart`, else
+    /// `$HOME/.config/autostart`), resolved only by the real binary's
+    /// constructor (booplet-dj1). `None` in fixtures, tests and headless runs,
+    /// so the "Start on login" switch can never write into a developer's home.
+    pub autostart_dir: Option<std::path::PathBuf>,
     /// The last policy answer, kept for the tests and for `--trace` debugging:
     /// "why did that message not toast" is a value, not a guess.
     pub last_decision: Option<crate::notify::Decision>,
@@ -769,6 +774,10 @@ impl AppState {
             // must not even ask: `~/Downloads` is the user's, not ours.
             state.media_save_dir = crate::media_save::default_dir();
             state.media_handoff_dir = crate::media_save::handoff_dir();
+            // The XDG autostart directory ("Start on login") is the user's
+            // config tree; fixtures, tests and tooling keep `None`, so a switch
+            // they flip can never write into it (booplet-dj1).
+            state.autostart_dir = crate::autostart::default_dir();
         }
         state
     }
@@ -1010,6 +1019,7 @@ impl AppState {
             tray_menu_key: None,
             handle: None,
             window_handle: None,
+            autostart_dir: None,
             last_decision: None,
             ui_state: store,
             last_chat,
@@ -1815,11 +1825,15 @@ impl AppState {
                 tx.animated();
             }
             Effect::Repaint => tx.animated(),
-            Effect::Reset => {
+            Effect::Reset { clear_autostart } => {
                 tx.color_motion(crate::settings::THEME_SPRING);
                 tx.animated();
                 self.toast("Settings reset to their defaults".into());
+                if clear_autostart {
+                    self.sync_autostart(false);
+                }
             }
+            Effect::Autostart(on) => self.sync_autostart(on),
             Effect::Toast(text) => self.toast(text),
             Effect::ManageAccounts => self.update(AppMsg::Wizard(WizardMsg::Open), tx),
             Effect::RemoveAccount(id) => self.remove_account(&id),
@@ -2622,6 +2636,57 @@ impl AppState {
     pub fn close_to_tray_unavailable(&self) -> bool {
         self.settings.notifications.close_to_tray
             && self.close_action() == crate::tray::CloseAction::Quit
+    }
+
+    /// Whether a `--hidden` launch may stay in the tray: the same three
+    /// conditions closing uses (setting on, icon registered, host present).
+    /// Without them the launch starts visible, so an autostarted app is never
+    /// invisible with no way back (booplet-dj1).
+    pub fn should_start_hidden(&self) -> bool {
+        crate::tray::start_hidden(
+            self.settings.notifications.close_to_tray,
+            self.tray.registered(),
+            self.tray.host(),
+        )
+    }
+
+    /// The `--hidden` half of a launch, run from `App::on_ready` once the tray
+    /// probe and the setting are known: hide the window (and mark it not on
+    /// screen for the notification and read policies) only when
+    /// [`Self::should_start_hidden`] agrees. Anything less leaves the window
+    /// visible, which is what a login without a tray must get.
+    pub fn start_hidden(&mut self, requested: bool, tx: &mut Tx) {
+        if !requested || !self.should_start_hidden() {
+            return;
+        }
+        if let Some(handle) = self.handle.clone() {
+            handle.hide();
+        }
+        self.set_window_visible(false, tx);
+    }
+
+    /// Turn the "Start on login" preference into the XDG autostart file.
+    ///
+    /// A memory-only settings store (fixtures, tests, snapshots) has no
+    /// autostart directory, so this is a no-op there and the preference is just
+    /// state. The real binary resolves the directory from the environment.
+    fn sync_autostart(&mut self, on: bool) {
+        let outcome = crate::autostart::apply(self.autostart_dir.as_deref(), on);
+        match outcome {
+            Ok(crate::autostart::Outcome::Written) => {
+                self.toast("Booplet will start when you log in".into());
+            }
+            Ok(crate::autostart::Outcome::Removed) => {
+                self.toast("Booplet will no longer start when you log in".into());
+            }
+            Ok(crate::autostart::Outcome::LeftAlone) => {
+                self.toast("An autostart entry written by another tool was left in place".into());
+            }
+            Ok(crate::autostart::Outcome::Nothing | crate::autostart::Outcome::Unavailable) => {}
+            Err(error) => {
+                self.toast(format!("Could not update the login entry: {error}"));
+            }
+        }
     }
 
     /// Create or drop the icon when the setting changes. An existing real tray

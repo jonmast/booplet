@@ -521,6 +521,17 @@ fn launch_decision(headless: bool, reopen: bool, first: bool) -> Launch {
     }
 }
 
+/// Whether this launch asked to start in the tray (`--hidden`, or its alias
+/// `--start-minimized`). The XDG autostart entry passes `--hidden`; a person
+/// may type either. Rune ignores arguments it does not own, so the flag needs
+/// no registration there. The start itself is guarded by the tray policy
+/// ([`booplet_rune::app::AppState::start_hidden`]): a login without a tray host
+/// starts visible (booplet-dj1).
+fn start_hidden_requested(args: impl IntoIterator<Item = String>) -> bool {
+    args.into_iter()
+        .any(|arg| arg == "--hidden" || arg == "--start-minimized")
+}
+
 fn main() {
     // Headless tooling is built around mock scenes; a live build must never run
     // one, because it would open the real session instead. Refuse before the
@@ -542,6 +553,9 @@ fn main() {
         .skip(1)
         .any(|arg| arg == "-h" || arg == "--help");
     let reopen_request = std::env::args().skip(1).any(|arg| arg == "--reopen");
+    // A login (the XDG autostart entry) asks for the tray instead of a window.
+    // Only a real launch reads it: a tooling run must stay offscreen.
+    let start_hidden = start_hidden_requested(std::env::args().skip(1));
 
     // One process per app, before anything opens the store or a session: a
     // second launch hands its arguments to the running instance, which shows
@@ -598,12 +612,15 @@ fn main() {
             ..AppSpec::new("Booplet · Rune", size, AppState::app, view::view)
         },
         frame,
+        // `headless` never reaches `run` with a window, but keep the flag honest:
+        // a tooling run is not a login.
+        start_hidden && !headless,
     );
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Launch, launch_decision};
+    use super::{Launch, launch_decision, start_hidden_requested};
 
     #[test]
     fn a_headless_run_never_claims_the_instance() {
@@ -611,6 +628,19 @@ mod tests {
         // frame and exits. The `first` argument is irrelevant there.
         assert_eq!(launch_decision(true, false, true), Launch::Headless);
         assert_eq!(launch_decision(true, true, false), Launch::Headless);
+    }
+
+    #[test]
+    fn a_hidden_launch_is_recognised_by_either_spelling() {
+        assert!(start_hidden_requested(["--hidden".to_string()]));
+        assert!(start_hidden_requested([
+            "--reopen".to_string(),
+            "--start-minimized".to_string()
+        ]));
+        assert!(!start_hidden_requested(["--reopen".to_string()]));
+        assert!(!start_hidden_requested(Vec::new()));
+        // A value that merely starts with the flag is not the flag.
+        assert!(!start_hidden_requested(["--hiddenx".to_string()]));
     }
 
     #[test]

@@ -24,6 +24,7 @@
 pub mod anim;
 pub mod app;
 pub mod attachment;
+pub mod autostart;
 pub mod compose_mode;
 pub mod emoji;
 pub mod favourites;

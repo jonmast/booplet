@@ -97,6 +97,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `read_policy.rs` | when a chat counts as read: focus/visibility/scroll conditions, the debounce, the monotonic per-chat marker |
 | `notify_desktop.rs` | the real notifier: XDG portal / `org.freedesktop.Notifications` over D-Bus (Linux; booplet-184) |
 | `tray.rs` | close to tray: Rune's StatusNotifierItem, the tray-host probe and the one close policy (booplet-e16) |
+| `autostart.rs` | the XDG autostart entry for "Start on login" (booplet-dj1): path rules, the managed entry, install/remove |
 | `settings.rs` | the settings model and the versioned store (incl. "Send read receipts" and the window frame) |
 | `window_frame.rs` | the remembered window frame: bounding a restored size/position to the display it opens on (booplet-4da) |
 | `wizard.rs`, `wizard_flows.rs`, `wizard_fields.rs`, `wizard_login.rs`, `wizard_qr.rs` | accounts surface, sign-in, add-account flows (mock-only), field validation, the QR picture |
@@ -145,6 +146,14 @@ These are in-process tests on Rune's real `Runtime`. There is one file per area:
   notification clicks and tray clicks) but renders no frames. One process per app: `main` calls
   `rune::single_instance` before the store, and a later launch (or the launcher's `--reopen`)
   re-shows the running window.
+- **Start on login** (booplet-dj1): Settings' "Start on login" writes an XDG autostart entry
+  (`autostart.rs`, `~/.config/autostart/booplet.desktop`, `Exec=<launcher> --hidden`) marked
+  `X-Booplet-Managed=true`; only a file carrying that marker is ever overwritten or removed.
+  `--hidden` (or `--start-minimized`) makes `AppState::start_hidden` hide the window from
+  `on_ready`, and only under the close policy's three conditions — without a tray host a login
+  starts visible. The window is created normally and hidden a frame later, so `on_ready` (the
+  tray probe, the settings load) has already run; see
+  [`research/dj1-autostart.md`](research/dj1-autostart.md).
 - **Builds and writes** (PLAN.md "Builds and account writes"):
   - default: mock data. All tests, goldens and headless tooling use it.
   - `live`: the real account, **read-only**. Its only writes are login/logout, device
@@ -415,9 +424,11 @@ replacement, and a click queue that `poll` drains — it selects the chat and op
 click writes nothing to the account; read markers still require `can_write`.
 
 **Persistence:** `ui-state.json` holds `last_chat` (`BOOPLET_UI_STATE` overrides the path).
-`ui-settings.json` (`settings::STORE_VERSION = 3`) holds appearance, notification and privacy
+`ui-settings.json` (`settings::STORE_VERSION = 4`) holds appearance, notification and privacy
 preferences and the 24-entry MRU (`recent`). The Notifications page is not decoration: the policy
-is derived from it on every decision (`AppState::policy_for`). A corrupt store resets and is kept as `.corrupt`
+is derived from it on every decision (`AppState::policy_for`), and its "Start on login" switch
+owns the XDG autostart file (booplet-dj1; `start_on_login` is a `#[serde(default)]` field, so a
+file written before it keeps the default and no schema bump is needed). A corrupt store resets and is kept as `.corrupt`
 with a banner. Older versions migrate, and a newer version is never overwritten. Fixtures and
 headless runs open **no** store.
 

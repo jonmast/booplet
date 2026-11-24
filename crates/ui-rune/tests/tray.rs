@@ -94,6 +94,54 @@ fn the_close_policy_is_a_table() {
     );
 }
 
+/// A `--hidden` login may hide only under the close policy's same three
+/// conditions; anything less starts visible (booplet-dj1).
+#[test]
+fn the_hidden_launch_policy_is_the_close_policy() {
+    assert!(!tray::start_hidden(false, true, Some(true)), "off: visible");
+    assert!(tray::start_hidden(true, true, Some(true)));
+    assert!(!tray::start_hidden(true, true, Some(false)), "no host");
+    assert!(!tray::start_hidden(true, true, None), "probe unanswered");
+    assert!(!tray::start_hidden(true, false, Some(true)), "no icon");
+}
+
+#[test]
+fn a_hidden_launch_without_a_tray_starts_visible() {
+    let mut state = with_tray(SharedTray::without_host());
+    enable(&mut state);
+    assert!(!state.should_start_hidden());
+    state.start_hidden(true, &mut Tx::default());
+    assert!(
+        state.window_visible,
+        "an autostarted app is never invisible with no tray"
+    );
+    assert!(state.window_focused);
+}
+
+#[test]
+fn a_hidden_launch_with_a_working_tray_hides_the_window() {
+    let mut state = with_tray(SharedTray::working());
+    enable(&mut state);
+    assert!(state.should_start_hidden());
+    state.start_hidden(true, &mut Tx::default());
+    assert!(!state.window_visible, "the login start is in the tray");
+    assert!(!state.window_focused, "a hidden window is not on screen");
+}
+
+#[test]
+fn without_the_request_or_the_setting_the_launch_stays_visible() {
+    // The flag without the setting (a person running `--hidden` by hand).
+    let mut state = with_tray(SharedTray::working());
+    state.start_hidden(true, &mut Tx::default());
+    assert!(state.window_visible, "close-to-tray off starts visible");
+
+    // The setting without the flag (a normal launch).
+    let mut state = with_tray(SharedTray::working());
+    enable(&mut state);
+    state.start_hidden(false, &mut Tx::default());
+    assert!(state.window_visible, "a normal launch opens the window");
+}
+
 #[test]
 fn off_by_default_and_quitting_when_off() {
     let state = AppState::fixture();

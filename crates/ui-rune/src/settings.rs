@@ -260,6 +260,11 @@ pub struct Notifications {
     /// Off by default: a build without a tray host must keep quitting, so the
     /// app is never invisible with no way back.
     pub close_to_tray: bool,
+    /// Write an XDG autostart entry that launches Booplet with `--hidden`
+    /// (booplet-dj1). Off by default. The entry is written only by the real
+    /// binary's settings surface; a hidden start still needs close-to-tray and a
+    /// live tray host, so a login without one starts visible.
+    pub start_on_login: bool,
 }
 
 impl Default for Notifications {
@@ -270,6 +275,7 @@ impl Default for Notifications {
             sound: false,
             mentions_only: false,
             close_to_tray: false,
+            start_on_login: false,
         }
     }
 }
@@ -325,6 +331,7 @@ pub enum Pref {
     Sound,
     MentionsOnly,
     CloseToTray,
+    StartOnLogin,
     ReadOnlyBadge,
     LinkPreviews,
     Typing,
@@ -339,6 +346,7 @@ impl Pref {
             Pref::Sound => "notifications-sound",
             Pref::MentionsOnly => "notifications-mentions",
             Pref::CloseToTray => "notifications-close-to-tray",
+            Pref::StartOnLogin => "notifications-start-on-login",
             Pref::ReadOnlyBadge => "privacy-badge",
             Pref::LinkPreviews => "privacy-previews",
             Pref::Typing => "privacy-typing",
@@ -401,9 +409,16 @@ pub enum Effect {
     Theme,
     /// Rows or spacing changed: one animated commit, no colour work.
     Repaint,
-    /// Defaults were restored: crossfade *and* say so.
-    Reset,
+    /// Defaults were restored: crossfade *and* say so. `clear_autostart` is
+    /// true when the previous preferences had "Start on login" on, so the file
+    /// the reset turned off is removed with the setting.
+    Reset {
+        clear_autostart: bool,
+    },
     Toast(String),
+    /// "Start on login" changed: write (`true`) or remove (`false`) the XDG
+    /// autostart entry. The surface owns the preference; the app owns the file.
+    Autostart(bool),
     /// Remove this account from the app's list (the store part is already done).
     RemoveAccount(String),
     /// The Accounts section's "Manage accounts": open P4's full surface.
@@ -612,6 +627,7 @@ impl Settings {
             Pref::Sound => self.notifications.sound,
             Pref::MentionsOnly => self.notifications.mentions_only,
             Pref::CloseToTray => self.notifications.close_to_tray,
+            Pref::StartOnLogin => self.notifications.start_on_login,
             Pref::ReadOnlyBadge => self.privacy.read_only_badge,
             Pref::LinkPreviews => self.privacy.link_previews,
             Pref::Typing => self.privacy.typing,
@@ -626,6 +642,7 @@ impl Settings {
             Pref::Sound => self.notifications.sound = on,
             Pref::MentionsOnly => self.notifications.mentions_only = on,
             Pref::CloseToTray => self.notifications.close_to_tray = on,
+            Pref::StartOnLogin => self.notifications.start_on_login = on,
             Pref::ReadOnlyBadge => self.privacy.read_only_badge = on,
             Pref::LinkPreviews => self.privacy.link_previews = on,
             Pref::Typing => self.privacy.typing = on,
@@ -686,7 +703,13 @@ impl Settings {
                 let on = !self.pref(pref);
                 self.set_pref(pref, on);
                 self.save();
-                Effect::None
+                if pref == Pref::StartOnLogin {
+                    // The preference is the surface's; the desktop entry is the
+                    // app's to write or remove (booplet-dj1).
+                    Effect::Autostart(on)
+                } else {
+                    Effect::None
+                }
             }
             SettingsMsg::AccountSwitch { id, which, on } => {
                 let mut prefs = self.account(&id);
@@ -722,12 +745,13 @@ impl Settings {
                 let store = self.store.clone();
                 let open = self.open;
                 let section = self.section;
+                let clear_autostart = self.notifications.start_on_login;
                 *self = Settings::memory();
                 self.store = store;
                 self.open = open;
                 self.section = section;
                 self.save();
-                Effect::Reset
+                Effect::Reset { clear_autostart }
             }
             SettingsMsg::DismissNotice => {
                 self.notice = None;
@@ -778,6 +802,7 @@ impl Settings {
                 sound: self.notifications.sound,
                 mentions_only: self.notifications.mentions_only,
                 close_to_tray: self.notifications.close_to_tray,
+                start_on_login: self.notifications.start_on_login,
             },
             privacy: StoredPrivacy {
                 read_receipts: self.privacy.read_receipts,
@@ -869,6 +894,7 @@ impl Settings {
             sound: stored.notifications.sound,
             mentions_only: stored.notifications.mentions_only,
             close_to_tray: stored.notifications.close_to_tray,
+            start_on_login: stored.notifications.start_on_login,
         };
         self.privacy.read_receipts = stored.privacy.read_receipts;
         self.accounts = stored
@@ -1102,6 +1128,10 @@ struct StoredNotifications {
     /// (off), so no `STORE_VERSION` bump is needed.
     #[serde(default)]
     close_to_tray: bool,
+    /// Added after v4 (booplet-dj1); a previous file keeps the default (off),
+    /// so no `STORE_VERSION` bump is needed.
+    #[serde(default)]
+    start_on_login: bool,
 }
 
 impl Default for StoredNotifications {
@@ -1113,6 +1143,7 @@ impl Default for StoredNotifications {
             sound: defaults.sound,
             mentions_only: defaults.mentions_only,
             close_to_tray: defaults.close_to_tray,
+            start_on_login: defaults.start_on_login,
         }
     }
 }

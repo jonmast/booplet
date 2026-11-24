@@ -182,7 +182,16 @@ fn menu_settings(s: &mut AppState, tx: &mut Tx) {
 /// `frame` is the window geometry read before Rune builds the window
 /// (`settings::Settings::launch_frame`, booplet-4da). `None` for a first launch,
 /// for headless tooling, and for tests that build their own `AppSpec`.
-pub fn run(spec: AppSpec<AppState>, frame: Option<crate::settings::WindowFrame>) {
+///
+/// `start_hidden` is the `--hidden` login launch (booplet-dj1). The window is
+/// created normally and hidden from `on_ready`, once the tray probe has
+/// answered and the close policy can be applied: an autostarted app without a
+/// tray stays visible.
+pub fn run(
+    spec: AppSpec<AppState>,
+    frame: Option<crate::settings::WindowFrame>,
+    start_hidden: bool,
+) {
     let open = |app: rune::App<AppState>| match frame {
         Some(frame) => app
             .window_options(rune::WindowOptions {
@@ -217,11 +226,15 @@ pub fn run(spec: AppSpec<AppState>, frame: Option<crate::settings::WindowFrame>)
             }
             app = app.menu_item(item);
         }
-        app = ready_warm_up(app);
+        app = ready_warm_up(app, start_hidden);
         app.run();
     }
     #[cfg(not(target_os = "macos"))]
-    ready_warm_up(open(rune::App::new(spec)).tab_visits_controls(true)).run();
+    ready_warm_up(
+        open(rune::App::new(spec)).tab_visits_controls(true),
+        start_hidden,
+    )
+    .run();
 }
 
 /// Register the deferred startup work for the first frame Rune reports ready.
@@ -230,7 +243,7 @@ pub fn run(spec: AppSpec<AppState>, frame: Option<crate::settings::WindowFrame>)
 /// documented pattern is to capture `App::handle()` first and queue an update
 /// from the callback. The update runs on the UI thread and commits the next
 /// frame, after the first one has drawn (QA round 2, P2-4).
-fn ready_warm_up(app: rune::App<AppState>) -> rune::App<AppState> {
+fn ready_warm_up(app: rune::App<AppState>, start_hidden: bool) -> rune::App<AppState> {
     let handle = app.handle();
     app
         // Closing keeps the process, its sync loop and the tray alive; the close
@@ -251,6 +264,10 @@ fn ready_warm_up(app: rune::App<AppState>) -> rune::App<AppState> {
                 s.attach_handle(attached);
                 s.attach_window_handle(window);
                 s.warm_start(tx);
+                // The login start hides only after the tray probe answered and
+                // the close policy agrees; otherwise the window stays visible
+                // (booplet-dj1).
+                s.start_hidden(start_hidden, tx);
             })
         })
         // The notification policy treats the open chat as on screen only while the

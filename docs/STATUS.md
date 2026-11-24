@@ -4,7 +4,7 @@ What works today, what was measured on the live account, and the known limits.
 This is a snapshot, not a log: history is `git log`, open work is Beads
 (`bd ready`, `bd list --status open`).
 
-Last verified 2026-11-23 (booplet-38b, booplet-ta9).
+Last verified 2026-11-23 (booplet-n6t, booplet-dj1).
 
 ## Current shape
 
@@ -434,6 +434,33 @@ shows; click it → the window comes back on that chat; click the tray icon → 
 back; use the menu's Hide and Quit → hide keeps notifications, Quit exits; launch `booplet`
 again while hidden → the existing window reappears instead of an error; disable a tray host
 (stop waybar) → the settings pane warns and closing quits. Not yet verified live by the agent.
+
+## Start on login
+
+The Notifications page's **Start on login** switch (off by default, booplet-dj1) writes an XDG
+autostart entry, `~/.config/autostart/booplet.desktop` (`$XDG_CONFIG_HOME` when set and
+absolute), with `Exec=<launcher> --hidden`
+([research/dj1-autostart.md](research/dj1-autostart.md)). Turning it off removes the file.
+
+- **Ownership:** the entry carries `X-Booplet-Managed=true`. Only a file with that marker is
+  ever overwritten or deleted; a user's own entry, or a hand-edit that dropped the marker, is
+  left in place and the switch says so. No Qt, GTK or new dependency: plain file I/O.
+- **The start:** `--hidden` (or `--start-minimized`) is read by `main`; `AppState::start_hidden`
+  runs from `on_ready` and hides the window only when the close policy would hide it too (setting
+  on, icon registered, tray host present). Without a tray the login starts visible — an
+  autostarted app is never invisible with no way back. The window is created and hidden a frame
+  later, so a login may show a one-frame flash on a compositor that maps before the first frame.
+- **Which program:** the packaged `booplet` launcher (single-instance live lock plus the
+  wrapper's library/font environment), written bare and resolved through `$PATH` like the
+  package's own desktop entry; a development build writes its absolute path.
+- **Store:** `start_on_login` is a `#[serde(default)]` field, so an older `ui-settings.json`
+  keeps it off without a schema bump. A Settings reset turns it off and removes the file.
+
+**The user's live check (Hyprland, with waybar's tray):** switch it on, confirm the file and
+`Exec=… --hidden`, log out and back in → Booplet appears only as a tray icon with sync and
+notifications running; click the icon → the window opens. Switch it off → the file is gone and
+the next login starts nothing. Stop the tray host and log in with the switch on → the window
+opens visibly. Not yet verified live by the agent.
 
 ## E2EE recovery and verification
 

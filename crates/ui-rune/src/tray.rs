@@ -101,6 +101,16 @@ pub fn close_action(wanted: bool, registered: bool, host: Option<bool>) -> Close
     }
 }
 
+/// Whether a `--hidden` launch may stay in the tray.
+///
+/// It is the close policy's three conditions, reused rather than restated: the
+/// setting on, an icon registered, and a StatusNotifier host answering yes.
+/// Anything less starts visible, so an autostarted app is never invisible with
+/// no way back (booplet-dj1).
+pub fn start_hidden(wanted: bool, registered: bool, host: Option<bool>) -> bool {
+    close_action(wanted, registered, host) == CloseAction::Hide
+}
+
 /// The default seam: no icon, no events. Fixtures, scenes, headless runs and
 /// any platform without a tray use it.
 #[derive(Clone, Copy, Debug, Default)]

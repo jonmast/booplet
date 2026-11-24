@@ -694,6 +694,17 @@ fn notifications(s: &AppState, sk: &Skin, inner: f32) -> El {
             .max_w(inner)
             .mt(2.0)
         }))
+        .child(toggle_row(
+            Pref::StartOnLogin.id(),
+            "Start on login",
+            "Launch Booplet when you log in. With Close to tray on and a tray \
+             present it starts hidden; without one it opens as usual.",
+            s.settings.notifications.start_on_login,
+            true,
+            sk,
+            density,
+            |_| SettingsMsg::Pref(Pref::StartOnLogin),
+        ))
         .child(
             row()
                 .w_full()
