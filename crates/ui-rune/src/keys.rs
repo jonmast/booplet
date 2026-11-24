@@ -100,6 +100,12 @@ keyed!(
     BackToLatestKey,
     "context-back"
 );
+keyed!(
+    /// The context banner's "Newer messages" button (booplet-38b): page the
+    /// focused window toward the live tail.
+    ContextNewerKey,
+    "context-newer"
+);
 
 keyed!(
     /// The growth stack inside the timeline viewport.

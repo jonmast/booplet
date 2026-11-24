@@ -230,6 +230,14 @@ pub enum BackendEvent {
         target: String,
         rows: Vec<Msg>,
     },
+    /// The answer to [`Backend::request_newer`] for a focused context window:
+    /// `at_end` is whether the room's newest event is now in the window. The UI
+    /// hides the "Newer messages" affordance and says so when the reader is
+    /// already at the tail of the window.
+    TimelineEnd {
+        chat_id: String,
+        at_end: bool,
+    },
     /// One step of a full-history search started with [`Backend::search_history`].
     /// A live walk pages decrypted history on its own task and streams these;
     /// the mock's synchronous pages are pumped by the UI into the same shape, so
@@ -333,6 +341,15 @@ pub trait Backend {
     /// Ask for a page of older history; the live adapter answers with
     /// [`BackendEvent::TimelinePrepend`].
     fn request_older(&self, _chat_id: &str, _limit: usize) {}
+
+    /// Ask a focused context window for a page of *newer* history, so a search
+    /// jump into old messages can be read forward toward the live tail without
+    /// leaving the window (booplet-38b). The rows arrive as
+    /// [`BackendEvent::TimelineChanges`]; the live adapter answers
+    /// [`BackendEvent::TimelineEnd`] with whether the room's newest event is now
+    /// in the window. A live tail (not a context window) has nothing forward to
+    /// fetch, so the default is a no-op.
+    fn request_newer(&self, _chat_id: &str, _limit: usize) {}
 
     /// Whether this backend can search a chat's whole history, not only the
     /// pages the timeline has loaded. A backend that says no keeps the find bar

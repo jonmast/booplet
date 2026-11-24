@@ -1813,6 +1813,38 @@ impl Backend for LiveBackend {
         });
     }
 
+    /// Page a focused context window toward the live tail (booplet-38b). The
+    /// live tail has no forward page, so a room open at its tail is a no-op; the
+    /// rows of a context window arrive through the same diff stream as any other
+    /// page, and the answer says whether the room's newest event is now loaded.
+    fn request_newer(&self, chat_id: &str, limit: usize) {
+        let Some(timeline) = self.shared.open.lock().ok().and_then(|o| {
+            o.as_ref()
+                .filter(|o| o.room_id == chat_id && o.focus.is_some())
+                .map(|o| o.timeline.clone())
+        }) else {
+            return;
+        };
+        let limit = limit.clamp(1, u16::MAX as usize) as u16;
+        let events = self.shared.events.clone();
+        let chat_id = chat_id.to_string();
+        self.rt.spawn(async move {
+            match timeline.paginate_forwards(limit).await {
+                Ok(at_end) => {
+                    events.send(BackendEvent::TimelineEnd { chat_id, at_end });
+                }
+                // A failed page is not the end of the room: leave the affordance
+                // up so the reader can ask again.
+                Err(_) => {
+                    events.send(BackendEvent::TimelineEnd {
+                        chat_id,
+                        at_end: false,
+                    });
+                }
+            }
+        });
+    }
+
     fn take_events(&self) -> Option<Receiver<BackendEvent>> {
         self.rx.lock().ok().and_then(|mut rx| rx.take())
     }

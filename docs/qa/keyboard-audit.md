@@ -66,6 +66,7 @@ through the row's `on_secondary_press`, so pointer and keyboard cannot drift.
 | Copy the text | **Ctrl+Shift+C** |
 | Open media | **Ctrl+Shift+O** — a picture/video/sticker opens the lightbox; a voice note plays/pauses |
 | Open the first link | **Ctrl+Shift+H** |
+| Leave a live search window / page newer | **Escape** returns to the live tail with the composer writable; **Ctrl+Shift+N** (or the banner's **Newer** button) pages toward the newest messages without leaving the window; the affordance retires at the room's newest event (booplet-38b) |
 | Jump to a reply's original | Tab to the reply quote (a button) and press |
 | Message menu items | Tab/focus group; a disabled item's name carries the reason (`Tip::tip_blocked`) |
 
@@ -105,9 +106,11 @@ Rune itself also warns (debug builds) about an unnamed focusable control.
 
 Forward is no longer a gap: booplet-njt landed the menu item and the picker, and
 `forward_is_reachable_from_the_message_menu` walks to it with the arrows and
-opens it with Return. Already tracked elsewhere: booplet-38b (leave a live
-`/context` search window by keyboard). Reaction-pill and reply-quote direct Tab stops were deliberately left
-to the selected-message menu and Tab-visible inline buttons, not made groups.
+opens it with Return. A live `/context` search window is no longer a gap either:
+booplet-38b made it a layer (Escape returns to the live tail, one layer per
+press) and gave it a forward page (Ctrl+Shift+N / the banner's Newer button).
+Reaction-pill and reply-quote direct Tab stops were deliberately left to the
+selected-message menu and Tab-visible inline buttons, not made groups.
 
 ## Tests
 
@@ -115,6 +118,7 @@ to the selected-message menu and Tab-visible inline buttons, not made groups.
 |---|---|
 | `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, forward, reply+send, copy, open media, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
 | `tests/keys_shortcuts.rs` | Every chord parses and dispatches on Linux **and** macOS; every action applies; every chord presses through the runtime; no chord is bound twice where both rows can apply; the field's own chords stay in the field |
+| `tests/search.rs` | A live `/context` window is read-only with a banner; Escape closes the find bar, then a menu, then the window, one per press; Back to latest restores a writable composer; Ctrl+Shift+N pages toward the tail and retires the affordance at the room's newest event |
 | `tests/layout.rs` | The compact chat keeps the message-menu chord (the page is not a modal) |
 
 ## Manual check (user)

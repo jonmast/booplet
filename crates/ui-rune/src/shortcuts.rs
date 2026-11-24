@@ -110,6 +110,8 @@ pub enum Action {
     OpenSelectedMedia,
     /// Open the selected message's first link (⌘⇧H).
     OpenSelectedLink,
+    /// Page a live context window toward the newest messages (⌘⇧N).
+    Newer,
     /// Flip the palette between light and dark (⌘⇧T).
     ToggleTheme,
     PageUp,
@@ -572,6 +574,14 @@ pub static ROWS: &[Shortcut] = &[
         "Open the selected message's link",
         "The first URL in the message",
     ),
+    row(
+        Action::Newer,
+        "mod+shift+n",
+        Group::Timeline,
+        When::Anywhere,
+        "Newer messages",
+        "In a search context window, page toward the newest messages (the banner's Newer button does the same)",
+    ),
     // -- the message field's own chords (never claimed) ------------------------
     row(
         Action::Field,
@@ -697,6 +707,12 @@ pub enum Layer {
     /// back). Bottom of the stack: a sheet or the composer's reply bar closes
     /// first, exactly as it would over the wide shell.
     CompactChat,
+    /// A live search context window (booplet-38b): the SDK's `/context` view
+    /// around a months-old hit, read-only. Escape returns to the live tail
+    /// ([`crate::app::AppMsg::BackToLatest`]), and like the compact chat page it
+    /// is the conversation rather than an overlay, so it does not swallow the
+    /// app's global chords.
+    Context,
     /// Reply/edit mode (the composer's bar).
     ComposerMode,
     /// The `:shortcode:` completion popup.
@@ -744,6 +760,7 @@ impl Layer {
     pub fn name(self) -> &'static str {
         match self {
             Layer::CompactChat => "compact chat",
+            Layer::Context => "search context window",
             Layer::ComposerMode => "reply/edit",
             Layer::Completion => "shortcode completion",
             Layer::Mention => "mention picker",
@@ -776,6 +793,11 @@ pub fn layers(s: &AppState) -> Vec<Layer> {
     // Bottom to top, matching `view::view`'s mount order.
     if s.compact_back_available() {
         open.push(Layer::CompactChat);
+    }
+    // A live context window is the conversation itself, above the compact page
+    // (Escape returns to the live tail first, then leaves the compact chat).
+    if s.context_hit.is_some() {
+        open.push(Layer::Context);
     }
     if s.mode.is_some() {
         open.push(Layer::ComposerMode);
@@ -870,8 +892,10 @@ fn applies(when: When, s: &AppState) -> bool {
 /// Whether a layer above the compact page owns the keyboard. The compact chat
 /// page is itself a layer (Escape/Alt+Left pop it), but it must not swallow the
 /// app's global chords: archive, cycle and focus all work while reading a chat.
+/// A live context window is the same kind of layer — the conversation, not a
+/// modal — so its chords keep working too.
 fn blocking_layer(s: &AppState) -> bool {
-    top_layer(s).is_some_and(|layer| layer != Layer::CompactChat)
+    top_layer(s).is_some_and(|layer| !matches!(layer, Layer::CompactChat | Layer::Context))
 }
 
 /// The action `e` asks for in `s`, resolved with `platform`'s modifier conventions
@@ -1122,6 +1146,15 @@ pub fn apply(s: &mut AppState, action: Action, tx: &mut Tx) -> bool {
             s.update(AppMsg::OpenSelectedLink, tx);
             true
         }
+        Action::Newer => {
+            // Only a live context window has a forward page; everywhere else
+            // the key says nothing and stays unclaimed.
+            if s.context_hit.is_none() {
+                return false;
+            }
+            s.update(AppMsg::LoadNewer, tx);
+            true
+        }
         Action::PageUp => {
             tx.scroll_page(crate::keys::TimelineKey::new(&s.selected).as_str(), -1);
             true
@@ -1151,6 +1184,10 @@ fn close_layer(s: &mut AppState, tx: &mut Tx) -> bool {
         None => false,
         Some(Layer::CompactChat) => {
             s.update(AppMsg::CompactBack, tx);
+            true
+        }
+        Some(Layer::Context) => {
+            s.update(AppMsg::BackToLatest, tx);
             true
         }
         Some(Layer::ComposerMode) => {

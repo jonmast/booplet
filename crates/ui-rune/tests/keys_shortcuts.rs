@@ -406,6 +406,11 @@ fn assert_action(
         Action::CopySelected | Action::OpenSelectedMedia | Action::OpenSelectedLink => {
             assert!(claimed, "{what}: claimed")
         }
+        Action::Newer => {
+            // The fixture is a live tail: a forward page only exists in a
+            // context window, so the chord says nothing here.
+            assert!(!claimed, "{what}: no context window to page forward");
+        }
         Action::SwitcherMove(step) => {
             assert!(claimed, "{what}: the switcher owns the arrows");
             if step > 0 {
@@ -588,6 +593,15 @@ fn every_chord_presses_through_the_runtime() {
                 Action::CopySelected | Action::OpenSelectedMedia | Action::OpenSelectedLink => {
                     // Claimed; the effect depends on the newest message's body
                     // and media, which `keyboard.rs` pins in its media test.
+                }
+                Action::Newer => {
+                    // A live tail has no forward page: the chord is left
+                    // unclaimed and changes nothing. `search.rs` drives the
+                    // context-window path with a backend that can page.
+                    assert!(
+                        rt.state.context_hit.is_none() && !rt.state.loading_newer,
+                        "{what}: the tail has nothing newer to load"
+                    );
                 }
                 Action::SwitcherMove(step) => {
                     if step > 0 {

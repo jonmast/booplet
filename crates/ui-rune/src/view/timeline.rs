@@ -187,9 +187,11 @@ fn typing_row(s: &AppState, sk: &Skin) -> El {
 }
 
 /// The banner over a live context window: the conversation is showing a search
-/// hit's surroundings, not the newest messages.
-fn context_banner(sk: &Skin) -> El {
-    row()
+/// hit's surroundings, not the newest messages. "Newer" pages toward the live
+/// tail (booplet-38b) and retires once the window holds the room's newest event;
+/// "Back to latest" leaves the window entirely.
+fn context_banner(s: &AppState, sk: &Skin) -> El {
+    let mut bar = row()
         .key(crate::keys::ContextBannerKey::raw().as_str())
         .w_full()
         .h(32.0)
@@ -204,10 +206,11 @@ fn context_banner(sk: &Skin) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .truncate(),
-        )
-        .child(
+        );
+    if !s.context_at_end {
+        bar = bar.child(
             row()
-                .key(crate::keys::BackToLatestKey::raw().as_str())
+                .key(crate::keys::ContextNewerKey::raw().as_str())
                 .h(22.0)
                 .px(8.0)
                 .radius(8.0)
@@ -217,17 +220,45 @@ fn context_banner(sk: &Skin) -> El {
                 .hover(sk.border)
                 .press_scale(0.94)
                 .role("button")
-                .label("Back to the latest messages")
+                .label("Show newer messages")
                 .child(
-                    text("Back to latest")
-                        .font(TextStyle::new(10.5, 600.0))
-                        .color(sk.text)
-                        .a11y_hidden(),
+                    text(if s.loading_newer {
+                        "Loading…"
+                    } else {
+                        "Newer ↓"
+                    })
+                    .font(TextStyle::new(10.5, 600.0))
+                    .color(sk.text)
+                    .a11y_hidden(),
                 )
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
-                    s.update(crate::app::AppMsg::BackToLatest, tx)
+                    s.update(crate::app::AppMsg::LoadNewer, tx)
                 }),
-        )
+        );
+    }
+    bar.child(
+        row()
+            .key(crate::keys::BackToLatestKey::raw().as_str())
+            .h(22.0)
+            .px(8.0)
+            .radius(8.0)
+            .center()
+            .fill(sk.card)
+            .border(1.0, sk.border)
+            .hover(sk.border)
+            .press_scale(0.94)
+            .role("button")
+            .label("Back to the latest messages")
+            .child(
+                text("Back to latest")
+                    .font(TextStyle::new(10.5, 600.0))
+                    .color(sk.text)
+                    .a11y_hidden(),
+            )
+            .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                s.update(crate::app::AppMsg::BackToLatest, tx)
+            }),
+    )
 }
 
 pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
@@ -299,7 +330,7 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
     // A context window is not the live tail: say so, and offer the way back
     // before the rows, where a header banner belongs.
     if s.context_hit.is_some() {
-        body = body.child(context_banner(sk));
+        body = body.child(context_banner(s, sk));
     }
     body = body.child(rows);
 

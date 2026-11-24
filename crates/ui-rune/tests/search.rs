@@ -15,13 +15,15 @@
 
 use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::keys::{
-    BackToLatestKey, ContextBannerKey, FindAllKey, FindBarKey, FindCloseKey, FindCountKey,
-    FindEmptyKey, FindHitKey, FindInputKey, FindMarkKey, FindNextKey, FindProgressKey, FindStopKey,
-    MessageRowKey, SearchEmptyKey, SearchInputKey, SearchKey, SearchRowKey, TimelineKey,
+    BackToLatestKey, ContextBannerKey, ContextNewerKey, FindAllKey, FindBarKey, FindCloseKey,
+    FindCountKey, FindEmptyKey, FindHitKey, FindInputKey, FindMarkKey, FindNextKey,
+    FindProgressKey, FindStopKey, MessageRowKey, SearchEmptyKey, SearchInputKey, SearchKey,
+    SearchRowKey, TimelineKey,
 };
 use booplet_rune::search_state::{HistoryState, Row, SearchMsg};
 use booplet_rune::{view, view::view as root_view};
 use booplet_ui_model::backend::BackendEvent;
+use booplet_ui_model::live_diff::TimelineChange;
 use booplet_ui_model::model::Msg;
 use booplet_ui_model::search_hits::Hit;
 use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
@@ -54,6 +56,20 @@ fn key(rt: &mut Runtime<AppState>, key: Key) {
     rt.key(KeyEvent {
         key,
         mods: Mods::default(),
+    });
+    rt.frame(1.0 / 60.0);
+}
+
+/// A chord the way the window reports it on this host: `cmd + ctrl` is Ctrl.
+fn chord(rt: &mut Runtime<AppState>, key: Key) {
+    rt.key(KeyEvent {
+        key,
+        mods: Mods {
+            cmd: true,
+            ctrl: true,
+            shift: true,
+            ..Mods::default()
+        },
     });
     rt.frame(1.0 / 60.0);
 }
@@ -803,6 +819,10 @@ fn a_context_window_shows_a_back_to_latest_banner_and_is_read_only() {
         rect(&rt, ContextBannerKey::raw().as_str()).is_some(),
         "the banner is mounted"
     );
+    assert!(
+        rect(&rt, ContextNewerKey::raw().as_str()).is_some(),
+        "the window offers a forward page (booplet-38b)"
+    );
     assert_eq!(
         rt.state.flash.as_deref(),
         Some("$target"),
@@ -826,6 +846,201 @@ fn a_context_window_shows_a_back_to_latest_banner_and_is_read_only() {
     assert!(rt.state.context_hit.is_none(), "back to the live tail");
     assert!(rect(&rt, ContextBannerKey::raw().as_str()).is_none());
     assert!(rect(&rt, BackToLatestKey::raw().as_str()).is_none());
+}
+
+/// The booplet-38b acceptance, at the state-machine level: returning from a
+/// context window puts the caret back in a writable composer. The mock is the
+/// writable backend here (a `live` build without `live-write` is read-only
+/// everywhere, which is why the live half is the user's manual check).
+#[test]
+fn back_to_latest_restores_a_writable_composer() {
+    let mut rt = runtime(AppState::fixture(), 1000.0, 800.0);
+    rt.state.context_hit = Some("$target".into());
+    rt.state.composer.focused = false;
+    rt.invalidate();
+    rt.frame(1.0 / 60.0);
+    assert!(!rt.state.can_compose(), "the window is read-only");
+
+    apply(&mut rt, AppMsg::BackToLatest);
+    settle(&mut rt, 4);
+    assert!(rt.state.context_hit.is_none());
+    assert!(rt.state.can_compose(), "the composer is writable again");
+    assert!(rt.state.composer.focused, "and the caret is back in it");
+}
+
+/// Escape is one layer per press, and the context window sits under the find
+/// bar and the message menus: find bar → menu → context window → shell.
+#[test]
+fn escape_leaves_the_context_window_one_layer_at_a_time() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let backend = Rc::new(fake_live());
+    let mut rt = runtime(
+        AppState::with_backend_for_test(backend, Some(rx)),
+        1000.0,
+        800.0,
+    );
+    let chat = rt.state.selected.clone();
+    tx.send(BackendEvent::TimelineContext {
+        chat_id: chat.clone(),
+        target: "$target".into(),
+        rows: vec![Msg::new(
+            "$target",
+            "Maya",
+            "we booked the table",
+            false,
+            20,
+        )],
+    })
+    .expect("the event channel is open");
+    settle(&mut rt, 6);
+    assert_eq!(rt.state.context_hit.as_deref(), Some("$target"));
+
+    // The find bar opens over the window: Escape closes the bar only.
+    search(&mut rt, SearchMsg::FindInChat);
+    settle(&mut rt, 4);
+    assert!(rt.state.search.find, "the find bar is open");
+    key(&mut rt, Key::Escape);
+    settle(&mut rt, 2);
+    assert!(!rt.state.search.find, "Escape closed the find bar");
+    assert_eq!(
+        rt.state.context_hit.as_deref(),
+        Some("$target"),
+        "and left the context window open"
+    );
+
+    // A message menu over the window: Escape closes the menu only.
+    apply(&mut rt, AppMsg::MessageMenu(Some("$target".into())));
+    settle(&mut rt, 4);
+    assert!(rt.state.menus.message.is_some(), "the menu is open");
+    key(&mut rt, Key::Escape);
+    settle(&mut rt, 2);
+    assert!(rt.state.menus.message.is_none(), "Escape closed the menu");
+    assert_eq!(
+        rt.state.context_hit.as_deref(),
+        Some("$target"),
+        "and left the context window open"
+    );
+
+    // The next Escape leaves the window for the live tail; the one after that
+    // has nothing left to close.
+    key(&mut rt, Key::Escape);
+    settle(&mut rt, 4);
+    assert!(rt.state.context_hit.is_none(), "the window closed");
+    assert!(rt.state.pending_context.is_none());
+    key(&mut rt, Key::Escape);
+    settle(&mut rt, 2);
+    assert!(rt.state.context_hit.is_none(), "nothing else was open");
+}
+
+/// A forward page of a context window (booplet-38b): the chord asks the
+/// backend once per page, the rows append, and the answer at the tail retires
+/// the affordance and says there is nothing newer.
+#[test]
+fn forward_paging_from_a_context_window_reaches_the_tail() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let backend = Rc::new(ForwardingLive {
+        newer: calls.clone(),
+    });
+    let mut rt = runtime(
+        AppState::with_backend_for_test(backend, Some(rx)),
+        1000.0,
+        800.0,
+    );
+    let chat = rt.state.selected.clone();
+    tx.send(BackendEvent::TimelineContext {
+        chat_id: chat.clone(),
+        target: "$target".into(),
+        rows: vec![Msg::new(
+            "$target",
+            "Maya",
+            "we booked the table",
+            false,
+            20,
+        )],
+    })
+    .expect("the event channel is open");
+    settle(&mut rt, 6);
+    assert_eq!(rt.state.context_hit.as_deref(), Some("$target"));
+
+    // Ctrl+Shift+N pages forward; a second press while the page is in flight
+    // does not ask again.
+    chord(&mut rt, Key::Command('N'));
+    assert_eq!(calls.borrow().len(), 1, "the backend was asked once");
+    assert_eq!(calls.borrow()[0].0, chat);
+    assert!(rt.state.loading_newer);
+    chord(&mut rt, Key::Command('N'));
+    assert_eq!(calls.borrow().len(), 1, "one page in flight at a time");
+
+    // The page lands as an ordinary append and clears the in-flight state.
+    tx.send(BackendEvent::TimelineChanges {
+        chat_id: chat.clone(),
+        changes: vec![TimelineChange::Insert {
+            at: 1,
+            rows: vec![Msg::new("$newer", "Maya", "see you at 8", false, 30)],
+        }],
+    })
+    .expect("the event channel is open");
+    settle(&mut rt, 4);
+    assert!(!rt.state.loading_newer, "the page answered the request");
+    assert!(
+        rt.state.timeline.iter().any(|m| m.id == "$newer"),
+        "the newer row is in the window"
+    );
+
+    // The backend says the window now holds the room's newest event: the
+    // affordance retires and the chord answers instead of paging nothing.
+    tx.send(BackendEvent::TimelineEnd {
+        chat_id: chat,
+        at_end: true,
+    })
+    .expect("the event channel is open");
+    settle(&mut rt, 4);
+    assert!(rt.state.context_at_end);
+    // The button leaves the tree through Rune's exit presence (~0.5 s); the
+    // state is what decides, and the drawn control is gone once it lands.
+    settle(&mut rt, 40);
+    assert!(
+        rect(&rt, ContextNewerKey::raw().as_str()).is_none(),
+        "no Newer button at the tail"
+    );
+    chord(&mut rt, Key::Command('N'));
+    assert_eq!(calls.borrow().len(), 1, "nothing newer left to ask for");
+    assert!(
+        rt.state
+            .toasts
+            .iter()
+            .any(|t| t.text.contains("newest messages")),
+        "the key says why it did nothing"
+    );
+}
+
+/// A live-like backend that records forward-page requests (the fake is the
+/// context window's transport; the UI never needs a real Matrix client).
+struct ForwardingLive {
+    newer: Rc<std::cell::RefCell<Vec<(String, usize)>>>,
+}
+
+impl booplet_ui_model::backend::Backend for ForwardingLive {
+    fn label(&self) -> &str {
+        "live"
+    }
+    fn is_live(&self) -> bool {
+        true
+    }
+    fn chats(&self) -> Vec<booplet_ui_model::model::Chat> {
+        vec![booplet_ui_model::model::Chat::empty(
+            "live-1",
+            "Maya Chen",
+            booplet_ui_model::model::Network::WhatsApp,
+        )]
+    }
+    fn open_chat(&self, _id: &str) -> Vec<Msg> {
+        Vec::new()
+    }
+    fn request_newer(&self, chat_id: &str, limit: usize) {
+        self.newer.borrow_mut().push((chat_id.to_string(), limit));
+    }
 }
 
 fn fake_live() -> impl booplet_ui_model::backend::Backend {

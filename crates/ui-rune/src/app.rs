@@ -126,6 +126,10 @@ pub enum AppMsg {
     Send,
     DraftChanged,
     LoadOlder,
+    /// Page a live context window toward the newest messages (booplet-38b):
+    /// Ctrl+Shift+N, or the banner's "Newer" button. A live tail has nothing
+    /// newer to load, so outside a context window this is a no-op.
+    LoadNewer,
     /// Leave a live context window (a search jump into old history) and reopen
     /// the chat at its newest messages.
     BackToLatest,
@@ -546,6 +550,12 @@ pub struct AppState {
     /// A context request in flight (the target id): the arriving window is rung
     /// and centred, exactly as a loaded-page jump is.
     pub pending_context: Option<String>,
+    /// A forward page of the context window is in flight (booplet-38b). The
+    /// banner's "Newer" control reads it so a second press is one request.
+    pub loading_newer: bool,
+    /// Whether the context window already holds the room's newest event: the
+    /// "Newer" affordance retires and the key says so instead of paging nothing.
+    pub context_at_end: bool,
     /// When an arriving message earns a toast, and whether a desktop note would
     /// go out at all. Derived from the Notifications settings page
     /// ([`crate::notify::policy_from`]), never stored twice.
@@ -978,6 +988,8 @@ impl AppState {
             search: crate::search_state::Search::new(),
             context_hit: None,
             pending_context: None,
+            loading_newer: false,
+            context_at_end: false,
             desktop: Box::new(crate::notify::Noop),
             window_focused: true,
             window_visible: true,
@@ -1519,6 +1531,7 @@ impl AppState {
                 self.note_typing(draft);
             }
             AppMsg::LoadOlder => self.load_older(),
+            AppMsg::LoadNewer => self.load_newer(),
             AppMsg::BackToLatest => self.back_to_latest(tx),
             AppMsg::OpenLightbox(id) => {
                 self.update(AppMsg::Media(crate::media_viewer::MediaMsg::Open(id)), tx)
@@ -1939,6 +1952,8 @@ impl AppState {
             // A context window belongs to the chat it was opened in.
             self.context_hit = None;
             self.pending_context = None;
+            self.loading_newer = false;
+            self.context_at_end = false;
             self.selected = id.to_string();
             self.pages = 0;
             self.loading_older = false;
@@ -3172,6 +3187,26 @@ impl AppState {
         self.pages += 1;
     }
 
+    /// Page a live context window toward the newest messages (booplet-38b). The
+    /// SDK's event-focused timeline can paginate forwards, so a reader can keep
+    /// going past the window's first page without leaving it; the arriving rows
+    /// are ordinary appends. Only a context window has a forward page: the live
+    /// tail is already the newest, and a mock jump pages the timeline itself.
+    fn load_newer(&mut self) {
+        if self.context_hit.is_none() || self.loading_newer || self.selected.is_empty() {
+            return;
+        }
+        if self.context_at_end {
+            self.toast("Already at the newest messages in this window".into());
+            return;
+        }
+        if !self.backend.is_live() {
+            return;
+        }
+        self.loading_newer = true;
+        self.backend.request_newer(&self.selected, PAGE);
+    }
+
     /// Return from a live context window (a search hit from months ago) to the
     /// chat's newest messages. The mock never opens one — its jump pages the
     /// timeline — so this is the live path; a mock call is a no-op reset.
@@ -3181,6 +3216,8 @@ impl AppState {
         }
         let chat_id = self.selected.clone();
         self.pending_context = None;
+        self.loading_newer = false;
+        self.context_at_end = false;
         if chat_id.is_empty() {
             return;
         }
@@ -3195,6 +3232,12 @@ impl AppState {
             self.timeline = self.open_timeline(&chat_id);
             self.pages = 0;
             self.begin_visit();
+        }
+        // The window was read-only; returning to the live chat must put the
+        // caret back in a writable composer (the booplet-38b acceptance), not
+        // leave the keyboard on nothing.
+        if self.can_compose() {
+            self.focus_composer(tx);
         }
         tx.settle();
     }
@@ -3686,6 +3729,8 @@ impl AppState {
                 // context window): the banner and any pending jump are over.
                 self.context_hit = None;
                 self.pending_context = None;
+                self.loading_newer = false;
+                self.context_at_end = false;
                 let mut rows = rows;
                 if let Some(local) = self.sent.get(&chat_id) {
                     rows.extend(local.iter().cloned());
@@ -3773,6 +3818,12 @@ impl AppState {
                 }
                 if positional {
                     self.place_divider();
+                    // Any page landing in a context window answers the forward
+                    // request (the only one such a window makes); the edge event
+                    // says when there is nothing newer left.
+                    if self.context_hit.is_some() {
+                        self.loading_newer = false;
+                    }
                 }
                 if loaded {
                     self.loading_older = false;
@@ -3859,12 +3910,25 @@ impl AppState {
                 self.divider_chat = Some(chat_id.clone());
                 self.context_hit = Some(target.clone());
                 self.pending_context = None;
+                self.loading_newer = false;
+                self.context_at_end = false;
                 self.timeline = rows;
                 self.loading_older = false;
                 self.fresh_after = crate::util::now_secs();
                 tx.settle();
                 tx.scroll_center(crate::keys::MessageRowKey::new(&target).as_str());
                 self.flash_message(&target);
+            }
+            BackendEvent::TimelineEnd { chat_id, at_end } => {
+                if chat_id != self.selected {
+                    return;
+                }
+                self.loading_newer = false;
+                // Only a context window has a forward edge to report; a live
+                // tail that somehow answers must not retire the banner.
+                if self.context_hit.is_some() {
+                    self.context_at_end = at_end;
+                }
             }
             BackendEvent::HistoryBatch(batch) => {
                 if self.apply_history_batch(batch) {

@@ -247,8 +247,12 @@ current one. The mock drives the same `Walk` one page per frame through `Backend
 fixture history is finite and page-size independent), which is what the tests exercise. A hit
 older than the loaded page is reached with [`Backend::request_context`]: the live adapter opens
 an SDK event-focused (`TimelineFocus::Event`, `/context`) timeline, the UI shows a **Back to
-latest** banner and keeps the composer read-only; the mock pages back to the hit instead. The
-walk and its batch shape are the seam the global index (booplet-2th) backfills with.
+latest** banner and keeps the composer read-only; the mock pages back to the hit instead. Escape
+is a layer (`Layer::Context`), so it returns to the newest messages and a writable composer, and
+**Ctrl+Shift+N** (or the banner's **Newer** button) pages the window toward the tail with
+`Backend::request_newer`; `BackendEvent::TimelineEnd` retires that affordance once the room's
+newest event is loaded (booplet-38b). The walk and its batch shape are the seam the global index
+(booplet-2th) backfills with.
 
 **Global search (Ctrl+Shift+F; booplet-2th):** chats are matched by name and preview in memory.
 Messages in chats that are not open come from a persistent local index in `booplet-core`
@@ -457,11 +461,17 @@ headless runs open **no** store.
   pictures, reaction pills and file/voice controls are not individual Tab stops: their keyboard
   path is the selection plus these chords.
 - **Escape is one stack:** `shortcuts::layers(&state)` lists the open layers bottom to top
-  (`CompactChat`, `ComposerMode`, `Completion`, `AttachMenu`, `Picker`, `MessageMenu`,
+  (`CompactChat`, `Context`, `ComposerMode`, `Completion`, `AttachMenu`, `Picker`, `MessageMenu`,
   `ReactionPicker`, `Reactors`, `Find`, `Info`, `GlobalSearch`, `Switcher`, `NewChat`,
   `Forward`, `Lightbox`, `Settings`, `Wizard`, `Source`, `Help`). `top_layer` alone decides what Escape closes, and one
   press pops exactly one layer. A new overlay is added to this enum instead of handling Escape
-  itself.
+  itself. `Layer::Context` is the live `/context` search window (booplet-38b): Escape returns to
+  the newest messages (`BackToLatest`) and restores the writable composer. Like `CompactChat` it
+  is the conversation rather than a modal, so it does not swallow the app's global chords, and
+  it sits under the find bar and the menus — Escape closes those first. **Ctrl+Shift+N** (or the
+  banner's **Newer** button) pages the window toward the tail (`Backend::request_newer`,
+  `Timeline::paginate_forwards`); `BackendEvent::TimelineEnd` retires the affordance when the
+  room's newest event is loaded.
 - Composer chords (⌘Z/A/C/V, Shift+Enter, Tab) stay in the field. `composer::input_key` calls
   `shortcuts::on_input_key` first, so only app chords escape the field.
 
@@ -546,8 +556,10 @@ scenarios are read-only and run one process at a time.
 6. **Live full-history search (read-only):** Ctrl+F in a long chat and type a word from a message
    older than the loaded page. *Pass:* the count grows while "Searching older messages" shows
    progress, Stop freezes it, the hit row jumps with a **Viewing an older message / Back to
-   latest** banner, the target is rung, and Back to latest returns to the newest messages with the
-   composer writable again.
+   latest** banner, the target is rung, and Back to latest (or Escape) returns to the newest
+   messages with the composer writable again. Ctrl+Shift+N (or the banner's Newer) pages toward
+   the newest messages inside the window; the Newer control goes away once the room's newest
+   message is loaded.
 7. **Live send (user only):** `docs/qa/rune-live-attach.md`. Agents must not run it.
 
 ## 9. Conventions
