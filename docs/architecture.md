@@ -292,9 +292,20 @@ that already exist, so a filter adds no decryption, and the continuation repeats
 filter snapshot rather than reading the chips again. The time window is anchored when the layer
 opens or a time chip is picked, so it cannot creep while the reader types. Chat rows use the same
 network/kind/time predicate on their own newest activity (`Chat::ts`); message rows are bounded
-by their own timestamp. Schema v2 added `rooms.is_dm`; a v1 file is migrated in place (the rows
-are kept, and the indexer's startup `touch_room` pass records each room's kind) — only a key or
-owner mismatch rebuilds the file. Bounds are 365 days, 150 000 rows and 200 MB, enforced by
+by their own timestamp. Schema v3 (booplet-cup's v2 plus booplet-8id's index change) is migrated
+in place from v1/v2 (the rows are kept, and the indexer's startup `touch_room` pass records each
+room's kind) — only a key or owner mismatch rebuilds the file. v3 replaced `messages_ts(ts)` with
+`messages_ts_event(ts, event_id)` so the keyset order is an index scan, not a temp B-tree sort of
+every candidate row; with the time bound written as a real `WHERE` term (only present clauses are
+in the SQL), a window is an index range. The scan also reuses one plaintext buffer, reads
+text/blob columns through `ValueRef`, and asks the allocation-free `search_text::contains` before
+building a snippet. Measured at the 150 000-row cap: a full-cap miss (a needle that matches
+nothing) is ~85 ms (83–109 ms across runs); a term that matches stops at the page limit in
+under a millisecond (`docs/research/2th-global-search-index.md` §9, reproducible with an
+`#[ignore]` bench). While the
+global layer is open the UI tells the backend (`Backend::set_search_active`), and the indexer
+skips its backfill ticks (`BackfillGate`), so a background `/messages` page never competes with a
+reader's query on the same client. Bounds are 365 days, 150 000 rows and 200 MB, enforced by
 `prune` at startup and every 5 000 backfilled messages. The live indexer
 (`ui-model/src/live_index.rs`)
 indexes every joined room's decrypted event cache at startup, re-reads a room on

@@ -484,6 +484,9 @@ impl AppState {
             SearchMsg::FindInChat => {
                 self.search.find = true;
                 self.search.open = false;
+                // The global layer is closing; a live indexer may resume its
+                // backfill (booplet-8id).
+                self.backend.set_search_active(false);
                 // The two share the conversation's top corner: opening one closes
                 // the other, and the info panel's media pass stops with it.
                 self.info_close();
@@ -496,6 +499,10 @@ impl AppState {
             SearchMsg::Open => {
                 self.search.open = true;
                 self.search.find = false;
+                // A live indexer pauses its /messages backfill while the layer
+                // is up, so the reader's queries never queue behind it
+                // (booplet-8id).
+                self.backend.set_search_active(true);
                 self.close_composer_layers();
                 // The time window is measured from the moment the layer opened,
                 // not from every keystroke.
@@ -511,6 +518,8 @@ impl AppState {
                 self.search.open = false;
                 self.search.current = None;
                 self.search.rows.clear();
+                // The layer is gone: a live indexer may resume its backfill.
+                self.backend.set_search_active(false);
                 self.composer.focused = true;
                 tx.focus(ComposerKey::raw().as_str(), false);
             }

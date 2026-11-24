@@ -23,6 +23,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use matrix_sdk::deserialized_responses::TimelineEvent;
@@ -63,6 +64,39 @@ pub const MAX_AGE_DAYS: i64 = 365;
 pub enum Op {
     Put(Message),
     Delete(String),
+}
+
+/// The backfill's one policy (booplet-8id): run a `/messages` page only while
+/// the reader is not in a global search. The query and the backfill share one
+/// SDK client, and a backfill page decrypting in the background must not make a
+/// search wait behind it.
+///
+/// Kept as a small state machine instead of inline loop code so a test can prove
+/// pause and resume without a homeserver: a paused tick leaves the queue
+/// untouched (and the stored token unadvanced), so the resume is the same page.
+#[derive(Debug, Default)]
+pub struct BackfillGate {
+    paused_ticks: u64,
+}
+
+impl BackfillGate {
+    /// The next room to page, or `None` when this tick must be skipped. A paused
+    /// tick counts itself and consumes nothing.
+    pub fn next_room(&mut self, search_active: bool, queue: &mut Vec<String>) -> Option<String> {
+        if search_active {
+            self.paused_ticks += 1;
+            return None;
+        }
+        if queue.is_empty() {
+            return None;
+        }
+        Some(queue.remove(0))
+    }
+
+    /// How many ticks the gate skipped because a search was open.
+    pub fn paused_ticks(&self) -> u64 {
+        self.paused_ticks
+    }
 }
 
 /// Start the indexer on the current runtime. The returned handles are aborted
@@ -186,6 +220,7 @@ async fn loop_updates(
     let mut queue = backfill_queue(shared, client);
     let mut budget = SESSION_BUDGET;
     let mut since_prune = 0usize;
+    let mut gate = BackfillGate::default();
     let mut ticker = tokio::time::interval(BACKFILL_GAP);
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     // The first tick fires immediately; skip it so startup has settled.
@@ -207,7 +242,13 @@ async fn loop_updates(
                 if budget == 0 || queue.is_empty() {
                     continue;
                 }
-                let room_id = queue.remove(0);
+                // booplet-8id: a global search is open, so this page waits. The
+                // queue and the room's token are untouched, so the resume pages
+                // the same room; the next tick tries again.
+                let searching = shared.search_active.load(Ordering::Relaxed);
+                let Some(room_id) = gate.next_room(searching, &mut queue) else {
+                    continue;
+                };
                 // A `None` page means that room failed; it is parked until the
                 // next launch (its token is unchanged, so the resume starts at
                 // the same page) rather than eating the session's whole budget.
@@ -232,7 +273,10 @@ async fn loop_updates(
             }
         }
     }
-    debug!("search index backfill finished for this session");
+    debug!(
+        paused_ticks = gate.paused_ticks(),
+        "search index backfill finished for this session"
+    );
     // Keep indexing arrivals for as long as the session lives, even after the
     // backfill budget is spent: that is the cheap, always-on path.
     loop {
@@ -741,5 +785,31 @@ mod tests {
         let ops = ops_from_events(&events, &ctx(), 4_000);
         assert_eq!(ops.len(), 1);
         assert!(matches!(&ops[0], Op::Put(m) if m.event_id == "$new"));
+    }
+
+    #[test]
+    fn the_backfill_pauses_while_a_search_is_open_and_resumes() {
+        let mut gate = BackfillGate::default();
+        let mut queue = vec!["!a:beeper.com".to_string(), "!b:beeper.com".to_string()];
+
+        assert_eq!(gate.next_room(true, &mut queue), None);
+        assert_eq!(
+            queue,
+            vec!["!a:beeper.com".to_string(), "!b:beeper.com".to_string()],
+            "a paused tick consumes nothing, so the resume is the same room"
+        );
+        assert_eq!(gate.paused_ticks(), 1);
+
+        assert_eq!(
+            gate.next_room(false, &mut queue).as_deref(),
+            Some("!a:beeper.com")
+        );
+        assert_eq!(gate.next_room(true, &mut queue), None);
+        assert_eq!(
+            gate.next_room(false, &mut queue).as_deref(),
+            Some("!b:beeper.com")
+        );
+        assert_eq!(gate.next_room(false, &mut queue), None, "an empty queue");
+        assert_eq!(gate.paused_ticks(), 2);
     }
 }

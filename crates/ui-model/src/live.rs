@@ -135,6 +135,11 @@ pub(crate) struct SessionShared {
     pub(crate) index: Arc<Mutex<Option<Arc<booplet_core::search_index::SearchIndex>>>>,
     /// The indexer task, aborted with the rest of the session.
     pub(crate) index_tasks: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>,
+    /// A global search layer is open (booplet-8id). The indexer skips its
+    /// `/messages` backfill between pages while it is set, so the reader's query
+    /// is not queued behind a backfill request on the same client. Cleared when
+    /// the layer closes; nothing else reads it.
+    pub(crate) search_active: Arc<AtomicBool>,
     /// `room id -> avatar mxc`, from the room list rows (the row cache keeps it,
     /// the plain `Chat` shape does not).
     pub(crate) avatars: Arc<Mutex<HashMap<String, Avatar>>>,
@@ -171,6 +176,7 @@ impl SessionShared {
             session_task: Arc::new(Mutex::new(None)),
             index: Arc::new(Mutex::new(None)),
             index_tasks: Arc::new(Mutex::new(Vec::new())),
+            search_active: Arc::new(AtomicBool::new(false)),
         };
         (shared, rx)
     }
@@ -343,6 +349,7 @@ impl LiveBackend {
             session_task: Arc::new(Mutex::new(None)),
             index: Arc::new(Mutex::new(None)),
             index_tasks: Arc::new(Mutex::new(Vec::new())),
+            search_active: Arc::new(AtomicBool::new(false)),
         };
         let rt = Builder::new_multi_thread()
             .enable_all()
@@ -1887,6 +1894,12 @@ impl Backend for LiveBackend {
     /// index, which the indexer opens shortly after the session starts.
     fn can_search_messages(&self) -> bool {
         true
+    }
+
+    /// The global search layer opened or closed (booplet-8id): the indexer's
+    /// backfill checks this flag between pages.
+    fn set_search_active(&self, active: bool) {
+        self.shared.search_active.store(active, Ordering::Relaxed);
     }
 
     /// Query the index off the UI thread and answer as

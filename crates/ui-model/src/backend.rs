@@ -406,6 +406,13 @@ pub trait Backend {
     /// index off the UI thread; a backend without an index does nothing.
     fn search_messages(&self, _request: crate::global_search::Request) {}
 
+    /// Tell the backend whether the global search layer is up (booplet-8id). The
+    /// live indexer pauses its `/messages` backfill between pages while it is:
+    /// the search query and the backfill share one SDK client, and a backfill
+    /// page must not make the reader wait. A backend with nothing to pause
+    /// ignores it.
+    fn set_search_active(&self, _active: bool) {}
+
     /// The oldest timestamp a chat's history holds, when the backend knows it
     /// (the mock has a finite fixture history). `None` means "page until the
     /// backend says the room has no older page".

@@ -90,9 +90,11 @@ newest-first scan with a cap. Per-row cost is tiny:
 
 - ~100–200 B of ciphertext per message; 150 k messages ≈ 30 MB, well inside the
   disk budget.
-- Fetching and decrypting the newest 20 k rows plus a substring scan is single-
-  digit to low-tens of milliseconds (ChaCha20-Poly1305 runs at hundreds of MB/s
-  and rows are ~200 B). No tokenisation, no per-keystroke index maintenance.
+- Fetching and decrypting the newest 20 k rows plus a substring scan was estimated
+  at single-digit to low-tens of milliseconds; the measured cost at the 150 k-row
+  cap is **~85 ms** worst case (83–109 ms across runs; a needle that matches
+  nothing) after the v3 index and the allocation fixes, and **under a millisecond** for a term that
+  matches (§9). No tokenisation, no per-keystroke index maintenance.
 - A "search older" continuation pages by `ts`, matching qcv's incremental
   results requirement.
 
@@ -111,7 +113,7 @@ File: `<Config::data_dir>/search-index.sqlite3` (beside
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA auto_vacuum = INCREMENTAL;
-PRAGMA user_version = 1;
+PRAGMA user_version = 3;
 
 CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 -- key_fingerprint, schema/version, owner (homeserver + user id), last_prune
@@ -119,7 +121,8 @@ CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE rooms (
   room_id        TEXT PRIMARY KEY,
   name           TEXT NOT NULL,       -- chat name at index time
-  network        TEXT,                -- for filters (booplet-2th "nice to have")
+  network        TEXT,                -- network filter (booplet-cup)
+  is_dm          INTEGER NOT NULL DEFAULT 0,  -- DM/group filter (v2)
   newest_ts      INTEGER NOT NULL DEFAULT 0,
   backfill_token TEXT,                -- /messages pagination token
   backfill_done  INTEGER NOT NULL DEFAULT 0
@@ -133,8 +136,10 @@ CREATE TABLE messages (
   PRIMARY KEY (room_id, event_id)
 ) WITHOUT ROWID;
 
-CREATE INDEX messages_ts      ON messages(ts DESC);
-CREATE INDEX messages_room_ts ON messages(room_id, ts DESC);
+-- v3: serves `ORDER BY ts DESC, event_id DESC` as an index scan, with no temp
+-- B-tree (booplet-8id). It subsumes the old single-column `messages_ts`.
+CREATE INDEX messages_ts_event ON messages(ts DESC, event_id DESC);
+CREATE INDEX messages_room_ts  ON messages(room_id, ts DESC, event_id DESC);
 ```
 
 - `PRIMARY KEY (room_id, event_id)` + `INSERT OR REPLACE` makes re-indexing
@@ -374,3 +379,57 @@ ChaCha20-Poly1305/HKDF/SHA-2 are already in the lock), keeps decrypted text off
 disk, matches the find bar's substring semantics, and is simple enough to finish
 in 3–4 days. Keep FTS5/tantivy on the shelf; the only likely future upgrade is a
 blind trigram table if scan cost ever becomes visible.
+
+## 9. Scan cost and backfill tuning (booplet-8id, 2026-11-23)
+
+Measured on the reference machine (16 cores, load average ~1.8, release build) with a
+synthetic index at the row cap: **150 000 rows**, ~200-byte bodies, **54.2 MB** on disk
+(~30 MB of ciphertext plus pages/indexes). The benchmark is an `#[ignore]` test so it never
+runs in the gates; it asserts structure (row cap, scan cap, window) and prints the numbers:
+
+```sh
+cargo test -p booplet-core --release search_index::tests::the_scan_budget_at_the_row_cap \
+    -- --ignored --nocapture
+```
+
+| Query | Rows decrypted | Time (best of 3) |
+|---|---|---|
+| full-cap miss (needle matches nothing) | 20 000 (the cap) | **~85 ms** (83–109 ms across runs; ~4.2–5.4 µs/row) |
+| common term ("lorem") | 10 (stops at `limit`) | **0.08–0.4 ms** |
+| DM-filtered miss | 20 000 | 93–113 ms |
+| 10-day window (miss) | 14 400 | 125–150 ms before the range fix, **62–79 ms** after |
+| breakdown of the full-cap page | — | fetch ~26–36 ms, decrypt ~55–69 ms, matcher ~45 ms (not in the query path any more) |
+
+What the measurement changed:
+
+1. **The order was sorted, not indexed.** With only `messages_ts(ts DESC)`, SQLite's plan
+   for `ORDER BY ts DESC, event_id DESC` was `SCAN m USING INDEX messages_ts` +
+   `USE TEMP B-TREE FOR LAST TERM OF ORDER BY`: it copied every candidate row (payloads
+   included) into a temp B-tree before the `LIMIT` could stop. A full-cap miss took
+   **231 ms**. Schema v3 replaces the index with `messages_ts_event (ts DESC, event_id
+   DESC)`; the plan is now a single ordered index scan, and a test asserts both the index
+   and the absence of `TEMP B-TREE` (`the_newest_first_page_is_served_by_the_ordered_index`).
+2. **`(?n IS NULL OR ts >= ?n)` is not a range.** The parameterised plan fell back to
+   `SCAN` (residual filter), so a 10-day window walked the whole 150 000-row index to
+   return 14 400 rows: 150 ms. `page_sql` now builds only the clauses that are present,
+   so a present bound is a plain comparison (`SEARCH ... (ts>?)`) and the window is
+   proportional to its rows (79 ms).
+3. **Per-row allocations dominated the rest.** The scan decrypted into a fresh `Vec` and
+   built two `String`s per row, then built a full snippet (flattened `String`, char and
+   offset vectors) for every non-matching row. Now one plaintext buffer is reused for the
+   page, text/blob columns are read through `ValueRef` without allocating, and
+   `search_text::contains` (KMP, no haystack allocation) is asked before a snippet is
+   built. This took the full-cap miss from ~127 ms (after 1) to **~85 ms**.
+
+Conclusion: the `DEFAULT_SCAN_CAP = 20 000` bound is enough; the remaining cost is the
+ChaCha20-Poly1305 decrypt (~1.2 µs/200 B on this CPU) plus SQLite row materialisation, and
+it is only paid by a needle that matches nothing (or matches only very old rows). No
+trigram table is needed at this size. If the cap or the age bound grows, re-run the bench
+before changing anything else.
+
+**Backfill pause.** The indexer's `/messages` backfill now checks a flag between pages: while
+the global search layer is open, the tick is skipped (the queue and the room's stored token
+are untouched, so the resume is the same page). The UI sets the flag on `SearchMsg::Open` and
+clears it on `Close`/`FindInChat` through `Backend::set_search_active`; the live backend
+stores it in `SessionShared`, and `BackfillGate` is the tested policy. This keeps a
+background decrypting page from competing with the reader's query on the same SDK client.

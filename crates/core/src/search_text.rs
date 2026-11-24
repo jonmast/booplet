@@ -67,6 +67,43 @@ pub fn matches(text: &str, needle: &str) -> bool {
     !ranges(text, needle).is_empty()
 }
 
+/// Whether `needle` occurs in `text`, with [`ranges`]' fold and [`snippet`]'s
+/// newline flattening, but without building the haystack's char/offset vectors.
+/// The persistent index asks this before it builds a snippet, so a scan whose
+/// needle matches nothing pays a few comparisons per row, not a window
+/// (booplet-8id). KMP, so overlapping prefixes ("aba" in "ababa") match.
+pub fn contains(text: &str, needle: &str) -> bool {
+    let want: Vec<char> = needle.chars().map(fold).collect();
+    if want.is_empty() {
+        return false;
+    }
+    let mut fail = vec![0usize; want.len()];
+    for i in 1..want.len() {
+        let mut k = fail[i - 1];
+        while k > 0 && want[i] != want[k] {
+            k = fail[k - 1];
+        }
+        if want[i] == want[k] {
+            k += 1;
+        }
+        fail[i] = k;
+    }
+    let mut k = 0usize;
+    for c in text.chars() {
+        let c = fold(if c == '\n' || c == '\r' { ' ' } else { c });
+        while k > 0 && c != want[k] {
+            k = fail[k - 1];
+        }
+        if c == want[k] {
+            k += 1;
+            if k == want.len() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Flatten to one line and truncate, for a snippet with no match in it.
 fn one_line(text: &str, max: usize) -> String {
     let flat: String = text
@@ -192,5 +229,32 @@ mod tests {
         assert!(ranges("anything", " ").is_empty());
         assert!(ranges("anything", "").is_empty());
         assert!(!matches("anything", ""));
+    }
+
+    #[test]
+    fn contains_agrees_with_a_flattened_ranges_scan() {
+        let cases = [
+            ("the radiator is fixed", "RADIATOR"),
+            ("one\ntwo", "one two"),
+            ("aaaa", "aa"),
+            ("ababa", "aba"),
+            ("aaab", "aab"),
+            ("İstanbul, then Istanbul", "istanbul"),
+            ("日本語 日本", "日本"),
+            ("nothing here", "needle"),
+        ];
+        for (text, needle) in cases {
+            let flat: String = text
+                .chars()
+                .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+                .collect();
+            assert_eq!(
+                contains(text, needle),
+                !ranges(&flat, needle).is_empty(),
+                "{text:?} / {needle:?}"
+            );
+        }
+        assert!(!contains("anything", ""));
+        assert!(!contains("anything", " "));
     }
 }

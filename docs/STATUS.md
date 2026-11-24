@@ -546,7 +546,11 @@ Open, tracked:
   (any/day/week/month/year); the index filters in SQL over `rooms.network`, `rooms.is_dm` and
   `messages.ts`, and the continuation repeats the request's filter snapshot. Schema v2 added
   `rooms.is_dm`; a v1 index file migrates in place without losing rows. Filters are session
-  state, not persisted. Scanning and backfill tuning is booplet-8id.
+  state, not persisted. The index's keyset order is served by a `(ts, event_id)` index (schema
+  v3), and a measured 150k-row scan costs ~85 ms worst case — a needle that matches
+  nothing, 83–109 ms across runs — versus under a millisecond for a term that matches; the
+  backfill pauses while the layer is open. Numbers and the bench are in
+  [research/2th-global-search-index.md](research/2th-global-search-index.md) §9.
 - New chat from the + button is implemented (see "New chat (start a DM)"): it
   needs a configured bridge provisioning base for a live account, and its create
   path waits on the user's live check. Contact avatars use the bridge's

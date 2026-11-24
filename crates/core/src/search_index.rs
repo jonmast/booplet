@@ -33,7 +33,7 @@
 //! [`Query::dm`] and [`Query::since_ts`] become plain `WHERE` clauses over
 //! columns that already exist (`rooms.network`, `rooms.is_dm`, `messages.ts`),
 //! so a filter costs no extra decryption and the time bound stays a range on
-//! the `messages_ts` index. The continuation cursor carries the same bounds:
+//! the `messages_ts_event` index. The continuation cursor carries the same bounds:
 //! paging older never widens a filtered search.
 //!
 //! ## Bounds
@@ -52,7 +52,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow};
 use chacha20poly1305::aead::{Aead, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, KeyInit, Nonce};
+use chacha20poly1305::{AeadInOut, ChaCha20Poly1305, KeyInit, Nonce};
 use hkdf::Hkdf;
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
@@ -64,12 +64,17 @@ use crate::search_text;
 /// File name inside the data dir; also what [`Config::remove_stores`] deletes.
 pub const INDEX_FILE: &str = "search-index.sqlite3";
 /// Schema version stored in `meta`; a mismatch rebuilds the file. Version 2
-/// added `rooms.is_dm` (booplet-cup) and migrates a v1 file in place, keeping
-/// its rows.
-pub const SCHEMA_VERSION: &str = "2";
+/// added `rooms.is_dm` (booplet-cup); version 3 replaced `messages_ts` with
+/// `messages_ts_event (ts, event_id)` so the newest-first keyset scan is served
+/// by the index instead of a temp B-tree (booplet-8id). Older files are
+/// migrated in place, keeping their rows.
+pub const SCHEMA_VERSION: &str = "3";
 /// One message body is truncated at this many bytes before encrypting.
 pub const MAX_BODY_BYTES: usize = 8 * 1024;
-/// Rows one query may decrypt by default (~a few milliseconds).
+/// Rows one query may decrypt by default. The worst case (a needle that matches
+/// nothing in the newest 20 000 rows) measured ~85 ms (83–109 ms across runs) on the
+/// reference machine at the 150 000-row cap; a term that matches stops at `limit` in
+/// well under a millisecond. See docs/research/2th-global-search-index.md §9.
 pub const DEFAULT_SCAN_CAP: usize = 20_000;
 /// The oldest message the index keeps, by default.
 pub const MAX_AGE_DAYS: i64 = 365;
@@ -82,6 +87,60 @@ pub const MAX_BYTES: i64 = 200 * 1024 * 1024;
 /// because the file is a rebuildable cache.
 const SALT: &[u8] = b"booplet-search-v1";
 const ROW_INFO: &[u8] = b"row";
+
+/// The one newest-first page query, built from the bounds that are present.
+///
+/// Only the clauses a query needs are in the SQL: an `(?n IS NULL OR col = ?n)`
+/// shape makes SQLite treat the term as a residual filter, so the time bound
+/// stopped being a range and a windowed scan walked the whole index
+/// (booplet-8id). A present bound is a plain comparison the planner can use.
+fn page_sql(query: &Query<'_>) -> (String, Vec<rusqlite::types::Value>) {
+    use rusqlite::types::Value;
+
+    let mut sql = String::from(
+        "SELECT m.room_id, r.name, m.event_id, m.ts, m.payload
+         FROM messages m JOIN rooms r ON r.room_id = m.room_id
+         WHERE 1 = 1",
+    );
+    let mut values: Vec<Value> = Vec::new();
+    let clause = |sql: &mut String, values: &mut Vec<Value>, text: &str| {
+        sql.push_str(&format!(" AND {text} ?{}", values.len() + 1));
+    };
+    if let Some(room) = query.room {
+        clause(&mut sql, &mut values, "m.room_id =");
+        values.push(Value::Text(room.to_string()));
+    }
+    if let Some(network) = query.network {
+        clause(&mut sql, &mut values, "r.network =");
+        values.push(Value::Text(network.to_string()));
+    }
+    if let Some(dm) = query.dm {
+        clause(&mut sql, &mut values, "r.is_dm =");
+        values.push(Value::Integer(flag(dm)));
+    }
+    if let Some(since) = query.since_ts {
+        clause(&mut sql, &mut values, "m.ts >=");
+        values.push(Value::Integer(since));
+    }
+    if let Some(after) = query.after {
+        // The keyset cursor: strictly below this `(ts, event_id)` pair.
+        let ts = values.len() + 1;
+        sql.push_str(&format!(
+            " AND (m.ts < ?{ts} OR (m.ts = ?{ts} AND m.event_id < ?{}))",
+            ts + 1
+        ));
+        values.push(Value::Integer(after.ts));
+        values.push(Value::Text(after.event_id.clone()));
+    }
+    sql.push_str(&format!(
+        " ORDER BY m.ts DESC, m.event_id DESC LIMIT ?{}",
+        values.len() + 1
+    ));
+    values.push(Value::Integer(
+        i64::try_from(query.scan_cap).unwrap_or(i64::MAX),
+    ));
+    (sql, values)
+}
 
 /// One message to index. `ts` is `origin_server_ts` in **milliseconds**.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -486,62 +545,46 @@ impl SearchIndex {
         if needle.is_empty() || query.limit == 0 || query.scan_cap == 0 {
             return Ok(Page::default());
         }
-        let after = query.after.map(|c| (c.ts, c.event_id.as_str()));
-        let room = query.room;
-        let network = query.network;
-        let dm = query.dm.map(flag);
-        let since = query.since_ts;
         self.with(|conn| {
-            // `WITHOUT ROWID` + `messages_ts` scans the newest rows first; the
-            // keyset cursor keeps ties (same millisecond) from skipping or
-            // repeating a row between pages. The filters are residual `WHERE`
-            // terms over indexed/plain columns, so they never add a decryption;
-            // the time bound is a range on the same index the order uses.
-            let mut stmt = conn.prepare(
-                "SELECT m.room_id, r.name, m.event_id, m.ts, m.payload
-                 FROM messages m JOIN rooms r ON r.room_id = m.room_id
-                 WHERE (?1 IS NULL OR m.room_id = ?1)
-                   AND (?2 IS NULL OR r.network = ?2)
-                   AND (?3 IS NULL OR r.is_dm = ?3)
-                   AND (?4 IS NULL OR m.ts >= ?4)
-                   AND (?5 IS NULL OR m.ts < ?5 OR (m.ts = ?5 AND m.event_id < ?6))
-                 ORDER BY m.ts DESC, m.event_id DESC
-                 LIMIT ?7",
-            )?;
-            let cap = i64::try_from(query.scan_cap).unwrap_or(i64::MAX);
-            let mut rows = stmt.query(params![
-                room,
-                network,
-                dm,
-                since,
-                after.map(|(ts, _)| ts),
-                after.map(|(_, id)| id),
-                cap
-            ])?;
+            // `WITHOUT ROWID` + `messages_ts_event` scans the newest rows first
+            // in full `(ts, event_id)` order, so the page needs no temp B-tree
+            // and the LIMIT stops the scan; the keyset cursor keeps ties (same
+            // millisecond) from skipping or repeating a row between pages. A
+            // filter is a real `WHERE` term (only the clauses that are present
+            // are in the SQL), so the time bound stays a range on the same index
+            // the order uses and no filter costs an extra decryption.
+            let (sql, values) = page_sql(query);
+            let mut stmt = conn.prepare(&sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(values.iter()))?;
             let mut page = Page::default();
-            let mut last: Option<Cursor> = None;
+            // One plaintext buffer for the whole page: a scan decrypts 20 000
+            // rows and must not allocate per row (booplet-8id). The cursor's id
+            // is one reused String for the same reason; a hit copies what it
+            // needs.
+            let mut plain: Vec<u8> = Vec::with_capacity(256);
+            let mut last_ts = 0i64;
+            let mut last_event_id = String::new();
+            let mut examined = false;
             while let Some(row) = rows.next()? {
-                let room_id: String = row.get(0)?;
-                let room_name: String = row.get(1)?;
-                let event_id: String = row.get(2)?;
                 let ts: i64 = row.get(3)?;
-                let payload: Vec<u8> = row.get(4)?;
                 page.scanned += 1;
-                if let Some((sender, body)) = self.open_row(&room_id, &event_id, &payload) {
-                    let (snippet, ranges) = search_text::snippet(&body, needle);
-                    if !ranges.is_empty() {
-                        page.hits.push(Hit {
-                            room_id,
-                            room_name,
-                            event_id: event_id.clone(),
-                            sender,
-                            snippet,
-                            ranges,
-                            ts,
-                        });
-                    }
+                let (Some(room_id), Some(room_name), Some(event_id), Some(payload)) = (
+                    text_ref(row, 0),
+                    text_ref(row, 1),
+                    text_ref(row, 2),
+                    blob_ref(row, 4),
+                ) else {
+                    continue;
+                };
+                last_ts = ts;
+                last_event_id.clear();
+                last_event_id.push_str(event_id);
+                examined = true;
+                if let Some(hit) = self.hit_for(
+                    room_id, room_name, ts, event_id, payload, needle, &mut plain,
+                ) {
+                    page.hits.push(hit);
                 }
-                last = Some(Cursor { ts, event_id });
                 if page.hits.len() >= query.limit {
                     break;
                 }
@@ -549,7 +592,10 @@ impl SearchIndex {
             // The scan stops at the cap or at the page's hit limit; either way
             // there may be older matches, and the cursor says where to resume.
             page.more = page.scanned >= query.scan_cap || page.hits.len() >= query.limit;
-            page.next = last.filter(|_| page.more);
+            page.next = (page.more && examined).then_some(Cursor {
+                ts: last_ts,
+                event_id: last_event_id,
+            });
             Ok(page)
         })
     }
@@ -637,26 +683,80 @@ impl SearchIndex {
         Ok(out)
     }
 
-    fn open_row(&self, room_id: &str, event_id: &str, payload: &[u8]) -> Option<(String, String)> {
+    /// Decrypt one row into `plain` (reused across rows: a scan allocates once,
+    /// not per row). Returns the byte offset of the sender/body separator.
+    ///
+    /// A wrong key or a flipped bit is skipped, never guessed at: one bad row
+    /// must not fail a whole search, and it must not leak garbage either.
+    fn open_row_into(
+        &self,
+        room_id: &str,
+        event_id: &str,
+        payload: &[u8],
+        plain: &mut Vec<u8>,
+    ) -> Option<usize> {
         let (nonce_bytes, sealed) = payload.split_at_checked(12)?;
         let nonce = Nonce::from(<[u8; 12]>::try_from(nonce_bytes).ok()?);
         let cipher = ChaCha20Poly1305::new((&self.key).into());
-        let mut aad = row_aad(room_id, event_id);
-        let plain = cipher
-            .decrypt(
-                &nonce,
-                Payload {
-                    msg: sealed,
-                    aad: &mut aad,
-                },
-            )
-            .ok()?;
-        // A wrong key or a flipped bit is skipped, never guessed at: one bad row
-        // must not fail a whole search, and it must not leak garbage either.
-        let split = plain.iter().position(|&b| b == 0)?;
-        let sender = String::from_utf8(plain.get(..split)?.to_vec()).ok()?;
-        let body = String::from_utf8(plain.get(split + 1..)?.to_vec()).ok()?;
-        Some((sender, body))
+        let aad = row_aad(room_id, event_id);
+        plain.clear();
+        plain.extend_from_slice(sealed);
+        cipher.decrypt_in_place(&nonce, &aad, plain).ok()?;
+        plain.iter().position(|&b| b == 0)
+    }
+
+    /// One hit for one row, or `None` when it does not match. The room and
+    /// sender strings are built only when there is a hit, and the cheap
+    /// allocation-free matcher runs before the snippet is built, so the
+    /// worst-case scan (a needle that matches nothing) never pays for a snippet.
+    // The room/row identity, the timestamp, the ciphertext and the two scratch
+    // buffers are all the caller already holds; bundling them would be a struct
+    // with no other use.
+    #[allow(clippy::too_many_arguments)]
+    fn hit_for(
+        &self,
+        room_id: &str,
+        room_name: &str,
+        ts: i64,
+        event_id: &str,
+        payload: &[u8],
+        needle: &str,
+        plain: &mut Vec<u8>,
+    ) -> Option<Hit> {
+        let split = self.open_row_into(room_id, event_id, payload, plain)?;
+        let body = std::str::from_utf8(&plain[split + 1..]).ok()?;
+        if !search_text::contains(body, needle) {
+            return None;
+        }
+        let (snippet, ranges) = search_text::snippet(body, needle);
+        if ranges.is_empty() {
+            return None;
+        }
+        Some(Hit {
+            room_id: room_id.to_string(),
+            room_name: room_name.to_string(),
+            event_id: event_id.to_string(),
+            sender: String::from_utf8_lossy(&plain[..split]).into_owned(),
+            snippet,
+            ranges,
+            ts,
+        })
+    }
+}
+
+/// A text column without allocating: the row's own bytes, borrowed.
+fn text_ref<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Option<&'a str> {
+    match row.get_ref(index).ok()? {
+        rusqlite::types::ValueRef::Text(bytes) => std::str::from_utf8(bytes).ok(),
+        _ => None,
+    }
+}
+
+/// A blob column without allocating (the scan copies it into its own buffer).
+fn blob_ref<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> Option<&'a [u8]> {
+    match row.get_ref(index).ok()? {
+        rusqlite::types::ValueRef::Blob(bytes) => Some(bytes),
+        _ => None,
     }
 }
 
@@ -740,9 +840,9 @@ fn configure(conn: &Connection) -> Result<()> {
              payload  BLOB NOT NULL,
              PRIMARY KEY (room_id, event_id)
          ) WITHOUT ROWID;
-         CREATE INDEX IF NOT EXISTS messages_ts ON messages(ts DESC);
-         CREATE INDEX IF NOT EXISTS messages_room_ts ON messages(room_id, ts DESC);
-         PRAGMA user_version = 2;",
+         CREATE INDEX IF NOT EXISTS messages_ts_event ON messages(ts DESC, event_id DESC);
+         CREATE INDEX IF NOT EXISTS messages_room_ts ON messages(room_id, ts DESC, event_id DESC);
+         PRAGMA user_version = 3;",
     )
     .context("creating the search index schema")
 }
@@ -775,25 +875,40 @@ fn meta_state(conn: &Connection, fingerprint: &str, owner: &str) -> MetaState {
     }
     match read("schema").as_deref() {
         Some(SCHEMA_VERSION) => MetaState::Current,
-        Some("1") => MetaState::Migrate,
+        Some("1" | "2") => MetaState::Migrate,
         _ => MetaState::Rebuild,
     }
 }
 
-/// v1 → v2: `rooms` gains `is_dm` (booplet-cup). The rows are kept; a room's
-/// kind is refreshed by the next `touch_room`/`index`, and the indexer's startup
-/// pass touches every joined room, so an upgraded file is correct after one
-/// launch. A file whose `rooms` table is missing is left to [`configure`], which
-/// creates it with the column.
+/// Bring an older file to the current schema, keeping its rows:
+///
+/// * v1 → v2: `rooms` gains `is_dm` (booplet-cup). A room's kind is refreshed by
+///   the next `touch_room`/`index`, and the indexer's startup pass touches every
+///   joined room, so an upgraded file is correct after one launch.
+/// * v2 → v3: `messages_ts` becomes `messages_ts_event (ts, event_id)`
+///   (booplet-8id). The old single-column index forced SQLite to build a temp
+///   B-tree for the keyset order; the composite one serves the page directly.
+///   The old index is dropped because the composite subsumes it.
+///   `messages_room_ts` also gains `event_id`, so a room-scoped page has no
+///   tie-break sort either.
+///
+/// Idempotent, and a file whose `rooms` table is missing is left to
+/// [`configure`], which creates the current shape.
 fn migrate(conn: &Connection) -> Result<()> {
-    if !has_table(conn, "rooms")? || has_column(conn, "rooms", "is_dm")? {
-        return Ok(());
+    if has_table(conn, "rooms")? && !has_column(conn, "rooms", "is_dm")? {
+        conn.execute(
+            "ALTER TABLE rooms ADD COLUMN is_dm INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .context("adding rooms.is_dm")?;
     }
-    conn.execute(
-        "ALTER TABLE rooms ADD COLUMN is_dm INTEGER NOT NULL DEFAULT 0",
-        [],
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS messages_ts_event ON messages(ts DESC, event_id DESC);
+         DROP INDEX IF EXISTS messages_ts;
+         DROP INDEX IF EXISTS messages_room_ts;
+         CREATE INDEX messages_room_ts ON messages(room_id, ts DESC, event_id DESC);",
     )
-    .context("adding rooms.is_dm")?;
+    .context("upgrading the messages timestamp indexes")?;
     Ok(())
 }
 
@@ -929,6 +1044,35 @@ mod tests {
             scan_cap: DEFAULT_SCAN_CAP,
             ..Query::new(needle, limit)
         }
+    }
+
+    /// The index names on the `messages` table, for the migration assertions.
+    fn index_names(index: &SearchIndex) -> Vec<String> {
+        index
+            .with(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT name FROM sqlite_master
+                     WHERE type = 'index' AND tbl_name = 'messages'",
+                )?;
+                let names = stmt
+                    .query_map([], |row| row.get(0))?
+                    .collect::<std::result::Result<Vec<String>, _>>()?;
+                Ok(names)
+            })
+            .expect("index list")
+    }
+
+    /// The columns of one index, in order.
+    fn index_columns(index: &SearchIndex, name: &str) -> Vec<String> {
+        index
+            .with(|conn| {
+                let mut stmt = conn.prepare(&format!("PRAGMA index_info({name})"))?;
+                let columns = stmt
+                    .query_map([], |row| row.get(2))?
+                    .collect::<std::result::Result<Vec<String>, _>>()?;
+                Ok(columns)
+            })
+            .expect("index columns")
     }
 
     #[test]
@@ -1350,11 +1494,16 @@ mod tests {
             index
                 .index(&room(), &[message("$a", 1_000, "the radiator")])
                 .expect("index");
-            // Put the file back in the v1 shape: no `is_dm` column, schema 1.
+            // Put the file back in the v1 shape: no `is_dm` column, the old
+            // single-column timestamp index, schema 1.
             index
                 .with(|conn| {
                     conn.execute_batch(
-                        "ALTER TABLE rooms DROP COLUMN is_dm;
+                        "DROP INDEX messages_ts_event;
+                         CREATE INDEX messages_ts ON messages(ts DESC);
+                         DROP INDEX messages_room_ts;
+                         CREATE INDEX messages_room_ts ON messages(room_id, ts DESC);
+                         ALTER TABLE rooms DROP COLUMN is_dm;
                          UPDATE meta SET v = '1' WHERE k = 'schema';",
                     )?;
                     Ok(())
@@ -1371,6 +1520,26 @@ mod tests {
         let hits = migrated.query(&query("radiator", 5)).expect("query").hits;
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].event_id, "$a");
+
+        // v3's ordered index replaced the old one, so the page needs no sort.
+        let names = index_names(&migrated);
+        assert!(
+            names.iter().any(|name| name == "messages_ts_event"),
+            "the ordered (ts, event_id) index exists: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name == "messages_ts"),
+            "the redundant single-column index is gone: {names:?}"
+        );
+        assert_eq!(
+            index_columns(&migrated, "messages_ts_event"),
+            vec!["ts", "event_id"]
+        );
+        assert_eq!(
+            index_columns(&migrated, "messages_room_ts"),
+            vec!["room_id", "ts", "event_id"],
+            "the room-scoped page has its tie-break in the index"
+        );
 
         // The new column exists and defaults to group; the indexer's next
         // `touch_room` (the startup pass does every joined room) corrects it.
@@ -1393,5 +1562,320 @@ mod tests {
             SearchIndex::open_at(&dir.db(), b"a-different-secret", OWNER, Bounds::default())
                 .expect("open with another key");
         assert_eq!(other.stats().expect("stats").0, 0);
+    }
+
+    #[test]
+    fn a_v2_index_gains_the_ordered_timestamp_index() {
+        let dir = TempDir::new("migrate-v2");
+        {
+            let index = open(&dir);
+            index
+                .index(&room(), &[message("$a", 1_000, "the radiator")])
+                .expect("index");
+            index
+                .with(|conn| {
+                    conn.execute_batch(
+                        "DROP INDEX messages_ts_event;
+                         CREATE INDEX messages_ts ON messages(ts DESC);
+                         DROP INDEX messages_room_ts;
+                         CREATE INDEX messages_room_ts ON messages(room_id, ts DESC);
+                         UPDATE meta SET v = '2' WHERE k = 'schema';",
+                    )?;
+                    Ok(())
+                })
+                .expect("rewind to v2");
+        }
+        let migrated = open(&dir);
+        assert_eq!(migrated.stats().expect("stats").0, 1, "rows kept");
+        assert_eq!(
+            migrated
+                .query(&query("radiator", 5))
+                .expect("query")
+                .hits
+                .len(),
+            1
+        );
+        let names = index_names(&migrated);
+        assert!(names.iter().any(|name| name == "messages_ts_event"));
+        assert!(!names.iter().any(|name| name == "messages_ts"));
+        // The v2 column is still there and was not reset by the upgrade.
+        assert!(
+            migrated
+                .progress(&room().room_id)
+                .expect("progress")
+                .expect("a room row")
+                .is_dm
+        );
+    }
+
+    #[test]
+    fn the_newest_first_page_is_served_by_the_ordered_index() {
+        // booplet-8id: with only `messages_ts(ts)` SQLite adds
+        // "USE TEMP B-TREE FOR LAST TERM OF ORDER BY" and copies every candidate
+        // row (payloads included) before the LIMIT can stop. The composite
+        // `(ts, event_id)` index removes the sort; this asserts the plan, not a
+        // wall-clock time.
+        let dir = TempDir::new("plan");
+        let index = open(&dir);
+        let plan_for = |q: &Query<'_>| -> Vec<String> {
+            let (sql, values) = page_sql(q);
+            index
+                .with(|conn| {
+                    let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+                    let rows = stmt
+                        .query_map(rusqlite::params_from_iter(values.iter()), |row| {
+                            row.get::<_, String>(3)
+                        })?
+                        .collect::<std::result::Result<Vec<String>, _>>()?;
+                    Ok(rows)
+                })
+                .expect("query plan")
+        };
+
+        let plan = plan_for(&query("needle", 10));
+        assert!(
+            plan.iter().any(|line| line.contains("messages_ts_event")),
+            "the page scans the ordered index: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+            "no sort of the whole match set: {plan:?}"
+        );
+
+        // A time window must be an index *range*, not a residual filter over the
+        // whole index: the `?n IS NULL OR ts >= ?n` shape was the difference
+        // between 14 000 and 150 000 rows walked.
+        let mut windowed = query("needle", 10);
+        windowed.since_ts = Some(1_000);
+        let plan = plan_for(&windowed);
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("messages_ts_event") && line.contains("ts>")),
+            "the window is a range on the ordered index: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+            "no sort for a windowed page: {plan:?}"
+        );
+
+        // A room-scoped page (the in-chat re-use) must not sort its tie-break
+        // either: `messages_room_ts` carries `event_id`.
+        let mut scoped = query("needle", 10);
+        scoped.room = Some("!room:beeper.com");
+        let plan = plan_for(&scoped);
+        assert!(
+            !plan.iter().any(|line| line.contains("TEMP B-TREE")),
+            "no sort for a room-scoped page: {plan:?}"
+        );
+    }
+
+    /// The measured cost of the worst-case scan (booplet-8id): an index at the
+    /// row cap (`MAX_ROWS = 150 000`) with ~200-byte bodies and a needle that
+    /// never matches, so the query decrypts the full `DEFAULT_SCAN_CAP` newest
+    /// rows. Ignored because it writes ~40 MB and takes a few seconds; run it
+    /// when changing the scan or the row cap:
+    ///
+    /// ```sh
+    /// cargo test -p booplet-core --release search_index::tests::the_scan_budget_at_the_row_cap \
+    ///     -- --ignored --nocapture
+    /// ```
+    ///
+    /// The assertion is structural (rows, cap, window), not wall-clock: a
+    /// timing threshold on a shared machine is a flake. The printed numbers are
+    /// the measurement, recorded in docs/research/2th-global-search-index.md.
+    #[test]
+    #[ignore = "measurement: builds a 150k-row index; run with --ignored --nocapture"]
+    fn the_scan_budget_at_the_row_cap() {
+        use std::time::Instant;
+
+        let dir = TempDir::new("scan-budget");
+        let index = open(&dir);
+        let dm = room();
+        let group = group();
+        // ~200 bytes, the shape the design note assumes (~100–200 B of
+        // ciphertext per row).
+        let body = "lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(3);
+        let newest = 1_800_000_000_000i64;
+        let mut ts = newest;
+        let mut n = 0u32;
+        let mut wrote = 0usize;
+        while wrote < MAX_ROWS as usize {
+            let mut dm_batch = Vec::with_capacity(250);
+            let mut group_batch = Vec::with_capacity(250);
+            for _ in 0..250 {
+                n += 1;
+                ts -= 60_000;
+                let row = message(&format!("$m{n}"), ts, &body);
+                if n.is_multiple_of(2) {
+                    dm_batch.push(row);
+                } else {
+                    group_batch.push(row);
+                }
+            }
+            wrote += index.index(&dm, &dm_batch).expect("dm batch");
+            wrote += index.index(&group, &group_batch).expect("group batch");
+        }
+        let (rows, bytes) = index.stats().expect("stats");
+        assert_eq!(rows, MAX_ROWS, "the index is at the row cap");
+
+        let ms = |started: Instant| started.elapsed().as_secs_f64() * 1000.0;
+        // Three runs, keep the fastest: this machine also runs other builds, and
+        // a single sample can be 2-3x off under load.
+        let timed = |mut f: Box<dyn FnMut() -> Page>| -> (f64, Page) {
+            let mut best = f64::INFINITY;
+            let mut last = Page::default();
+            for _ in 0..3 {
+                let started = Instant::now();
+                last = f();
+                best = best.min(ms(started));
+            }
+            (best, last)
+        };
+
+        // A time bound is a range on the same index: a ten-day window holds
+        // fewer rows than the cap, so the scan ends before it. (Measured first:
+        // the sustained full scans below heat the CPU and skew later samples.)
+        let (recent_ms, recent_page) = timed(Box::new(|| {
+            let mut q = query("zzzz-no-such-word", 10);
+            q.since_ts = Some(newest - 10 * 86_400_000);
+            index.query(&q).expect("windowed miss")
+        }));
+        assert!(
+            recent_page.scanned < DEFAULT_SCAN_CAP,
+            "a short window scans fewer rows: {}",
+            recent_page.scanned
+        );
+
+        // Worst case: no match anywhere, so the bounded scan decrypts its cap.
+        let (miss_ms, miss) = timed(Box::new(|| {
+            index.query(&query("zzzz-no-such-word", 10)).expect("miss")
+        }));
+        assert_eq!(miss.scanned, DEFAULT_SCAN_CAP, "a miss scans the whole cap");
+        assert!(miss.hits.is_empty());
+
+        // The common case: a term that matches early stops at `limit`.
+        let (hit_ms, hit) = timed(Box::new(|| index.query(&query("lorem", 10)).expect("hit")));
+        assert_eq!(hit.hits.len(), 10);
+        assert_eq!(hit.scanned, 10, "the scan stops at the page's hit limit");
+
+        // A filter is a residual WHERE: same cap, same decryption, fewer
+        // candidates. (Cost is bounded by the cap, never by the table.)
+        let (filtered_ms, filtered) = timed(Box::new(|| {
+            let mut q = query("zzzz-no-such-word", 10);
+            q.dm = Some(true);
+            index.query(&q).expect("filtered miss")
+        }));
+        assert!(filtered.scanned <= DEFAULT_SCAN_CAP);
+
+        // Breakdown of the same page, so the number points at a layer:
+        // (1) SQLite fetch of the payloads, (2) decryption, (3) the matcher on a
+        // fixed body. Printed, not asserted.
+        let started = Instant::now();
+        let mut fetched = 0usize;
+        index
+            .with(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT room_id, event_id, payload FROM messages
+                     ORDER BY ts DESC, event_id DESC LIMIT ?1",
+                )?;
+                let mut rows = stmt.query(params![DEFAULT_SCAN_CAP as i64])?;
+                while let Some(row) = rows.next()? {
+                    let _room_id: String = row.get(0)?;
+                    let _event_id: String = row.get(1)?;
+                    let payload: Vec<u8> = row.get(2)?;
+                    fetched += payload.len() & 1;
+                    std::hint::black_box(&payload);
+                }
+                Ok(())
+            })
+            .expect("fetch");
+        let fetch_ms = ms(started);
+
+        let started = Instant::now();
+        let mut decrypted = 0usize;
+        index
+            .with(|conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT room_id, event_id, payload FROM messages
+                     ORDER BY ts DESC, event_id DESC LIMIT ?1",
+                )?;
+                let mut rows = stmt.query(params![DEFAULT_SCAN_CAP as i64])?;
+                let mut plain = Vec::with_capacity(256);
+                while let Some(row) = rows.next()? {
+                    let room_id: String = row.get(0)?;
+                    let event_id: String = row.get(1)?;
+                    let payload: Vec<u8> = row.get(2)?;
+                    if index
+                        .open_row_into(&room_id, &event_id, &payload, &mut plain)
+                        .is_some()
+                    {
+                        decrypted += 1;
+                    }
+                }
+                Ok(())
+            })
+            .expect("decrypt");
+        let decrypt_ms = ms(started);
+        assert_eq!(decrypted, DEFAULT_SCAN_CAP);
+
+        let started = Instant::now();
+        let mut misses = 0usize;
+        for _ in 0..DEFAULT_SCAN_CAP {
+            let (_, ranges) = search_text::snippet(&body, "zzzz-no-such-word");
+            if ranges.is_empty() {
+                misses += 1;
+            }
+        }
+        let snippet_ms = ms(started);
+        assert_eq!(misses, DEFAULT_SCAN_CAP);
+
+        // Micro: is the per-row cost the AEAD call or its per-call setup?
+        let sample: Vec<u8> = index
+            .with(|conn| {
+                let payload: Vec<u8> = conn.query_row(
+                    "SELECT payload FROM messages ORDER BY ts DESC LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )?;
+                Ok(payload)
+            })
+            .expect("sample payload");
+        let (nonce_bytes, sealed) = sample.split_at(12);
+        let nonce = Nonce::from(<[u8; 12]>::try_from(nonce_bytes).expect("nonce"));
+        let aad = row_aad(&room().room_id, "$sample");
+        let started = Instant::now();
+        let mut buf = Vec::with_capacity(256);
+        for _ in 0..DEFAULT_SCAN_CAP {
+            let cipher = ChaCha20Poly1305::new((&index.key).into());
+            buf.clear();
+            buf.extend_from_slice(sealed);
+            let _ = cipher.decrypt_in_place(&nonce, &aad, &mut buf);
+        }
+        let fresh_cipher_ms = ms(started);
+        let cipher = ChaCha20Poly1305::new((&index.key).into());
+        let started = Instant::now();
+        for _ in 0..DEFAULT_SCAN_CAP {
+            buf.clear();
+            buf.extend_from_slice(sealed);
+            let _ = cipher.decrypt_in_place(&nonce, &aad, &mut buf);
+        }
+        let reused_cipher_ms = ms(started);
+
+        eprintln!(
+            "search scan budget: rows={rows} bytes={bytes} ({:.1} MB) | \
+             full-cap miss: {miss_ms:.1} ms / {} rows ({:.2} us/row) | \
+             breakdown: fetch {fetch_ms:.1} ms + decrypt {decrypt_ms:.1} ms + \
+             snippet {snippet_ms:.1} ms | \
+             micro: fresh cipher {fresh_cipher_ms:.1} ms, reused {reused_cipher_ms:.1} ms | \
+             early hit: {hit_ms:.2} ms / {} rows | \
+             DM-filtered miss: {filtered_ms:.1} ms / {} rows | \
+             10-day window: {recent_ms:.1} ms / {} rows",
+            bytes as f64 / 1_000_000.0,
+            miss.scanned,
+            miss_ms * 1000.0 / miss.scanned as f64,
+            hit.scanned,
+            filtered.scanned,
+            recent_page.scanned,
+        );
     }
 }

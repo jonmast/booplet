@@ -1262,6 +1262,8 @@ fn the_root_view_still_renders_the_timeline_under_the_find_bar() {
 struct IndexScript {
     requests: Vec<booplet_ui_model::global_search::Request>,
     contexts: Vec<(String, String)>,
+    /// Every `set_search_active` call, in order (booplet-8id).
+    search_active: Vec<bool>,
 }
 
 /// A live-like backend whose global message search is answered by the test:
@@ -1294,6 +1296,9 @@ impl booplet_ui_model::backend::Backend for IndexedLive {
     }
     fn search_messages(&self, request: booplet_ui_model::global_search::Request) {
         self.script.borrow_mut().requests.push(request);
+    }
+    fn set_search_active(&self, active: bool) {
+        self.script.borrow_mut().search_active.push(active);
     }
     fn request_context(&self, chat_id: &str, msg_id: &str) {
         self.script
@@ -1784,4 +1789,49 @@ fn a_filter_change_asks_the_index_and_the_continuation_keeps_it() {
     assert_eq!(continuation.after, Some(cursor));
     assert_eq!(continuation.generation, timed.generation);
     assert_eq!(continuation.filters, timed.filters);
+}
+
+#[test]
+fn the_live_backend_is_told_when_the_global_layer_opens_and_closes() {
+    // booplet-8id: the indexer's /messages backfill pauses between pages while
+    // the layer is up. The UI is the one that knows, so it tells the backend.
+    let script = Rc::new(std::cell::RefCell::new(IndexScript::default()));
+    let backend = Rc::new(IndexedLive {
+        script: Rc::clone(&script),
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut rt = runtime(
+        AppState::with_backend_for_test(backend, Some(rx)),
+        1000.0,
+        800.0,
+    );
+    let _tx = tx;
+
+    search(&mut rt, SearchMsg::Open);
+    settle(&mut rt, 3);
+    assert_eq!(
+        script.borrow().search_active.last().copied(),
+        Some(true),
+        "opening the layer pauses the backfill"
+    );
+
+    search(&mut rt, SearchMsg::Close);
+    settle(&mut rt, 3);
+    assert_eq!(
+        script.borrow().search_active.last().copied(),
+        Some(false),
+        "closing it resumes"
+    );
+
+    // Opening the find bar closes the global layer too (the two share a corner),
+    // so it also clears the flag.
+    search(&mut rt, SearchMsg::Open);
+    settle(&mut rt, 3);
+    search(&mut rt, SearchMsg::FindInChat);
+    settle(&mut rt, 3);
+    assert_eq!(
+        script.borrow().search_active.last().copied(),
+        Some(false),
+        "the find bar is not a global search"
+    );
 }
