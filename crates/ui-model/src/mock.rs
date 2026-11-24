@@ -6,14 +6,16 @@
 //! local mutations. That is what keeps the Rune state single-owner and makes the
 //! mock reproducible in a test without a window.
 
-use std::sync::mpsc::Receiver;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::mpsc::{Receiver, Sender, channel};
 
 use booplet_core::classify::ChatType;
 use booplet_core::features::RoomCapabilities;
 use booplet_core::roomlist::preview_line;
 use booplet_core::util::preview_body;
 
-use crate::backend::{Backend, Outgoing};
+use crate::backend::{Backend, BackendEvent, MediaRequest, Outgoing, WakeFn};
 use crate::model::{
     Account, Avatar, Chat, Media, Member, Msg, Network, Reaction, ReplyRef, Tick, inbox_order,
 };
@@ -994,15 +996,26 @@ pub struct MockBackend {
     /// contacts and the existing-DM opens (both reads) and refuses a create,
     /// which is what a read-only live build offers.
     can_start: bool,
+    /// The mock's one media path (booplet-80y): an avatar request is answered
+    /// with a generated fixture PNG through the same event channel a live
+    /// backend uses. Non-avatar requests are ignored, so the mock's procedural
+    /// timeline media stays exactly as it was.
+    media_tx: Sender<BackendEvent>,
+    media_rx: Mutex<Option<Receiver<BackendEvent>>>,
+    waker: Mutex<Option<WakeFn>>,
 }
 
 impl MockBackend {
     /// The realistic 1,000-chat account.
     pub fn new(count: usize) -> Self {
+        let (media_tx, media_rx) = channel();
         MockBackend {
             chats: chats(count),
             accounts: mock_accounts(),
             can_start: true,
+            media_tx,
+            media_rx: Mutex::new(Some(media_rx)),
+            waker: Mutex::new(None),
         }
     }
 
@@ -1060,9 +1073,10 @@ impl MockBackend {
                 .with_dm(c.id.clone());
                 // Half the fixture has a picture and half keeps the initials,
                 // so both avatar paths are reachable in a mock build
-                // (booplet-ta9). The mock has no media transport, so a mock
-                // dialog still paints the initials disc; a live backend fills
-                // the same field from `avatar_url`.
+                // (booplet-ta9). `mock_media` answers the picture requests with
+                // a generated PNG through the normal `Media` event, so the mock
+                // dialog paints a real picture for these and initials for the
+                // rest (booplet-80y).
                 if i % 2 == 0 {
                     contact.with_avatar(Avatar::plain(format!("mxc://beeper.com/contact-{}", c.id)))
                 } else {
@@ -1144,7 +1158,40 @@ impl Backend for MockBackend {
     }
 
     fn take_events(&self) -> Option<Receiver<crate::backend::BackendEvent>> {
-        None
+        self.media_rx
+            .lock()
+            .ok()
+            .and_then(|mut receiver| receiver.take())
+    }
+
+    fn set_waker(&self, waker: WakeFn) {
+        if let Ok(mut slot) = self.waker.lock() {
+            *slot = Some(waker);
+        }
+    }
+
+    /// The mock's media transport: a square avatar request is answered at once
+    /// with a generated fixture PNG, delivered as a `Media` event on the next
+    /// poll exactly as the live adapter's fetch is (booplet-80y). Everything
+    /// else is a no-op: the mock timeline's photos are procedural pixels, not
+    /// blobs.
+    fn request_media(&self, request: MediaRequest) {
+        if !request.spec.avatar || request.spec.mxc.is_empty() {
+            return;
+        }
+        let bytes: Arc<[u8]> = Arc::from(crate::mock_media::avatar_png(&request.spec.mxc));
+        if self
+            .media_tx
+            .send(BackendEvent::Media {
+                key: request.key,
+                bytes,
+            })
+            .is_ok()
+            && let Ok(waker) = self.waker.lock()
+            && let Some(wake) = waker.as_ref()
+        {
+            wake();
+        }
     }
 
     // -- new chat (booplet-k6o) --------------------------------------------

@@ -17,6 +17,7 @@ pub mod live_diff;
 pub mod live_map;
 pub mod media_history;
 pub mod mock;
+pub mod mock_media;
 pub mod model;
 pub mod new_chat;
 pub mod search_history;

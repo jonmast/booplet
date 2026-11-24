@@ -286,7 +286,11 @@ regains focus. The wire protocol and the per-network differences are in
   of guessing.
 - The mock build has per-network fake contacts, half of them linked to existing
   mock DMs, so both branches are testable; it also has a read-only variant for the
-  refusal test. Scenes: `new-chat`, `new-chat-lookup`, plus a light-palette still.
+  refusal test. Contact avatars are real in a mock build too: `ui-model::mock_media`
+  generates a deterministic picture per avatar URI and the mock backend serves it
+  through the normal `Media` event, so only the contacts without one keep the
+  initials (booplet-80y). Scenes: `new-chat`, `new-chat-lookup`, plus a
+  light-palette still.
 - The list draws at most 12 rows (typing narrows it); remote name *search*
   (`/v3/search_users`) is read but the dialog does not call it yet — the resolve
   row covers phone/username lookups.

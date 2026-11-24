@@ -25,6 +25,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `model.rs` | `Chat`, `Msg`, `Network`, `Tick`, `Media`/`MediaSpec`, `LinkPreview`, `InboxFilter`, `AccountState`, `inbox_order` |
 | `backend.rs` | the `Backend` trait and `BackendEvent`/`ChatDiff`: the one channel from the Matrix thread |
 | `mock.rs` | the deterministic 1,000-chat account, timelines, older pages and the event stream |
+| `mock_media.rs` | the mock's one media path (booplet-80y): a deterministic generated PNG for a square avatar request, served as a `BackendEvent::Media` so the new-chat dialog paints contact pictures |
 | `seed.rs` | stable string hashing shared by fixtures and the live adapter (avatar colours) |
 | `fuzzy.rs` | subsequence scoring for the Ctrl+K switcher |
 | `cache.rs` | `BoundedCache` (entry LRU) and `WeightedCache` (byte-weighted LRU) for decoded media |
@@ -386,8 +387,11 @@ square fetch per visible row at `view::new_chat::ROW_AVATAR_PT` through
 `MediaState::plan_contact_avatars`, so a filter change or a reopen paints from the
 shared texture cache and asks for nothing twice; a contact with no picture (or a
 non-mxc URL, which this client does not fetch through a second downloader) keeps
-the seeded initials. The last contact book per account is kept in `AppState`
-across opens and painted while a fresh bridge answer arrives.
+the seeded initials. A mock build serves those avatar requests too: `mock_media`
+generates a deterministic PNG per URI and the mock backend delivers it as a
+normal `Media` event, so the mock dialog shows pictures and the initials are
+visibly the fallback (booplet-80y). The last contact book per account is kept in
+`AppState` across opens and painted while a fresh bridge answer arrives.
 
 **Writes (`live-write`):** `live_write.rs` is the only file that may name the SDK's mutating APIs.
 Its typed surface is `send_text`, `send_reply`, `send_outgoing` (text with `@`

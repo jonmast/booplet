@@ -796,7 +796,7 @@ impl AppState {
     #[cfg(not(feature = "live"))]
     pub fn fixture() -> AppState {
         attachment::picker::note_test_harness();
-        let mut state = Self::with_backend_and_store((Rc::new(MockBackend::small()), None), None);
+        let mut state = Self::with_backend_and_store(mock_backend(12), None);
         state.stream = false;
         // Deterministic: the mock provisioning scan only advances when the
         // binary asks for it, so a test or golden can sit on the QR screen.
@@ -810,8 +810,7 @@ impl AppState {
     #[cfg(not(feature = "live"))]
     pub fn with_mock(count: usize) -> AppState {
         attachment::picker::note_test_harness();
-        let mut state =
-            Self::with_backend_and_store((Rc::new(MockBackend::new(count)), None), None);
+        let mut state = Self::with_backend_and_store(mock_backend(count), None);
         state.stream = false;
         state.wizard.auto_scan = false;
         state
@@ -847,8 +846,7 @@ impl AppState {
     #[cfg(not(feature = "live"))]
     pub fn with_mock_and_store(count: usize, path: std::path::PathBuf) -> AppState {
         attachment::picker::note_test_harness();
-        let mut state =
-            AppState::with_backend_and_store((Rc::new(MockBackend::new(count)), None), Some(path));
+        let mut state = AppState::with_backend_and_store(mock_backend(count), Some(path));
         state.stream = false;
         state.wizard.auto_scan = false;
         state
@@ -3248,7 +3246,7 @@ impl AppState {
     /// skips what is in flight or already failed, and the texture cache skips
     /// what is resident, which is what makes a filter change or a reopen instant.
     pub(crate) fn plan_new_chat_avatars(&mut self) {
-        if !self.backend.is_live() || !self.new_chat.open {
+        if !self.new_chat.open {
             return;
         }
         let rows: Vec<(String, Avatar)> = self
@@ -5452,11 +5450,22 @@ fn choose_backend() -> Choice {
 
 #[cfg(not(feature = "live"))]
 fn choose_backend() -> Choice {
+    let (backend, events) = mock_backend(mock_chat_count());
     Choice {
-        backend: Rc::new(MockBackend::new(mock_chat_count())),
-        events: None,
+        backend,
+        events,
         live_error: None,
     }
+}
+
+/// The mock account with its media event channel (booplet-80y): the same
+/// `BackendEvent::Media` → `MediaLoaded` path a live avatar uses, so the mock's
+/// contact pictures decode and paint instead of stopping at the initials disc.
+#[cfg(not(feature = "live"))]
+fn mock_backend(count: usize) -> (Rc<dyn Backend>, Option<Receiver<BackendEvent>>) {
+    let backend: Rc<dyn Backend> = Rc::new(MockBackend::new(count));
+    let events = backend.take_events();
+    (backend, events)
 }
 
 /// The live adapter's stand-in before `warm_start` runs, and the empty backend

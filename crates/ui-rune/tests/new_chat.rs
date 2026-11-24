@@ -26,6 +26,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 fn runtime(state: AppState) -> Runtime<AppState> {
+    let mut state = state;
+    state.attach_waker(Arc::new(|| {}));
     let mut rt = Runtime::new(state, view, (1200.0, 900.0), Env::new(true, 1.0));
     rt.on_key = Some(booplet_rune::input::on_key);
     rt.poll = Some(booplet_rune::input::poll);
@@ -500,11 +502,14 @@ fn a_cached_contact_avatar_is_not_requested_again_on_reopen() {
 fn the_mock_contact_book_mixes_bridge_avatars_and_initials() {
     // The fixture half of booplet-ta9: some contacts carry an avatar URI and
     // some do not, so both the picture path and the initials fallback are
-    // reachable. The mock has no media transport, so the dialog paints the
-    // initials disc until a live backend's bytes arrive; the row and its
-    // avatar element still mount for every contact.
+    // reachable. booplet-80y gives the mock a small media path: the avatar URI
+    // is answered with a generated fixture PNG through the normal Media event,
+    // so the picture mounts and the initials stay the exception.
     let mut rt = runtime(AppState::with_mock(12));
     open_dialog(&mut rt);
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
     let contacts: Vec<Contact> = rt
         .state
         .new_chat
@@ -520,15 +525,28 @@ fn the_mock_contact_book_mixes_bridge_avatars_and_initials() {
         contacts.iter().any(|c| c.avatar.is_none()),
         "and one keeps the initials"
     );
+    let mut pictured = 0;
     for contact in contacts {
         assert!(
             present(&rt, NewChatRowKey::new(&contact.id).as_str()),
             "the row mounts for {}",
             contact.name
         );
-        assert!(
-            !present(&rt, NewChatAvatarKey::new(&contact.id).as_str()),
-            "the mock has no bytes, so the initials disc is what renders"
-        );
+        let painted = present(&rt, NewChatAvatarKey::new(&contact.id).as_str());
+        if contact.avatar.is_some() {
+            assert!(
+                painted,
+                "the mock serves {}'s generated picture",
+                contact.name
+            );
+            pictured += 1;
+        } else {
+            assert!(
+                !painted,
+                "{} has no picture and keeps the initials disc",
+                contact.name
+            );
+        }
     }
+    assert!(pictured > 0, "at least one fixture picture was painted");
 }
