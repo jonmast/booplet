@@ -67,7 +67,7 @@ through the row's `on_secondary_press`, so pointer and keyboard cannot drift.
 | Open media / save a file | **Ctrl+Shift+O** — a picture/video/sticker opens the lightbox; a voice note plays/pauses; a file attachment saves through the same handler as its card (booplet-x0u.2) |
 | Save a file attachment from the menu | **Ctrl+Shift+M**, arrow to **Save file**, Return (the item appears only on a file message) |
 | Open the first link | **Ctrl+Shift+H** |
-| Leave a live search window / page newer | **Escape** returns to the live tail with the composer writable; **Ctrl+Shift+N** (or the banner's **Newer** button) pages toward the newest messages without leaving the window; the affordance retires at the room's newest event (booplet-38b) |
+| Leave a live search window / page newer | **Escape** returns to the live tail with the composer writable; **Ctrl+Shift+N** (or the banner's **Newer** button) pages toward the newest messages without leaving the window; the affordance retires at the room's newest event (booplet-38b). The floating pill says **Newest here** and, pressed at the window's bottom, pages forward too (booplet-us9) |
 | Jump to a reply's original | Tab to the reply quote (a button) and press |
 | Message menu items | Tab/focus group; a disabled item's name carries the reason (`Tip::tip_blocked`) |
 
@@ -118,7 +118,7 @@ selected-message menu and Tab-visible inline buttons, not made groups.
 | `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); the attachments menu (first item focused, arrows, Return stages a file, Escape returns to the composer); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, forward, reply+send, copy, open media, save a selected file, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
 | `tests/timeline_menu.rs` | The message menu's items per message kind, including **Save file** on a file (arrows reach it, Return runs the shared save handler), and the pointer/keyboard menu paths agreeing |
 | `tests/keys_shortcuts.rs` | Every chord parses and dispatches on Linux **and** macOS; every action applies; every chord presses through the runtime; no chord is bound twice where both rows can apply; the field's own chords stay in the field |
-| `tests/search.rs` | A live `/context` window is read-only with a banner; Escape closes the find bar, then a menu, then the window, one per press; Back to latest restores a writable composer; Ctrl+Shift+N pages toward the tail and retires the affordance at the room's newest event |
+| `tests/search.rs` | A live `/context` window is read-only with a banner; Escape closes the find bar, then a menu, then the window, one per press; Back to latest restores a writable composer; Ctrl+Shift+N pages toward the tail and retires the affordance at the room's newest event; the floating pill says **Newest here** and pages forward when pressed at the window's bottom (booplet-us9) |
 | `tests/layout.rs` | The compact chat keeps the message-menu chord (the page is not a modal) |
 
 ## Manual check (user)

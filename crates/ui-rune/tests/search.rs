@@ -17,8 +17,8 @@ use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::keys::{
     BackToLatestKey, ContextBannerKey, ContextNewerKey, FindAllKey, FindBarKey, FindCloseKey,
     FindCountKey, FindEmptyKey, FindHitKey, FindInputKey, FindMarkKey, FindMoreKey, FindNextKey,
-    FindProgressKey, FindStopKey, MessageRowKey, SearchEmptyKey, SearchFilterKey, SearchInputKey,
-    SearchKey, SearchRowKey, TimelineKey,
+    FindProgressKey, FindStopKey, LatestKey, MessageRowKey, SearchEmptyKey, SearchFilterKey,
+    SearchInputKey, SearchKey, SearchRowKey, TimelineKey,
 };
 use booplet_rune::search_state::{ChatKind, HistoryState, Row, SearchMsg, TimeRange};
 use booplet_rune::view::search::{FIND_ROWS, FIND_ROWS_SHORT};
@@ -77,6 +77,12 @@ fn chord(rt: &mut Runtime<AppState>, key: Key) {
 
 fn rect(rt: &Runtime<AppState>, key: &str) -> Option<[f32; 4]> {
     rt.presented(key).map(|p| p.0)
+}
+
+fn has_text(rt: &Runtime<AppState>, text: &str) -> bool {
+    rt.elements()
+        .into_iter()
+        .any(|e| e.text.as_deref() == Some(text))
 }
 
 fn click(rt: &mut Runtime<AppState>, key: &str) -> bool {
@@ -1067,6 +1073,88 @@ fn forward_paging_from_a_context_window_reaches_the_tail() {
             .any(|t| t.text.contains("newest messages")),
         "the key says why it did nothing"
     );
+}
+
+/// booplet-us9: a context window's floating pill names the window's newest
+/// ("Newest here", not the live tail's "Latest") and, pressed at the window's
+/// bottom, asks for the next forward page. The live timeline keeps "Latest".
+#[test]
+fn the_context_pill_says_newest_here_and_pages_forward_at_the_bottom() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let calls = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let backend = Rc::new(ForwardingLive {
+        newer: calls.clone(),
+    });
+    let mut rt = runtime(
+        AppState::with_backend_for_test(backend, Some(rx)),
+        1000.0,
+        800.0,
+    );
+    let chat = rt.state.selected.clone();
+    tx.send(BackendEvent::TimelineContext {
+        chat_id: chat.clone(),
+        target: "$target".into(),
+        rows: vec![Msg::new(
+            "$target",
+            "Maya",
+            "we booked the table",
+            false,
+            20,
+        )],
+    })
+    .expect("the event channel is open");
+    settle(&mut rt, 6);
+
+    // At the window's bottom (`show_latest` false) the pill is still mounted
+    // because a newer page exists, and it names this window's newest message.
+    rt.state.show_latest = false;
+    rt.invalidate();
+    settle(&mut rt, 2);
+    assert!(
+        rect(&rt, LatestKey::raw().as_str()).is_some(),
+        "the context pill stays at the window's bottom"
+    );
+    assert!(has_text(&rt, "Newest here"), "the pill names the window");
+    assert!(!has_text(&rt, "Latest"), "not the live tail's label");
+
+    assert!(
+        click(&mut rt, LatestKey::raw().as_str()),
+        "the pill is pressable"
+    );
+    settle(&mut rt, 2);
+    assert_eq!(
+        calls.borrow().len(),
+        1,
+        "pressing it at the bottom pages forward"
+    );
+    assert_eq!(calls.borrow()[0].0, chat);
+
+    // Once the window holds the room's newest event there is nothing newer to
+    // ask for, so the pill retires at the bottom.
+    tx.send(BackendEvent::TimelineEnd {
+        chat_id: chat,
+        at_end: true,
+    })
+    .expect("the event channel is open");
+    settle(&mut rt, 40);
+    assert!(
+        rect(&rt, LatestKey::raw().as_str()).is_none(),
+        "no pill at the window's tail"
+    );
+
+    // A normal timeline keeps the existing label and behaviour: the helper is
+    // the one source for both, and at rest (no context, not scrolled up) no
+    // pill is mounted.
+    assert_eq!(
+        booplet_rune::view::timeline::latest_pill_text(false),
+        "Latest"
+    );
+    assert_eq!(
+        booplet_rune::view::timeline::latest_pill_text(true),
+        "Newest here"
+    );
+    let normal = runtime(AppState::fixture(), 1000.0, 800.0);
+    assert!(!has_text(&normal, "Newest here"));
 }
 
 /// A live-like backend that records forward-page requests (the fake is the

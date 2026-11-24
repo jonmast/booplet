@@ -271,8 +271,10 @@ latest** banner and keeps the composer read-only; the mock pages back to the hit
 is a layer (`Layer::Context`), so it returns to the newest messages and a writable composer, and
 **Ctrl+Shift+N** (or the banner's **Newer** button) pages the window toward the tail with
 `Backend::request_newer`; `BackendEvent::TimelineEnd` retires that affordance once the room's
-newest event is loaded (booplet-38b). The walk and its batch shape are the seam the global index
-(booplet-2th) backfills with.
+newest event is loaded (booplet-38b). The floating scroll pill in a context window is labelled
+**Newest here** (not the live tail's **Latest**) and, pressed at the window's bottom, asks for
+the next forward page instead of only scrolling (booplet-us9). The walk and its batch shape are
+the seam the global index (booplet-2th) backfills with.
 
 **Global search (Ctrl+Shift+F; booplet-2th):** chats are matched by name and preview in memory.
 Messages in chats that are not open come from a persistent local index in `booplet-core`

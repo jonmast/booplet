@@ -261,6 +261,13 @@ fn context_banner(s: &AppState, sk: &Skin) -> El {
     )
 }
 
+/// The floating pill's visible text. The live tail says "Latest"; a context
+/// window (a search hit's surroundings) names its own newest message instead, so
+/// it cannot be mistaken for the room's live tail (booplet-us9).
+pub fn latest_pill_text(in_context: bool) -> &'static str {
+    if in_context { "Newest here" } else { "Latest" }
+}
+
 pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
     let viewport_key = TimelineKey::new(&s.selected);
 
@@ -380,7 +387,13 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
         );
     }
 
-    if s.show_latest {
+    // A context window keeps the pill at its bottom while a newer page exists:
+    // the pill is how a keyboard or pointer reader asks for the next page once
+    // the loaded window is on screen (booplet-us9). A normal timeline shows it
+    // only when the reader has scrolled away from the newest message.
+    let in_context = s.context_hit.is_some();
+    let show_pill = s.show_latest || (in_context && !s.context_at_end);
+    if show_pill {
         let viewport_key_for_latest = viewport_key.clone();
         body = body.child(
             el().key(LatestKey::raw())
@@ -399,7 +412,11 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
                 .center()
                 .press_scale(0.95)
                 .hover(sk.hover)
-                .label("Jump to latest")
+                .label(if in_context {
+                    "Newest in this window"
+                } else {
+                    "Jump to latest"
+                })
                 .transition(motion::latest_pill())
                 .child(
                     row()
@@ -407,13 +424,20 @@ pub fn conversation(s: &AppState, sk: &Skin, wide: bool, max_w: f32) -> El {
                         .items_center()
                         .child(text("↓").font(TextStyle::new(12.0, 600.0)).color(sk.dim))
                         .child(
-                            text("Latest")
+                            text(latest_pill_text(in_context))
                                 .font(TextStyle::new(11.5, 550.0))
                                 .color(sk.dim),
                         ),
                 )
-                .on_press_tx(move |_s: &mut AppState, tx: &mut Tx| {
-                    tx.scroll_to_bottom(viewport_key_for_latest.as_str());
+                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                    // At the bottom of a context window there is nothing to
+                    // scroll to: ask for the next forward page instead. Scrolled
+                    // up, the first press still jumps to the window's bottom.
+                    if s.context_hit.is_some() && !s.show_latest {
+                        s.update(crate::app::AppMsg::LoadNewer, tx);
+                    } else {
+                        tx.scroll_to_bottom(viewport_key_for_latest.as_str());
+                    }
                 }),
         );
     }
