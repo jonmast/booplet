@@ -1696,8 +1696,15 @@ impl AppState {
                 self.completion.close();
                 if self.attach_menu {
                     self.picker.open = false;
+                    // The menu is a focused layer: its first item takes focus, so
+                    // arrows rove the kinds and Space/Return stage one without a
+                    // pointer. `when_shown`: it mounts this commit (booplet-x0u.4).
+                    tx.focus_when_shown(crate::keys::AttachOptionKey::new("0").as_str(), true);
+                } else {
+                    // Escape (the layer) and a second press both land here, so a
+                    // closed menu always hands the keyboard back to the composer.
+                    self.focus_composer(tx);
                 }
-                self.focus_composer(tx);
             }
             AppMsg::StageAttach(kind) => self.stage_attach(kind, tx),
             AppMsg::RemoveAttach => {

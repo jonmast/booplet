@@ -81,7 +81,7 @@ Their keyboard path is the selected message plus its bar/menu/chords.
 | Send / newline / undo / select all / copy | Enter, Shift+Enter, Ctrl+Z, Ctrl+A, Ctrl+C (the field's own; unchanged) |
 | Emoji picker | Tab to the emoji button, Space; typing filters, arrows move, Enter inserts, Tab also inserts, Escape closes |
 | `:shortcode:` / `@` pickers | arrows, Enter/Tab, Escape (unchanged) |
-| Attachments | Tab to the attach button, Space opens the menu; its rows are buttons (focus placement is booplet-x0u.4) |
+| Attachments | Tab to the attach button, Space opens the menu; its first kind takes focus, arrows rove, Return stages it, Escape closes the menu and returns to the composer (booplet-x0u.4) |
 | Send button | A Tab stop and a button (`composer-send`) |
 | Escape | One layer per press, topmost first (`shortcuts::layers`); the message menu and the reaction picker are two layers, so one press each |
 | Dialogs / settings / wizard / switcher / lightbox | Rune modals trap focus and restore it to the opener on close; Escape dismisses one layer (`El::modal` and the layer stack) |
@@ -100,7 +100,6 @@ Rune itself also warns (debug builds) about an unnamed focusable control.
 |---|---|
 | booplet-x0u.2 | A **file attachment** card's save/open is pointer-only; Ctrl+Shift+O toasts |
 | booplet-x0u.3 | **Voice-note** seeking and original download in the lightbox are pointer-only |
-| booplet-x0u.4 | The **attachments menu** does not take focus when it opens |
 | booplet-x0u.5 | **macOS** has not had a real-session pass (⌘ spellings, ring contrast, VoiceOver) |
 | booplet-x0u.6 | Shortcuts are **not user-remappable** (ux-spec parity) |
 
@@ -116,7 +115,7 @@ selected-message menu and Tab-visible inline buttons, not made groups.
 
 | File | What it proves |
 |---|---|
-| `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, forward, reply+send, copy, open media, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
+| `tests/keyboard.rs` | Tab/Shift+Tab order and the focus ring; Space/Return on a focused button; the chat menu (Menu, arrows, Return, Escape, focus return); the attachments menu (first item focused, arrows, Return stages a file, Escape returns to the composer); Ctrl+U / Ctrl+Shift+E / Ctrl+Shift+U; message selection, menu reaction, forward, reply+send, copy, open media, Escape layering; a name on every Tab stop; settings/switcher focus trap and restore; the pointer-free acceptance run |
 | `tests/keys_shortcuts.rs` | Every chord parses and dispatches on Linux **and** macOS; every action applies; every chord presses through the runtime; no chord is bound twice where both rows can apply; the field's own chords stay in the field |
 | `tests/search.rs` | A live `/context` window is read-only with a banner; Escape closes the find bar, then a menu, then the window, one per press; Back to latest restores a writable composer; Ctrl+Shift+N pages toward the tail and retires the affordance at the room's newest event |
 | `tests/layout.rs` | The compact chat keeps the message-menu chord (the page is not a modal) |
@@ -136,3 +135,6 @@ selected-message menu and Tab-visible inline buttons, not made groups.
    picture; Ctrl+Shift+R replies; Enter sends.
 5. Ctrl+, opens Settings; Tab stays inside; Escape returns to the draft.
 6. Ctrl+Shift+T flips light/dark.
+7. Tab to the attach button and press Space: the menu's first kind takes focus;
+   ↓ roves, Return stages the file, and reopening then Escape returns the
+   keyboard to the composer.

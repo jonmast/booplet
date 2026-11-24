@@ -478,6 +478,9 @@ fn attach_menu(s: &AppState, sk: &Skin) -> El {
         // composer's leading edge, above the attach button.
         .offset(8.0, 0.0)
         .transition(motion::pop_in(0.94))
+        // Arrows rove the kinds, Space/Return stage the focused one (a menu,
+        // not a list); `ToggleAttach` focuses the first item on open.
+        .focus_group()
         .child(
             row()
                 .w_full()

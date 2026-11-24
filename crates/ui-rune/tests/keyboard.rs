@@ -10,8 +10,9 @@
 //! layout order, a keyboard-focused control draws the visible ring
 //! (`Cx::focus_ring`), and Space/Return press it.
 
-use booplet_rune::app::AppState;
-use booplet_rune::keys::{ChatListKey, InboxSearchKey};
+use booplet_rune::app::{AppMsg, AppState};
+use booplet_rune::compose_mode::AttachKind;
+use booplet_rune::keys::{AttachOptionKey, ChatListKey, ComposerKey, InboxSearchKey};
 use booplet_rune::view;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
 
@@ -484,6 +485,49 @@ fn escape_closes_the_message_menu_one_layer_at_a_time() {
     assert!(rt.state.menus.message.is_some());
     press(&mut rt, Key::Escape, Mods::default());
     assert!(rt.state.menus.message.is_none(), "one layer per Escape");
+}
+
+/// booplet-x0u.4: the attachments menu is a focused layer. Opening it puts
+/// focus on its first kind, the arrows rove the kinds, Return stages the
+/// focused one, and Escape closes one layer and hands the keyboard back to the
+/// composer. No pointer event touches the menu.
+#[test]
+fn the_attachments_menu_takes_focus_and_returns_it() {
+    let mut rt = runtime(1000.0, 800.0);
+    rt.update(|s, tx| s.update(AppMsg::ToggleAttach, tx));
+    rt.frame(1.0 / 60.0);
+    assert!(rt.state.attach_menu, "the menu is open");
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some(AttachOptionKey::new("0").as_str()),
+        "the first kind takes focus when the menu opens"
+    );
+
+    press(&mut rt, Key::Down, Mods::default());
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some(AttachOptionKey::new("1").as_str()),
+        "the arrows rove the menu's items"
+    );
+
+    // Return on the focused kind is the whole keyboard attach path.
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(!rt.state.attach_menu, "Return stages the focused kind");
+    let staged = rt.state.staged.as_ref().expect("the file is staged");
+    assert_eq!(staged.kind, AttachKind::File);
+    assert_eq!(staged.name, "attach-notes.pdf");
+
+    // Reopen and Escape: one layer closes and the composer gets the keyboard.
+    rt.update(|s, tx| s.update(AppMsg::ToggleAttach, tx));
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.attach_menu, "Escape closes the menu");
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some(ComposerKey::raw().as_str()),
+        "focus returns to the composer"
+    );
+    assert!(rt.state.composer.focused);
 }
 
 #[test]
