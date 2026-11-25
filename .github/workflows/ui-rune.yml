@@ -1,8 +1,8 @@
 # CI for the Rune port (package P9).
 #
 # What runs, and why it is split:
-#   gates       the cheap always-run checks: the vendored-Rune pin/integrity gate and the
-#               read-only/live-write gate. No build, no display.
+#   gates       the cheap always-run checks: the vendored-Rune pin/integrity gate, the
+#               read-only/live-write gate and the orphan-module gate. No build, no display.
 #   build       `cargo build --locked --offline -p booplet-rune` in the repo's nix devshell,
 #               plus proof that building Rune never touched the network: `cargo fetch` may fill
 #               the crates.io cache, and the build must leave `~/.cargo/git/checkouts/rune-*`
@@ -74,18 +74,23 @@ env:
 
 jobs:
   gates:
-    name: pin + read-only gates
+    name: pin + read-only + module gates
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: ripgrep (scripts/check-readonly.sh greps with rg)
         run: command -v rg >/dev/null || { sudo apt-get update && sudo apt-get install -y ripgrep; }
-      # No devshell needed: both gates are text/checksum checks.
+      # No devshell needed: these are text/checksum checks.
       - name: Rune pin, vendored-source integrity and live-write gate
         run: |
           scripts/qa/check-rune-pin.sh
           scripts/check-readonly.sh
+      # A split that forgets a `mod` declaration leaves its file uncompiled, so
+      # moved tests vanish without a red build (booplet-8zm).
+      - name: every crates/*/src file is declared by a mod
+        run: |
+          scripts/qa/check-orphan-modules.sh
 
   build:
     name: build (locked, offline, vendored Rune)

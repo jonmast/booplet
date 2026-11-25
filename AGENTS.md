@@ -18,6 +18,9 @@ cargo fmt --check
 cargo test --workspace
 cargo clippy --workspace --all-targets
 scripts/check-readonly.sh
+# Every crates/*/src file must be declared by a `mod`; a file a split forgot to
+# declare is never compiled and its tests vanish silently (booplet-8zm).
+scripts/qa/check-orphan-modules.sh
 # The composer's live-write unit tests: `--workspace` compiles the hand-offs out.
 cargo test -p booplet-rune --features live-write --lib
 ```

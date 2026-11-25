@@ -17,7 +17,9 @@ scripts/qa/rune-idle.sh 60     # idle CPU of a real window in a private headless
   (`lib.sh` `qa_sandbox_home`), so it never reads or writes the developer's real
   dotfiles or stores.
 - **Text/layout gates:** `check-element-keys.sh` and `check-text-input.sh` are
-  run by `rune-snap.sh` and CI.
+  run by `rune-snap.sh` and CI. `check-orphan-modules.sh` is the split guard: a
+  source file no `mod` declares is never compiled, so moved tests silently leave
+  the run (booplet-8zm); it is text-only, so CI's gates job runs it too.
 - **Read-only gates:** `scripts/check-readonly.sh` and
   `scripts/qa/check-rune-pin.sh`; `check-sync-retention.sh` is the live CLI
   retention check and needs a logged-in session.

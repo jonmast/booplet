@@ -49,6 +49,11 @@ constraints live in [PLAN.md](../PLAN.md); build/check commands in [AGENTS.md](.
   `live-write` on. `cargo test --workspace` compiles the composer's live hand-offs out, so a
   change to the send path can break them while every default-build gate stays green
   (booplet-3fl). CI's tests job runs the same script.
+- `scripts/qa/check-orphan-modules.sh` walks the module tree from `src/lib.rs`,
+  `src/main.rs` and `src/bin/**` and fails if any `.rs` under `crates/*/src` has no `mod`
+  declaration. A mechanical split that forgets one leaves that file uncompiled, and the tests
+  it holds disappear from the run without a red build (booplet-8zm). Text-only; CI's gates job
+  runs it.
 
 ## "If it compiles, it works"
 

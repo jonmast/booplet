@@ -74,6 +74,7 @@ light_snap() {
 
 scripts/qa/check-text-input.sh
 scripts/qa/check-element-keys.sh
+scripts/qa/check-orphan-modules.sh
 
 # The responsive matrix: narrow (400), at the breakpoint (700), desktop (1000)
 # and wide (1400), at 1x, 1.5x and 2x. WIDE_AT is 700 (sidebar 320 + chat 380;
