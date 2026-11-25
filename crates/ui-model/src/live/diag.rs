@@ -1,8 +1,6 @@
 //! Diagnostics for the live adapter (booplet-wz9): the opt-in timeline trace
 //! and the short room/clock labels a trace line uses.
 
-use super::*;
-
 /// `BOOPLET_TIMELINE_TRACE=1` prints per-room timeline diagnostics (counts,
 /// timestamps, hashed room ids only — never bodies or names).
 pub(crate) fn trace(args: std::fmt::Arguments<'_>) {

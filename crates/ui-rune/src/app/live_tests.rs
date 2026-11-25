@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::wizard::{Layer, SheetKind, SignInStage};
 use booplet_ui_model::backend::AuthRequest;
