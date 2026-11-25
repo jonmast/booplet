@@ -19,8 +19,8 @@ use super::*;
 
 /// The loaded textures and the requests behind them. One per app.
 pub struct MediaState {
-    requests: MediaRequests,
-    textures: WeightedCache<Image>,
+    pub(super) requests: MediaRequests,
+    pub(super) textures: WeightedCache<Image>,
     /// Rune's content-addressed decoder. `None` until `AppSpec::setup` hands it
     /// the app's waker (a test can attach one with a no-op waker).
     decoder: Option<ImageCache>,
@@ -36,7 +36,7 @@ pub struct MediaState {
     /// extended window still wanted them. Re-asking on the next plan would
     /// fetch → evict → fetch forever; the key is asked for again once it
     /// leaves the window, or the moment it becomes visible.
-    deferred: HashSet<String>,
+    pub(super) deferred: HashSet<String>,
     /// Some cached entry's real decoded size is not known yet: Rune's worker
     /// finished the bytes but may still be decoding. The frame poll re-weighs
     /// until every entry is settled.

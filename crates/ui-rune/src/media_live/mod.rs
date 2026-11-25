@@ -152,5 +152,8 @@ pub fn link_px() -> u32 {
 mod plan;
 mod state;
 
+#[cfg(test)]
+mod tests;
+
 pub use plan::{MediaRequests, Plan};
 pub use state::MediaState;
