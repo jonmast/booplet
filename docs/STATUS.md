@@ -4,7 +4,7 @@ What works today, what was measured on the live account, and the known limits.
 This is a snapshot, not a log: history is `git log`, open work is Beads
 (`bd ready`, `bd list --status open`).
 
-Last verified 2026-11-24 (booplet-wm1, booplet-kz1, booplet-qql).
+Last verified 2026-11-24 (booplet-wm1, booplet-kz1, booplet-qql, booplet-nhu, booplet-x0u.6).
 
 ## Current shape
 
@@ -522,12 +522,18 @@ and the scripted run is `crates/ui-rune/tests/keyboard.rs`).
 - **Composer:** Tab to the attach button and Space opens the attachments menu
   focused on its first kind; arrows rove, Return stages, Escape returns to the
   composer (booplet-x0u.4).
+- **Remapping:** Settings → **Shortcuts** lists every action with its chord(s);
+  **Change** captures one new chord, a chord another action that can be active
+  at the same time already owns is refused with that action named, and **Reset**
+  / **Reset all** restore the defaults. Remaps live in `ui-settings.json`
+  (`shortcuts`, a `#[serde(default)]` field, so no schema bump; an unknown id in
+  a stored file is ignored with a log line). The sheet, the search row's keycap
+  and dispatch read the same `Keymap` overlay (booplet-x0u.6).
 - **Layers:** the settings surface, switcher, new-chat dialog, wizard, lightbox,
   source sheet and help sheet are Rune modals: focus is trapped while they are up
   and returns to the opener on close, and Escape closes exactly one layer per
   press (the message menu and the reaction picker are separate layers).
-- **Open:** macOS needs a real session pass (x0u.5), and bindings are not
-  user-remappable (x0u.6).
+- **Open:** macOS needs a real session pass (x0u.5).
 
 ## Known limits
 

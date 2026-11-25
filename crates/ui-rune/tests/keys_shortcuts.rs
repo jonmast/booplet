@@ -744,8 +744,8 @@ fn prepare_runtime(rt: &mut Runtime<AppState>, when: When, action: Action) {
 
 #[test]
 fn the_help_sheet_reads_the_table_in_each_platforms_spelling() {
-    let linux = shortcuts::help_rows(KeyPlatform::Linux);
-    let mac = shortcuts::help_rows(KeyPlatform::Mac);
+    let linux = shortcuts::help_rows(&shortcuts::Keymap::default(), KeyPlatform::Linux);
+    let mac = shortcuts::help_rows(&shortcuts::Keymap::default(), KeyPlatform::Mac);
     let keys = |rows: &[(shortcuts::Group, Vec<shortcuts::HelpRow>)], title: &str| {
         rows.iter()
             .flat_map(|(_, rows)| rows.iter())
@@ -871,8 +871,8 @@ fn the_platforms_do_not_share_a_command_modifier() {
         Some(Action::Recent(-1))
     );
     // The macOS spelling of the table's primary rows is ⌘, the Linux one Ctrl.
-    let mac = shortcuts::help_rows(KeyPlatform::Mac);
-    let linux = shortcuts::help_rows(KeyPlatform::Linux);
+    let mac = shortcuts::help_rows(&shortcuts::Keymap::default(), KeyPlatform::Mac);
+    let linux = shortcuts::help_rows(&shortcuts::Keymap::default(), KeyPlatform::Linux);
     let label = |rows: &[(shortcuts::Group, Vec<shortcuts::HelpRow>)], title: &str| {
         rows.iter()
             .flat_map(|(_, r)| r.iter())

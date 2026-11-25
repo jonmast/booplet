@@ -7,6 +7,14 @@
 //! `tests/keys_shortcuts.rs` presses every chord on both platform mappings and
 //! asserts the resulting state.
 //!
+//! [`ROWS`] holds the *defaults*. A user's remaps live in a [`Keymap`] (persisted
+//! in the settings store, booplet-x0u.6) and every reader — [`action_for_on`],
+//! [`help_rows`], the search row's keycap and the Shortcuts page — overlays it,
+//! so there is still one effective table and no second list to drift. The page's
+//! "press a new chord" mode goes through [`capture`], [`chord_literal`] and
+//! [`conflict`]; a chord another row that can be active at the same time already
+//! owns is refused with that row's name.
+//!
 //! Two rules keep the table honest:
 //!
 //! * A row's [`When`] says where it applies. [`When::Field`] rows are the message
@@ -22,11 +30,197 @@
 //!   [`Action::CloseLayer`] row is the fallback path (and the one the wizard's
 //!   Escape layering has always used).
 
+use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, KeyPlatform, Keybind, Mods, Tx};
 
 use crate::app::{AppMsg, AppState};
+
+/// A row's stable name in a stored settings file (booplet-x0u.6).
+///
+/// Storage names a *row*, not an action: `Action::Field` appears five times and
+/// `Action::ChatAt` nine, and a user's remap has to land on one line of the
+/// sheet. The kebab strings are the wire format; a renamed Rust variant changes
+/// nothing a file says. [`ShortcutId::parse`] is the one checked reader, and an
+/// id this build does not know is ignored (with a log line) rather than failing
+/// the whole store.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShortcutId {
+    SwitcherPrev,
+    SwitcherNext,
+    SwitcherAccept,
+    NewChatPrev,
+    NewChatNext,
+    NewChatAccept,
+    ForwardPrev,
+    ForwardNext,
+    ForwardAccept,
+    ForwardAcceptAll,
+    CloseLayer,
+    MessageMenu,
+    Switch,
+    FindInChat,
+    GlobalSearch,
+    Help,
+    CycleNext,
+    CyclePrev,
+    RecentNext,
+    RecentPrev,
+    UnreadNext,
+    UnreadPrev,
+    FocusInbox,
+    ArchiveCurrent,
+    ArchiveSpace,
+    JumpUnread,
+    ArchiveAllRead,
+    MarkUnread,
+    CompactBack,
+    Chat1,
+    Chat2,
+    Chat3,
+    Chat4,
+    Chat5,
+    Chat6,
+    Chat7,
+    Chat8,
+    Chat9,
+    PageUp,
+    PageDown,
+    Top,
+    Bottom,
+    SelectPrev,
+    SelectNext,
+    MessageActions,
+    ReplyLast,
+    CopySelected,
+    OpenMedia,
+    SaveSelected,
+    OpenLink,
+    Newer,
+    FieldSend,
+    FieldNewline,
+    FieldUndo,
+    FieldSelectAll,
+    FieldClipboard,
+    ToggleTheme,
+    Settings,
+    CloseWindow,
+    Quit,
+}
+
+impl ShortcutId {
+    /// Every id, in table order: the settings page lists the same order the
+    /// sheet does.
+    pub const ALL: [ShortcutId; 60] = [
+        ShortcutId::SwitcherPrev,
+        ShortcutId::SwitcherNext,
+        ShortcutId::SwitcherAccept,
+        ShortcutId::NewChatPrev,
+        ShortcutId::NewChatNext,
+        ShortcutId::NewChatAccept,
+        ShortcutId::ForwardPrev,
+        ShortcutId::ForwardNext,
+        ShortcutId::ForwardAccept,
+        ShortcutId::ForwardAcceptAll,
+        ShortcutId::CloseLayer,
+        ShortcutId::MessageMenu,
+        ShortcutId::Switch,
+        ShortcutId::FindInChat,
+        ShortcutId::GlobalSearch,
+        ShortcutId::Help,
+        ShortcutId::CycleNext,
+        ShortcutId::CyclePrev,
+        ShortcutId::RecentNext,
+        ShortcutId::RecentPrev,
+        ShortcutId::UnreadNext,
+        ShortcutId::UnreadPrev,
+        ShortcutId::FocusInbox,
+        ShortcutId::ArchiveCurrent,
+        ShortcutId::ArchiveSpace,
+        ShortcutId::JumpUnread,
+        ShortcutId::ArchiveAllRead,
+        ShortcutId::MarkUnread,
+        ShortcutId::CompactBack,
+        ShortcutId::Chat1,
+        ShortcutId::Chat2,
+        ShortcutId::Chat3,
+        ShortcutId::Chat4,
+        ShortcutId::Chat5,
+        ShortcutId::Chat6,
+        ShortcutId::Chat7,
+        ShortcutId::Chat8,
+        ShortcutId::Chat9,
+        ShortcutId::PageUp,
+        ShortcutId::PageDown,
+        ShortcutId::Top,
+        ShortcutId::Bottom,
+        ShortcutId::SelectPrev,
+        ShortcutId::SelectNext,
+        ShortcutId::MessageActions,
+        ShortcutId::ReplyLast,
+        ShortcutId::CopySelected,
+        ShortcutId::OpenMedia,
+        ShortcutId::SaveSelected,
+        ShortcutId::OpenLink,
+        ShortcutId::Newer,
+        ShortcutId::FieldSend,
+        ShortcutId::FieldNewline,
+        ShortcutId::FieldUndo,
+        ShortcutId::FieldSelectAll,
+        ShortcutId::FieldClipboard,
+        ShortcutId::ToggleTheme,
+        ShortcutId::Settings,
+        ShortcutId::CloseWindow,
+        ShortcutId::Quit,
+    ];
+
+    /// The string a store writes for this id (the serde name, so the enum is
+    /// the only mapping).
+    pub fn id(self) -> String {
+        serde_json::to_value(self)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default()
+    }
+
+    /// The id a stored string names. The serde enum above is the single
+    /// mapping; this is the tolerant read the store uses, so one unknown id
+    /// does not fail the whole file.
+    pub fn parse(text: &str) -> Option<ShortcutId> {
+        serde_json::from_value(serde_json::Value::String(text.to_owned())).ok()
+    }
+
+    /// The row this id names.
+    pub fn row(self) -> Option<&'static Shortcut> {
+        ROWS.iter().find(|row| row.id == self)
+    }
+
+    /// The settings page's name for the row: the sheet's title, with the chat
+    /// number spelled out for the nine `mod+1…9` lines.
+    pub fn title(self) -> &'static str {
+        match self {
+            ShortcutId::Chat1 => "Jump to chat 1",
+            ShortcutId::Chat2 => "Jump to chat 2",
+            ShortcutId::Chat3 => "Jump to chat 3",
+            ShortcutId::Chat4 => "Jump to chat 4",
+            ShortcutId::Chat5 => "Jump to chat 5",
+            ShortcutId::Chat6 => "Jump to chat 6",
+            ShortcutId::Chat7 => "Jump to chat 7",
+            ShortcutId::Chat8 => "Jump to chat 8",
+            ShortcutId::Chat9 => "Jump to chat 9",
+            _ => self.row().map_or("Shortcut", |row| row.title),
+        }
+    }
+
+    /// The section the settings page groups this row under.
+    pub fn group(self) -> Option<Group> {
+        self.row().map(|row| row.group)
+    }
+}
 
 /// Where a row applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,10 +349,14 @@ impl Group {
     ];
 }
 
-/// One row of the table: an action, the chords that ask for it, and what the help
-/// sheet says about it. `keys` is the [`Keybind`] literal syntax; [`unparsed`] is
-/// empty in a green test run, so a typo cannot become a silent dead key.
+/// One row of the table: a stable id, an action, the chords that ask for it, and
+/// what the help sheet says about it. `keys` is the [`Keybind`] literal syntax;
+/// [`unparsed`] is empty in a green test run, so a typo cannot become a silent
+/// dead key. `default_keys` is the row's literal before any user remap.
+#[derive(Debug)]
 pub struct Shortcut {
+    /// The typed id a stored remap names (booplet-x0u.6).
+    pub id: ShortcutId,
     pub action: Action,
     pub keys: &'static str,
     pub group: Group,
@@ -168,6 +366,7 @@ pub struct Shortcut {
 }
 
 const fn row(
+    id: ShortcutId,
     action: Action,
     keys: &'static str,
     group: Group,
@@ -176,6 +375,7 @@ const fn row(
     detail: &'static str,
 ) -> Shortcut {
     Shortcut {
+        id,
         action,
         keys,
         group,
@@ -190,6 +390,7 @@ const fn row(
 pub static ROWS: &[Shortcut] = &[
     // -- the quick switcher owns arrows and Return while it is open -------------
     row(
+        ShortcutId::SwitcherPrev,
         Action::SwitcherMove(-1),
         "up",
         Group::Lists,
@@ -198,6 +399,7 @@ pub static ROWS: &[Shortcut] = &[
         "In the quick switcher",
     ),
     row(
+        ShortcutId::SwitcherNext,
         Action::SwitcherMove(1),
         "down",
         Group::Lists,
@@ -206,6 +408,7 @@ pub static ROWS: &[Shortcut] = &[
         "In the quick switcher",
     ),
     row(
+        ShortcutId::SwitcherAccept,
         Action::SwitcherAccept,
         "enter",
         Group::Lists,
@@ -215,6 +418,7 @@ pub static ROWS: &[Shortcut] = &[
     ),
     // -- the new-chat dialog owns arrows and Return while it is open -----------
     row(
+        ShortcutId::NewChatPrev,
         Action::NewChatMove(-1),
         "up",
         Group::Lists,
@@ -223,6 +427,7 @@ pub static ROWS: &[Shortcut] = &[
         "In the new-chat dialog",
     ),
     row(
+        ShortcutId::NewChatNext,
         Action::NewChatMove(1),
         "down",
         Group::Lists,
@@ -231,6 +436,7 @@ pub static ROWS: &[Shortcut] = &[
         "In the new-chat dialog",
     ),
     row(
+        ShortcutId::NewChatAccept,
         Action::NewChatAccept,
         "enter",
         Group::Lists,
@@ -240,6 +446,7 @@ pub static ROWS: &[Shortcut] = &[
     ),
     // -- the forward picker owns arrows and Return while it is open -----------
     row(
+        ShortcutId::ForwardPrev,
         Action::ForwardMove(-1),
         "up",
         Group::Lists,
@@ -248,6 +455,7 @@ pub static ROWS: &[Shortcut] = &[
         "In the forward picker",
     ),
     row(
+        ShortcutId::ForwardNext,
         Action::ForwardMove(1),
         "down",
         Group::Lists,
@@ -256,6 +464,7 @@ pub static ROWS: &[Shortcut] = &[
         "In the forward picker",
     ),
     row(
+        ShortcutId::ForwardAccept,
         Action::ForwardAccept,
         "enter",
         Group::Lists,
@@ -264,6 +473,7 @@ pub static ROWS: &[Shortcut] = &[
         "The message menu's Forward action opens this picker",
     ),
     row(
+        ShortcutId::ForwardAcceptAll,
         Action::ForwardAcceptAll,
         "mod+enter",
         Group::Lists,
@@ -272,6 +482,7 @@ pub static ROWS: &[Shortcut] = &[
         "Space checks a row; with none checked this is the highlighted chat",
     ),
     row(
+        ShortcutId::CloseLayer,
         Action::CloseLayer,
         "escape",
         Group::Lists,
@@ -280,6 +491,7 @@ pub static ROWS: &[Shortcut] = &[
         "A sheet, chat info, the find bar, the lightbox, the switcher, a picker or a reply",
     ),
     row(
+        ShortcutId::MessageMenu,
         Action::MessageMenu,
         "contextmenu, shift+f10",
         Group::Lists,
@@ -289,6 +501,7 @@ pub static ROWS: &[Shortcut] = &[
     ),
     // -- navigation ------------------------------------------------------------
     row(
+        ShortcutId::Switch,
         Action::Switch,
         "mod+k",
         Group::Navigate,
@@ -297,6 +510,7 @@ pub static ROWS: &[Shortcut] = &[
         "Jump to any chat; type to filter",
     ),
     row(
+        ShortcutId::FindInChat,
         Action::FindInChat,
         "mod+f",
         Group::Navigate,
@@ -305,6 +519,7 @@ pub static ROWS: &[Shortcut] = &[
         "Search the open chat; Enter and ⇧Enter walk the hits",
     ),
     row(
+        ShortcutId::GlobalSearch,
         Action::GlobalSearch,
         "mod+shift+f",
         Group::Navigate,
@@ -313,6 +528,7 @@ pub static ROWS: &[Shortcut] = &[
         "Every chat and message, everywhere",
     ),
     row(
+        ShortcutId::Help,
         Action::Help,
         "mod+/",
         Group::Navigate,
@@ -321,6 +537,7 @@ pub static ROWS: &[Shortcut] = &[
         "This sheet",
     ),
     row(
+        ShortcutId::CycleNext,
         Action::Cycle(1),
         "mod+down",
         Group::Navigate,
@@ -329,6 +546,7 @@ pub static ROWS: &[Shortcut] = &[
         "Step down the current filter",
     ),
     row(
+        ShortcutId::CyclePrev,
         Action::Cycle(-1),
         "mod+up",
         Group::Navigate,
@@ -337,6 +555,7 @@ pub static ROWS: &[Shortcut] = &[
         "Step up the current filter",
     ),
     row(
+        ShortcutId::RecentNext,
         Action::Recent(1),
         "ctrl+tab",
         Group::Navigate,
@@ -345,6 +564,7 @@ pub static ROWS: &[Shortcut] = &[
         "Back to the chat you were just in",
     ),
     row(
+        ShortcutId::RecentPrev,
         Action::Recent(-1),
         "ctrl+shift+tab",
         Group::Navigate,
@@ -353,6 +573,7 @@ pub static ROWS: &[Shortcut] = &[
         "Forward again",
     ),
     row(
+        ShortcutId::UnreadNext,
         Action::Unread(1),
         "alt+down",
         Group::Navigate,
@@ -361,6 +582,7 @@ pub static ROWS: &[Shortcut] = &[
         "Newest unread first",
     ),
     row(
+        ShortcutId::UnreadPrev,
         Action::Unread(-1),
         "alt+up",
         Group::Navigate,
@@ -369,6 +591,7 @@ pub static ROWS: &[Shortcut] = &[
         "Older unread",
     ),
     row(
+        ShortcutId::FocusInbox,
         Action::FocusInbox,
         "mod+0",
         Group::Navigate,
@@ -377,6 +600,7 @@ pub static ROWS: &[Shortcut] = &[
         "↑/↓ walk chats and Enter opens one; in the compact layout it also returns to the list",
     ),
     row(
+        ShortcutId::ArchiveCurrent,
         Action::ArchiveCurrent,
         "mod+e",
         Group::Lists,
@@ -385,6 +609,7 @@ pub static ROWS: &[Shortcut] = &[
         "Press again to move it back to the Inbox",
     ),
     row(
+        ShortcutId::ArchiveSpace,
         Action::ToggleArchiveSpace,
         "mod+semicolon",
         Group::Lists,
@@ -393,6 +618,7 @@ pub static ROWS: &[Shortcut] = &[
         "Show the Archive, or return to the Inbox",
     ),
     row(
+        ShortcutId::JumpUnread,
         Action::JumpUnread,
         "mod+u",
         Group::Navigate,
@@ -401,6 +627,7 @@ pub static ROWS: &[Shortcut] = &[
         "The most recent unread chat in this view",
     ),
     row(
+        ShortcutId::ArchiveAllRead,
         Action::ArchiveAllRead,
         "mod+shift+e",
         Group::Lists,
@@ -409,6 +636,7 @@ pub static ROWS: &[Shortcut] = &[
         "Pinned chats stay; only the write build sends the change",
     ),
     row(
+        ShortcutId::MarkUnread,
         Action::MarkUnreadCurrent,
         "mod+shift+u",
         Group::Lists,
@@ -417,6 +645,7 @@ pub static ROWS: &[Shortcut] = &[
         "It returns to the top of the unread list",
     ),
     row(
+        ShortcutId::CompactBack,
         Action::CompactBack,
         "alt+left",
         Group::Lists,
@@ -426,6 +655,7 @@ pub static ROWS: &[Shortcut] = &[
     ),
     // ⌘1…⌘9 / Ctrl+1…9: the help sheet folds these nine rows into one.
     row(
+        ShortcutId::Chat1,
         Action::ChatAt(1),
         "mod+1",
         Group::Navigate,
@@ -434,6 +664,7 @@ pub static ROWS: &[Shortcut] = &[
         "The Nth chat in the current filter (networks have their own chips, not chords)",
     ),
     row(
+        ShortcutId::Chat2,
         Action::ChatAt(2),
         "mod+2",
         Group::Navigate,
@@ -442,6 +673,7 @@ pub static ROWS: &[Shortcut] = &[
         "The Nth chat in the current filter",
     ),
     row(
+        ShortcutId::Chat3,
         Action::ChatAt(3),
         "mod+3",
         Group::Navigate,
@@ -450,6 +682,7 @@ pub static ROWS: &[Shortcut] = &[
         "The Nth chat in the current filter",
     ),
     row(
+        ShortcutId::Chat4,
         Action::ChatAt(4),
         "mod+4",
         Group::Navigate,
@@ -458,6 +691,7 @@ pub static ROWS: &[Shortcut] = &[
         "The Nth chat in the current filter",
     ),
     row(
+        ShortcutId::Chat5,
         Action::ChatAt(5),
         "mod+5",
         Group::Navigate,
@@ -466,6 +700,7 @@ pub static ROWS: &[Shortcut] = &[
         "The Nth chat in the current filter",
     ),
     row(
+        ShortcutId::Chat6,
         Action::ChatAt(6),
         "mod+6",
         Group::Navigate,
@@ -474,6 +709,7 @@ pub static ROWS: &[Shortcut] = &[
         "The Nth chat in the current filter",
     ),
     row(
+        ShortcutId::Chat7,
         Action::ChatAt(7),
         "mod+7",
         Group::Navigate,
@@ -482,6 +718,7 @@ pub static ROWS: &[Shortcut] = &[
         "The Nth chat in the current filter",
     ),
     row(
+        ShortcutId::Chat8,
         Action::ChatAt(8),
         "mod+8",
         Group::Navigate,
@@ -490,6 +727,7 @@ pub static ROWS: &[Shortcut] = &[
         "The Nth chat in the current filter",
     ),
     row(
+        ShortcutId::Chat9,
         Action::ChatAt(9),
         "mod+9",
         Group::Navigate,
@@ -499,6 +737,7 @@ pub static ROWS: &[Shortcut] = &[
     ),
     // -- the timeline ----------------------------------------------------------
     row(
+        ShortcutId::PageUp,
         Action::PageUp,
         "pageup",
         Group::Timeline,
@@ -507,6 +746,7 @@ pub static ROWS: &[Shortcut] = &[
         "One screen up",
     ),
     row(
+        ShortcutId::PageDown,
         Action::PageDown,
         "pagedown",
         Group::Timeline,
@@ -515,6 +755,7 @@ pub static ROWS: &[Shortcut] = &[
         "One screen down",
     ),
     row(
+        ShortcutId::Top,
         Action::Top,
         "home",
         Group::Timeline,
@@ -523,6 +764,7 @@ pub static ROWS: &[Shortcut] = &[
         "The top of the loaded page",
     ),
     row(
+        ShortcutId::Bottom,
         Action::Bottom,
         "end",
         Group::Timeline,
@@ -531,6 +773,7 @@ pub static ROWS: &[Shortcut] = &[
         "The end of the conversation",
     ),
     row(
+        ShortcutId::SelectPrev,
         Action::SelectMessage(-1),
         "mod+shift+up",
         Group::Timeline,
@@ -539,6 +782,7 @@ pub static ROWS: &[Shortcut] = &[
         "Selects the message above and shows its actions; the bar marks it",
     ),
     row(
+        ShortcutId::SelectNext,
         Action::SelectMessage(1),
         "mod+shift+down",
         Group::Timeline,
@@ -547,6 +791,7 @@ pub static ROWS: &[Shortcut] = &[
         "Selects the message below; with nothing selected, the newest",
     ),
     row(
+        ShortcutId::MessageActions,
         Action::MessageActions,
         "mod+shift+m",
         Group::Timeline,
@@ -555,6 +800,7 @@ pub static ROWS: &[Shortcut] = &[
         "The selected message's menu: react, reply, copy, open media, source",
     ),
     row(
+        ShortcutId::ReplyLast,
         Action::ReplyLast,
         "mod+shift+r",
         Group::Timeline,
@@ -563,6 +809,7 @@ pub static ROWS: &[Shortcut] = &[
         "The newest message when nothing is selected",
     ),
     row(
+        ShortcutId::CopySelected,
         Action::CopySelected,
         "mod+shift+c",
         Group::Timeline,
@@ -571,6 +818,7 @@ pub static ROWS: &[Shortcut] = &[
         "Its text, not the draft",
     ),
     row(
+        ShortcutId::OpenMedia,
         Action::OpenSelectedMedia,
         "mod+shift+o",
         Group::Timeline,
@@ -579,6 +827,7 @@ pub static ROWS: &[Shortcut] = &[
         "The lightbox for a picture or clip; a voice note plays; a file saves",
     ),
     row(
+        ShortcutId::SaveSelected,
         Action::SaveSelected,
         "mod+shift+s",
         Group::Timeline,
@@ -587,6 +836,7 @@ pub static ROWS: &[Shortcut] = &[
         "A file attachment or a voice note's audio, into Downloads",
     ),
     row(
+        ShortcutId::OpenLink,
         Action::OpenSelectedLink,
         "mod+shift+h",
         Group::Timeline,
@@ -595,6 +845,7 @@ pub static ROWS: &[Shortcut] = &[
         "The first URL in the message",
     ),
     row(
+        ShortcutId::Newer,
         Action::Newer,
         "mod+shift+n",
         Group::Timeline,
@@ -604,6 +855,7 @@ pub static ROWS: &[Shortcut] = &[
     ),
     // -- the message field's own chords (never claimed) ------------------------
     row(
+        ShortcutId::FieldSend,
         Action::Field,
         "enter",
         Group::Messages,
@@ -612,6 +864,7 @@ pub static ROWS: &[Shortcut] = &[
         "Enter sends; Shift+Enter breaks the line",
     ),
     row(
+        ShortcutId::FieldNewline,
         Action::Field,
         "shift+enter",
         Group::Messages,
@@ -620,6 +873,7 @@ pub static ROWS: &[Shortcut] = &[
         "Without sending",
     ),
     row(
+        ShortcutId::FieldUndo,
         Action::Field,
         "mod+z, mod+shift+z",
         Group::Messages,
@@ -628,6 +882,7 @@ pub static ROWS: &[Shortcut] = &[
         "The field's own history",
     ),
     row(
+        ShortcutId::FieldSelectAll,
         Action::Field,
         "mod+a",
         Group::Messages,
@@ -636,6 +891,7 @@ pub static ROWS: &[Shortcut] = &[
         "The draft, not the inbox",
     ),
     row(
+        ShortcutId::FieldClipboard,
         Action::Field,
         "mod+c, mod+x, mod+v",
         Group::Messages,
@@ -645,6 +901,7 @@ pub static ROWS: &[Shortcut] = &[
     ),
     // -- the window ------------------------------------------------------------
     row(
+        ShortcutId::ToggleTheme,
         Action::ToggleTheme,
         "mod+shift+t",
         Group::Window,
@@ -653,6 +910,7 @@ pub static ROWS: &[Shortcut] = &[
         "Flips the palette; Settings → Appearance keeps System and the accent",
     ),
     row(
+        ShortcutId::Settings,
         Action::Settings,
         "mod+comma",
         Group::Window,
@@ -661,6 +919,7 @@ pub static ROWS: &[Shortcut] = &[
         "The accounts surface",
     ),
     row(
+        ShortcutId::CloseWindow,
         Action::CloseWindow,
         "mod+w",
         Group::Window,
@@ -669,6 +928,7 @@ pub static ROWS: &[Shortcut] = &[
         "",
     ),
     row(
+        ShortcutId::Quit,
         Action::Quit,
         "mod+q",
         Group::Window,
@@ -677,6 +937,302 @@ pub static ROWS: &[Shortcut] = &[
         "",
     ),
 ];
+
+/// Why a remap was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemapError {
+    /// The literal is not one bindable chord ("mod+shift+", "s", "mod+a, mod+b").
+    Invalid,
+    /// Another row that can be active at the same time already uses it.
+    Conflict(&'static str),
+}
+
+impl std::fmt::Display for RemapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RemapError::Invalid => {
+                f.write_str("That is not one chord — hold Ctrl/⌘ or Alt and press a key")
+            }
+            RemapError::Conflict(title) => write!(f, "Already used by \u{201c}{title}\u{201d}"),
+        }
+    }
+}
+
+/// The user's remaps: row ids to the one chord that row now listens for.
+///
+/// [`ROWS`] stays the defaults; this is the overlay the settings store keeps.
+/// Everything that reads a chord — dispatch, the help sheet, the search row's
+/// chip — asks this first, so there is still one effective table.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Keymap {
+    /// Canonical literal per row, in id order. Absent means the row's default.
+    remapped: BTreeMap<ShortcutId, String>,
+}
+
+impl Keymap {
+    /// The user's chord for `row`, or `None` for the table's default.
+    pub fn override_for(&self, row: &Shortcut) -> Option<&str> {
+        self.remapped.get(&row.id).map(String::as_str)
+    }
+
+    /// The chord `row` listens for now, parsed. `None` only if the table's own
+    /// literal does not parse (a test asserts that never happens).
+    pub fn keys(&self, row: &Shortcut) -> Option<Keybind> {
+        match self.override_for(row) {
+            Some(literal) => literal.parse::<Keybind>().ok(),
+            None => row.keys.parse::<Keybind>().ok(),
+        }
+    }
+
+    /// Whether `id` has been remapped away from its default.
+    pub fn is_remapped(&self, id: ShortcutId) -> bool {
+        self.remapped.contains_key(&id)
+    }
+
+    /// How many rows the user has remapped.
+    pub fn len(&self) -> usize {
+        self.remapped.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.remapped.is_empty()
+    }
+
+    /// Bind `id` to `literal`. The chord must be exactly one bindable chord; a
+    /// second chord is not offered (the sheet shows one box per action).
+    ///
+    /// Rebinding a row to the chord it already has (its default, or the same
+    /// keys in another spelling) clears the override instead of storing a
+    /// no-op remap.
+    pub fn set(&mut self, id: ShortcutId, literal: &str) -> bool {
+        let Some(canonical) = bindable(literal) else {
+            return false;
+        };
+        if let (Some(row), Ok(candidate)) = (id.row(), canonical.parse::<Chord>())
+            && let Ok(default) = row.keys.parse::<Keybind>()
+            && default
+                .chords_on(KeyPlatform::current())
+                .iter()
+                .any(|chord| chord.same_keys(&candidate, KeyPlatform::current()))
+        {
+            self.remapped.remove(&id);
+            return true;
+        }
+        self.remapped.insert(id, canonical);
+        true
+    }
+
+    /// Put `id` back on its default.
+    pub fn reset(&mut self, id: ShortcutId) {
+        self.remapped.remove(&id);
+    }
+
+    /// Put every row back on its default.
+    pub fn reset_all(&mut self) {
+        self.remapped.clear();
+    }
+
+    /// The stored form: ids and canonical literals, in id order.
+    pub fn stored(&self) -> Vec<(ShortcutId, String)> {
+        self.remapped
+            .iter()
+            .map(|(id, keys)| (*id, keys.clone()))
+            .collect()
+    }
+
+    /// Read a stored file's entries. Unknown ids, unknown chords and a chord
+    /// with no modifier are dropped with a log line — one bad entry must not
+    /// reset a whole store, and a bare letter remap would break typing.
+    pub fn from_stored(entries: impl IntoIterator<Item = (String, String)>) -> Keymap {
+        let mut keymap = Keymap::default();
+        for (id, literal) in entries {
+            let Some(id) = ShortcutId::parse(&id) else {
+                tracing::debug!("shortcuts: ignoring an unknown stored id {id:?}");
+                continue;
+            };
+            if id.row().is_none() {
+                tracing::debug!("shortcuts: ignoring a stored id with no row {id:?}");
+                continue;
+            }
+            if !keymap.set(id, &literal) {
+                tracing::debug!(
+                    "shortcuts: ignoring an unbindable stored chord {literal:?} for {id:?}"
+                );
+            }
+        }
+        keymap
+    }
+
+    /// The chords `row` listens for, in `platform`'s spelling.
+    pub fn labels(&self, row: &Shortcut, platform: KeyPlatform) -> Vec<String> {
+        match self.keys(row) {
+            Some(keys) => keys
+                .chords_on(platform)
+                .iter()
+                .map(|chord| chord.label_on(platform))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// One row's chord list, joined for a chip or a tooltip ("Ctrl+K").
+    pub fn summary(&self, id: ShortcutId, platform: KeyPlatform) -> String {
+        let Some(row) = id.row() else {
+            return String::new();
+        };
+        self.labels(row, platform).join(" / ")
+    }
+}
+
+/// The canonical literal for a bindable chord, or `None`.
+///
+/// A remap is one chord, and it must use a modifier: a bare `s` would be typing.
+/// A function key is the exception (F5 is not a character). The primary
+/// modifier is written `mod`, so a file made on Linux reads as ⌘ on macOS.
+pub fn bindable(literal: &str) -> Option<String> {
+    if literal.contains(',') {
+        return None;
+    }
+    let chord = literal.trim().parse::<Chord>().ok()?;
+    let has_modifier = chord.has(ChordMod::Primary)
+        || chord.has(ChordMod::Ctrl)
+        || chord.has(ChordMod::Alt)
+        || chord.has(ChordMod::Super);
+    if !has_modifier && !matches!(chord.key(), ChordKey::Function(_)) {
+        return None;
+    }
+    Some(chord.to_string())
+}
+
+/// The row that already owns `candidate` in a state `id` can also be in, if any.
+///
+/// Two rows may share a chord only where they cannot both apply: the scoped
+/// rows ([`When::Switcher`], [`When::NewChat`], [`When::Forward`], [`When::Layer`],
+/// [`When::Timeline`]). An `Anywhere` row applies in every state, and the
+/// existing table test (`no_chord_is_bound_twice_where_both_rows_apply`) also
+/// refuses two `Layer` rows, so a remap obeys the same rule instead of
+/// inventing a looser one. The field's own rows are refused outright: the app's
+/// chords win over the editor, so a remap onto Ctrl+C would take copy away from
+/// the draft. Checks both platform mappings, because a stored file is shared.
+pub fn conflict(keymap: &Keymap, id: ShortcutId, candidate: &Keybind) -> Option<&'static Shortcut> {
+    for row in ROWS {
+        if row.id == id {
+            continue;
+        }
+        let Some(keys) = keymap.keys(row) else {
+            continue;
+        };
+        let shared = [KeyPlatform::Linux, KeyPlatform::Mac]
+            .iter()
+            .any(|platform| {
+                candidate.chords_on(*platform).iter().any(|chord| {
+                    keys.chords_on(*platform)
+                        .iter()
+                        .any(|other| other.same_keys(chord, *platform))
+                })
+            });
+        if !shared {
+            continue;
+        }
+        // The field's own chords are never claimed *by the table*, but the
+        // app's chords run before the editor: a remap onto Ctrl+C would take
+        // copy away from the draft. Refuse those too.
+        if row.when == When::Field {
+            return Some(row);
+        }
+        let compatible = row.when != When::Anywhere
+            && matches!(id.row().map(|r| r.when), Some(when) if when != When::Anywhere)
+            && !(row.when == When::Layer && id.row().map(|r| r.when) == Some(When::Layer));
+        if !compatible {
+            return Some(row);
+        }
+    }
+    None
+}
+
+/// The chord `e` is, in the table's literal syntax, or `None` when it is not
+/// something the shortcuts page accepts: a modifier-only press, a bare letter,
+/// or a key with no chord name.
+pub fn chord_literal(e: &KeyEvent, platform: KeyPlatform) -> Option<String> {
+    if matches!(e.key, Key::Modifier { .. }) {
+        return None;
+    }
+    let key = match &e.key {
+        Key::Command(c) => ChordKey::Char(*c),
+        Key::Enter => ChordKey::Enter,
+        Key::Tab => ChordKey::Tab,
+        Key::Escape => ChordKey::Escape,
+        Key::Backspace => ChordKey::Backspace,
+        Key::Delete => ChordKey::Delete,
+        Key::Insert => ChordKey::Insert,
+        Key::Home => ChordKey::Home,
+        Key::End => ChordKey::End,
+        Key::PageUp => ChordKey::PageUp,
+        Key::PageDown => ChordKey::PageDown,
+        Key::Left => ChordKey::Left,
+        Key::Right => ChordKey::Right,
+        Key::Up => ChordKey::Up,
+        Key::Down => ChordKey::Down,
+        Key::Function(n) => ChordKey::Function(*n),
+        Key::ContextMenu => ChordKey::ContextMenu,
+        Key::PrintScreen => ChordKey::PrintScreen,
+        Key::ScrollLock => ChordKey::ScrollLock,
+        Key::Pause => ChordKey::Pause,
+        _ => return None,
+    };
+    let mut chord = Chord::new(key);
+    // Off macOS Ctrl *is* the primary, so a captured Ctrl chord is written
+    // `mod` (and reads as ⌘ on macOS). `ctrl` is the literal Control key, which
+    // only exists as a separate modifier on macOS.
+    if e.mods.cmd {
+        chord = chord.with(ChordMod::Primary);
+    }
+    if platform == KeyPlatform::Mac && e.mods.ctrl {
+        chord = chord.with(ChordMod::Ctrl);
+    }
+    if e.mods.alt {
+        chord = chord.with(ChordMod::Alt);
+    }
+    if e.mods.shift {
+        chord = chord.with(ChordMod::Shift);
+    }
+    if e.mods.logo {
+        chord = chord.with(ChordMod::Super);
+    }
+    bindable(&chord.to_string())
+}
+
+/// One key press while the settings page is capturing a new chord. Escape
+/// cancels; a bindable chord is applied (or refused with the conflict named);
+/// everything else is swallowed so a half-pressed chord cannot act on the app
+/// behind the sheet. Returns whether the key was consumed.
+pub fn capture(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(id) = s.settings.capture.filter(|_| s.settings.open) else {
+        return false;
+    };
+    let platform = KeyPlatform::current();
+    if e.key == Key::Escape && !e.mods.cmd && !e.mods.alt && !e.mods.ctrl {
+        s.update(
+            AppMsg::Settings(crate::settings::SettingsMsg::Capture(None)),
+            tx,
+        );
+        return true;
+    }
+    match chord_literal(e, platform) {
+        Some(literal) => s.update(
+            AppMsg::Settings(crate::settings::SettingsMsg::Remap { id, keys: literal }),
+            tx,
+        ),
+        None if matches!(e.key, Key::Modifier { .. }) => {}
+        None => s.update(
+            AppMsg::Settings(crate::settings::SettingsMsg::CaptureError(
+                "That is not one chord — hold Ctrl/⌘ or Alt and press a key".into(),
+            )),
+            tx,
+        ),
+    }
+    true
+}
 
 /// A row with its chords parsed. Two copies of the table would drift; this keeps the
 /// literal in [`ROWS]] and the `Keybind` that matches events in one place.
@@ -924,14 +1480,16 @@ fn blocking_layer(s: &AppState) -> bool {
 /// `None` means the app leaves the key alone — the message field's own chords, and
 /// Escape with nothing open.
 pub fn action_for_on(e: &KeyEvent, s: &AppState, platform: KeyPlatform) -> Option<Action> {
-    for binding in bindings() {
-        if !applies(binding.row.when, s) {
+    // The table, with the user's remaps overlaid: a remapped chord is the only
+    // one that row listens for (booplet-x0u.6).
+    for row in ROWS {
+        if !applies(row.when, s) {
             continue;
         }
         // While a layer owns the keyboard, ⌘↑/⌘↓ must not switch the chat behind it.
         if blocking_layer(s)
             && matches!(
-                binding.row.action,
+                row.action,
                 Action::Cycle(_)
                     | Action::Recent(_)
                     | Action::Unread(_)
@@ -954,8 +1512,12 @@ pub fn action_for_on(e: &KeyEvent, s: &AppState, platform: KeyPlatform) -> Optio
         {
             continue;
         }
-        if binding.keys.matches_on(e, platform) {
-            return Some(binding.row.action);
+        if s.settings
+            .shortcuts
+            .keys(row)
+            .is_some_and(|keys| keys.matches_on(e, platform))
+        {
+            return Some(row.action);
         }
     }
     None
@@ -1315,20 +1877,20 @@ pub struct HelpRow {
     pub keys: Vec<String>,
 }
 
-/// The sheet's sections for `platform`, derived from [`ROWS`] — the table is the
-/// only place a binding is written, so the sheet cannot drift from the keys.
-pub fn help_rows(platform: KeyPlatform) -> Vec<(Group, Vec<HelpRow>)> {
+/// The sheet's sections for `platform`, derived from [`ROWS`] with the user's
+/// remaps overlaid — the table is the only place a binding is written, so the
+/// sheet cannot drift from the keys (booplet-x0u.6).
+pub fn help_rows(keymap: &Keymap, platform: KeyPlatform) -> Vec<(Group, Vec<HelpRow>)> {
     let mut out: Vec<(Group, Vec<HelpRow>)> = Vec::new();
     for row in ROWS {
         if let Action::ChatAt(n) = row.action {
             // ⌘1…⌘9 collapses to one line: nine identical titles are noise.
             if n == 1 {
-                let first = first_label(row, platform).unwrap_or_default();
+                let first = first_label(keymap, row, platform).unwrap_or_default();
                 let last = ROWS
                     .iter()
-                    .filter(|r| matches!(r.action, Action::ChatAt(_)))
-                    .last()
-                    .and_then(|r| first_label(r, platform))
+                    .rfind(|r| matches!(r.action, Action::ChatAt(_)))
+                    .and_then(|r| first_label(keymap, r, platform))
                     .unwrap_or_default();
                 push_row(
                     &mut out,
@@ -1342,7 +1904,7 @@ pub fn help_rows(platform: KeyPlatform) -> Vec<(Group, Vec<HelpRow>)> {
             }
             continue;
         }
-        let keys = labels(row, platform);
+        let keys = keymap.labels(row, platform);
         if keys.is_empty() {
             continue;
         }
@@ -1367,19 +1929,8 @@ fn push_row(out: &mut Vec<(Group, Vec<HelpRow>)>, group: Group, row: HelpRow) {
     out.push((group, vec![row]));
 }
 
-fn labels(row: &Shortcut, platform: KeyPlatform) -> Vec<String> {
-    match row.keys.parse::<Keybind>() {
-        Ok(keys) => keys
-            .chords_on(platform)
-            .iter()
-            .map(|chord| chord.label_on(platform))
-            .collect(),
-        Err(_) => Vec::new(),
-    }
-}
-
-fn first_label(row: &Shortcut, platform: KeyPlatform) -> Option<String> {
-    labels(row, platform).into_iter().next()
+fn first_label(keymap: &Keymap, row: &Shortcut, platform: KeyPlatform) -> Option<String> {
+    keymap.labels(row, platform).into_iter().next()
 }
 
 /// The platform's name for the sheet's header ("macOS" / "Linux").
@@ -1481,6 +2032,228 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn event(key: Key, mods: Mods) -> KeyEvent {
+        KeyEvent { key, mods }
+    }
+
+    #[test]
+    fn every_row_has_one_distinct_id_and_the_id_list_is_the_table() {
+        let ids: Vec<ShortcutId> = ROWS.iter().map(|row| row.id).collect();
+        assert_eq!(
+            ids,
+            ShortcutId::ALL.to_vec(),
+            "ALL lists every row, in order"
+        );
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), ids.len(), "an id names one row");
+        for id in ShortcutId::ALL {
+            assert!(id.row().is_some(), "every id has a row");
+            assert!(!id.title().is_empty(), "{id:?} has a settings title");
+            assert_eq!(
+                ShortcutId::parse(&id.id()),
+                Some(id),
+                "the stored id reads back"
+            );
+        }
+    }
+
+    #[test]
+    fn a_captured_chord_reads_back_as_the_table_writes_it() {
+        for literal in ["mod+shift+s", "mod+k", "ctrl+tab", "alt+up", "f5"] {
+            let chord = literal.parse::<Chord>().expect("a chord");
+            let captured = chord_literal(
+                &event_for_chord(chord, KeyPlatform::Linux),
+                KeyPlatform::Linux,
+            )
+            .expect("a bindable chord");
+            let captured = captured.parse::<Chord>().expect("a chord again");
+            assert!(
+                captured.same_keys(&chord, KeyPlatform::Linux),
+                "{literal} round-trips through capture"
+            );
+        }
+        // A bare letter would break typing; a modifier press is not a chord.
+        assert_eq!(
+            chord_literal(
+                &event(
+                    Key::Command('s'),
+                    Mods {
+                        cmd: true,
+                        ctrl: true,
+                        ..Mods::default()
+                    }
+                ),
+                KeyPlatform::Linux
+            )
+            .as_deref(),
+            Some("mod+s")
+        );
+        assert_eq!(
+            chord_literal(
+                &event(Key::Command('s'), Mods::default()),
+                KeyPlatform::Linux
+            ),
+            None
+        );
+        assert_eq!(
+            chord_literal(
+                &event(
+                    Key::Modifier {
+                        modifier: rune::Modifier::ShiftLeft,
+                        pressed: true
+                    },
+                    Mods {
+                        shift: true,
+                        ..Mods::default()
+                    }
+                ),
+                KeyPlatform::Linux
+            ),
+            None
+        );
+        // On macOS a bare Ctrl is the Control key, not the primary: the literal
+        // keeps `ctrl` so it still matches there.
+        assert_eq!(
+            chord_literal(
+                &event(
+                    Key::Command('j'),
+                    Mods {
+                        ctrl: true,
+                        ..Mods::default()
+                    }
+                ),
+                KeyPlatform::Mac
+            )
+            .as_deref(),
+            Some("ctrl+j")
+        );
+    }
+
+    #[test]
+    fn only_one_modifier_chord_is_bindable() {
+        assert_eq!(bindable("mod+shift+s").as_deref(), Some("mod+shift+s"));
+        assert_eq!(bindable("f5").as_deref(), Some("f5"));
+        assert_eq!(bindable("s"), None, "a bare letter is typing");
+        assert_eq!(
+            bindable("shift+tab"),
+            None,
+            "Shift alone is still typing/navigation"
+        );
+        assert_eq!(bindable("mod+a, mod+b"), None, "a remap is one chord");
+        assert_eq!(bindable("mod+"), None);
+    }
+
+    #[test]
+    fn a_conflicting_chord_is_refused_and_names_the_row() {
+        let map = Keymap::default();
+        let candidate = "mod+k".parse::<Keybind>().expect("a keybind");
+        let taken = conflict(&map, ShortcutId::SaveSelected, &candidate)
+            .expect("Quick switch is an Anywhere row");
+        assert_eq!(taken.id, ShortcutId::Switch);
+        assert_eq!(taken.title, "Quick switch");
+        // The row itself never conflicts with its own chord.
+        assert!(conflict(&map, ShortcutId::Switch, &candidate).is_none());
+        // Two scoped rows that cannot both apply may share a chord, exactly as
+        // the table's own duplicate check allows (Switcher vs Timeline).
+        let pageup = "pageup".parse::<Keybind>().expect("a keybind");
+        assert!(conflict(&map, ShortcutId::SwitcherNext, &pageup).is_none());
+        // Two Anywhere rows may not, and a Layer row may not share with a Layer row.
+        let esc = "escape".parse::<Keybind>().expect("a keybind");
+        assert_eq!(
+            conflict(&map, ShortcutId::Switch, &esc).map(|row| row.id),
+            Some(ShortcutId::CloseLayer)
+        );
+        // The field's own Ctrl+C stays copy: a remap may not take it away.
+        let copy = "mod+c".parse::<Keybind>().expect("a keybind");
+        assert_eq!(
+            conflict(&map, ShortcutId::SaveSelected, &copy).map(|row| row.id),
+            Some(ShortcutId::FieldClipboard)
+        );
+    }
+
+    #[test]
+    fn a_remap_is_the_chord_dispatch_uses_and_the_sheet_shows() {
+        let mut s = AppState::fixture();
+        assert_eq!(
+            s.settings
+                .shortcuts
+                .summary(ShortcutId::Switch, KeyPlatform::Linux),
+            "Ctrl+K",
+            "the default when nothing is remapped"
+        );
+        let jump = event(
+            Key::Command('j'),
+            Mods {
+                cmd: true,
+                ctrl: true,
+                alt: true,
+                ..Mods::default()
+            },
+        );
+        assert_eq!(action_for_on(&jump, &s, KeyPlatform::Linux), None);
+        assert!(s.settings.shortcuts.set(ShortcutId::Switch, "ctrl+alt+j"));
+        assert_eq!(
+            action_for_on(&jump, &s, KeyPlatform::Linux),
+            Some(Action::Switch)
+        );
+        let old = event_for_chord(
+            "mod+k".parse::<Chord>().expect("a chord"),
+            KeyPlatform::Linux,
+        );
+        assert_eq!(
+            action_for_on(&old, &s, KeyPlatform::Linux),
+            None,
+            "the default is gone"
+        );
+        let sheet = help_rows(&s.settings.shortcuts, KeyPlatform::Linux);
+        let keys: Vec<&String> = sheet
+            .iter()
+            .flat_map(|(_, rows)| rows.iter())
+            .filter(|row| row.title == "Quick switch")
+            .flat_map(|row| row.keys.iter())
+            .collect();
+        assert_eq!(keys, vec!["Ctrl+Alt+J"], "the sheet shows the user's chord");
+    }
+
+    #[test]
+    fn a_remap_onto_the_default_is_a_reset() {
+        let mut map = Keymap::default();
+        assert!(map.set(ShortcutId::Switch, "mod+shift+k"));
+        assert!(map.is_remapped(ShortcutId::Switch));
+        assert!(
+            map.set(ShortcutId::Switch, "mod+k"),
+            "the default is bindable"
+        );
+        assert!(!map.is_remapped(ShortcutId::Switch), "back on the default");
+        assert!(map.is_empty());
+    }
+
+    #[test]
+    fn stored_remaps_read_back_and_bad_entries_are_dropped() {
+        let mut map = Keymap::default();
+        assert!(map.set(ShortcutId::Switch, "mod+shift+k"));
+        assert!(map.set(ShortcutId::CopySelected, "ctrl+alt+c"));
+        let stored: Vec<(String, String)> = map
+            .stored()
+            .into_iter()
+            .map(|(id, keys)| (id.id(), keys))
+            .collect();
+        let mut with_junk = stored.clone();
+        with_junk.push(("invented-row".into(), "mod+9".into()));
+        with_junk.push(("switch".into(), "s".into()));
+        let read = Keymap::from_stored(with_junk);
+        assert_eq!(
+            read, map,
+            "known ids survive; the unknown id and bare letter do not"
+        );
+        assert_eq!(
+            read.summary(ShortcutId::Switch, KeyPlatform::Linux),
+            "Ctrl+Shift+K"
+        );
     }
 
     #[test]

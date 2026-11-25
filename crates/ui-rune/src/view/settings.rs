@@ -26,12 +26,14 @@ use crate::keys::{
     SettingsAccentKey, SettingsAccountRowKey, SettingsCancelDeleteKey, SettingsCardKey,
     SettingsChoiceKey, SettingsCloseKey, SettingsConfirmKey, SettingsDeleteKey, SettingsDoneKey,
     SettingsKey, SettingsManageKey, SettingsNavKey, SettingsNoticeDismissKey, SettingsNoticeKey,
-    SettingsPaneKey, SettingsPreviewKey, SettingsResetKey, SettingsToggleKey,
+    SettingsPaneKey, SettingsPreviewKey, SettingsResetKey, SettingsResetShortcutsKey,
+    SettingsShortcutChangeKey, SettingsShortcutResetKey, SettingsShortcutRowKey, SettingsToggleKey,
 };
 use crate::motion;
 use crate::settings::{
     ACCENTS, AccountSwitch, Appearance, Density, Notice, Pref, Section, SettingsMsg, accent_name,
 };
+use crate::shortcuts::{Group, ShortcutId, When};
 use crate::theme::Skin;
 use crate::tooltip::Tip;
 use crate::view::accounts::{
@@ -304,6 +306,32 @@ fn nav_icon(section: Section, color: Color) -> El {
                         .fill(color),
                 ),
         ),
+        Section::Shortcuts => el()
+            .size(14.0, 14.0)
+            .child(
+                el().absolute(0.5, 3.0)
+                    .size(13.0, 8.0)
+                    .radius(2.5)
+                    .border(1.4, color),
+            )
+            .child(
+                el().absolute(3.0, 5.6)
+                    .size(1.6, 1.6)
+                    .radius(0.8)
+                    .fill(color),
+            )
+            .child(
+                el().absolute(6.0, 5.6)
+                    .size(1.6, 1.6)
+                    .radius(0.8)
+                    .fill(color),
+            )
+            .child(
+                el().absolute(9.0, 5.6)
+                    .size(1.6, 1.6)
+                    .radius(0.8)
+                    .fill(color),
+            ),
         Section::Notifications => el()
             .size(14.0, 14.0)
             .child(
@@ -383,6 +411,7 @@ fn pane(s: &AppState, sk: &Skin, cw: f32, split: bool) -> El {
     }
     content = content.child(match s.settings.section {
         Section::Appearance => appearance(s, sk, inner),
+        Section::Shortcuts => shortcuts(s, sk, inner),
         Section::Notifications => notifications(s, sk, inner),
         Section::Accounts => accounts(s, sk, inner),
         Section::Privacy => privacy(s, sk, inner),
@@ -459,6 +488,167 @@ fn section_title(title: &str, hint: &str, sk: &Skin, inner: f32) -> El {
                 .color(sk.faint)
                 .wrap()
                 .max_w(inner),
+        )
+}
+
+// -- keyboard shortcuts ------------------------------------------------------
+
+/// The Shortcuts pane (booplet-x0u.6): every row of
+/// [`crate::shortcuts::ROWS`], grouped, with the user's chord and a Change box.
+/// The field's own chords are listed without a Change button: the editor owns
+/// them, so a remap there could not be honoured.
+fn shortcuts(s: &AppState, sk: &Skin, inner: f32) -> El {
+    let platform = rune::KeyPlatform::current();
+    let density = s.settings.density;
+    let mut out = col().w_full().gap(density.gap()).child(section_title(
+        "KEYBOARD SHORTCUTS",
+        "Change a row, then press the new chord. A chord needs Ctrl/⌘ or Alt (a function key works too); Escape cancels.",
+        sk,
+        inner,
+    ));
+    if !s.settings.shortcuts.is_empty() {
+        out = out.child(
+            row().w_full().items_center().child(
+                quiet_button("Reset all", sk)
+                    .key(SettingsResetShortcutsKey::raw().as_str())
+                    .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                        s.update(AppMsg::Settings(SettingsMsg::ResetShortcuts), tx)
+                    }),
+            ),
+        );
+    }
+    if let Some(why) = &s.settings.capture_error {
+        out = out.child(
+            text(why.clone())
+                .font(TextStyle::new(11.0, 500.0))
+                .color(sk.accent)
+                .wrap()
+                .max_w(inner),
+        );
+    }
+    for group in Group::ALL {
+        let mut card = col().w_full().gap(2.0).child(
+            text(group.label().to_uppercase())
+                .font(TextStyle::new(9.5, 700.0))
+                .color(sk.faint)
+                .pt(6.0)
+                .pb(2.0),
+        );
+        for id in ShortcutId::ALL.iter().copied() {
+            if id.group() != Some(group) {
+                continue;
+            }
+            card = card.child(shortcut_row(s, id, sk, inner));
+        }
+        out = out.child(card);
+    }
+    let _ = platform;
+    out
+}
+
+/// One action's line: its name, what it does, its current chords, and
+/// Change / Reset. While capturing, the line says so and every key press goes to
+/// [`crate::shortcuts::capture`].
+fn shortcut_row(s: &AppState, id: ShortcutId, sk: &Skin, inner: f32) -> El {
+    let Some(entry) = id.row() else {
+        return col();
+    };
+    let key = id.id();
+    let capturing = s.settings.capture == Some(id);
+    let fixed = entry.when == When::Field;
+    let remapped = s.settings.shortcuts.is_remapped(id);
+    let mut line = row()
+        .key(SettingsShortcutRowKey::new(&key).as_str())
+        .w_full()
+        .min_h(34.0)
+        .py(3.0)
+        .gap(8.0)
+        .items_center();
+    line = line.child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(1.0)
+            .child(
+                text(id.title().to_string())
+                    .font(TextStyle::new(12.0, 500.0))
+                    .color(sk.text)
+                    .truncate(),
+            )
+            .child(
+                text(entry.detail.to_string())
+                    .font(TextStyle::new(10.0, 400.0))
+                    .color(sk.faint)
+                    .truncate(),
+            ),
+    );
+    let platform = rune::KeyPlatform::current();
+    if capturing {
+        line = line
+            .child(
+                text("Press a new chord…  Esc cancels")
+                    .font(TextStyle::new(11.0, 600.0))
+                    .color(sk.accent)
+                    .max_w((inner * 0.45).max(120.0)),
+            )
+            .child(
+                quiet_button("Cancel", sk)
+                    .key(SettingsShortcutChangeKey::new(&key).as_str())
+                    .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                        s.update(AppMsg::Settings(SettingsMsg::Capture(None)), tx)
+                    }),
+            );
+        return line;
+    }
+    let mut chips = row().gap(4.0).items_center();
+    for label in s.settings.shortcuts.labels(entry, platform) {
+        chips = chips.child(kbd_chip(&label, sk));
+    }
+    line = line.child(chips);
+    if fixed {
+        line = line.child(
+            text("fixed by the message field")
+                .font(TextStyle::new(9.5, 500.0))
+                .color(sk.faint),
+        );
+        return line;
+    }
+    line = line.child(
+        quiet_button("Change", sk)
+            .key(SettingsShortcutChangeKey::new(&key).as_str())
+            .tip_with("Change shortcut", "Press to capture a new chord")
+            .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                s.update(AppMsg::Settings(SettingsMsg::Capture(Some(id))), tx)
+            }),
+    );
+    if remapped {
+        line = line.child(
+            quiet_button("Reset", sk)
+                .key(SettingsShortcutResetKey::new(&key).as_str())
+                .tip_with(
+                    "Reset shortcut",
+                    "Put this action back on its default chord",
+                )
+                .on_press_tx(move |s: &mut AppState, tx: &mut Tx| {
+                    s.update(AppMsg::Settings(SettingsMsg::ResetShortcut(id)), tx)
+                }),
+        );
+    }
+    line
+}
+
+/// One chord as a keycap-shaped chip (`Ctrl+Shift+S`, `⌘⇧S`).
+fn kbd_chip(label: &str, sk: &Skin) -> El {
+    el().h(18.0)
+        .px(6.0)
+        .radius(5.0)
+        .center()
+        .fill(sk.hover)
+        .border(1.0, sk.border)
+        .child(
+            text(label.to_string())
+                .font(TextStyle::new(9.5, 600.0))
+                .color(sk.dim),
         )
 }
 

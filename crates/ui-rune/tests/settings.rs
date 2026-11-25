@@ -23,19 +23,21 @@ use booplet_rune::keys::{
     AccountAddKey, AccountsKey, ComposerKey, SettingsAccountRowKey, SettingsCancelDeleteKey,
     SettingsCardKey, SettingsChoiceKey, SettingsCloseKey, SettingsConfirmKey, SettingsDeleteKey,
     SettingsKey, SettingsManageKey, SettingsNavKey, SettingsNoticeDismissKey, SettingsNoticeKey,
-    SettingsPaneKey, SettingsPreviewKey, SettingsResetKey, SettingsToggleKey, WizardKey,
+    SettingsPaneKey, SettingsPreviewKey, SettingsResetKey, SettingsResetShortcutsKey,
+    SettingsShortcutChangeKey, SettingsShortcutResetKey, SettingsToggleKey, WizardKey,
 };
 use booplet_rune::search_state::{ChatKind, SearchMsg, TimeRange};
 use booplet_rune::settings::{
     self, ACCENTS, Appearance, Density, Notice, Pref, STORE_FILE, STORE_VERSION, Section, Settings,
     SettingsMsg,
 };
+use booplet_rune::shortcuts::ShortcutId;
 use booplet_rune::theme::Skin;
 use booplet_rune::view;
 use booplet_rune::wizard::{Layer, WizardMsg};
 use booplet_ui_model::backend::Backend;
 use booplet_ui_model::model::{Account, AccountState, Chat, Msg, Network};
-use rune::{Env, Key, KeyEvent, Mods, Runtime, Tx};
+use rune::{Env, Key, KeyEvent, KeyPlatform, Mods, Runtime, Tx};
 
 // ---------------------------------------------------------------------------
 // Harness
@@ -466,6 +468,7 @@ fn the_store_keeps_a_window_frame_but_never_a_layout_mode() {
             "privacy",
             "recent",
             "search",
+            "shortcuts",
             "version",
             "window"
         ],
@@ -850,4 +853,241 @@ fn a_store_from_before_the_search_chips_defaults_to_everything() {
         "an unchanged v4 file is not a migration"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------------------
+// Remappable shortcuts (booplet-x0u.6)
+// ---------------------------------------------------------------------------
+
+fn ctrl(extra: Mods) -> Mods {
+    Mods {
+        cmd: true,
+        ctrl: true,
+        ..extra
+    }
+}
+
+#[test]
+fn a_remapped_chord_round_trips_through_the_store() {
+    let dir = temp_dir("remap-store");
+    let config = config(&dir);
+    let mut settings = Settings::load(&config);
+    settings.apply(SettingsMsg::Remap {
+        id: ShortcutId::Switch,
+        keys: "mod+shift+k".into(),
+    });
+    assert!(!settings.shortcuts.is_empty(), "the remap was taken");
+    settings.save();
+
+    let reloaded = Settings::load(&config);
+    assert_eq!(reloaded.notice, None, "our own file is not a migration");
+    assert_eq!(
+        reloaded
+            .shortcuts
+            .summary(ShortcutId::Switch, KeyPlatform::Linux),
+        "Ctrl+Shift+K",
+        "the new process reads the user's chord"
+    );
+    // The file names the typed row id, not a Rust variant or a raw action.
+    let value = stored_json(&dir);
+    assert_eq!(value["shortcuts"][0]["id"], "switch");
+    assert_eq!(value["shortcuts"][0]["keys"], "mod+shift+k");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_taken_chord_is_refused_and_names_the_conflicting_action() {
+    let mut settings = Settings::memory();
+    settings.apply(SettingsMsg::Capture(Some(ShortcutId::SaveSelected)));
+    settings.apply(SettingsMsg::Remap {
+        id: ShortcutId::SaveSelected,
+        keys: "mod+k".into(),
+    });
+    assert!(
+        settings.shortcuts.is_empty(),
+        "the taken chord was not stored"
+    );
+    let why = settings.capture_error.clone().unwrap_or_default();
+    assert!(
+        why.contains("Quick switch"),
+        "the refusal names the row that owns it: {why}"
+    );
+    assert_eq!(
+        settings.capture,
+        Some(ShortcutId::SaveSelected),
+        "a refused press keeps capturing so the user can try another chord"
+    );
+    // A chord a row already has is a reset, not a conflict.
+    settings.apply(SettingsMsg::Remap {
+        id: ShortcutId::Switch,
+        keys: "mod+k".into(),
+    });
+    assert!(settings.capture_error.is_none());
+    assert!(!settings.shortcuts.is_remapped(ShortcutId::Switch));
+}
+
+#[test]
+fn a_bare_key_and_an_escape_are_not_shortcuts() {
+    let mut settings = Settings::memory();
+    settings.apply(SettingsMsg::Capture(Some(ShortcutId::Switch)));
+    settings.apply(SettingsMsg::Remap {
+        id: ShortcutId::Switch,
+        keys: "s".into(),
+    });
+    assert!(settings.shortcuts.is_empty());
+    assert!(settings.capture_error.is_some());
+    assert_eq!(settings.capture, Some(ShortcutId::Switch));
+}
+
+#[test]
+fn one_row_and_every_row_reset_to_the_defaults() {
+    let mut settings = Settings::memory();
+    for (id, keys) in [
+        (ShortcutId::Switch, "mod+shift+k"),
+        (ShortcutId::SaveSelected, "ctrl+alt+s"),
+    ] {
+        settings.apply(SettingsMsg::Remap {
+            id,
+            keys: keys.into(),
+        });
+    }
+    assert_eq!(settings.shortcuts.len(), 2);
+    settings.apply(SettingsMsg::ResetShortcut(ShortcutId::Switch));
+    assert!(!settings.shortcuts.is_remapped(ShortcutId::Switch));
+    assert!(settings.shortcuts.is_remapped(ShortcutId::SaveSelected));
+    settings.apply(SettingsMsg::ResetShortcuts);
+    assert!(settings.shortcuts.is_empty());
+    assert_eq!(
+        settings
+            .shortcuts
+            .summary(ShortcutId::Switch, KeyPlatform::Linux),
+        "Ctrl+K"
+    );
+}
+
+#[test]
+fn an_unknown_stored_id_is_ignored_and_the_file_keeps_its_other_remaps() {
+    let dir = temp_dir("remap-unknown");
+    let config = config(&dir);
+    let path = Settings::path(&config);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"version":4,"appearance":"dark","accent":"blue","density":"comfortable",
+            "shortcuts":[{"id":"invented-row","keys":"mod+9"},
+                         {"id":"switch","keys":"mod+shift+k"}]}"#,
+    )
+    .unwrap();
+    let settings = Settings::load(&config);
+    assert_eq!(
+        settings.notice, None,
+        "an unknown row is not a corrupt file"
+    );
+    assert_eq!(settings.appearance, Appearance::Dark, "the rest loaded");
+    assert_eq!(settings.shortcuts.len(), 1, "the known id survived");
+    assert_eq!(
+        settings
+            .shortcuts
+            .summary(ShortcutId::Switch, KeyPlatform::Linux),
+        "Ctrl+Shift+K"
+    );
+    assert!(!path.with_extension("json.corrupt").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_store_from_before_the_shortcuts_page_keeps_every_default() {
+    let dir = temp_dir("remap-old-store");
+    let config = config(&dir);
+    let path = Settings::path(&config);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"version":4,"appearance":"light","accent":"blue","density":"comfortable"}"#,
+    )
+    .unwrap();
+    let mut settings = Settings::load(&config);
+    assert_eq!(settings.notice, None);
+    assert!(settings.shortcuts.is_empty());
+    // ... and the first remap writes the field the old file lacked.
+    settings.apply(SettingsMsg::Remap {
+        id: ShortcutId::Switch,
+        keys: "mod+shift+k".into(),
+    });
+    settings.save();
+    let reloaded = Settings::load(&config);
+    assert!(reloaded.shortcuts.is_remapped(ShortcutId::Switch));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_shortcuts_page_remaps_refuses_and_resets_from_the_surface() {
+    let mut rt = runtime(1200.0);
+    open(&mut rt, Section::Shortcuts);
+    let switch = ShortcutId::Switch.id();
+    let change = SettingsShortcutChangeKey::new(&switch);
+    assert!(
+        shown(&rt, change.as_str()),
+        "the Quick switch row offers Change"
+    );
+
+    // A chord another action owns is refused with its name, and Escape only
+    // cancels the capture (the sheet stays open).
+    msg(
+        &mut rt,
+        SettingsMsg::Capture(Some(ShortcutId::SaveSelected)),
+    );
+    rt.key(KeyEvent {
+        key: Key::Command('f'),
+        mods: ctrl(Mods::default()),
+    });
+    settle(&mut rt);
+    let why = rt.state.settings.capture_error.clone().unwrap_or_default();
+    assert!(why.contains("Find in conversation"), "{why}");
+    assert_eq!(rt.state.settings.capture, Some(ShortcutId::SaveSelected));
+    // The row's Cancel stops capturing; the sheet stays open. (Escape is Rune's
+    // own modal dismissal, so it closes Settings itself.)
+    msg(&mut rt, SettingsMsg::Capture(Some(ShortcutId::Switch)));
+    tap(&mut rt, change.as_str());
+    assert_eq!(rt.state.settings.capture, None);
+    assert!(rt.state.settings.open);
+    assert!(
+        !rt.state
+            .settings
+            .shortcuts
+            .is_remapped(ShortcutId::SaveSelected)
+    );
+
+    // Ctrl+Alt+J while capturing becomes the row's chord.
+    tap(&mut rt, change.as_str());
+    assert_eq!(rt.state.settings.capture, Some(ShortcutId::Switch));
+    rt.key(KeyEvent {
+        key: Key::Command('j'),
+        mods: ctrl(Mods {
+            alt: true,
+            ..Mods::default()
+        }),
+    });
+    settle(&mut rt);
+    assert_eq!(rt.state.settings.capture, None);
+    assert_eq!(
+        rt.state
+            .settings
+            .shortcuts
+            .summary(ShortcutId::Switch, KeyPlatform::Linux),
+        "Ctrl+Alt+J"
+    );
+    assert!(shown(&rt, SettingsResetShortcutsKey::raw().as_str()));
+
+    // The row's Reset puts it back and the global one disappears with the last remap.
+    tap(&mut rt, SettingsShortcutResetKey::new(&switch).as_str());
+    assert!(!rt.state.settings.shortcuts.is_remapped(ShortcutId::Switch));
+    assert_eq!(
+        rt.state
+            .settings
+            .shortcuts
+            .summary(ShortcutId::Switch, KeyPlatform::Linux),
+        "Ctrl+K"
+    );
+    assert!(!shown(&rt, SettingsResetShortcutsKey::raw().as_str()));
 }

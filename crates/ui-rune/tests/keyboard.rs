@@ -12,7 +12,12 @@
 
 use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::compose_mode::AttachKind;
-use booplet_rune::keys::{AttachOptionKey, ChatListKey, ComposerKey, InboxSearchKey};
+use booplet_rune::keys::{
+    AttachOptionKey, ChatListKey, ComposerKey, InboxSearchKey, SettingsNavKey,
+    SettingsShortcutChangeKey,
+};
+use booplet_rune::settings::Section;
+use booplet_rune::shortcuts::ShortcutId;
 use booplet_rune::view;
 use booplet_ui_model::model::{Media, Msg};
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
@@ -848,4 +853,96 @@ fn keyboard_only_acceptance_run() {
         .find(|m| m.id == rt.state.actions_msg.clone().unwrap_or_default())
         .is_some_and(|m| m.reactions.iter().any(|r| r.mine));
     assert!(reacted, "Return on the first quick reaction added it");
+}
+
+/// booplet-x0u.6: the Shortcuts page is reachable and operable without a
+/// pointer — Tab to the nav item, Space to open it, Tab to Change, Space to
+/// capture, then the new chord.
+#[test]
+fn the_shortcuts_page_remaps_a_chord_without_a_pointer() {
+    let mut rt = runtime(1200.0, 800.0);
+    press(
+        &mut rt,
+        Key::Command(','),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rt.state.settings.open);
+
+    let nav = SettingsNavKey::new(Section::Shortcuts.id());
+    let mut tries = 0;
+    while focused_key(&rt).as_deref() != Some(nav.as_str()) && tries < 80 {
+        tab(&mut rt);
+        tries += 1;
+    }
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some(nav.as_str()),
+        "the Shortcuts section is a Tab stop"
+    );
+    press(&mut rt, Key::Text(" ".into()), Mods::default());
+    assert_eq!(rt.state.settings.section, Section::Shortcuts);
+
+    let switch = ShortcutId::Switch.id();
+    let change = SettingsShortcutChangeKey::new(&switch);
+    let mut tries = 0;
+    while focused_key(&rt).as_deref() != Some(change.as_str()) && tries < 80 {
+        tab(&mut rt);
+        tries += 1;
+    }
+    assert_eq!(
+        focused_key(&rt).as_deref(),
+        Some(change.as_str()),
+        "the Quick switch Change button is a Tab stop"
+    );
+    press(&mut rt, Key::Text(" ".into()), Mods::default());
+    assert_eq!(rt.state.settings.capture, Some(ShortcutId::Switch));
+
+    // The captured chord is consumed by the capture path, not by the button.
+    press(
+        &mut rt,
+        Key::Command('j'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            alt: true,
+            ..Mods::default()
+        },
+    );
+    assert_eq!(rt.state.settings.capture, None);
+    assert_eq!(
+        rt.state
+            .settings
+            .shortcuts
+            .summary(ShortcutId::Switch, rune::KeyPlatform::Linux),
+        "Ctrl+Alt+J"
+    );
+
+    // Escape closes the sheet; the old chord is gone and the new one works.
+    press(&mut rt, Key::Escape, Mods::default());
+    assert!(!rt.state.settings.open);
+    press(
+        &mut rt,
+        Key::Command('k'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            ..Mods::default()
+        },
+    );
+    assert!(!rt.state.switcher_open, "the old chord no longer opens it");
+    press(
+        &mut rt,
+        Key::Command('j'),
+        Mods {
+            cmd: true,
+            ctrl: true,
+            alt: true,
+            ..Mods::default()
+        },
+    );
+    assert!(rt.state.switcher_open, "the new chord opens the switcher");
 }

@@ -53,8 +53,8 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `main.rs` | `AppSpec`, CLI flags (`--snap`/`--strip`/`--trace`/`--script`/`--scene`), wiring only |
 | `app.rs` | `AppState`, `AppMsg`, `update()`: the single owner; layout constants (`WIDE_AT`) |
 | `input.rs` | app-level key handler (delegates to `shortcuts`) and the per-frame poll |
-| `shortcuts.rs` | the one shortcut table (`ROWS`), the Escape layer stack, dispatch, help rows |
-| `help.rs` | the keyboard-shortcut sheet, rendered from `ROWS` |
+| `shortcuts.rs` | the one shortcut table (`ROWS`, the defaults), the user's `Keymap` overlay and chord capture/conflict (booplet-x0u.6), the Escape layer stack, dispatch, help rows |
+| `help.rs` | the keyboard-shortcut sheet, rendered from `ROWS` with the user's remaps |
 | `keys.rs` | typed element-key newtypes |
 | `anim.rs` | spring/fade/slide/presence/matched math; pure and unit-tested |
 | `motion.rs` | named transitions used by call sites |
@@ -100,7 +100,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `notify_desktop.rs` | the real notifier: XDG portal / `org.freedesktop.Notifications` over D-Bus (Linux; booplet-184) |
 | `tray.rs` | close to tray: Rune's StatusNotifierItem, the tray-host probe and the one close policy (booplet-e16) |
 | `autostart.rs` | the XDG autostart entry for "Start on login" (booplet-dj1): path rules, the managed entry, install/remove |
-| `settings.rs` | the settings model and the versioned store (incl. "Send read receipts" and the window frame) |
+| `settings.rs` | the settings model and the versioned store (incl. "Send read receipts", the window frame and the key remaps) |
 | `window_frame.rs` | the remembered window frame: bounding a restored size/position to the display it opens on (booplet-4da) |
 | `wizard.rs`, `wizard_flows.rs`, `wizard_fields.rs`, `wizard_login.rs`, `wizard_qr.rs` | accounts surface, sign-in, add-account flows (mock-only), field validation, the QR picture |
 | `mac.rs` | macOS seams: menu bar, titlebar inset |
@@ -503,7 +503,8 @@ click writes nothing to the account; read markers still require `can_write`.
 
 **Persistence:** `ui-state.json` holds `last_chat` (`BOOPLET_UI_STATE` overrides the path).
 `ui-settings.json` (`settings::STORE_VERSION = 4`) holds appearance, notification and privacy
-preferences and the 24-entry MRU (`recent`). The Notifications page is not decoration: the policy
+preferences, the 24-entry MRU (`recent`), the global search chips and the key remaps
+(`shortcuts`, `#[serde(default)]` like `start_on_login`, so no bump is needed). The Notifications page is not decoration: the policy
 is derived from it on every decision (`AppState::policy_for`), and its "Start on login" switch
 owns the XDG autostart file (booplet-dj1; `start_on_login` is a `#[serde(default)]` field, so a
 file written before it keeps the default and no schema bump is needed). A corrupt store resets and is kept as `.corrupt`
@@ -549,11 +550,24 @@ headless runs open **no** store.
 
 ## 7. Keyboard and layers
 
-- `shortcuts::ROWS` is the only place a chord is written. Chords are Rune `Keybind` literals
-  (`mod+k`), which resolve to ⌘ on macOS and Ctrl elsewhere. The help sheet and `mac::MENU` read
-  the same rows. ⌘/Ctrl+1…9 open the Nth chat of the filter; there are deliberately no
-  network-filter chords. `tests/keys_shortcuts.rs` presses every chord on both mappings, and
-  `no_chord_is_bound_twice_where_both_rows_apply` fails if an always-on row can be shadowed.
+- `shortcuts::ROWS` is the only place a *default* chord is written. Chords are Rune `Keybind`
+  literals (`mod+k`), which resolve to ⌘ on macOS and Ctrl elsewhere. The help sheet, the search
+  row's keycap and `mac::MENU` read the same rows. ⌘/Ctrl+1…9 open the Nth chat of the filter;
+  there are deliberately no network-filter chords. `tests/keys_shortcuts.rs` presses every chord
+  on both mappings, and `no_chord_is_bound_twice_where_both_rows_apply` fails if an always-on
+  row can be shadowed.
+- **Shortcuts are remappable** (Settings → Shortcuts, booplet-x0u.6). Every row has a typed
+  `ShortcutId`; the store keeps `[{id, keys}]` with `#[serde(default)]`, so no schema bump and a
+  file written before the page existed reads as all defaults. A stored id this build does not
+  know, an unparsable chord or a chord with no modifier is dropped with a log line — one bad
+  entry never resets the file. The page's **Change** captures the next bindable chord (one
+  chord: Ctrl/⌘/Alt or a function key; a bare letter would be typing), `shortcuts::conflict`
+  refuses a chord another row that can be active at the same time already owns and names it,
+  and **Reset** / **Reset all** restore the defaults. Dispatch, the help sheet and the search
+  row's keycap read the `Keymap` overlay, so the chord that fires and the chord that is shown
+  are one value. The field's own chords are listed without a Change box: the editor owns them.
+  Escape is Rune's modal dismissal, so it closes the sheet (and any capture with it); the row's
+  **Cancel** stops a capture without leaving the page.
 - **Focus is visible and Tab follows the layout** (booplet-x0u). `view::view` sets
   `Cx::focus_ring` from the palette and turns on `Cx::web_focus`; `mac::run` sets
   `App::tab_visits_controls(true)`, so every pressable control with a real role is a Tab stop in

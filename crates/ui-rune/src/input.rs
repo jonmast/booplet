@@ -15,6 +15,11 @@ use crate::keys::ComposerKey;
 use rune::{KeyEvent, Tx};
 
 pub fn on_key(s: &mut AppState, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // The Shortcuts page's "press a new chord" mode owns every key first: a
+    // captured chord must not act on the app behind the sheet (booplet-x0u.6).
+    if crate::shortcuts::capture(s, e, tx) {
+        return true;
+    }
     crate::shortcuts::dispatch(s, e, tx)
 }
 

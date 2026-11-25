@@ -144,7 +144,15 @@ pub fn header(s: &AppState, sk: &Skin) -> El {
         )
         .child(
             icon_button(InboxSearchKey::raw().as_str(), icon_search(sk.dim), sk)
-                .tip("Search chats")
+                // The tooltip and the search row's keycap read the table, so a
+                // remapped Quick switch chord shows here (booplet-x0u.6).
+                .tip(format!(
+                    "Search chats ({})",
+                    s.settings.shortcuts.summary(
+                        crate::shortcuts::ShortcutId::Switch,
+                        rune::KeyPlatform::current()
+                    )
+                ))
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::OpenSwitcher, tx)),
         )
         .child(
@@ -177,7 +185,11 @@ fn icon_button(key: &str, icon: El, sk: &Skin) -> El {
 }
 
 pub fn search_row(s: &AppState, sk: &Skin) -> El {
-    let _ = s;
+    // The keycap is the user's Quick switch chord, not a hard-coded ⌘K.
+    let jump = s.settings.shortcuts.summary(
+        crate::shortcuts::ShortcutId::Switch,
+        rune::KeyPlatform::current(),
+    );
     row()
         .key(SearchOrJumpKey::raw())
         .w_full()
@@ -202,7 +214,7 @@ pub fn search_row(s: &AppState, sk: &Skin) -> El {
                 .radius(5.0)
                 .fill(sk.hover)
                 .center()
-                .child(text("⌘K").font(TextStyle::new(9.5, 500.0)).color(sk.dim)),
+                .child(text(jump).font(TextStyle::new(9.5, 500.0)).color(sk.dim)),
         )
         .label("Search or jump to")
         .button()

@@ -29,9 +29,11 @@ const SECTION_GAP: f32 = 14.0;
 const HEADER_H: f32 = 46.0;
 const FOOTER_H: f32 = 26.0;
 
-pub fn sheet(_s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
+pub fn sheet(s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
     let platform = rune::KeyPlatform::current();
-    let groups = shortcuts::help_rows(platform);
+    // The user's remaps, not the defaults: the sheet and the keys agree
+    // (booplet-x0u.6).
+    let groups = shortcuts::help_rows(&s.settings.shortcuts, platform);
     let columns = if w >= CARD_MAX_W + 64.0 { 2 } else { 1 };
     let card_w = (w - 32.0).min(CARD_MAX_W).max(280.0);
     let split = split(&groups, columns);
@@ -97,7 +99,7 @@ pub fn sheet(_s: &AppState, sk: &Skin, w: f32, h: f32) -> El {
         .child(header(sk, platform))
         .child(el().h(1.0).w_full().fill(sk.border))
         .child(scrolled)
-        .child(footer(sk, platform));
+        .child(footer(s, sk, platform));
 
     el().key(HelpKey::raw())
         .absolute(0.0, 0.0)
@@ -236,12 +238,14 @@ fn line(group: &Group, data: &shortcuts::HelpRow, sk: &Skin, w: f32) -> El {
         .child(chips)
 }
 
-fn footer(sk: &Skin, platform: rune::KeyPlatform) -> El {
-    let close = if platform == rune::KeyPlatform::Mac {
-        "Esc closes · ⌘/ opens this anywhere"
-    } else {
-        "Esc closes · Ctrl+/ opens this anywhere"
-    };
+fn footer(s: &AppState, sk: &Skin, platform: rune::KeyPlatform) -> El {
+    // The Help chord follows the user's remap; Escape is Rune's own modal
+    // dismissal here, so it still reads "Esc closes".
+    let help = s
+        .settings
+        .shortcuts
+        .summary(crate::shortcuts::ShortcutId::Help, platform);
+    let close = format!("Esc closes · {help} opens this anywhere");
     row()
         .w_full()
         .h(FOOTER_H)

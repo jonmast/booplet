@@ -706,6 +706,27 @@ keyed!(
     "settings-reset"
 );
 keyed!(
+    /// One shortcut row's Change ("press a new chord") button; the id is the
+    /// row's `ShortcutId` string (booplet-x0u.6).
+    SettingsShortcutChangeKey,
+    "settings-shortcut-change-"
+);
+keyed!(
+    /// One shortcut row's Reset button; the id is the row's `ShortcutId` string.
+    SettingsShortcutResetKey,
+    "settings-shortcut-reset-"
+);
+keyed!(
+    /// "Reset all shortcuts" in the Shortcuts pane.
+    SettingsResetShortcutsKey,
+    "settings-reset-shortcuts"
+);
+keyed!(
+    /// One shortcut row on the Shortcuts pane; the id is the row's string.
+    SettingsShortcutRowKey,
+    "settings-shortcut-row-"
+);
+keyed!(
     /// The banner a recovered/migrated store raises.
     SettingsNoticeKey,
     "settings-notice"

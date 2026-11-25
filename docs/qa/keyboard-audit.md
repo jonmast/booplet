@@ -11,7 +11,9 @@ never calls a click or press.
 Chords are Rune `Keybind` literals in
 [`shortcuts::ROWS`](../../crates/ui-rune/src/shortcuts.rs): `mod` is ⌘ on macOS
 and Ctrl elsewhere. The sheet reads the same table, so a new row is documented
-the moment it is bound.
+the moment it is bound. `ROWS` holds the defaults; Settings → **Shortcuts**
+(booplet-x0u.6) remaps a row into the `Keymap` overlay that dispatch, the sheet
+and the search row's keycap all read.
 
 ## Method
 
@@ -107,7 +109,6 @@ Rune itself also warns (debug builds) about an unnamed focusable control.
 | Issue | Gap |
 |---|---|
 | booplet-x0u.5 | **macOS** has not had a real-session pass (⌘ spellings, ring contrast, VoiceOver) |
-| booplet-x0u.6 | Shortcuts are **not user-remappable** (ux-spec parity) |
 
 Forward is no longer a gap: booplet-njt landed the menu item and the picker, and
 `forward_is_reachable_from_the_message_menu` walks to it with the arrows and
@@ -116,6 +117,26 @@ booplet-38b made it a layer (Escape returns to the live tail, one layer per
 press) and gave it a forward page (Ctrl+Shift+N / the banner's Newer button).
 Reaction-pill and reply-quote direct Tab stops were deliberately left to the
 selected-message menu and Tab-visible inline buttons, not made groups.
+
+## Remapping (booplet-x0u.6)
+
+Settings → **Shortcuts** lists every row of the table, grouped, with its current
+chord(s). Reach it with Ctrl+, then Tab to the **Shortcuts** nav item and Space.
+Each row is a Tab stop with a name; **Change** (Space/Return) puts the row into
+"Press a new chord…" mode and the next chord becomes the binding. A chord needs
+Ctrl/⌘ or Alt (F-keys are fine); a chord another action that can be active at
+the same time already owns is refused and the message names that action. The
+field's own chords are listed as fixed. **Reset** restores one row; **Reset
+all** appears while anything is remapped. Escape closes Settings (Rune's modal
+dismissal) and the row's **Cancel** leaves capture without closing the page.
+
+| Path | Key |
+|---|---|
+| Open the page | Ctrl+, then Tab to **Shortcuts**, Space |
+| Capture a chord | Tab to the row's **Change**, Space, then the chord |
+| Refuse a taken chord | the row keeps capturing and the line names the action that owns it |
+| Reset one / all | Tab to **Reset**, Space / the **Reset all** button |
+| Leave capture | Tab to **Cancel**, Space (or Escape, which closes Settings) |
 
 ## Tests
 
@@ -129,6 +150,9 @@ selected-message menu and Tab-visible inline buttons, not made groups.
 | `tests/keys_shortcuts.rs` | Every chord parses and dispatches on Linux **and** macOS; every action applies; every chord presses through the runtime; no chord is bound twice where both rows can apply; the field's own chords stay in the field |
 | `tests/search.rs` | A live `/context` window is read-only with a banner; Escape closes the find bar, then a menu, then the window, one per press; Back to latest restores a writable composer; Ctrl+Shift+N pages toward the tail and retires the affordance at the room's newest event; the floating pill says **Newest here** and pages forward when pressed at the window's bottom (booplet-us9) |
 | `tests/layout.rs` | The compact chat keeps the message-menu chord (the page is not a modal) |
+| `tests/settings.rs` | A remap round-trips through the store with its typed row id; a taken chord is refused and names the action; one row and every row reset; an unknown stored id and an old store keep the defaults; the Shortcuts page remaps, refuses and resets from the surface (booplet-x0u.6) |
+| `tests/keyboard.rs` | The Shortcuts page is reached (Tab + Space), Change is pressed, a chord is captured, and the new chord fires while the old one does not — no pointer (booplet-x0u.6) |
+| `src/shortcuts.rs` | Every row has one distinct id; a captured chord reads back; only one modifier chord is bindable; a conflict names the row; a remap changes dispatch and the sheet; remaps onto defaults and stored junk are handled |
 
 ## Manual check (user)
 

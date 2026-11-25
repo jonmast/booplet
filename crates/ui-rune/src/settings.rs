@@ -28,6 +28,7 @@ use booplet_ui_model::model::Network;
 use serde::{Deserialize, Serialize};
 
 use crate::search_state::{ChatKind, TimeRange};
+use crate::shortcuts::{self, Keymap, ShortcutId};
 
 /// The schema written by this build. Bump it with a migration arm in [`Settings::adopt`].
 pub const STORE_VERSION: u32 = 4;
@@ -211,6 +212,9 @@ impl Density {
 pub enum Section {
     #[default]
     Appearance,
+    /// User-remappable chords (booplet-x0u.6): the same table the help sheet
+    /// renders, with one Change/Reset box per row.
+    Shortcuts,
     Notifications,
     Accounts,
     Privacy,
@@ -218,8 +222,9 @@ pub enum Section {
 }
 
 impl Section {
-    pub const ALL: [Section; 5] = [
+    pub const ALL: [Section; 6] = [
         Section::Appearance,
+        Section::Shortcuts,
         Section::Notifications,
         Section::Accounts,
         Section::Privacy,
@@ -229,6 +234,7 @@ impl Section {
     pub fn id(self) -> &'static str {
         match self {
             Section::Appearance => "appearance",
+            Section::Shortcuts => "shortcuts",
             Section::Notifications => "notifications",
             Section::Accounts => "accounts",
             Section::Privacy => "privacy",
@@ -239,6 +245,7 @@ impl Section {
     pub fn label(self) -> &'static str {
         match self {
             Section::Appearance => "Appearance",
+            Section::Shortcuts => "Shortcuts",
             Section::Notifications => "Notifications",
             Section::Accounts => "Accounts",
             Section::Privacy => "Privacy",
@@ -478,6 +485,20 @@ pub enum SettingsMsg {
     /// Back to the shipped defaults (and write them).
     Reset,
     DismissNotice,
+    /// Start ("press a new chord") or stop (`None`) capturing a row's chord
+    /// (booplet-x0u.6).
+    Capture(Option<ShortcutId>),
+    /// A captured chord could not be used; keep capturing and show why.
+    CaptureError(String),
+    /// Bind a row to a captured chord, refusing one another row uses.
+    Remap {
+        id: ShortcutId,
+        keys: String,
+    },
+    /// Put one row back on its default.
+    ResetShortcut(ShortcutId),
+    /// Put every row back on its default.
+    ResetShortcuts,
 }
 
 pub struct Settings {
@@ -499,6 +520,13 @@ pub struct Settings {
     /// The global search layer's chips (booplet-qql). Chip choices, not the
     /// layer's open state or query.
     pub search: SearchFilters,
+    /// The user's key remaps over [`crate::shortcuts::ROWS`] (booplet-x0u.6).
+    /// Session readers (dispatch, the sheet, the search row) go through it.
+    pub shortcuts: Keymap,
+    /// The row the Shortcuts page is capturing a chord for, if any.
+    pub capture: Option<ShortcutId>,
+    /// Why the last captured chord was refused, shown under the row.
+    pub capture_error: Option<String>,
     /// The frame the window was last shown at (booplet-4da). Read before Rune
     /// builds the window, saved on close and quit.
     pub window: WindowFrame,
@@ -529,6 +557,9 @@ impl Settings {
             accounts: BTreeMap::new(),
             recent: Vec::new(),
             search: SearchFilters::default(),
+            shortcuts: Keymap::default(),
+            capture: None,
+            capture_error: None,
             window: WindowFrame::DEFAULT,
             confirm_delete: None,
             notice: None,
@@ -695,20 +726,27 @@ impl Settings {
             SettingsMsg::Open => {
                 self.open = true;
                 self.confirm_delete = None;
+                self.capture = None;
+                self.capture_error = None;
                 Effect::None
             }
             SettingsMsg::Close => {
                 self.open = false;
                 self.confirm_delete = None;
+                self.capture = None;
+                self.capture_error = None;
                 Effect::None
             }
             SettingsMsg::Section(section) => {
                 // The pane slides the way the nav moved, so a jump from About to
-                // Appearance is not a second "next".
+                // Appearance is not a second "next". Leaving the Shortcuts pane
+                // abandons a capture: the box the chord was for is gone.
                 if section != self.section {
                     self.forward = section.index() > self.section.index();
                     self.section = section;
                     self.confirm_delete = None;
+                    self.capture = None;
+                    self.capture_error = None;
                 }
                 Effect::None
             }
@@ -795,6 +833,54 @@ impl Settings {
                 self.notice = None;
                 Effect::None
             }
+            SettingsMsg::Capture(id) => {
+                self.capture = id;
+                self.capture_error = None;
+                Effect::None
+            }
+            SettingsMsg::CaptureError(why) => {
+                self.capture_error = Some(why);
+                Effect::None
+            }
+            SettingsMsg::Remap { id, keys } => {
+                let Some(candidate) = shortcuts::bindable(&keys) else {
+                    self.capture_error = Some(shortcuts::RemapError::Invalid.to_string());
+                    return Effect::None;
+                };
+                let Ok(parsed) = candidate.parse::<rune::Keybind>() else {
+                    self.capture_error = Some(shortcuts::RemapError::Invalid.to_string());
+                    return Effect::None;
+                };
+                if let Some(taken) = shortcuts::conflict(&self.shortcuts, id, &parsed) {
+                    self.capture_error =
+                        Some(shortcuts::RemapError::Conflict(taken.title).to_string());
+                    return Effect::None;
+                }
+                if !self.shortcuts.set(id, &candidate) {
+                    self.capture_error = Some(shortcuts::RemapError::Invalid.to_string());
+                    return Effect::None;
+                }
+                self.capture = None;
+                self.capture_error = None;
+                self.save();
+                Effect::None
+            }
+            SettingsMsg::ResetShortcut(id) => {
+                self.shortcuts.reset(id);
+                if self.capture == Some(id) {
+                    self.capture = None;
+                    self.capture_error = None;
+                }
+                self.save();
+                Effect::None
+            }
+            SettingsMsg::ResetShortcuts => {
+                self.shortcuts.reset_all();
+                self.capture = None;
+                self.capture_error = None;
+                self.save();
+                Effect::None
+            }
         }
     }
 
@@ -860,6 +946,12 @@ impl Settings {
                 .collect(),
             recent: self.recent.clone(),
             search: StoredSearch::from(self.search),
+            shortcuts: self
+                .shortcuts
+                .stored()
+                .into_iter()
+                .map(|(id, keys)| StoredShortcut { id: id.id(), keys })
+                .collect(),
             window: StoredWindow::from(self.window),
         }
     }
@@ -963,6 +1055,12 @@ impl Settings {
         }
         self.recent = recent;
         self.search = stored.search.filters();
+        self.shortcuts = Keymap::from_stored(
+            stored
+                .shortcuts
+                .into_iter()
+                .map(|entry| (entry.id, entry.keys)),
+        );
         // The frame is data, not a mode: it only says where the window was.
         self.window = WindowFrame {
             width: stored.window.width,
@@ -1118,10 +1216,24 @@ struct Stored {
     /// direction.
     #[serde(default)]
     search: StoredSearch,
+    /// booplet-x0u.6's key remaps. `default` reads a file written before the
+    /// Shortcuts page existed; no `STORE_VERSION` bump is needed, and an unknown
+    /// id (a row a newer build added) is dropped rather than resetting the file.
+    #[serde(default)]
+    shortcuts: Vec<StoredShortcut>,
     /// booplet-4da's frame. `default` reads a v3 file made before it existed
     /// (the defaults stand until the first close records one).
     #[serde(default)]
     window: StoredWindow,
+}
+
+/// One remap as written: the row's stable id and its canonical chord literal.
+/// Both are strings on the wire so one unknown id cannot fail the whole file;
+/// [`crate::shortcuts::Keymap::from_stored`] is the checked reader.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct StoredShortcut {
+    id: String,
+    keys: String,
 }
 
 /// booplet-qql's search chips, as stable ids (not Rust variant names), so a
@@ -1361,6 +1473,7 @@ mod tests {
                 "privacy",
                 "recent",
                 "search",
+                "shortcuts",
                 "version",
                 "window"
             ],
