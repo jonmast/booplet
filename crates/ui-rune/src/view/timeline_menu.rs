@@ -334,13 +334,20 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
             },
         ));
     }
+    // While this attachment's original is streaming the item becomes the
+    // cancel control: a second press is what stops it (booplet-nhu).
+    let saving = s
+        .pending_save
+        .as_ref()
+        .is_some_and(|p| p.key == crate::file_save::key(&msg.id));
     if msg.media == booplet_ui_model::model::Media::File {
         let save_id = msg.id.clone();
+        let label = if saving { "Cancel save" } else { "Save file" };
         menu = menu.child(item(
             &msg.id,
             "save-file",
             "⤓",
-            "Save file",
+            label,
             None,
             false,
             sk,
@@ -349,11 +356,16 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
     }
     if msg.media == booplet_ui_model::model::Media::Voice {
         let save_id = msg.id.clone();
+        let label = if saving {
+            "Cancel save"
+        } else {
+            "Save voice message"
+        };
         menu = menu.child(item(
             &msg.id,
             "save-voice",
             "⤓",
-            "Save voice message",
+            label,
             None,
             false,
             sk,

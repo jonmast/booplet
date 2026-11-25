@@ -817,7 +817,7 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
                 inner = inner.child(timeline_media::voice(s, msg, sk, mine));
             }
             Media::File => {
-                inner = inner.child(timeline_media::file(msg, sk, mine));
+                inner = inner.child(timeline_media::file(s, msg, sk, mine));
             }
             Media::Sticker => {
                 // A sticker that reached the bubble path (grouped, or with a

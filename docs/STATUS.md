@@ -563,6 +563,14 @@ Open, tracked:
   booplet-9k6.
 - Tooltips for icon-only buttons (booplet-rog) are implemented on every action control and
   need the user's hover check.
+- Saving an attachment's original streams it (booplet-nhu): the live backend writes the
+  download to a hidden part file in Downloads chunk by chunk, decrypts an encrypted
+  attachment file-to-file through matrix-sdk's `AttachmentDecryptor` (SHA-256 verified), and
+  renames it into the next free name when the last byte lands. The card and one toast line
+  show progress, a second press cancels, and a failed or cancelled save removes the partial
+  file. Mock-tested against the mock homeserver (a 12 MiB encrypted original, a 500, a
+  corrupted ciphertext) and the chunked-write bound; it needs the user's live check with a
+  large PDF or clip.
 - No in-app video playback: booplet-28h.
 - Legacy passphrase stores still open on the slow KDF (~4.6 s): booplet-kz1.
 - Chat Info lists the whole roster and pages the whole chat's shared media

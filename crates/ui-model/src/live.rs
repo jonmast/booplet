@@ -48,7 +48,9 @@ use serde_json::Value;
 use tokio::runtime::Builder;
 use tokio::sync::oneshot;
 
-use crate::backend::{AuthRequest, Backend, BackendEvent, ChatDiff, MediaRequest, WakeFn};
+use crate::backend::{
+    AuthRequest, Backend, BackendEvent, ChatDiff, MediaRequest, SaveMediaRequest, WakeFn,
+};
 use crate::live_diff::{SourceDiff, TimelineChange, TimelineWindow};
 use crate::live_map::{
     self, EventInput, Kind, MapContext, Membership, ReactionInput, ReplyInput, SendState,
@@ -117,6 +119,10 @@ pub(crate) struct SessionShared {
     /// Media fetches in flight, by texture-cache key. Aborted when the row that
     /// asked scrolls out of view or the chat is left.
     pub(crate) media: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
+    /// Streamed attachment saves in flight, by `save:<id>` key (booplet-nhu).
+    /// Aborted by [`Backend::cancel_save`]; the task's cleanup guard removes the
+    /// part file even when it is aborted mid-download.
+    pub(crate) saves: Arc<Mutex<HashMap<String, tokio::task::JoinHandle<()>>>>,
     /// The last room's joined members, for the composer's `@` picker. One slot:
     /// the picker only ever names the room the composer is in.
     pub(crate) members: Arc<Mutex<(String, Vec<Member>)>>,
@@ -169,6 +175,7 @@ impl SessionShared {
             generation: Arc::new(AtomicU64::new(0)),
             build_task: Arc::new(Mutex::new(None)),
             media: Arc::new(Mutex::new(HashMap::new())),
+            saves: Arc::new(Mutex::new(HashMap::new())),
             members: Arc::new(Mutex::new((String::new(), Vec::new()))),
             searches: Arc::new(Mutex::new(HashMap::new())),
             media_walks: Arc::new(Mutex::new(HashMap::new())),
@@ -342,6 +349,7 @@ impl LiveBackend {
             generation: Arc::new(AtomicU64::new(0)),
             build_task: Arc::new(Mutex::new(None)),
             media: Arc::new(Mutex::new(HashMap::new())),
+            saves: Arc::new(Mutex::new(HashMap::new())),
             members: Arc::new(Mutex::new((String::new(), Vec::new()))),
             searches: Arc::new(Mutex::new(HashMap::new())),
             media_walks: Arc::new(Mutex::new(HashMap::new())),
@@ -2200,6 +2208,91 @@ impl Backend for LiveBackend {
                     map.len()
                 ));
             }
+        }
+    }
+
+    fn request_save_media(&self, request: SaveMediaRequest) {
+        let Some(client) = self.shared.client.lock().ok().and_then(|c| c.clone()) else {
+            return;
+        };
+        // One task per key, like a media fetch: a second request for the same
+        // attachment while it is downloading would only duplicate the bytes.
+        if self
+            .shared
+            .saves
+            .lock()
+            .map(|map| map.contains_key(&request.key))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let events = self.shared.events.clone();
+        let key = request.key.clone();
+        let spec = request.spec;
+        let part = request.part;
+        let started = std::time::Instant::now();
+        let in_flight = self.shared.saves.clone();
+        let fetched = key.clone();
+        let handle = self.rt.spawn(async move {
+            let progress_key = key.clone();
+            let progress_events = events.clone();
+            let result =
+                live_media::stream_original(&client, &spec, &part, move |received, total| {
+                    progress_events.send(BackendEvent::SaveProgress {
+                        key: progress_key.clone(),
+                        received,
+                        total,
+                    });
+                })
+                .await;
+            // The save is no longer in flight: drop our own entry before the UI
+            // hears about it, so a second press starts a new one.
+            if let Ok(mut map) = in_flight.lock() {
+                map.remove(&fetched);
+            }
+            match result {
+                Ok(bytes) => {
+                    trace(format_args!(
+                        "media: save {} {} bytes, {:?}",
+                        key_label(&key),
+                        bytes,
+                        started.elapsed()
+                    ));
+                    events.send(BackendEvent::SaveFinished { key });
+                }
+                Err(e) => {
+                    trace(format_args!(
+                        "media: save {} failed after {:?}: {e:#}",
+                        key_label(&key),
+                        started.elapsed()
+                    ));
+                    // `stream_original` removed its part files already.
+                    events.send(BackendEvent::SaveFailed {
+                        key,
+                        why: format!("{e:#}"),
+                    });
+                }
+            }
+        });
+        if let Ok(mut map) = self.shared.saves.lock() {
+            map.insert(request.key, handle);
+        }
+    }
+
+    fn cancel_save(&self, key: &str) {
+        let Ok(mut map) = self.shared.saves.lock() else {
+            return;
+        };
+        if let Some(handle) = map.remove(key) {
+            // The task's cleanup guard removes the part file when the future
+            // is dropped mid-download (booplet-nhu).
+            handle.abort();
+            self.shared.events.wake_now();
+            trace(format_args!(
+                "media: cancel save {} ({} still in flight)",
+                key_label(key),
+                map.len()
+            ));
         }
     }
 }

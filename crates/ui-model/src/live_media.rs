@@ -11,10 +11,13 @@
 //! loader had no JPEG module on the target host — a toolkit problem, not a data
 //! problem).
 
+use std::path::{Path, PathBuf};
+
 use anyhow::{Context, Result};
 use matrix_sdk::Client;
 use matrix_sdk::ruma::events::room::{EncryptedFile, MediaSource};
 use matrix_sdk::ruma::{OwnedMxcUri, UInt};
+use matrix_sdk_base::crypto::{AttachmentDecryptor, MediaEncryptionInfo};
 use matrix_sdk_base::media::{MediaFormat, MediaRequestParameters, MediaThumbnailSettings};
 
 use crate::model::{EncryptedFile as EncryptedFileJson, MediaSpec, MediaThumb};
@@ -234,6 +237,281 @@ impl MediaThumb {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Streamed originals (booplet-nhu)
+// ---------------------------------------------------------------------------
+//
+// matrix-sdk 0.19.1 has no streaming download: `Media::get_media_content`
+// (`matrix-sdk-0.19.1/src/media.rs`) and the `MediaFetcher` trait behind it
+// return `Vec<u8>`, and `Media::get_media_file` calls `get_media_content` first,
+// so it buffers the same way. A file attachment can be hundreds of megabytes,
+// and the live RSS budget is 250 MB, so Save streams instead:
+//
+// 1. one plain HTTP GET through the SDK's own `reqwest::Client` (so proxy,
+//    TLS and auth configuration are the app's), read with `Response::chunk()`;
+// 2. an encrypted attachment's ciphertext goes to a second part file, and
+//    `matrix_sdk::crypto::AttachmentDecryptor` — a `std::io::Read` wrapper —
+//    decrypts it file-to-file in bounded chunks, verifying the SHA-256 the
+//    event carries as it reaches the end.
+//
+// Memory cost is one [`SAVE_CHUNK`] buffer plus the network client's own small
+// read buffer, whatever the file's size.
+
+/// The buffer a streamed save reads and writes at a time. Also the decrypt
+/// chunk, so the peak RSS of a save does not depend on the file.
+pub const SAVE_CHUNK: usize = 64 * 1024;
+
+/// How much has to arrive before another progress event is worth sending.
+/// Downloads report a few times a second; a 10 MB file is not spam.
+const SAVE_REPORT_EVERY: u64 = 256 * 1024;
+
+/// A save longer than this is treated as a dead connection. It is a *total*
+/// timeout: matrix-sdk's own client carries a 30 s default, which no large file
+/// survives, and the SDK's media fetch overrides it with "no timeout". An hour
+/// is generous for a phone-side bridge and still ends a hung socket.
+const SAVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Delete the part files of a streamed save unless it finished. It is a `Drop`
+/// guard so an aborted task (cancel, app quit) removes its partial download
+/// too, not only an error path that runs.
+struct Cleanup {
+    paths: Vec<PathBuf>,
+    armed: bool,
+}
+
+impl Cleanup {
+    fn new(paths: Vec<PathBuf>) -> Cleanup {
+        Cleanup { paths, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        if self.armed {
+            for path in &self.paths {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// Where an encrypted original's ciphertext is written: next to the plaintext
+/// part file, so one save is one directory entry at a time.
+fn cipher_path(part: &Path) -> PathBuf {
+    let mut name = part.as_os_str().to_os_string();
+    name.push(".enc");
+    PathBuf::from(name)
+}
+
+/// The media endpoint for `mxc`. `authenticated` picks the spec's v1
+/// authenticated route; the v3 route is the pre-v1.11 fallback the SDK also
+/// uses. The homeserver may live under a path prefix, so the segments are
+/// appended rather than replacing the path.
+fn media_url(client: &Client, mxc: &str, authenticated: bool) -> Result<String> {
+    let uri = OwnedMxcUri::from(mxc.to_owned());
+    let server = uri
+        .server_name()
+        .map_err(|_| anyhow::anyhow!("not an mxc uri: {mxc}"))?;
+    let id = uri
+        .media_id()
+        .map_err(|_| anyhow::anyhow!("not an mxc uri: {mxc}"))?;
+    let mut url = client.homeserver();
+    {
+        let mut segments = url
+            .path_segments_mut()
+            .map_err(|_| anyhow::anyhow!("the homeserver URL cannot take a path"))?;
+        segments.pop_if_empty();
+        if authenticated {
+            segments.extend(["_matrix", "client", "v1", "media", "download"]);
+        } else {
+            segments.extend(["_matrix", "media", "v3", "download"]);
+        }
+        segments.push(server.as_str()).push(id);
+    }
+    Ok(url.to_string())
+}
+
+/// Stream one original into `part`, decrypting it when the event says it is an
+/// encrypted attachment. Returns the bytes written to `part` (the plaintext
+/// length). `progress` is called with the bytes received and the total when it
+/// is known (throttled to [`SAVE_REPORT_EVERY`]).
+///
+/// On failure the part files are removed before the error is returned; the
+/// caller only has to stop at the error.
+pub async fn stream_original(
+    client: &Client,
+    spec: &MediaSpec,
+    part: &Path,
+    mut progress: impl FnMut(u64, Option<u64>),
+) -> Result<u64> {
+    let encrypted = spec
+        .encrypted
+        .as_ref()
+        .map(|file| {
+            serde_json::from_value::<EncryptedFile>(file.json.clone())
+                .context("parsing encrypted media")
+        })
+        .transpose()?;
+    let mxc = encrypted
+        .as_ref()
+        .map_or(spec.mxc.as_str(), |file| file.url.as_str())
+        .to_owned();
+    let cipher = cipher_path(part);
+    let plain = part.to_path_buf();
+    // The plaintext part exists only after decryption, so the guard removes
+    // both names: on a plain download only `plain` was ever created.
+    let mut cleanup = Cleanup::new(if encrypted.is_some() {
+        vec![cipher, plain.clone()]
+    } else {
+        vec![plain.clone()]
+    });
+
+    let total = spec.size.filter(|bytes| *bytes > 0);
+    let dest = if encrypted.is_some() {
+        cipher_path(part)
+    } else {
+        plain.clone()
+    };
+    let mut last_report = 0u64;
+    let received = download_to(client, &mxc, &dest, total, &mut |received, total| {
+        if received.saturating_sub(last_report) >= SAVE_REPORT_EVERY {
+            last_report = received;
+            progress(received, total);
+        }
+    })
+    .await?;
+
+    if let Some(file) = encrypted {
+        let cipher = cipher_path(part);
+        let from = cipher.clone();
+        let out = plain.clone();
+        tokio::task::spawn_blocking(move || decrypt_into(&from, &out, file))
+            .await
+            .context("the decryption task failed")??;
+        let _ = std::fs::remove_file(&cipher);
+    }
+    cleanup.disarm();
+    Ok(received)
+}
+
+/// Download `mxc` into `dest`, reporting progress as chunks land.
+async fn download_to(
+    client: &Client,
+    mxc: &str,
+    dest: &Path,
+    total: Option<u64>,
+    progress: &mut impl FnMut(u64, Option<u64>),
+) -> Result<u64> {
+    let token = client
+        .access_token()
+        .context("a media download needs a signed-in client")?;
+    let http = client.http_client();
+    let mut response = send_get(http, &media_url(client, mxc, true)?, Some(&token)).await?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        // A homeserver from before authenticated media: the SDK falls back the
+        // same way when `/versions` says v1 is missing.
+        response = send_get(http, &media_url(client, mxc, false)?, None).await?;
+    }
+    let status = response.status();
+    if !status.is_success() {
+        anyhow::bail!("the server answered {status}");
+    }
+    write_response(response, dest, total, progress).await
+}
+
+/// Write a response body to `dest` as it arrives, never accumulating it. Each
+/// network chunk is written and reported before the next is read, so the peak
+/// buffer is the client's own read buffer rather than the file's size.
+async fn write_response(
+    mut response: reqwest::Response,
+    dest: &Path,
+    total: Option<u64>,
+    progress: &mut impl FnMut(u64, Option<u64>),
+) -> Result<u64> {
+    let total = response.content_length().or(total);
+    if let Some(total) = total {
+        progress(0, Some(total));
+    }
+    let mut file = tokio::fs::File::create(dest)
+        .await
+        .with_context(|| format!("creating {}", dest.display()))?;
+    let mut received = 0u64;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .context("reading the media response")?
+    {
+        tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
+            .await
+            .context("writing the download")?;
+        // Hand the chunk to the OS before reporting it: the progress line then
+        // describes bytes that exist on disk, and a killed app leaves a part
+        // file whose size matches what it last said.
+        tokio::io::AsyncWriteExt::flush(&mut file)
+            .await
+            .context("flushing the download")?;
+        received += chunk.len() as u64;
+        progress(received, total);
+    }
+    tokio::io::AsyncWriteExt::flush(&mut file)
+        .await
+        .context("flushing the download")?;
+    tokio::io::AsyncWriteExt::shutdown(&mut file)
+        .await
+        .context("closing the download")?;
+    Ok(received)
+}
+
+/// One GET with the app's own HTTP client and a download-sized timeout.
+async fn send_get(
+    http: &reqwest::Client,
+    url: &str,
+    token: Option<&str>,
+) -> Result<reqwest::Response> {
+    let mut request = http.get(url).timeout(SAVE_TIMEOUT);
+    if let Some(token) = token {
+        request = request.bearer_auth(token);
+    }
+    request.send().await.context("starting the media download")
+}
+
+/// Decrypt `cipher` into `out` in [`SAVE_CHUNK`] pieces. The decryptor verifies
+/// the event's SHA-256 as it reaches the end, so a corrupted download is an
+/// error, not a file that opens as garbage.
+fn decrypt_into(cipher: &Path, out: &Path, file: EncryptedFile) -> Result<()> {
+    use std::io::{BufReader, Read, Write};
+
+    let info: MediaEncryptionInfo = file.into();
+    let input = std::fs::File::open(cipher).context("opening the ciphertext")?;
+    let mut input = BufReader::new(input);
+    let mut decryptor = AttachmentDecryptor::new(&mut input, info)
+        .map_err(|e| anyhow::anyhow!("the attachment key is unusable: {e}"))?;
+    let output = std::fs::File::create(out).context("creating the decrypted file")?;
+    let mut output = std::io::BufWriter::new(output);
+    let mut buf = vec![0u8; SAVE_CHUNK];
+    loop {
+        let read = decryptor
+            .read(&mut buf)
+            .context("decrypting the attachment")?;
+        if read == 0 {
+            break;
+        }
+        output
+            .write_all(&buf[..read])
+            .context("writing the decrypted file")?;
+    }
+    output.flush().context("flushing the decrypted file")?;
+    output
+        .get_ref()
+        .sync_all()
+        .context("syncing the decrypted file")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +607,79 @@ mod tests {
         assert_eq!(sniff_image(b"<svg xmlns"), "svg");
         assert_eq!(sniff_image(&[]), "empty");
         assert_eq!(sniff_image(&[1, 2, 3]), "other");
+    }
+
+    /// booplet-nhu: a save must never hold the file in memory. A local server
+    /// sends 8 MiB in 64 KiB pieces; every progress report has to describe
+    /// bytes that are already on disk, which is only true when each chunk is
+    /// written before the next is read.
+    #[tokio::test]
+    async fn a_large_download_is_written_chunk_by_chunk() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        const CHUNK: usize = 64 * 1024;
+        const CHUNKS: usize = 128;
+        let total = (CHUNK * CHUNKS) as u64;
+        let dir = std::env::temp_dir().join(format!("booplet-nhu-stream-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let dest = dir.join("large.bin.part");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("loopback listener");
+        let addr = listener.local_addr().expect("listener address");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("one connection");
+            let mut head = [0u8; 2048];
+            let _ = socket.read(&mut head).await;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\n\
+                         Content-Type: application/octet-stream\r\n\
+                         Connection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .expect("response head");
+            let block = vec![0x5a_u8; CHUNK];
+            for _ in 0..CHUNKS {
+                socket.write_all(&block).await.expect("a chunk");
+                socket.flush().await.expect("flush");
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        });
+
+        let response = reqwest::Client::new()
+            .get(format!("http://{addr}/file"))
+            .send()
+            .await
+            .expect("a response");
+        let mut reports = Vec::new();
+        let written = write_response(response, &dest, Some(total), &mut |received, total| {
+            let on_disk = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+            reports.push((received, total, on_disk));
+        })
+        .await
+        .expect("the body is written");
+        server.await.expect("the server task finishes");
+
+        assert_eq!(written, total);
+        assert_eq!(std::fs::metadata(&dest).map(|m| m.len()).ok(), Some(total));
+        assert!(
+            reports.len() > 1,
+            "progress arrives while the body is still arriving: {} reports",
+            reports.len()
+        );
+        assert_eq!(reports.first().map(|r| r.1), Some(Some(total)));
+        for (i, (received, _, on_disk)) in reports.iter().enumerate() {
+            assert_eq!(
+                received, on_disk,
+                "report {i} says {received} bytes but {on_disk} are on disk"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -68,6 +68,7 @@ through the row's `on_secondary_press`, so pointer and keyboard cannot drift.
 | Open media / save a file | **Ctrl+Shift+O** — a picture/video/sticker opens the lightbox; a voice note plays/pauses; a file attachment saves through the same handler as its card (booplet-x0u.2) |
 | Seek a voice note | Tab to its waveform (a slider): ←/→ step one bar, Page Up/Page Down ten, Home/End the ends; a seek starts the note there (booplet-x0u.3) |
 | Save a file or voice note's original | **Ctrl+Shift+S** — the selected message's attachment, through the same handler as the card (booplet-x0u.3) |
+| Cancel a save in flight | Press **Ctrl+Shift+S** (or the card, or the menu's **Cancel save**) again while the original streams: the card shows "Saving… 42%", the toast follows it, and the partial file is removed (booplet-nhu) |
 | Save a file attachment from the menu | **Ctrl+Shift+M**, arrow to **Save file**, Return (the item appears only on a file message) |
 | Save a voice note from the menu | **Ctrl+Shift+M**, arrow to **Save voice message**, Return (the item appears only on a voice note) |
 | Open the first link | **Ctrl+Shift+H** |
@@ -124,6 +125,7 @@ selected-message menu and Tab-visible inline buttons, not made groups.
 | `tests/timeline_menu.rs` | The message menu's items per message kind, including **Save file** on a file and **Save voice message** on a voice note (arrows reach them, Return runs the shared save handler), and the pointer/keyboard menu paths agreeing |
 | `tests/forward.rs` | The picker filters, a single forward lands one copy, a gated target refuses with its reason, and the checked set sends one copy per target (Space, the check box, **Send to N**, Ctrl+Enter); a hidden checked target still sends; a partial failure names the failed targets (booplet-njt.1) |
 | `tests/media.rs` | The voice waveform's slider semantics: arrows step one bar, Home/End clamp to 0 and the duration, and a seek starts the note at that point (booplet-x0u.3) |
+| `crates/ui-model/tests/media_save.rs` | A 12 MiB encrypted original streams through the mock homeserver, decrypts (SHA-256 verified) and leaves only the finished part file; a 500 and a corrupted ciphertext both leave nothing behind (booplet-nhu) |
 | `tests/keys_shortcuts.rs` | Every chord parses and dispatches on Linux **and** macOS; every action applies; every chord presses through the runtime; no chord is bound twice where both rows can apply; the field's own chords stay in the field |
 | `tests/search.rs` | A live `/context` window is read-only with a banner; Escape closes the find bar, then a menu, then the window, one per press; Back to latest restores a writable composer; Ctrl+Shift+N pages toward the tail and retires the affordance at the room's newest event; the floating pill says **Newest here** and pages forward when pressed at the window's bottom (booplet-us9) |
 | `tests/layout.rs` | The compact chat keeps the message-menu chord (the page is not a modal) |
@@ -148,3 +150,8 @@ selected-message menu and Tab-visible inline buttons, not made groups.
    keyboard to the composer.
 8. Tab to a voice note's waveform: ←/→ seek one bar, Home/End the ends, and
    Ctrl+Shift+S (or the menu's **Save voice message**) downloads the original.
+9. Save a large file attachment on the live account (a PDF or a clip of tens of
+   MB): the card reads "Saving… N%" while the toast follows it, memory stays flat
+   in `docs/qa/rune-live-rss.md`'s measurement, and the file appears in Downloads
+   under a numbered name if one is already there. Press Ctrl+Shift+S again
+   mid-download: it stops and no `.part` file is left.

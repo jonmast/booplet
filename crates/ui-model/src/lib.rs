@@ -43,6 +43,7 @@ pub mod live_index;
 pub mod live_write;
 
 pub use backend::{
-    AuthEvent, AuthRequest, Backend, BackendEvent, ChatDiff, MediaRequest, Outgoing, WakeFn,
+    AuthEvent, AuthRequest, Backend, BackendEvent, ChatDiff, MediaRequest, Outgoing,
+    SaveMediaRequest, WakeFn,
 };
 pub use model::*;

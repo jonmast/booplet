@@ -30,6 +30,23 @@ pub struct MediaRequest {
     pub px: u32,
 }
 
+/// One streamed save of an attachment's **original** (booplet-nhu).
+///
+/// A file attachment can be hundreds of megabytes, so it is never fetched as a
+/// blob: the backend writes the bytes to `part` as they arrive and the UI
+/// renames the finished file into Downloads (it owns the name and the
+/// collision rule). A backend that cannot stream may ignore the request.
+#[derive(Clone, Debug)]
+pub struct SaveMediaRequest {
+    /// The request's key; every event about this save carries it.
+    pub key: String,
+    pub spec: MediaSpec,
+    /// The temporary file the backend writes. It creates (or truncates) it,
+    /// streams the decrypted original into it, and removes it on failure or
+    /// cancellation. The UI removes it if it is left behind.
+    pub part: std::path::PathBuf,
+}
+
 /// The upload budget a backend reports when it has no server value to quote.
 /// The UI stages against the same number (from `Backend::max_upload_size`).
 pub const DEFAULT_MAX_UPLOAD: u64 = 50 * 1024 * 1024;
@@ -269,6 +286,26 @@ pub enum BackendEvent {
     /// while the room is open (a broken blob must not be a request loop).
     MediaFailed {
         key: String,
+    },
+    /// The answer to [`Backend::request_save_media`]: how much of the original has
+    /// been written to the part file. Sent at most a few times a second; the UI
+    /// shows it as "Saving name… 42%".
+    SaveProgress {
+        key: String,
+        received: u64,
+        /// The size the event advertised (or the response's length), when known.
+        total: Option<u64>,
+    },
+    /// The whole original is in the request's part file, decrypted. The UI
+    /// renames it into Downloads and toasts the result.
+    SaveFinished {
+        key: String,
+    },
+    /// The streamed save failed; the backend has removed the part file. `why` is
+    /// the toast's detail.
+    SaveFailed {
+        key: String,
+        why: String,
     },
     /// Genuinely new messages for one live sync batch (booplet-184), emitted
     /// after the [`BackendEvent::ChatDiffs`] of the same batch so the row each
@@ -688,6 +725,21 @@ pub trait Backend {
     /// request's key. The default does nothing: the mock paints its own
     /// procedural photos.
     fn request_media(&self, _request: MediaRequest) {}
+
+    /// Stream an attachment's original into a temporary file (booplet-nhu).
+    ///
+    /// Unlike [`Backend::request_media`] this never holds the blob in memory: a
+    /// live backend downloads it in chunks (decrypting an encrypted attachment
+    /// through a streaming decryptor), reports [`BackendEvent::SaveProgress`]
+    /// and ends with [`BackendEvent::SaveFinished`] or
+    /// [`BackendEvent::SaveFailed`]. The UI owns the final name: it renames the
+    /// part file into Downloads on finish. A backend that has no originals to
+    /// stream (the mock) leaves the default, which does nothing.
+    fn request_save_media(&self, _request: SaveMediaRequest) {}
+
+    /// Stop a save started with [`Backend::request_save_media`]. The part file
+    /// is removed; a late event for the key is dropped by the UI.
+    fn cancel_save(&self, _key: &str) {}
 
     /// Drop a request the UI no longer wants (its row scrolled out of view, or
     /// the chat was left). Cancelling a key that already finished is a no-op.

@@ -433,8 +433,10 @@ pub fn voice(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
     crate::media_voice::bubble(s, msg, sk, mine)
 }
 
-/// A file card: a document glyph, the name and a size.
-pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
+/// A file card: a document glyph, the name and a size. While this attachment's
+/// original is streaming to disk the size line becomes its progress and the
+/// download control cancels it (booplet-nhu).
+pub fn file(s: &AppState, msg: &Msg, sk: &Skin, mine: bool) -> El {
     let fg = if mine { Color::WHITE } else { sk.text };
     let dim = if mine {
         Color::WHITE.alpha(0.72)
@@ -447,9 +449,22 @@ pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
         msg.body.clone()
     };
     let size = msg.media_spec.as_ref().and_then(|m| m.size);
-    let subtitle = match size {
+    let base = match size {
         Some(b) => format!("{} · {}", size_label(b), mime_short(&mime_hint(msg))),
         None => mime_short(&mime_hint(msg)),
+    };
+    let saving = s
+        .pending_save
+        .as_ref()
+        .filter(|p| p.key == crate::file_save::key(&msg.id));
+    let subtitle = match saving {
+        Some(pending) => format!("Saving… {}", pending.progress_label()),
+        None => base,
+    };
+    let (glyph, tip) = if saving.is_some() {
+        ("✕", "Saving… press to cancel")
+    } else {
+        ("↓", "Save file")
     };
     let download_id = msg.id.clone();
     let download = move |s: &mut AppState, _tx: &mut rune::Tx| {
@@ -504,10 +519,10 @@ pub fn file(msg: &Msg, sk: &Skin, mine: bool) -> El {
                 .hover(sk.hover)
                 .press_scale(0.92)
                 .focusable(false)
-                .tip("Save file")
+                .tip(tip)
                 .on_press_tx(download)
                 .child(
-                    text("↓")
+                    text(glyph)
                         .font(TextStyle::new(12.0, 600.0))
                         .color(dim)
                         .a11y_hidden(),

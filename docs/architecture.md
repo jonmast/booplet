@@ -71,7 +71,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `timeline_rows.rs` | row planning: sender runs, gaps, day dividers, galleries, reply targets |
 | `timeline_bubble.rs` | one bubble: quote, body/links, media variant, link card, meta, reactions, action bar |
 | `timeline_media.rs` | image/gallery/video/voice/sticker/file bubbles |
-| `file_save.rs` | saving an attachment's original on demand (booplet-x0u.2/x0u.3): a file card or a voice note's audio; the card, the menu and the chords share one handler; the original is fetched only when Save is pressed |
+| `file_save.rs` | saving an attachment's original on demand (booplet-x0u.2/x0u.3), streamed to a part file so a huge original never sits in memory (booplet-nhu): a file card or a voice note's audio; the card, the menu and the chords share one handler; the original is fetched only when Save is pressed |
 | `timeline_reactions.rs` | reaction pills, the mine ring, the overflow chip |
 | `timeline_scroll.rs` | the scrollbar (Rune has none) |
 | `timeline_typing.rs` | the received typing indicator |
@@ -373,8 +373,26 @@ tested over recorded JSON in `ui-model/tests/live_mapping.rs`.
   attachment ask for the original (`Fetch::File`) only when they need it: playback for a note,
   Save for a file. A file's Save (its card, the menu's **Save file** item or **Ctrl+Shift+O**)
   and a voice note's original (the menu's **Save voice message** item or **Ctrl+Shift+S**)
-  go through `file_save.rs`, which requests a `save:<id>` key and writes the bytes with
-  `media_save`; a mock row has no blob and says so.
+  go through `file_save.rs`, which asks the backend to **stream** the original
+  (`Backend::request_save_media`) into a hidden part file in Downloads and renames it into
+  place with `media_save` when the last byte is there; a mock row has no blob and says so.
+
+**Streamed originals (booplet-nhu):** matrix-sdk 0.19.1 has no streaming media download —
+`Media::get_media_content` and the `MediaFetcher` behind it return `Vec<u8>`, and
+`Media::get_media_file` calls `get_media_content` first — so a file attachment of a few
+hundred megabytes would be held in RAM, against the 250 MB live budget. `live_media::
+stream_original` therefore reads one HTTP GET through the SDK's own `reqwest::Client`
+(`Response::chunk()`, written and flushed chunk by chunk), and an encrypted attachment's
+ciphertext goes to a second part file that `matrix_sdk_base::crypto::AttachmentDecryptor` (a
+`std::io::Read` wrapper that verifies the event's SHA-256 at EOF) decrypts file-to-file in
+64 KiB pieces on a blocking task. The peak cost is one `SAVE_CHUNK` buffer whatever the file
+size. `BackendEvent::SaveProgress` carries the bytes received (throttled to 256 KiB);
+`file_save` shows them on the file card and in one replaced toast line, and pressing Save
+again (the card, **Ctrl+Shift+S**, or the menu's **Cancel save** while it runs) calls
+`Backend::cancel_save`, which aborts the task; a `Drop` guard removes the part file on
+abort, error or a hash mismatch, so no partial download is ever left behind. The UI still
+owns the name: `media_save::adopt` renames to the next free `unique_path`, so a file that
+appeared during the download is never overwritten.
 
 **Room capabilities (`com.beeper.room_features`):** `booplet_core::features` parses
 the bridgev2 `event.RoomFeatures` content (`reply`, `edit`/`edit_max_age`,

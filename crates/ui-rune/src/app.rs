@@ -68,6 +68,9 @@ pub const TYPING_REFRESH_SECS: f64 = 8.0;
 pub struct Toast {
     pub text: String,
     pub until: f64,
+    /// A progress line ("Saving file… 42%"): a later update replaces this toast
+    /// in place instead of stacking a second one (booplet-nhu).
+    pub progress: bool,
 }
 
 /// Every state change the UI can make. Handlers enqueue these; `update` is the
@@ -4209,6 +4212,17 @@ impl AppState {
             BackendEvent::MediaFailed { key } => {
                 self.update(AppMsg::MediaFailed { key }, tx);
             }
+            BackendEvent::SaveProgress {
+                key,
+                received,
+                total,
+            } => crate::file_save::progress(self, &key, received, total),
+            BackendEvent::SaveFinished { key } => {
+                crate::file_save::finished(self, &key);
+            }
+            BackendEvent::SaveFailed { key, why } => {
+                crate::file_save::failed_why(self, &key, &why);
+            }
             BackendEvent::Notice(text) => self.toast(text),
             BackendEvent::SendRejected { chat_id, body } => {
                 // The send never became an echo: put the text back so a refused
@@ -4351,7 +4365,32 @@ impl AppState {
 
     pub fn toast(&mut self, text: String) {
         let until = self.last_frame + 4.0;
-        self.toasts.push(Toast { text, until });
+        self.toasts.push(Toast {
+            text,
+            until,
+            progress: false,
+        });
+        if self.toasts.len() > 3 {
+            self.toasts.remove(0);
+        }
+    }
+
+    /// A progress line: replace the last toast when it is one, so a download
+    /// that reports every 256 KB does not fill the toast stack with percentages
+    /// (booplet-nhu). The deadline is refreshed, so the line stays while the
+    /// bytes keep landing.
+    pub fn toast_progress(&mut self, text: String) {
+        let until = self.last_frame + 4.0;
+        if let Some(last) = self.toasts.last_mut().filter(|t| t.progress) {
+            last.text = text;
+            last.until = until;
+            return;
+        }
+        self.toasts.push(Toast {
+            text,
+            until,
+            progress: true,
+        });
         if self.toasts.len() > 3 {
             self.toasts.remove(0);
         }

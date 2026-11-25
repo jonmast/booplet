@@ -128,6 +128,30 @@ pub fn save(dir: &Path, name: &str, bytes: &[u8]) -> Result<PathBuf, SaveError> 
     Ok(path)
 }
 
+/// The temporary file a streamed save writes into, inside `dir`: hidden (a dot
+/// name), and numbered like any other file rather than reusing one a killed
+/// process left behind.
+pub fn partial_path(dir: &Path, name: &str) -> PathBuf {
+    unique_path(dir, &format!(".{name}.part"))
+}
+
+/// Rename a streamed save's finished part file into `dir` under `name`, made
+/// unique at that moment: a file that appeared during the download is never
+/// overwritten, exactly as [`save`] never overwrites one.
+pub fn adopt(part: &Path, dir: &Path, name: &str) -> Result<PathBuf, SaveError> {
+    if !dir.is_dir() {
+        return Err(SaveError::NoFolder);
+    }
+    let meta = std::fs::metadata(part).map_err(|e| SaveError::Io(e.to_string()))?;
+    if meta.len() == 0 {
+        let _ = std::fs::remove_file(part);
+        return Err(SaveError::BadPixels);
+    }
+    let path = unique_path(dir, name);
+    std::fs::rename(part, &path).map_err(|e| SaveError::Io(e.to_string()))?;
+    Ok(path)
+}
+
 /// The user's Downloads folder, created if it is missing. `None` when no home
 /// folder resolves (a headless service account) — the viewer then refuses to save
 /// rather than inventing a path. `RUNE_DIRS_ROOT` redirects it, which is how a
@@ -384,6 +408,40 @@ mod tests {
             save(&dir.join("missing"), "note.txt", b"hi"),
             Err(SaveError::NoFolder)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_streamed_part_file_is_adopted_without_overwriting() {
+        let dir = tmpdir("adopt");
+        let part = partial_path(&dir, "lease.pdf");
+        assert_eq!(
+            part.file_name().and_then(|n| n.to_str()),
+            Some(".lease.pdf.part"),
+            "a part file is hidden and marked"
+        );
+        assert!(
+            matches!(adopt(&part, &dir, "lease.pdf"), Err(SaveError::Io(_))),
+            "a missing part file is not a saved file"
+        );
+        std::fs::write(&part, b"streamed").expect("the download");
+        std::fs::write(dir.join("lease.pdf"), b"theirs").expect("an existing file");
+        let saved = adopt(&part, &dir, "lease.pdf").expect("adopted");
+        assert_eq!(
+            saved.file_name().and_then(|n| n.to_str()),
+            Some("lease-1.pdf"),
+            "a taken name gets a number, like a direct save"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("lease.pdf")).ok().as_deref(),
+            Some(&b"theirs"[..])
+        );
+        assert!(!part.exists());
+        // An empty download is not a file, and the part file goes with it.
+        let empty = partial_path(&dir, "empty.pdf");
+        std::fs::write(&empty, b"").expect("an empty download");
+        assert_eq!(adopt(&empty, &dir, "empty.pdf"), Err(SaveError::BadPixels));
+        assert!(!empty.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
