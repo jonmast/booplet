@@ -37,7 +37,12 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `media_history.rs` | the bounded, resumable shared-media `Walk` behind Chat Info's grid: grid-media policy, `/messages` page size, one row per event id (booplet-rb8) |
 | `global_search.rs` | the global message-search request/batch across the backend boundary (generation, needle, continuation cursor) |
 | `live_index.rs` | the live global-search indexer: event-cache mapping to index rows, startup pass, incremental updates and the throttled `/messages` backfill |
-| `live.rs` | the live adapter (feature `live`): session, roomlist, one timeline, media, gated writes |
+| `live.rs` | the live adapter (feature `live`): session, roomlist, the `Backend` impl, the timeline configuration check and the gated write hand-offs; the bulk of the one-room loop, item decoding, inbox publication and diagnostics live in `live/` (booplet-wz9) |
+| `live/timeline.rs` | one open room (booplet-wz9): the build ticket, `run_timeline`'s event-cache/`/messages` seeding and tail repair, item-diff application |
+| `live/decode.rs` | timeline-item → `EventInput` decoding (booplet-wz9): replies, media summaries, membership text, the reply-details retry |
+| `live/rows.rs` | inbox publication (booplet-wz9): a `ClassicRoomList` batch → chats/accounts, avatar mxc bookkeeping |
+| `live/diag.rs` | the opt-in `BOOPLET_TIMELINE_TRACE` line, room/clock labels (booplet-wz9) |
+| `live/tests.rs` | the live adapter's unit tests (booplet-wz9) |
 | `live_contacts.rs` | the new-chat read path (feature `live`): the provisioning target from the env, contact books, resolve |
 | `live_auth.rs` | in-app sign-in: email → emailed code → session → recovery code or skip |
 | `live_map.rs` | the one Matrix/Beeper event → `Msg` mapper |
@@ -51,7 +56,8 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 |---|---|
 | `lib.rs` | crate rules and the clippy denies |
 | `main.rs` | `AppSpec`, CLI flags (`--snap`/`--strip`/`--trace`/`--script`/`--scene`), wiring only |
-| `app.rs` | `AppState`, `AppMsg`, `update()`: the single owner; layout constants (`WIDE_AT`) |
+| `app.rs` | `AppState`, `AppMsg`, `update()`: the single owner; layout constants (`WIDE_AT`); constructors and derived getters |
+| `app/` | the `AppState` impl split by capability (booplet-wz9): `read.rs` (read policy and typing), `inbox.rs` (navigation, archive/pin/mute/leave), `timeline.rs` (open/paging/divider), `messages.rs` (reactions, selection chords, delete/retry), `media.rs` (visible-row plans, textures), `compose.rs` (draft, mode, picker, attachments), `shell.rs` (close/tray/autostart/frame/waker), `backend.rs` (`BackendEvent` application), `poll.rs` (frame poll, switcher, toasts), `accounts.rs` (settings effects, wizard, sign-in), plus `tests.rs`/`live_tests.rs` |
 | `input.rs` | app-level key handler (delegates to `shortcuts`) and the per-frame poll |
 | `shortcuts.rs` | the one shortcut table (`ROWS`, the defaults), the user's `Keymap` overlay and chord capture/conflict (booplet-x0u.6), the Escape layer stack, dispatch, help rows |
 | `help.rs` | the keyboard-shortcut sheet, rendered from `ROWS` with the user's remaps |
@@ -721,8 +727,9 @@ scenarios are read-only and run one process at a time.
 9. **Every visible feature gets an in-process test *and* a snapshot scene.** A screenshot alone
    is not evidence: the bake-off shipped three identical composer PNGs.
 10. **Keep files under about 800 lines** where practical, splitting by capability and updating
-    §1. `app.rs`, `live.rs`, `media_live.rs`, `settings.rs`, `shortcuts.rs`, `timeline_bubble.rs`,
-    `wizard.rs` and several views are already over this limit.
+    §1. `media_live.rs`, `settings.rs`, `shortcuts.rs`, `timeline_bubble.rs` and `wizard.rs`
+    are still over this limit; `app.rs` and `live.rs` were split into `app/` and `live/`
+    submodules (booplet-wz9).
 
 **Gates for every change:** `cargo test --workspace` and clippy pass, `check-readonly.sh` and
 `check-rune-pin.sh` pass, new or changed screens have a golden in `docs/qa/rune/`, motion scenes
