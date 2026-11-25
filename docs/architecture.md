@@ -92,7 +92,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `media_video.rs` | poster, transport and the external-player handoff |
 | `media_sticker.rs` | sticker rendering (texture / emoji / labelled card) |
 | `media_heic.rs` | the viewer's HEIF consumer |
-| `media_save.rs` | Save to Downloads and the PNG encoder |
+| `media_save.rs` | Save to Downloads, the startup sweep of dead `.part` files, and the PNG encoder |
 | `info_panel.rs` | chat-info breakpoint, the full roster (virtualised when long) and the whole-chat shared-media grid |
 | `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state (the matcher itself is re-exported from `booplet_core::search_text`) |
 | `notify.rs` | notification policy, the `Desktop` seam and withdrawal |
@@ -390,9 +390,15 @@ size. `BackendEvent::SaveProgress` carries the bytes received (throttled to 256 
 `file_save` shows them on the file card and in one replaced toast line, and pressing Save
 again (the card, **Ctrl+Shift+S**, or the menu's **Cancel save** while it runs) calls
 `Backend::cancel_save`, which aborts the task; a `Drop` guard removes the part file on
-abort, error or a hash mismatch, so no partial download is ever left behind. The UI still
-owns the name: `media_save::adopt` renames to the next free `unique_path`, so a file that
-appeared during the download is never overwritten.
+abort, error or a hash mismatch, so no partial download is ever left behind by a path that
+runs. A process that is killed cannot run it, so `AppState::app` sweeps Downloads once at
+startup, before the window exists: only a hidden `.part`/`.part.enc` file (the exact name
+`media_save::partial_path` makes) older than an hour, and not owned by a save in flight, is
+removed, and an interrupted download is restarted rather than resumed (Range is optional on
+Matrix media, and a resumed prefix would need its byte count persisted and the SHA-256
+checked before it could be trusted; booplet-i9a). The UI still owns the name:
+`media_save::adopt` renames to the next free `unique_path`, so a file that appeared during
+the download is never overwritten.
 
 **Room capabilities (`com.beeper.room_features`):** `booplet_core::features` parses
 the bridgev2 `event.RoomFeatures` content (`reply`, `edit`/`edit_max_age`,

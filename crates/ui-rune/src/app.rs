@@ -791,6 +791,13 @@ impl AppState {
             // must not even ask: `~/Downloads` is the user's, not ours.
             state.media_save_dir = crate::media_save::default_dir();
             state.media_handoff_dir = crate::media_save::handoff_dir();
+            // booplet-i9a: a killed save leaves its hidden part file behind.
+            // This is startup, before the window (and any frame), so the sweep
+            // costs no frame time; it keeps the part file a save already owns.
+            if let Some(dir) = state.media_save_dir.as_deref() {
+                let pending = state.pending_save.as_ref().map(|save| save.part.clone());
+                crate::media_save::sweep_on_start(dir, pending.as_deref());
+            }
             // The XDG autostart directory ("Start on login") is the user's
             // config tree; fixtures, tests and tooling keep `None`, so a switch
             // they flip can never write into it (booplet-dj1).

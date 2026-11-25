@@ -135,6 +135,80 @@ pub fn partial_path(dir: &Path, name: &str) -> PathBuf {
     unique_path(dir, &format!(".{name}.part"))
 }
 
+/// True when `name` is exactly a name [`partial_path`] can produce, or the
+/// ciphertext [`crate::file_save`]'s encrypted download writes beside it (the
+/// same name with `.enc` appended). A dot-led name ending in `.part`/`.part.enc`
+/// is the pattern; nothing else in Downloads matches it.
+pub fn is_partial_name(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    let stem = name
+        .strip_suffix(".part.enc")
+        .or_else(|| name.strip_suffix(".part"));
+    stem.is_some_and(|stem| stem.starts_with('.') && stem.len() > 1)
+}
+
+/// How long a hidden part file may sit in Downloads before a launch treats it
+/// as dead. A streamed save's own total timeout is one hour
+/// (`live_media::SAVE_TIMEOUT`), and every chunk refreshes the file's mtime, so
+/// no save still running can own a file older than this.
+pub const PARTIAL_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Remove the hidden part files a killed process left in `dir` (booplet-i9a).
+/// Only a regular file whose name matches [`is_partial_name`], older than
+/// `max_age`, and not in `keep` (a save this process still owns) is removed;
+/// everything else is left alone. Best effort: an unreadable entry is kept.
+/// Returns how many went.
+pub fn sweep_partials(dir: &Path, keep: &[PathBuf], max_age: std::time::Duration) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if keep.iter().any(|kept| kept == &path) {
+            continue;
+        }
+        // `DirEntry::file_type`/`metadata` do not follow a symlink, so a link
+        // someone put in Downloads is never mistaken for our part file.
+        if !entry.file_type().is_ok_and(|kind| kind.is_file())
+            || !is_partial_name(&entry.file_name())
+        {
+            continue;
+        }
+        let old = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age > max_age);
+        if old && std::fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// The startup sweep: remove dead part files in `dir`, keeping `pending` (the
+/// one save this process owns; there is none at startup, and the parameter
+/// keeps the rule testable). Called once from `AppState::app`, before the
+/// window exists, so it never costs a frame.
+///
+/// A dead download is **not** resumed. Range is optional on Matrix media and
+/// the authenticated `/media/download` route is no exception, so a server may
+/// answer `200` with the whole body; the download would have to inspect
+/// `Content-Range`, persist the byte count keyed to the mxc and size, and
+/// re-verify the event's SHA-256 at EOF before trusting a resumed prefix — more
+/// state than this sweep, for a partial file that is already rare (single
+/// instance, and the save's own `Drop` guard removes it on every path except a
+/// kill). Restarting the download from zero is the cheap, safe choice.
+pub fn sweep_on_start(dir: &Path, pending: Option<&Path>) -> usize {
+    let keep: Vec<PathBuf> = pending.map(Path::to_path_buf).into_iter().collect();
+    sweep_partials(dir, &keep, PARTIAL_MAX_AGE)
+}
+
 /// Rename a streamed save's finished part file into `dir` under `name`, made
 /// unique at that moment: a file that appeared during the download is never
 /// overwritten, exactly as [`save`] never overwrites one.
@@ -486,6 +560,100 @@ mod tests {
         assert!(fresh.exists(), "a clip still being played survives");
         assert!(!stale.exists());
         assert_eq!(sweep_staged(&dir), 0, "a second sweep is a no-op");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Age a test file as if a previous process had left it behind.
+    fn age(path: &Path, by: std::time::Duration) {
+        let at = std::time::SystemTime::now() - by;
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .and_then(|file| file.set_modified(at))
+            .expect("age the file");
+    }
+
+    #[test]
+    fn a_partial_name_is_the_hidden_suffix_we_make_and_nothing_else() {
+        for name in [
+            ".lease.pdf.part",
+            ".lease-1.pdf.part",
+            ".lease.pdf.part.enc",
+            ".notes.part",
+            ".booplet-file-f1.pdf.part",
+        ] {
+            assert!(is_partial_name(std::ffi::OsStr::new(name)), "{name}");
+        }
+        for name in [
+            "lease.pdf.part",
+            ".part",
+            "..part",
+            ".part.enc",
+            ".lease.pdf.part.tmp",
+            ".lease.pdf",
+            "notes.txt",
+            ".cache",
+            "",
+        ] {
+            assert!(!is_partial_name(std::ffi::OsStr::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_killed_saves_part_file_is_swept_and_everything_else_survives() {
+        let dir = tmpdir("sweep-partials");
+        let orphan = partial_path(&dir, "lease.pdf");
+        let orphan_cipher = dir.join(format!(
+            "{}.enc",
+            orphan.file_name().and_then(|n| n.to_str()).unwrap_or("")
+        ));
+        let fresh = partial_path(&dir, "just-started.pdf");
+        let owned = partial_path(&dir, "in-flight.pdf");
+        let unrelated = dir.join("lease.pdf");
+        let lookalike = dir.join(".lease.pdf.part.tmp");
+        for path in [
+            &orphan,
+            &orphan_cipher,
+            &fresh,
+            &owned,
+            &unrelated,
+            &lookalike,
+        ] {
+            std::fs::write(path, b"bytes").expect("a file");
+        }
+        std::fs::create_dir_all(dir.join(".a-directory.part")).expect("a directory");
+        age(
+            &orphan,
+            PARTIAL_MAX_AGE + std::time::Duration::from_secs(60),
+        );
+        age(
+            &orphan_cipher,
+            PARTIAL_MAX_AGE + std::time::Duration::from_secs(60),
+        );
+        age(
+            &unrelated,
+            PARTIAL_MAX_AGE + std::time::Duration::from_secs(60),
+        );
+        age(
+            &lookalike,
+            PARTIAL_MAX_AGE + std::time::Duration::from_secs(60),
+        );
+
+        assert_eq!(
+            sweep_on_start(&dir, Some(&owned)),
+            2,
+            "the dead plaintext and ciphertext part files went"
+        );
+        assert!(!orphan.exists() && !orphan_cipher.exists());
+        assert!(fresh.exists(), "a part file younger than the age is kept");
+        assert!(owned.exists(), "the in-flight save's part file is kept");
+        assert!(
+            unrelated.exists(),
+            "a finished download is not ours to remove"
+        );
+        assert!(lookalike.exists(), "only the exact suffix is swept");
+        assert!(dir.join(".a-directory.part").is_dir(), "never a directory");
+        assert_eq!(sweep_on_start(&dir, Some(&owned)), 0, "idempotent");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

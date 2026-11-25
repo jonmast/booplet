@@ -18,6 +18,11 @@
 //! it (and removes the partial file), and starting a second attachment's save
 //! cancels the first. A save survives a chat switch — it is the user's
 //! download, not the view's.
+//!
+//! A save does not survive the process. Its state is memory-only, so a restart
+//! shows no stale "Saving…" line, and the hidden part file it left behind is
+//! swept on the next launch after an hour (`media_save::sweep_on_start`,
+//! booplet-i9a); see that function for why a resumed download is not attempted.
 
 use booplet_ui_model::SaveMediaRequest;
 use booplet_ui_model::model::{Media, Msg};
