@@ -4,7 +4,7 @@ What works today, what was measured on the live account, and the known limits.
 This is a snapshot, not a log: history is `git log`, open work is Beads
 (`bd ready`, `bd list --status open`).
 
-Last verified 2026-11-24 (booplet-wm1, booplet-kz1, booplet-qql, booplet-nhu, booplet-i9a, booplet-wz9, booplet-x0u.6).
+Last verified 2026-11-24 (booplet-wm1, booplet-kz1, booplet-qql, booplet-nhu, booplet-i9a, booplet-wz9, booplet-8zm, booplet-x0u.6).
 
 ## Current shape
 
@@ -15,7 +15,11 @@ Last verified 2026-11-24 (booplet-wm1, booplet-kz1, booplet-qql, booplet-nhu, bo
 | `crates/ui-model` | `booplet-ui-model` | Plain view models, mock fixtures, the live adapter and the gated write module |
 | `crates/ui-rune` | `booplet-rune` | The desktop app, on the vendored Rune toolkit; the only UI |
 
-The GTK app (`crates/app`) was removed on 2026-11-21.
+The GTK app (`crates/app`) was removed on 2026-11-21. The largest source files
+are split by capability into submodules (booplet-wz9: `app/`, `live/`;
+booplet-8zm: `roomlist/`, `search_index/`, `shortcuts/`, `settings/`,
+`media_live/`, `timeline_bubble/`, `wizard/`, `search_state/`), with `live_write.rs`
+kept as the one write module the read-only guard names.
 
 | Build | Features | Account |
 |---|---|---|

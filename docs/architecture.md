@@ -18,6 +18,15 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
                   patches in vendor/rune/local/ (see the ADR's "Bumping Rune")
 ```
 
+### `crates/core/src`
+
+| Module | Role |
+|---|---|
+| `roomlist.rs` | classic `/sync` inbox: `RoomRow`, ordering/diffs, preview extraction and the sync driver |
+| `roomlist/` | the room list split (booplet-8zm): `preview.rs` (preview extraction and warm-preview fill), `cache.rs` (warm row cache), `classic.rs` (the `/sync` driver), `avatars.rs` (avatar/name resolution), `tests.rs` |
+| `search_index.rs` | the persistent local message index behind global search |
+| `search_index/` | the index split (booplet-8zm): `schema.rs` (SQL, schema creation and migrations), `crypto.rs` (row key and sealing), `tests.rs` |
+
 ### `crates/ui-model/src`
 
 | Module | Role |
@@ -60,6 +69,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `app/` | the `AppState` impl split by capability (booplet-wz9): `read.rs` (read policy and typing), `inbox.rs` (navigation, archive/pin/mute/leave), `timeline.rs` (open/paging/divider), `messages.rs` (reactions, selection chords, delete/retry), `media.rs` (visible-row plans, textures), `compose.rs` (draft, mode, picker, attachments), `shell.rs` (close/tray/autostart/frame/waker), `backend.rs` (`BackendEvent` application), `poll.rs` (frame poll, switcher, toasts), `accounts.rs` (settings effects, wizard, sign-in), plus `tests.rs`/`live_tests.rs` |
 | `input.rs` | app-level key handler (delegates to `shortcuts`) and the per-frame poll |
 | `shortcuts.rs` | the one shortcut table (`ROWS`, the defaults), the user's `Keymap` overlay and chord capture/conflict (booplet-x0u.6), the Escape layer stack, dispatch, help rows |
+| `shortcuts/` | the shortcut split by capability (booplet-8zm): `table.rs` (`ROWS`, parsed bindings), `keymap.rs` (remap overlay, capture), `layers.rs` (Escape stack), `dispatch.rs` (resolve/apply), `help.rs` (sheet rows and platform spelling), `tests.rs` |
 | `help.rs` | the keyboard-shortcut sheet, rendered from `ROWS` with the user's remaps |
 | `keys.rs` | typed element-key newtypes |
 | `anim.rs` | spring/fade/slide/presence/matched math; pure and unit-tested |
@@ -76,6 +86,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `inbox_row.rs` | one inbox row: avatar, name, preview, time, badges, hover actions |
 | `timeline_rows.rs` | row planning: sender runs, gaps, day dividers, galleries, reply targets |
 | `timeline_bubble.rs` | one bubble: quote, body/links, media variant, link card, meta, reactions, action bar |
+| `timeline_bubble/` | the bubble split by part (booplet-8zm): `body.rs` (text, quote, link card), `meta.rs` (clock/edited/tick line, upload ring), `action.rs` (action bar), `rows.rs` (redacted/notice/day-divider/sticker rows), `tests.rs` |
 | `timeline_media.rs` | image/gallery/video/voice/sticker/file bubbles |
 | `file_save.rs` | saving an attachment's original on demand (booplet-x0u.2/x0u.3), streamed to a part file so a huge original never sits in memory (booplet-nhu): a file card or a voice note's audio; the card, the menu and the chords share one handler; the original is fetched only when Save is pressed |
 | `timeline_reactions.rs` | reaction pills, the mine ring, the overflow chip |
@@ -93,6 +104,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `media_viewer.rs` | lightbox state: gallery, zoom/pan, textures, save, video |
 | `media_cache.rs` | the viewer's texture LRU (entries *and* bytes) |
 | `media_live.rs` | live-media planning: display sizes, cache keys, request de-duplication |
+| `media_live/` | the media split by capability (booplet-8zm): `plan.rs` (visible window, request de-duplication), `state.rs` (`MediaState`, texture cache), `tests.rs` |
 | `media_audio.rs` | pure-Rust voice-note decode and the output-sink seam |
 | `media_voice.rs` | the voice-note transport and waveform |
 | `media_video.rs` | poster, transport and the external-player handoff |
@@ -101,14 +113,17 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | `media_save.rs` | Save to Downloads, the startup sweep of dead `.part` files, and the PNG encoder |
 | `info_panel.rs` | chat-info breakpoint, the full roster (virtualised when long) and the whole-chat shared-media grid |
 | `search_hits.rs`, `search_state.rs` | find-bar and global-search ranges and state (the matcher itself is re-exported from `booplet_core::search_text`) |
+| `search_state/` | the search surfaces split (booplet-8zm): `filters.rs` (network/kind/time chips), `history.rs` (walk state), `state.rs` (request/row/index/remote shapes), `app.rs` (`AppState` handlers) |
 | `notify.rs` | notification policy, the `Desktop` seam and withdrawal |
 | `read_policy.rs` | when a chat counts as read: focus/visibility/scroll conditions, the debounce, the monotonic per-chat marker |
 | `notify_desktop.rs` | the real notifier: XDG portal / `org.freedesktop.Notifications` over D-Bus (Linux; booplet-184) |
 | `tray.rs` | close to tray: Rune's StatusNotifierItem, the tray-host probe and the one close policy (booplet-e16) |
 | `autostart.rs` | the XDG autostart entry for "Start on login" (booplet-dj1): path rules, the managed entry, install/remove |
 | `settings.rs` | the settings model and the versioned store (incl. "Send read receipts", the window frame and the key remaps) |
+| `settings/` | the settings split (booplet-8zm): `types.rs` (preference enums/structs and store ids), `store.rs` (versioned load/save/migrate and wire shapes), `tests.rs` |
 | `window_frame.rs` | the remembered window frame: bounding a restored size/position to the display it opens on (booplet-4da) |
 | `wizard.rs`, `wizard_flows.rs`, `wizard_fields.rs`, `wizard_login.rs`, `wizard_qr.rs` | accounts surface, sign-in, add-account flows (mock-only), field validation, the QR picture |
+| `wizard/` | the accounts surface split (booplet-8zm): `add.rs` (fields and the mock add-account script), `validate.rs` (pure field validation, email mask), `tests.rs` |
 | `mac.rs` | macOS seams: menu bar, titlebar inset |
 | `*_scenes.rs`, `timeline_fixtures.rs` | headless `--scene` entry points and their fixtures |
 
@@ -727,9 +742,10 @@ scenarios are read-only and run one process at a time.
 9. **Every visible feature gets an in-process test *and* a snapshot scene.** A screenshot alone
    is not evidence: the bake-off shipped three identical composer PNGs.
 10. **Keep files under about 800 lines** where practical, splitting by capability and updating
-    §1. `media_live.rs`, `settings.rs`, `shortcuts.rs`, `timeline_bubble.rs` and `wizard.rs`
-    are still over this limit; `app.rs` and `live.rs` were split into `app/` and `live/`
-    submodules (booplet-wz9).
+    §1. `app.rs` and `live.rs` were split into `app/` and `live/` submodules (booplet-wz9);
+    `roomlist`, `search_index`, `shortcuts`, `settings`, `media_live`, `timeline_bubble`,
+    `wizard` and `search_state` follow the same pattern (booplet-8zm). `write_live.rs` stays
+    one file on purpose: `check-readonly.sh` requires every account write to live in it.
 
 **Gates for every change:** `cargo test --workspace` and clippy pass, `check-readonly.sh` and
 `check-rune-pin.sh` pass, new or changed screens have a golden in `docs/qa/rune/`, motion scenes
