@@ -485,7 +485,13 @@ impl crate::app::AppState {
         self.window_focused.then_some(self.selected.as_str())
     }
 
-    fn deliver(&mut self, decision: Decision, line: String, note: Note) {
+    /// The in-app toast only ever shows inside the window, where the open chat's
+    /// timeline already shows the message, so the open chat never toasts, focus
+    /// or not. Focus decides only the desktop note.
+    fn deliver(&mut self, mut decision: Decision, line: String, note: Note) {
+        if note.chat_id == self.selected {
+            decision.toast = false;
+        }
         self.last_decision = Some(decision);
         if decision.toast {
             self.toast(line);

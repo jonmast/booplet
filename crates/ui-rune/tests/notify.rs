@@ -270,6 +270,26 @@ fn a_live_arrival_notifies_a_dm_unless_the_open_chat_has_focus() {
 }
 
 #[test]
+fn the_open_chat_never_toasts_even_without_focus() {
+    let mut state = AppState::fixture();
+    let _recorder = with_recorder(&mut state);
+    let Some(open) = state.selected_chat().cloned() else {
+        return;
+    };
+    state.set_window_focused(false, &mut Tx::default());
+    let before = state.toasts.len();
+    state.notify_arrival(&arrival(&open, "already in the timeline"));
+    assert_eq!(
+        state.toasts.len(),
+        before,
+        "the timeline shows it; a toast would double it"
+    );
+    let decision = state.last_decision.expect("a decision");
+    assert!(!decision.toast);
+    assert!(decision.desktop, "the desktop note still follows focus");
+}
+
+#[test]
 fn a_group_mention_notifies_and_a_plain_group_message_only_badges() {
     let mut state = AppState::fixture();
     let recorder = with_recorder(&mut state);
