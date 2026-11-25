@@ -776,6 +776,8 @@ impl AppState {
             // the chats this inbox still has, newest first, with the chat the
             // last session ended on at the top.
             state.restore_recent();
+            // booplet-qql: the global search chips, without the time anchor.
+            state.restore_search_filters();
             // A persisted "close to tray" gets its icon before the first frame;
             // a test, scene or headless run keeps the no-op seam.
             state.sync_tray();
@@ -862,6 +864,7 @@ impl AppState {
         let mut state = AppState::with_mock(count);
         state.settings = crate::settings::Settings::load_from(&path);
         state.restore_recent();
+        state.restore_search_filters();
         state
     }
 
@@ -2138,6 +2141,25 @@ impl AppState {
         recent.truncate(RECENT_MAX);
         self.recent = recent;
         self.recent_at = 0;
+    }
+
+    /// Apply the global search layer's saved chips (booplet-qql). The time
+    /// anchor is deliberately not restored: the layer re-anchors it when it
+    /// opens, so "past week" does not creep between launches.
+    fn restore_search_filters(&mut self) {
+        self.search.network = self.settings.search.network;
+        self.search.kind = self.settings.search.kind;
+        self.search.time = self.settings.search.time;
+    }
+
+    /// Write the layer's chips through the versioned settings store.
+    pub(crate) fn persist_search_filters(&mut self) {
+        self.settings
+            .set_search_filters(crate::settings::SearchFilters {
+                network: self.search.network,
+                kind: self.search.kind,
+                time: self.search.time,
+            });
     }
 
     /// Remember `id` as the newest entry of the MRU list (⌃⇥ walks it) and reset the

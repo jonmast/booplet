@@ -15,15 +15,19 @@
 //!   build is left untouched and never overwritten.
 //!
 //! Preferences only: appearance (theme, accent, density), notification
-//! defaults, per-account notification overrides, and privacy switches. The
-//! *section* the surface is on is session state, not a preference — persisting
-//! it would be one more "the app remembered a mode" trap for no gain.
+//! defaults, per-account notification overrides, privacy switches, the
+//! switcher's MRU list and the global search chips. The *section* the surface
+//! is on is session state, not a preference — persisting it would be one more
+//! "the app remembered a mode" trap for no gain.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use booplet_core::config::Config;
+use booplet_ui_model::model::Network;
 use serde::{Deserialize, Serialize};
+
+use crate::search_state::{ChatKind, TimeRange};
 
 /// The schema written by this build. Bump it with a migration arm in [`Settings::adopt`].
 pub const STORE_VERSION: u32 = 4;
@@ -307,6 +311,26 @@ impl Default for Privacy {
     }
 }
 
+/// The global search layer's remembered chips (booplet-qql). The time window
+/// is stored as the relative chip, not the absolute `since` it produced, so a
+/// re-anchored "past week" still means the week before the next open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchFilters {
+    pub network: Option<Network>,
+    pub kind: ChatKind,
+    pub time: TimeRange,
+}
+
+impl Default for SearchFilters {
+    fn default() -> Self {
+        SearchFilters {
+            network: None,
+            kind: ChatKind::Any,
+            time: TimeRange::Any,
+        }
+    }
+}
+
 /// One account's notification overrides. Absent from the map means the defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountNotify {
@@ -472,6 +496,9 @@ pub struct Settings {
     /// port's own versioned store, and a stale list is filtered against the
     /// inbox at launch, so a chat that left the account can never reopen.
     pub recent: Vec<String>,
+    /// The global search layer's chips (booplet-qql). Chip choices, not the
+    /// layer's open state or query.
+    pub search: SearchFilters,
     /// The frame the window was last shown at (booplet-4da). Read before Rune
     /// builds the window, saved on close and quit.
     pub window: WindowFrame,
@@ -501,6 +528,7 @@ impl Settings {
             privacy: Privacy::default(),
             accounts: BTreeMap::new(),
             recent: Vec::new(),
+            search: SearchFilters::default(),
             window: WindowFrame::DEFAULT,
             confirm_delete: None,
             notice: None,
@@ -617,6 +645,16 @@ impl Settings {
             return;
         }
         self.recent = recent;
+        self.save();
+    }
+
+    /// Remember the global search layer's chips (booplet-qql). A no-op when they
+    /// did not change, so opening a chip and pressing it twice writes once.
+    pub fn set_search_filters(&mut self, filters: SearchFilters) {
+        if self.search == filters {
+            return;
+        }
+        self.search = filters;
         self.save();
     }
 
@@ -821,6 +859,7 @@ impl Settings {
                 })
                 .collect(),
             recent: self.recent.clone(),
+            search: StoredSearch::from(self.search),
             window: StoredWindow::from(self.window),
         }
     }
@@ -923,6 +962,7 @@ impl Settings {
             }
         }
         self.recent = recent;
+        self.search = stored.search.filters();
         // The frame is data, not a mode: it only says where the window was.
         self.window = WindowFrame {
             width: stored.window.width,
@@ -1073,10 +1113,48 @@ struct Stored {
     /// P7's switcher history. `default` reads a v2 file made before it existed.
     #[serde(default)]
     recent: Vec<String>,
+    /// booplet-qql's global search chips. `default` reads a v4 file made before
+    /// they were persisted; no `STORE_VERSION` bump is needed in either
+    /// direction.
+    #[serde(default)]
+    search: StoredSearch,
     /// booplet-4da's frame. `default` reads a v3 file made before it existed
     /// (the defaults stand until the first close records one).
     #[serde(default)]
     window: StoredWindow,
+}
+
+/// booplet-qql's search chips, as stable ids (not Rust variant names), so a
+/// renamed enum cannot change what a saved file means. Unknown ids read as the
+/// widest choice.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default)]
+struct StoredSearch {
+    #[serde(default)]
+    network: Option<String>,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    time: String,
+}
+
+impl From<SearchFilters> for StoredSearch {
+    fn from(filters: SearchFilters) -> Self {
+        StoredSearch {
+            network: filters.network.map(|network| network.id().to_string()),
+            kind: filters.kind.id().to_string(),
+            time: filters.time.id().to_string(),
+        }
+    }
+}
+
+impl StoredSearch {
+    fn filters(&self) -> SearchFilters {
+        SearchFilters {
+            network: self.network.as_deref().and_then(Network::from_id),
+            kind: ChatKind::from_id(&self.kind),
+            time: TimeRange::from_id(&self.time),
+        }
+    }
 }
 
 /// The window frame as written to the store. Sizes are points; the position is
@@ -1282,6 +1360,7 @@ mod tests {
                 "notifications",
                 "privacy",
                 "recent",
+                "search",
                 "version",
                 "window"
             ],

@@ -25,6 +25,7 @@ use booplet_rune::keys::{
     SettingsKey, SettingsManageKey, SettingsNavKey, SettingsNoticeDismissKey, SettingsNoticeKey,
     SettingsPaneKey, SettingsPreviewKey, SettingsResetKey, SettingsToggleKey, WizardKey,
 };
+use booplet_rune::search_state::{ChatKind, SearchMsg, TimeRange};
 use booplet_rune::settings::{
     self, ACCENTS, Appearance, Density, Notice, Pref, STORE_FILE, STORE_VERSION, Section, Settings,
     SettingsMsg,
@@ -464,6 +465,7 @@ fn the_store_keeps_a_window_frame_but_never_a_layout_mode() {
             "notifications",
             "privacy",
             "recent",
+            "search",
             "version",
             "window"
         ],
@@ -783,4 +785,69 @@ fn settings_keeps_the_chats_and_the_wizard_state() {
     rt.invalidate();
     settle(&mut rt);
     assert!(shown(&rt, WizardKey::raw().as_str()));
+}
+
+// ---------------------------------------------------------------------------
+// Global search filters (booplet-qql)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_global_search_chips_round_trip_through_the_store() {
+    let dir = temp_dir("search-filters");
+    let path = dir.join(STORE_FILE);
+    let mut state = AppState::with_mock_and_settings(50, path.clone());
+    let mut tx = Tx::default();
+    for msg in [
+        SearchMsg::FilterNetwork(Some(Network::Signal)),
+        SearchMsg::FilterKind(ChatKind::Dms),
+        SearchMsg::FilterTime(TimeRange::Week),
+    ] {
+        state.update(AppMsg::Search(msg), &mut tx);
+    }
+    assert_eq!(state.settings.search.network, Some(Network::Signal));
+    assert_eq!(state.settings.search.kind, ChatKind::Dms);
+    assert_eq!(state.settings.search.time, TimeRange::Week);
+    assert_eq!(stored_json(&dir)["search"]["network"], "signal");
+    assert_eq!(stored_json(&dir)["search"]["kind"], "dms");
+    assert_eq!(stored_json(&dir)["search"]["time"], "week");
+
+    // A new process reads the same file back into the layer.
+    let reloaded = AppState::with_mock_and_settings(50, path.clone());
+    assert_eq!(reloaded.search.network, Some(Network::Signal));
+    assert_eq!(reloaded.search.kind, ChatKind::Dms);
+    assert_eq!(reloaded.search.time, TimeRange::Week);
+    assert_eq!(
+        reloaded.search.time_anchor, 0,
+        "the relative window is re-anchored when the layer opens"
+    );
+
+    // Pressing the active chip clears it, and the clear is persisted too.
+    let mut reloaded = reloaded;
+    reloaded.update(
+        AppMsg::Search(SearchMsg::FilterKind(ChatKind::Dms)),
+        &mut tx,
+    );
+    assert_eq!(reloaded.settings.search.kind, ChatKind::Any);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_store_from_before_the_search_chips_defaults_to_everything() {
+    let dir = temp_dir("search-defaults");
+    std::fs::create_dir_all(&dir).unwrap();
+    // A v4 file written before booplet-qql has no `search` object.
+    std::fs::write(
+        dir.join(STORE_FILE),
+        r#"{"version":4,"appearance":"dark","accent":"blue","density":"comfortable"}"#,
+    )
+    .unwrap();
+    let settings = Settings::load(&config(&dir));
+    assert_eq!(settings.search.network, None);
+    assert_eq!(settings.search.kind, ChatKind::Any);
+    assert_eq!(settings.search.time, TimeRange::Any);
+    assert_eq!(
+        settings.notice, None,
+        "an unchanged v4 file is not a migration"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

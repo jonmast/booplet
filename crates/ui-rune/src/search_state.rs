@@ -160,6 +160,15 @@ impl ChatKind {
         }
     }
 
+    /// The saved form ([`ChatKind::id`]); an unknown value is "any".
+    pub fn from_id(value: &str) -> ChatKind {
+        match value {
+            "dms" => ChatKind::Dms,
+            "groups" => ChatKind::Groups,
+            _ => ChatKind::Any,
+        }
+    }
+
     /// The index's `dm` bound: `Some(true)` DMs, `Some(false)` groups.
     pub fn dm(self) -> Option<bool> {
         match self {
@@ -216,6 +225,17 @@ impl TimeRange {
             TimeRange::Week => "week",
             TimeRange::Month => "month",
             TimeRange::Year => "year",
+        }
+    }
+
+    /// The saved form ([`TimeRange::id`]); an unknown value is "any time".
+    pub fn from_id(value: &str) -> TimeRange {
+        match value {
+            "day" => TimeRange::Day,
+            "week" => TimeRange::Week,
+            "month" => TimeRange::Month,
+            "year" => TimeRange::Year,
+            _ => TimeRange::Any,
         }
     }
 
@@ -342,8 +362,9 @@ pub struct Search {
     /// The in-chat find bar is up.
     pub find: bool,
     pub scope: Scope,
-    /// The global layer's filters (booplet-cup). Session state, like the scope:
-    /// they stay across opens for the life of the app, not across launches.
+    /// The global layer's filters (booplet-cup). The chip choice is a
+    /// preference, persisted in the settings store (booplet-qql); the absolute
+    /// time bound is re-anchored when the layer opens.
     pub network: Option<Network>,
     pub kind: ChatKind,
     pub time: TimeRange,
@@ -548,6 +569,7 @@ impl AppState {
                     network
                 };
                 self.search.active = 0;
+                self.persist_search_filters();
                 self.run_global();
             }
             SearchMsg::FilterKind(kind) => {
@@ -557,6 +579,7 @@ impl AppState {
                     kind
                 };
                 self.search.active = 0;
+                self.persist_search_filters();
                 self.run_global();
             }
             SearchMsg::FilterTime(time) => {
@@ -569,6 +592,7 @@ impl AppState {
                 // before the press, not the day before some later keystroke.
                 self.search.time_anchor = self.now;
                 self.search.active = 0;
+                self.persist_search_filters();
                 self.run_global();
             }
             SearchMsg::Next => self.step_find(1, tx),

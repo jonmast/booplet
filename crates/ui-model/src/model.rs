@@ -88,6 +88,22 @@ impl Network {
         }
     }
 
+    /// The inverse of [`Network::id`], for a stored preference. `None` for an
+    /// id this build does not know, so a file from a newer build narrows nothing.
+    pub fn from_id(id: &str) -> Option<Network> {
+        [
+            Network::IMessage,
+            Network::Sms,
+            Network::WhatsApp,
+            Network::Signal,
+            Network::Telegram,
+            Network::Discord,
+            Network::Other,
+        ]
+        .into_iter()
+        .find(|network| network.id() == id)
+    }
+
     /// Map a normalised bridge network id from core (`whatsapp`, `gmessages`,
     /// `imessage`, …) onto a badge.
     pub fn from_bridge_id(id: &str) -> Network {

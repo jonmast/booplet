@@ -312,7 +312,10 @@ older messages** row. The layer's filter row (booplet-cup) narrows both lists: a
 time window (`messages.ts >= since`, inclusive). All three are plain `WHERE` terms over columns
 that already exist, so a filter adds no decryption, and the continuation repeats the request's
 filter snapshot rather than reading the chips again. The time window is anchored when the layer
-opens or a time chip is picked, so it cannot creep while the reader types. Chat rows use the same
+opens or a time chip is picked, so it cannot creep while the reader types. The three chip choices
+are preferences: they round-trip through `ui-settings.json` (`search`, booplet-qql) as stable ids,
+so the next launch opens on the same network/kind/window; only the relative time chip is stored,
+and the absolute `since` is re-anchored at open. Chat rows use the same
 network/kind/time predicate on their own newest activity (`Chat::ts`); message rows are bounded
 by their own timestamp. Schema v3 (booplet-cup's v2 plus booplet-8id's index change) is migrated
 in place from v1/v2 (the rows are kept, and the indexer's startup `touch_room` pass records each
