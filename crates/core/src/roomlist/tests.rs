@@ -7,9 +7,6 @@ use super::*;
 
 #[cfg(test)]
 mod preview_retry_tests {
-    use super::avatars::pick_avatar;
-    use super::cache::CacheFile;
-    use super::preview::{apply_preview, preview_needs_fetch};
     use super::*;
 
     pub(super) fn row(
@@ -232,9 +229,6 @@ mod preview_retry_tests {
 
 #[cfg(test)]
 mod avatar_tests {
-    use super::avatars::pick_avatar;
-    use super::cache::CacheFile;
-    use super::preview::{apply_preview, preview_needs_fetch};
     use super::*;
     use serde_json::json;
 
