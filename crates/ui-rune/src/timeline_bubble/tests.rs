@@ -4,7 +4,7 @@ use super::*;
 use booplet_ui_model::model::Tick;
 
 #[cfg(test)]
-mod tests {
+mod bubble_tests {
     use super::*;
 
     #[test]

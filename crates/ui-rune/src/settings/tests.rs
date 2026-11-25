@@ -3,7 +3,7 @@
 use super::*;
 
 #[cfg(test)]
-mod tests {
+mod settings_tests {
     use super::*;
 
     fn temp_dir(tag: &str) -> PathBuf {

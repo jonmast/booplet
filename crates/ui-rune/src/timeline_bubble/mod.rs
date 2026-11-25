@@ -401,7 +401,5 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
     })
 }
 
-/// A redacted message: it keeps its slot and its meta, and loses everything else.
-
 #[cfg(test)]
 mod tests;

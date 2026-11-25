@@ -2,7 +2,7 @@
 
 use super::*;
 
-mod tests {
+mod search_index_tests {
     use super::*;
 
     struct TempDir(PathBuf);

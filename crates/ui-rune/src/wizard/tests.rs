@@ -2,7 +2,7 @@
 
 use super::*;
 
-mod tests {
+mod wizard_tests {
     use super::*;
 
     fn accounts() -> Vec<Account> {

@@ -237,7 +237,7 @@ fn write_atomic(path: &Path, body: &str) -> std::io::Result<()> {
 // ---------------------------------------------------------------------------
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
-struct Stored {
+pub(super) struct Stored {
     version: u32,
     appearance: String,
     accent: String,

@@ -531,8 +531,5 @@ pub fn tooling_args(args: impl IntoIterator<Item = String>) -> bool {
     })
 }
 
-/// Write via a sibling temp file and a rename, so a crash mid-write cannot
-/// leave a half-JSON store behind.
-
 #[cfg(test)]
 mod tests;

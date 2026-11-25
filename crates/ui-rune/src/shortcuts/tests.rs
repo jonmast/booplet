@@ -3,7 +3,7 @@
 use super::*;
 
 #[cfg(all(test, not(feature = "live")))]
-mod tests {
+mod shortcut_tests {
     use rune::{Chord, Key, KeyEvent, KeyPlatform, Keybind, Mods};
 
     use super::*;
