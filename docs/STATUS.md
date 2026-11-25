@@ -4,7 +4,7 @@ What works today, what was measured on the live account, and the known limits.
 This is a snapshot, not a log: history is `git log`, open work is Beads
 (`bd ready`, `bd list --status open`).
 
-Last verified 2026-11-24 (booplet-wm1, booplet-kz1, booplet-qql, booplet-nhu, booplet-x0u.6).
+Last verified 2026-11-24 (booplet-wm1, booplet-kz1, booplet-qql, booplet-nhu, booplet-i9a, booplet-wz9, booplet-x0u.6).
 
 ## Current shape
 
@@ -581,9 +581,13 @@ Open, tracked:
   attachment file-to-file through matrix-sdk's `AttachmentDecryptor` (SHA-256 verified), and
   renames it into the next free name when the last byte lands. The card and one toast line
   show progress, a second press cancels, and a failed or cancelled save removes the partial
-  file. Mock-tested against the mock homeserver (a 12 MiB encrypted original, a 500, a
-  corrupted ciphertext) and the chunked-write bound; it needs the user's live check with a
-  large PDF or clip.
+  file. A killed process cannot run the `Drop` guard, so the next launch sweeps Downloads
+  once before the window exists (booplet-i9a): only a regular file whose name is exactly the
+  hidden `.part`/`.part.enc` pattern, older than an hour and not owned by a save in flight is
+  removed; an interrupted download restarts rather than resumes (Range is optional on Matrix
+  media). Mock-tested against the mock homeserver (a 12 MiB encrypted original, a 500, a
+  corrupted ciphertext), the chunked-write bound and the sweep; it needs the user's live check
+  with a large PDF or clip.
 - No in-app video playback: booplet-28h.
 - Chat Info lists the whole roster and pages the whole chat's shared media
   (booplet-rb8) and needs the user's read-only live check: the member list comes
