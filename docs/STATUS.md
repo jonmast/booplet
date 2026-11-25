@@ -4,7 +4,7 @@ What works today, what was measured on the live account, and the known limits.
 This is a snapshot, not a log: history is `git log`, open work is Beads
 (`bd ready`, `bd list --status open`).
 
-Last verified 2026-11-23 (booplet-n6t, booplet-dj1).
+Last verified 2026-11-24 (booplet-wm1, booplet-kz1, booplet-qql).
 
 ## Current shape
 
@@ -108,7 +108,12 @@ Store opening (empty store, `BOOPLET_STARTUP_TRACE=1`):
 |---|---|---|
 | raw-key store (`store-key-v1`), first run | 456 ms | 460 ms |
 | raw-key store, second run | 214 ms | 218 ms |
-| legacy passphrase store (Argon2 KDF) | 4579 ms | 4583 ms |
+| legacy passphrase store (PBKDF2-200k; migrated to the raw key once on open) | 4579 ms | 4583 ms |
+
+A legacy store pays its last slow open once: `store_migration` re-encrypts each
+database's cipher row onto the raw key in place (no value is re-encrypted), and
+the `store-key-v1` marker is written only after the whole store opens with the
+key. The next launch is the raw-key row (~0.2 s).
 
 Headless inbox core, `booplet inbox-report` (warm, row cache present): open
 session 0.21–0.35 s, first paint from row cache 0.56–0.81 s, store reconcile
@@ -127,8 +132,9 @@ Rune app, release, live, offscreen (2026-11-16/17):
   falls back to lavapipe; use offscreen or a real GPU for the budget.
 
 GTK-era GUI numbers are dropped. Open: idle CPU and scroll fps never measured
-on a real compositor (booplet-6yv); RSS headroom (booplet-fcu); ~3 s wait
-opening a chat with an empty event cache (booplet-wm1).
+on a real compositor (booplet-6yv); RSS headroom (booplet-fcu). A chat now
+paints the event cache's rows at once and fills history in the background
+(booplet-wm1).
 
 ## Running and signing in
 
@@ -549,8 +555,9 @@ Open, tracked:
   (booplet-cup) narrows both chats and messages by network, DM vs group and a time window
   (any/day/week/month/year); the index filters in SQL over `rooms.network`, `rooms.is_dm` and
   `messages.ts`, and the continuation repeats the request's filter snapshot. Schema v2 added
-  `rooms.is_dm`; a v1 index file migrates in place without losing rows. Filters are session
-  state, not persisted. The index's keyset order is served by a `(ts, event_id)` index (schema
+  `rooms.is_dm`; a v1 index file migrates in place without losing rows. The chip choices are
+  persisted in `ui-settings.json` (`search`, booplet-qql); the relative time chip is re-anchored
+  at open. The index's keyset order is served by a `(ts, event_id)` index (schema
   v3), and a measured 150k-row scan costs ~85 ms worst case — a needle that matches
   nothing, 83–109 ms across runs — versus under a millisecond for a term that matches; the
   backfill pauses while the layer is open. Numbers and the bench are in
@@ -572,13 +579,15 @@ Open, tracked:
   corrupted ciphertext) and the chunked-write bound; it needs the user's live check with a
   large PDF or clip.
 - No in-app video playback: booplet-28h.
-- Legacy passphrase stores still open on the slow KDF (~4.6 s): booplet-kz1.
 - Chat Info lists the whole roster and pages the whole chat's shared media
   (booplet-rb8) and needs the user's read-only live check: the member list comes
   from an on-demand `/members` read when lazy loading left the store short, and
   the media grid walks `/messages` one bounded batch at a time with "Load more".
   The mock covers both in tests; the live path is untested against the account.
-- Performance gaps: booplet-6yv, booplet-fcu, booplet-wm1.
+  Chat info's **Reload history** rebuilds a wedged room cache from one read-only
+  `/messages` page and is local-only (booplet-wm1); matrix-sdk 0.19.1 has no
+  reusable per-room clear, so it clears the cache and reseeds that room.
+- Performance gaps: booplet-6yv, booplet-fcu.
 
 Not planned for now (owner: low priority): adding or reconnecting networks in
 live builds. The bridgev2 provisioning wizard exists in the mock build only
