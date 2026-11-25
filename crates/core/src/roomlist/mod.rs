@@ -40,6 +40,7 @@ mod avatars;
 mod cache;
 mod classic;
 mod preview;
+mod sync;
 
 pub use cache::{cache_path, load_cache, save_cache};
 pub use classic::ClassicRoomList;

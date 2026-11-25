@@ -23,7 +23,7 @@ vendor/rune       Rune, vendored at the rev in vendor/rune/REV plus the recorded
 | Module | Role |
 |---|---|
 | `roomlist.rs` | classic `/sync` inbox: `RoomRow`, ordering/diffs, preview extraction and the sync driver |
-| `roomlist/` | the room list split (booplet-8zm): `preview.rs` (preview extraction and warm-preview fill), `cache.rs` (warm row cache), `classic.rs` (the `/sync` driver), `avatars.rs` (avatar/name resolution), `tests.rs` |
+| `roomlist/` | the room list split (booplet-8zm): `preview.rs` (preview extraction and warm-preview fill), `cache.rs` (warm row cache), `classic.rs` (the `/sync` driver), `sync.rs` (the long-running sync loop and backoff), `avatars.rs` (avatar/name resolution), `tests.rs` |
 | `search_index.rs` | the persistent local message index behind global search |
 | `search_index/` | the index split (booplet-8zm): `schema.rs` (SQL, schema creation and migrations), `crypto.rs` (row key and sealing), `tests.rs` |
 
