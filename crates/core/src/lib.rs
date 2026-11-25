@@ -27,6 +27,7 @@ pub mod search_index;
 pub mod search_text;
 pub mod secrets;
 pub mod session;
+pub mod store_migration;
 pub mod util;
 pub mod verify;
 

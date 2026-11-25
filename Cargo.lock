@@ -789,6 +789,7 @@ dependencies = [
  "keyring",
  "matrix-sdk",
  "matrix-sdk-base",
+ "matrix-sdk-store-encryption",
  "matrix-sdk-test",
  "matrix-sdk-ui",
  "reqwest",

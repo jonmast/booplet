@@ -23,6 +23,9 @@ tracing.workspace = true
 matrix-sdk.workspace = true
 matrix-sdk-ui.workspace = true
 matrix-sdk-base.workspace = true
+# StoreCipher: the legacy-passphrase → raw-key cipher migration (booplet-kz1).
+# Already in the lock through matrix-sdk-sqlite.
+matrix-sdk-store-encryption = "0.19.1"
 reqwest.workspace = true
 directories.workspace = true
 getrandom.workspace = true

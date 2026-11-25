@@ -265,6 +265,20 @@ layout mode, and the wide/compact decision is still re-derived every frame. The 
    splice/update/drain;
 6. answers `request_older` with `paginate_backwards`.
 
+**Store key and the legacy migration (booplet-kz1):** Booplet's generated store secret is 32
+random bytes rendered as 64 hex characters. A store created with it as matrix-sdk's *raw key*
+(`SqliteStoreConfig::key`) opens without a KDF; a store from before that change has no
+`store-key-v1` marker and was opened with the same string as a *passphrase*, so matrix-sdk runs
+200 000 PBKDF2 rounds for every database on every open (~4.6 s to session-ready, measured on
+this host). `booplet_core::store_migration` re-encrypts each SQLite database's `cipher` row —
+the store cipher that holds the actual value keys — from the passphrase to the raw key, in one
+transaction per database. No table or value is re-encrypted and the secret does not change. The
+marker is written only after a client built with the raw key has opened the whole store, so a
+crash leaves either a legacy store, a mixed store that the next start finishes converting, or a
+migrated store; a failed raw-key open restores the passphrase ciphers before falling back.
+[`docs/research/kz1-store-key-migration.md`](research/kz1-store-key-migration.md) cites the
+matrix-sdk 0.19.1 API and walks the crash cases.
+
 **In-chat search over the whole history (Ctrl+F):** rooms are encrypted, so there is no
 server-side search to call. The find bar walks the room's decrypted history backwards with a
 read-only `/messages` request (`ui-model::search_history::Walk`, the same rules the loaded page
