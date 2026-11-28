@@ -128,7 +128,7 @@ mod preview_retry_tests {
         assert_eq!(r.preview.as_deref(), Some("hello"));
     }
 
-    const GHOST: &str = "@signal_c7975360-26a0-4f64-a51d-737534d3bb21:beeper.local";
+    const GHOST: &str = "@signal_1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b:beeper.local";
 
     #[test]
     fn sender_resolution_order_prefers_member_then_per_message_then_profile() {
@@ -152,7 +152,7 @@ mod preview_retry_tests {
         assert_eq!(
             pick_sender_name(
                 GHOST,
-                Some("c7975360-26a0-4f64-a51d-737534d3bb21"),
+                Some("1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b"),
                 None,
                 None
             ),
@@ -168,7 +168,7 @@ mod preview_retry_tests {
         assert_eq!(
             pick_sender_name(
                 GHOST,
-                Some("C7975360 26a0 4f64 A51d 737534d3bb21"),
+                Some("1F2E3D4C 5b6a 4978 8A9b 0c1d2e3f4a5b"),
                 None,
                 None
             ),

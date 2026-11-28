@@ -297,7 +297,7 @@ fn preview_lines_follow_beeper_prefix_rules() {
     assert_eq!(
         preview_line(
             "See you",
-            Some("@signal_c7975360-26a0-4f64-a51d-737534d3bb21:beeper.local"),
+            Some("@signal_1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b:beeper.local"),
             false,
             ChatType::Group
         ),

@@ -105,7 +105,7 @@ pub fn looks_like_bridge_ghost(user_id: &str) -> bool {
 /// True when a string is a raw identifier rather than a human display name.
 ///
 /// Catches Matrix IDs (`@user:server`) and UUIDs in any common shape, including
-/// the spaced, title-cased form old code produced (`C7975360 26a0 4f64 …`).
+/// the spaced, title-cased form old code produced (`1F2E3D4C 5b6a 4978 …`).
 pub fn looks_like_opaque_id(value: &str) -> bool {
     let value = value.trim();
     if value.is_empty() {
@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn bridge_ghosts_are_recognised_and_never_pretty_printed() {
-        let ghost = "@signal_c7975360-26a0-4f64-a51d-737534d3bb21:beeper.local";
+        let ghost = "@signal_1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b:beeper.local";
         assert!(looks_like_bridge_ghost(ghost));
         assert_eq!(fallback_sender_name(ghost), "Someone");
         assert!(looks_like_bridge_ghost("@whatsapp_15551234567:beeper.com"));
@@ -258,10 +258,10 @@ mod tests {
     #[test]
     fn opaque_ids_are_detected_in_every_uuid_shape() {
         for value in [
-            "c7975360-26a0-4f64-a51d-737534d3bb21",
-            "C7975360 26a0 4f64 A51d 737534d3bb21",
-            "C797536026a04f64a51d737534d3bb21",
-            "@signal_c7975360:beeper.local",
+            "1f2e3d4c-5b6a-4978-8a9b-0c1d2e3f4a5b",
+            "1F2E3D4C 5b6a 4978 8A9b 0c1d2e3f4a5b",
+            "1F2E3D4C5B6A49788A9B0C1D2E3F4A5B",
+            "@signal_1f2e3d4c:beeper.local",
             "1234567890123456",
         ] {
             assert!(looks_like_opaque_id(value), "{value} should be opaque");

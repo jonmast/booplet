@@ -5,7 +5,7 @@
 > `crates/ui-model/src/live.rs`.
 
 Agent: live-verification agent. Account: real Beeper account, device
-`beeperlite_f324ce90` (verified by emoji SAS). Strictly read-only: no messages,
+`beeperlite_<device>` (verified by emoji SAS). Strictly read-only: no messages,
 reactions, typing, receipts/read markers, edits, redactions or account-data
 writes were performed. Screenshots were local only (`docs/qa/live/`, gitignored)
 because they contain private messages; they no longer exist.

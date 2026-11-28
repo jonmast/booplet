@@ -592,7 +592,7 @@ mod tests {
             "room_id": "!reminders:beeper.local",
             "name": "Reminders",
             "members": [
-                {"user_id": "@jonmast:beeper.com", "is_self": true},
+                {"user_id": "@me:beeper.com", "is_self": true},
                 {"user_id": "@:beeper.local", "display_name": "Hungry bot"}
             ],
             "joined_members": 2
