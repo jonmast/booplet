@@ -11,9 +11,9 @@
 
 use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::keys::{
-    LinkCardKey, MediaKey, MessageBodyKey, MessageRowKey, MsgActionKey, MsgActionsKey,
-    ReactionPillKey, ReplyQuoteKey, ScrollThumbKey, ScrollTrackKey, TicksKey, TimelineKey,
-    VoiceWaveKey,
+    LinkCardKey, MediaKey, MessageBodyKey, MessageBubbleKey, MessageRowKey, MsgActionKey,
+    MsgActionsKey, ReactionPillKey, ReplyQuoteKey, ScrollThumbKey, ScrollTrackKey, TicksKey,
+    TimelineKey, VoiceWaveKey,
 };
 use booplet_rune::timeline_fixtures as fx;
 use booplet_rune::{view, view::view as root_view};
@@ -662,23 +662,70 @@ fn an_unseen_bar_takes_no_press() {
 }
 
 #[test]
-fn a_hovered_bar_never_covers_the_text_it_belongs_to() {
-    // The bar floats in the row's free space beside the bubble (never over the
-    // body), so hovering a message cannot take a selection drag's endpoint. A
-    // long bubble reaches its cap here, which is the tight case.
-    let rt = runtime(fx::text_block(NOW), (1000.0, 800.0));
-    for id in ["sel-1", "sel-2", "sel-3"] {
+fn a_hovered_bar_sits_on_its_bubble_and_never_covers_the_text() {
+    // The bar rides the bubble's top-right corner: attached to the bubble, but
+    // above the body's first line, so hovering a message cannot take a
+    // selection drag's endpoint. A long bubble reaches its cap here, which is
+    // the tight case, and the group fixture has short bubbles on both sides.
+    let mut rows = fx::text_block(NOW);
+    rows.extend(fx::group(NOW));
+    let rt = runtime(rows, (1000.0, 1200.0));
+    for id in ["sel-1", "sel-2", "sel-3", "group-1", "group-2", "group-7"] {
         let body = rt
             .presented(MessageBodyKey::new(id).as_str())
             .unwrap_or_else(|| panic!("{id} body"))
+            .0;
+        let bubble = rt
+            .presented(MessageBubbleKey::new(id).as_str())
+            .unwrap_or_else(|| panic!("{id} bubble"))
             .0;
         let bar = rt
             .presented(MsgActionsKey::new(id).as_str())
             .unwrap_or_else(|| panic!("{id} bar"))
             .0;
-        let apart = bar[0] >= body[0] + body[2] || bar[0] + bar[2] <= body[0];
-        assert!(apart, "{id}: the bar {bar:?} covers the body {body:?}");
+        assert!(
+            bar[1] + bar[3] <= body[1] + 0.5,
+            "{id}: the bar {bar:?} covers the body {body:?}"
+        );
+        assert!(
+            bar[1] < bubble[1] && bar[1] + bar[3] > bubble[1],
+            "{id}: the bar {bar:?} straddles the bubble's top edge {bubble:?}"
+        );
+        let right = bubble[0] + bubble[2];
+        assert!(
+            bar[0] + bar[2] <= right && bar[0] + bar[2] >= right - 16.0,
+            "{id}: the bar {bar:?} hangs off the bubble's right corner {bubble:?}"
+        );
     }
+}
+
+#[test]
+fn the_bars_react_control_opens_the_picker_instead_of_sending_a_heart() {
+    let mut rt = runtime(fx::group(NOW), (1000.0, 800.0));
+    rt.state.actions_msg = Some("group-1".into());
+    rt.invalidate();
+    settle(&mut rt, 6);
+    let before = rt
+        .state
+        .timeline
+        .iter()
+        .find(|m| m.id == "group-1")
+        .map(|m| m.reactions.clone());
+    assert!(click_key(
+        &mut rt,
+        MsgActionKey::new("group-1-react").as_str()
+    ));
+    settle(&mut rt, 6);
+    assert_eq!(rt.state.menus.picker.as_deref(), Some("group-1"));
+    assert_eq!(
+        rt.state
+            .timeline
+            .iter()
+            .find(|m| m.id == "group-1")
+            .map(|m| m.reactions.clone()),
+        before,
+        "opening the picker reacts with nothing"
+    );
 }
 
 #[test]

@@ -56,10 +56,13 @@ pub(super) fn action(
 }
 
 /// The actions a hovered message shows: react (a mock always, and a live
-/// account only on a `live-write` build), reply, and — on your own — edit and
-/// delete. It is mounted always, one per row, and revealed by the row's hover
-/// group (or pinned by a press); it never takes layout space, so revealing it
-/// moves nothing.
+/// account only on a `live-write` build), reply, and — on your own, where the
+/// chat's network can — edit and delete. It is mounted always, one per row,
+/// and revealed by the row's hover group (or pinned by a press); it never takes
+/// layout space, so revealing it moves nothing.
+///
+/// React opens the picker rather than sending one fixed emoji: no reaction is
+/// privileged over the others.
 pub(super) fn action_bar(s: &AppState, msg: &Msg, sk: &Skin, reachable: bool) -> El {
     let reply = (
         msg.sender.clone(),
@@ -88,20 +91,11 @@ pub(super) fn action_bar(s: &AppState, msg: &Msg, sk: &Skin, reachable: bool) ->
             action(
                 &msg.id,
                 "react",
-                "❤",
-                "React with ❤️",
+                "☺",
+                "React…",
                 None,
                 sk,
-                move |s, tx| {
-                    s.update(
-                        AppMsg::React {
-                            chat_id: s.selected.clone(),
-                            msg_id: react_id.clone(),
-                            emoji: "❤️".into(),
-                        },
-                        tx,
-                    )
-                },
+                move |s, tx| s.update(AppMsg::ReactionPicker(Some(react_id.clone())), tx),
             )
             // Only the selected message's bar is a Tab stop: every other bar
             // rests at zero group opacity and must not be reachable by keyboard.
@@ -112,7 +106,7 @@ pub(super) fn action_bar(s: &AppState, msg: &Msg, sk: &Skin, reachable: bool) ->
             action(
                 &msg.id,
                 "react",
-                "❤",
+                "☺",
                 "React",
                 Some("Reactions are not supported in this chat"),
                 sk,
@@ -142,34 +136,39 @@ pub(super) fn action_bar(s: &AppState, msg: &Msg, sk: &Skin, reachable: bool) ->
         )
         .focusable(reachable),
     );
-    if msg.mine {
+    // A network that cannot edit or delete at all drops the control; a
+    // message-level limit (too old, nothing to edit) keeps it greyed with the
+    // reason.
+    let caps = s.caps();
+    if msg.mine && caps.edit {
         let edit_id = msg.id.clone();
-        let del_id = msg.id.clone();
-        bar = bar
-            .child(
-                action(
-                    &msg.id,
-                    "edit",
-                    "✎",
-                    "Edit message",
-                    s.edit_block(msg),
-                    sk,
-                    move |s, tx| s.update(AppMsg::EditMessage(edit_id.clone()), tx),
-                )
-                .focusable(reachable),
+        bar = bar.child(
+            action(
+                &msg.id,
+                "edit",
+                "✎",
+                "Edit message",
+                s.edit_block(msg),
+                sk,
+                move |s, tx| s.update(AppMsg::EditMessage(edit_id.clone()), tx),
             )
-            .child(
-                action(
-                    &msg.id,
-                    "delete",
-                    "⌫",
-                    "Delete message",
-                    s.delete_block(msg),
-                    sk,
-                    move |s, tx| s.update(AppMsg::DeleteLocally(del_id.clone()), tx),
-                )
-                .focusable(reachable),
-            );
+            .focusable(reachable),
+        );
+    }
+    if msg.mine && caps.delete {
+        let del_id = msg.id.clone();
+        bar = bar.child(
+            action(
+                &msg.id,
+                "delete",
+                "⌫",
+                "Delete message",
+                s.delete_block(msg),
+                sk,
+                move |s, tx| s.update(AppMsg::DeleteLocally(del_id.clone()), tx),
+            )
+            .focusable(reachable),
+        );
     }
     bar
 }

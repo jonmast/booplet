@@ -47,12 +47,17 @@ const META_GAP: f32 = 4.0;
 /// Extra room the fit test keeps beyond the meta's own width: shaping and device
 /// rounding can differ from the measured advance by a fraction of a point.
 const META_CLEARANCE: f32 = 2.0;
-/// Where the hover action bar floats: inset from the row's leading or trailing
-/// edge (`BAR_INSET`) and its top (`BAR_TOP`). It is out of flow so a hover never
-/// moves a row, and it sits in the free space beside the bubble, so it never
-/// covers the body's text: hovering must not cost a selection drag its target.
-const BAR_INSET: f32 = 12.0;
-const BAR_TOP: f32 = 0.0;
+/// Where the hover action bar floats: on the bubble's top-right corner, inset
+/// `BAR_INSET` from its right edge and raised `BAR_RISE` so its bottom edge
+/// stops at the top padding. It is out of flow so a hover never moves a row,
+/// and it covers only the bubble's padding and the gap above, never the body's
+/// text: hovering must not cost a selection drag its target. It hangs off the
+/// right edge for both sides: your own bubble's right edge is the row's, and a
+/// bar anchored there grows into the free space instead of past the window.
+const BAR_INSET: f32 = 10.0;
+/// The bar's height (a 23-point control in 2 points of padding).
+const BAR_H: f32 = 27.0;
+const BAR_RISE: f32 = BAR_H - PAD_Y;
 
 /// The body's text style. The nested meta's fit is measured with exactly this,
 /// so the bubble and the measurement cannot drift apart.
@@ -267,31 +272,38 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
     }
     let reactions =
         (!msg.reactions.is_empty()).then(|| timeline_reactions::row_for(s, msg, sk, mine));
-    // The action bar is mounted always and floats out of flow, pinned to the
-    // row's trailing edge (the leading one for your own messages, whose bubble
-    // sits on the right). Hover is Rune's paint-only `hover_group` reveal, so
-    // crossing messages commits no view and re-flows nothing. It used to mount
-    // in flow on `on_hover_change`, and a bar appearing under the pointer moved
-    // every row below it: the press or selection drag that followed resolved
-    // against geometry that had already shifted (docs/architecture.md §10).
+    // The action bar is mounted always and floats out of flow on the bubble's
+    // top corner. Hover is Rune's paint-only group reveal, so crossing messages
+    // commits no view and re-flows nothing. It used to mount in flow on
+    // `on_hover_change`, and a bar appearing under the pointer moved every row
+    // below it: the press or selection drag that followed resolved against
+    // geometry that had already shifted (docs/architecture.md §10).
+    //
+    // The bar rises out of the row's box into the gap above, so a plain
+    // `hover_group` on the row would drop the hover as the pointer climbs onto
+    // it. The row and the bar's wrapper share one group key instead: the pointer
+    // over either lights both.
+    let hover_key = format!("msg-hover-{}", msg.id);
     let bar = s.can_compose().then(|| {
-        let bar = action_bar(s, msg, sk, showing).pin(
-            if mine { Some(BAR_INSET) } else { None },
-            Some(BAR_TOP),
-            if mine { None } else { Some(BAR_INSET) },
-            None,
-        );
+        let bar = action_bar(s, msg, sk, showing);
         // A bar opened by a press (`AppMsg::ShowActions`: the click and, later,
         // the keyboard path) rests shown. Otherwise it rests at zero opacity and
-        // the row's hover group paints it in, with no state and no handler: a
-        // hidden bar also takes no press, so a click never lands on an unseen
-        // action.
-        if showing {
+        // the shared group paints it in, with no state and no handler: a hidden
+        // bar also takes no press, so a click never lands on an unseen action.
+        let bar = if showing {
             bar
         } else {
             bar.group_opacity(0.0, 1.0)
-        }
+        };
+        el().hover_group_shared(hover_key.as_str())
+            .pin(None, Some(-BAR_RISE), Some(BAR_INSET), None)
+            .child(bar)
     });
+    // The bubble's padding box is the bar's containing block, so the bar tracks
+    // the bubble's own corner whatever its width.
+    if let Some(bar) = bar {
+        bubble = bubble.child(bar);
+    }
 
     // The avatar hangs off the *group's first bubble*, not off the row below it
     // (the reaction chips are a separate layer). The GTK reference keeps the
@@ -385,10 +397,8 @@ pub fn message_row(s: &AppState, msg: &Msg, plan: &RowPlan, sk: &Skin, max_w: f3
         s.update(AppMsg::MessageMenu(Some(menu_id.clone())), tx)
     });
 
-    // The bar is the row's out-of-flow child, so hovering the row (or the bar
-    // itself, which is inside the row's box) lights the group and paints it in.
-    if let Some(bar) = bar {
-        row_el = row_el.hover_group().child(bar);
+    if s.can_compose() {
+        row_el = row_el.hover_group_shared(hover_key);
     }
 
     // A message that arrived while the window was open slides and fades in;

@@ -384,8 +384,14 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
         move |s, tx| s.update(AppMsg::ShowSource(Some(source_id.clone())), tx),
     ));
 
-    if msg.mine {
+    // A network that cannot edit or delete at all drops the item; a
+    // message-level limit (too old, nothing to edit) keeps it greyed with the
+    // reason.
+    let caps = s.caps();
+    if msg.mine && (caps.edit || caps.delete) {
         menu = menu.child(separator(sk));
+    }
+    if msg.mine && caps.edit {
         let edit_id = msg.id.clone();
         menu = menu.child(item(
             &msg.id,
@@ -400,6 +406,8 @@ fn context_menu(s: &AppState, msg: &Msg, sk: &Skin) -> El {
                 s.update(AppMsg::MessageMenu(None), tx);
             },
         ));
+    }
+    if msg.mine && caps.delete {
         let delete_id = msg.id.clone();
         menu = menu.child(item(
             &msg.id,

@@ -10,7 +10,7 @@
 
 use booplet_rune::app::{AppMsg, AppState};
 use booplet_rune::compose_mode::{AttachKind, Staged};
-use booplet_rune::keys::{MessageMenuItemKey, MessageMenuKey, StagedSizeKey};
+use booplet_rune::keys::{MessageMenuItemKey, MessageMenuKey, MsgActionKey, StagedSizeKey};
 use booplet_rune::view::view as root_view;
 use booplet_ui_model::model::{Chat, Msg, Network};
 use rune::{Env, Runtime};
@@ -80,24 +80,36 @@ fn the_mock_maps_networks_to_their_bridge_capabilities() {
 }
 
 #[test]
-fn an_sms_menu_greys_reply_edit_and_delete_with_reasons() {
+fn an_sms_menu_greys_reply_and_drops_edit_and_delete() {
     let chat = mock_chat(Network::Sms);
     let mut state = state_with(chat, vec![Msg::new("$m", "You", "hello", true, now())]);
     state.menus.message = Some("$m".into());
+    state.actions_msg = Some("$m".into());
     let rt = runtime(state);
     assert!(
         rt.presented(MessageMenuKey::raw().as_str()).is_some(),
         "the menu is drawn"
     );
-    // Each item stays visible (so the user learns why) but names its reason.
-    for (name, reason) in [
-        ("reply", "Replies are not supported in this chat"),
-        ("edit", "Editing is not supported in this chat"),
-        ("delete", "Deleting is not supported in this chat"),
-    ] {
-        let item = label(&rt, MessageMenuItemKey::new(format!("$m-{name}")).as_str())
-            .unwrap_or_else(|| panic!("the {name} item is drawn, greyed rather than hidden"));
-        assert!(item.contains(reason), "the label explains why: {item}");
+    // Reply stays visible (so the user learns why) but names its reason.
+    let item = label(&rt, MessageMenuItemKey::new("$m-reply").as_str())
+        .expect("the reply item is drawn, greyed rather than hidden");
+    assert!(
+        item.contains("Replies are not supported in this chat"),
+        "the label explains why: {item}"
+    );
+    // A network that cannot edit or delete at all offers neither, in the menu
+    // or on the hover bar.
+    for name in ["edit", "delete"] {
+        assert!(
+            rt.presented(MessageMenuItemKey::new(format!("$m-{name}")).as_str())
+                .is_none(),
+            "the menu has no {name} item"
+        );
+        assert!(
+            rt.presented(MsgActionKey::new(format!("$m-{name}")).as_str())
+                .is_none(),
+            "the bar has no {name} control"
+        );
     }
 }
 
