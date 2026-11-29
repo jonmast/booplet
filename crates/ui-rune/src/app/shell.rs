@@ -80,7 +80,15 @@ impl AppState {
     /// screen for the notification and read policies) only when
     /// [`Self::should_start_hidden`] agrees. Anything less leaves the window
     /// visible, which is what a login without a tray must get.
+    ///
+    /// Rune runs `on_ready` again for a window it recreated after a
+    /// close-to-tray hide, so the decision is taken once per launch: a second
+    /// call must not take the window the tray just showed back off screen.
     pub fn start_hidden(&mut self, requested: bool, tx: &mut Tx) {
+        if self.start_hidden_done {
+            return;
+        }
+        self.start_hidden_done = true;
         if !requested || !self.should_start_hidden() {
             return;
         }

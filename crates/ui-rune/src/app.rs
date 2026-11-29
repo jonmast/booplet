@@ -616,6 +616,11 @@ pub struct AppState {
     /// window keeps polling but renders no frames. The tray menu reads this to
     /// offer Show or Hide.
     pub window_visible: bool,
+    /// Whether the `--hidden` launch has already been applied. Rune releases the
+    /// window when close-to-tray hides it (`release_gpu_when_closed`) and runs
+    /// `on_ready` again for the replacement, so the login hide must land once
+    /// per launch, not once per native window.
+    start_hidden_done: bool,
     /// The tray seam (booplet-e16). A real tray exists only while the setting is
     /// on and a build may open one; fixtures keep [`crate::tray::NoopTray`].
     pub tray: Box<dyn crate::tray::Tray>,
@@ -1058,6 +1063,7 @@ impl AppState {
             desktop: Box::new(crate::notify::Noop),
             window_focused: true,
             window_visible: true,
+            start_hidden_done: false,
             tray: Box::new(crate::tray::NoopTray),
             tray_active: false,
             tray_menu_key: None,

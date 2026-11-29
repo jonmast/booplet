@@ -129,6 +129,24 @@ fn a_hidden_launch_with_a_working_tray_hides_the_window() {
 }
 
 #[test]
+fn a_recreated_window_is_not_hidden_again_by_the_login_launch() {
+    let mut state = with_tray(SharedTray::working());
+    enable(&mut state);
+    state.start_hidden(true, &mut Tx::default());
+    assert!(!state.window_visible, "the login start is in the tray");
+
+    // Close to tray releases the window, and Rune runs `on_ready` again for the
+    // one the tray recreates. That second ready must not re-apply the login
+    // hide: the window would flash and vanish on every Show.
+    state.set_window_visible(true, &mut Tx::default());
+    state.start_hidden(true, &mut Tx::default());
+    assert!(
+        state.window_visible,
+        "a window shown from the tray stays on screen"
+    );
+}
+
+#[test]
 fn without_the_request_or_the_setting_the_launch_stays_visible() {
     // The flag without the setting (a person running `--hidden` by hand).
     let mut state = with_tray(SharedTray::working());
