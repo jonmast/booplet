@@ -477,6 +477,22 @@ notifications running; click the icon → the window opens. Switch it off → th
 the next login starts nothing. Stop the tray host and log in with the switch on → the window
 opens visibly. Not yet verified live by the agent.
 
+## macOS auto-update
+
+Branch `feat/auto-update` ([research/auto-update.md](research/auto-update.md)): an in-app Rust
+updater (not Sparkle). Pushes to `main` build the `.app` into the rolling `edge` prerelease with
+an Ed25519-signed `latest.json` (`.github/workflows/edge.yml`); the app checks at start, hourly
+and on focus, verifies the signature, hash, bundle id and build, stages beside the installed
+bundle and offers **Restart to update** (or swaps at quit). The network half is the
+off-by-default `self-update` feature; mock/default builds open no connection. `scripts/ship`
+(Linux) pushes; `scripts/mac-install` is the one manual install on the Mac.
+
+- **One-time setup:** `scripts/update-keygen`, the `BOOPLET_UPDATE_SIGNING_KEY` secret, a
+  committed `crates/ui-rune/assets/update-key.pub`; optionally `--codesign-cert` and the
+  `MACOS_SIGNING_P12`/`MACOS_SIGNING_PASSWORD` secrets for a stable signing identity (no Keychain
+  prompt after each update).
+- **Not yet run:** the workflow, the swap/relaunch and `mac-install` on a real Mac.
+
 ## E2EE recovery and verification
 
 Preferred: the recovery code, in the app's sign-in flow or `booplet recover`.
