@@ -73,7 +73,7 @@ symphonia = { version = "0.5.5", default-features = false, features = ["ogg", "v
 opuscule = "0.2.2"
 
 # Rune: pre-release, no tags, no crates.io. Vendored at the pinned `dev` rev
-# 2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91 (vendor/rune/REV); see
+# d8ddf640d0ce12484654522433c08d3dbcdac420 (vendor/rune/REV); see
 # docs/decisions/ui-toolkit.md for the bump checklist. Never `cargo update`
 # this without the snapshot/motion-lint gate in scripts/qa/rune-snap.sh.
 rune = { path = "vendor/rune/crates/rune", features = ["tooling"] }
@@ -89,13 +89,17 @@ debug = false
 
 # Rune's own patched dependencies, vendored beside it (vendor/rune/vendor). Rune's upstream
 # workspace patches the same crates; a `[patch]` only applies from the workspace being built, so
-# these five entries must be repeated here, from the workspace root only
-# (crates/rune/README.md, "Depending on Rune"). `tiny-skia-path` needs no entry: rune names it as
-# a path dependency of its own. scripts/qa/check-rune-pin.sh asserts these paths exist, match the
-# vendored versions and are the only source of those crates.
+# these nine entries must be repeated here, from the workspace root only
+# (crates/rune/README.md, "Depending on Rune"). `tiny-skia-path` needs no entry: rune-text names
+# it as a path dependency of its own. scripts/qa/check-rune-pin.sh asserts these paths exist,
+# match the vendored versions and are the only source of those crates.
 [patch.crates-io]
-winit = { path = "vendor/rune/vendor/winit" }
-parley_engine = { path = "vendor/rune/vendor/parley_engine" }
 wgpu-hal = { path = "vendor/rune/vendor/wgpu-hal" }
+naga = { path = "vendor/rune/vendor/naga" }
+winit = { path = "vendor/rune/vendor/winit" }
+sctk-adwaita = { path = "vendor/rune/vendor/sctk-adwaita" }
+parley_engine = { path = "vendor/rune/vendor/parley_engine" }
 accesskit_windows = { path = "vendor/rune/vendor/accesskit_windows" }
+accesskit_atspi_common = { path = "vendor/rune/vendor/accesskit_atspi_common" }
+accesskit_unix = { path = "vendor/rune/vendor/accesskit_unix" }
 accesskit_macos = { path = "vendor/rune/vendor/accesskit_macos" }

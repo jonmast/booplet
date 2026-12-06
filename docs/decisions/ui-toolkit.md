@@ -70,13 +70,15 @@ close:
 bin `beeper-lite-rune`. GTK (`crates/app`) remains the daily driver and must keep building until
 parity; nothing is removed from it.
 
-**Pin:** Rune rev `2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91` (`dev`, 2026-11-15 03:51 UTC), the
-rev the bake-off was measured and gate-tested on. Since P9 the rev is recorded in
-`vendor/rune/REV` (and here), and the workspace reaches Rune by path: `rune = { path =
-"vendor/rune/crates/rune" }` plus five `[patch.crates-io]` paths (`winit`, `parley_engine`,
-`wgpu-hal`, `accesskit_windows`, `accesskit_macos`; `tiny-skia-path` is a path dependency of
-Rune's own manifest) from the workspace root only. `Cargo.lock` is committed and resolves all ten
-Rune packages from those paths. The pin and the vendored tree are asserted by
+**Pin:** Rune rev `d8ddf640d0ce12484654522433c08d3dbcdac420` (`dev`, 2026-12-06 01:50 UTC), the
+first upstream bump (from `2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91`, the rev the bake-off was
+measured and gate-tested on; see the bump log below and `docs/research/rune-upgrade.md`). Since P9
+the rev is recorded in `vendor/rune/REV` (and here), and the workspace reaches Rune by path: `rune
+= { path = "vendor/rune/crates/rune" }` plus nine `[patch.crates-io]` paths (`wgpu-hal`, `naga`,
+`winit`, `sctk-adwaita`, `parley_engine`, `accesskit_windows`, `accesskit_atspi_common`,
+`accesskit_unix`, `accesskit_macos`; `tiny-skia-path`, packaged as `rune-tiny-skia-path`, is a path
+dependency of rune-text's own manifest) from the workspace root only. `Cargo.lock` is committed and
+resolves all 22 Rune packages from those paths. The pin and the vendored tree are asserted by
 `scripts/qa/check-rune-pin.sh`.
 
 **Vendoring:** measured source is 27 MB of Rune crates + 6.8 MB of patched third-party crates
@@ -221,16 +223,17 @@ and grep the port for each name (`rg 'Spring|presented|virtual_rows|selection_gr
 change a recorded patch under `vendor/rune/local/`, or adapt the app or file upstream):
 
 ```sh
-cargo fetch                        # creates ~/.cargo/git/checkouts/rune-*/<new rev>
-REV=<new rev>; SRC=~/.cargo/git/checkouts/rune-*/$REV
-rsync -a --delete "$SRC/crates/rune" "$SRC/crates/rune-motion" "$SRC/crates/rune-staging" \
-  "$SRC/crates/rune-taffy" "$SRC/procwatch" vendor/rune/crates/
-rsync -a --delete "$SRC/vendor/accesskit_macos" "$SRC/vendor/accesskit_windows" \
-  "$SRC/vendor/parley_engine" "$SRC/vendor/tiny-skia-path" "$SRC/vendor/wgpu-hal" \
-  "$SRC/vendor/winit" vendor/rune/vendor/
+# Copy the path closure of upstream's crates/rune and its patched crates; the exact loop (and the
+# current crate list, which grew from 4 to 12 crates at d8ddf640) is in vendor/rune/README.md.
+SRC=/tmp/rune-up; git -C $SRC checkout <new rev>; REV=$(git -C $SRC rev-parse HEAD)
+rm -rf vendor/rune/crates vendor/rune/vendor && mkdir vendor/rune/crates vendor/rune/vendor
+for c in procwatch rune rune-core rune-edit rune-gpu rune-image rune-justify rune-media \
+  rune-motion rune-spell rune-staging rune-taffy rune-text; do rsync -a "$SRC/crates/$c" vendor/rune/crates/; done
+for v in accesskit_atspi_common accesskit_macos accesskit_unix accesskit_windows naga \
+  parley_engine sctk-adwaita tiny-skia-path wgpu-hal winit; do rsync -a "$SRC/vendor/$v" vendor/rune/vendor/; done
 cp "$SRC"/vendor/*.patch vendor/rune/vendor/
 printf '%s\n' "$REV" > vendor/rune/REV
-# The copy above deletes vendor/rune/local/ with the rest of the old tree: re-apply every local
+# vendor/rune/local/ survives the copy; re-apply every local
 # patch (and read each one again — if upstream fixed it, drop the patch and say so here), then
 # sum the patched tree.
 for p in vendor/rune/local/*.patch; do patch -p1 -d vendor/rune <"$p"; done
@@ -313,11 +316,13 @@ previous rev is reproducible because the sums pin every file. Never `cargo updat
 | Date | Rev | Change | Gate |
 |---|---|---|---|
 | 2026-11-15 | `2c4cf4d91a1a696408a5dc2d4d4699a18fa25b91` | Initial vendoring (P9); no upstream change, sources copied from the pin the bake-off used | build/tests green, `RUNE_SNAP_STRICT=1` byte-identical, GTK check green |
+| 2026-12-06 | `d8ddf640d0ce12484654522433c08d3dbcdac420` | First bump, 2,098 `dev` commits. Rune split into 12 path crates (rune-core/-edit/-gpu/-image/-justify/-media/-spell/-text added); four more patched crates (naga, sctk-adwaita, accesskit_atspi_common, accesskit_unix); wgpu family re-locked to 30.0.1 as upstream so the naga patch applies. Port change: `ChordMod::Hyper` | see `docs/research/rune-upgrade.md` |
 
-**Local patch log** (same rev; `vendor/rune/local/`)
+**Local patch log** (`vendor/rune/local/`)
 
 | Date | Patch | Change | Gate |
 |---|---|---|---|
 | 2026-11-23 | `0001-hover-group-hidden-action-takes-no-press` | `runtime/paint/build.rs`: a control `El::group_opacity(0.0, 1.0)` hides takes presses at its rest level unless its hover group is hovered (booplet-6ba: an invisible message action must not take a tap) | app tests green, `check-rune-pin.sh` green, timeline selection/copy and inbox hover tests unchanged |
+| 2026-12-06 | `0001-hover-group-hidden-action-takes-no-press` (re-made) | Still needed at `d8ddf640`: upstream's `hit_own` still multiplies by the group factor at full hover (`g_hov`). Re-made against the restructured `runtime/paint/build.rs` (`g_hit` replaces `g_hov` for hits) plus a comment in `paint/build/finish.rs` | see the bump row |
 
 

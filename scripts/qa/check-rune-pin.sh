@@ -3,7 +3,7 @@
 #
 # Rune has no releases and no semver. Since package P9 it is vendored: `vendor/rune` is a
 # byte-for-byte copy of upstream at the rev recorded in `vendor/rune/REV`, wired in by path from
-# the workspace root (`rune = { path = ... }` and five `[patch.crates-io]` paths, which Rune
+# the workspace root (`rune = { path = ... }` and nine `[patch.crates-io]` paths, which Rune
 # itself cannot provide: a patch only applies from the workspace being built). A bump is a tested
 # event, never a `cargo update` (docs/decisions/ui-toolkit.md, "Bumping Rune").
 #
@@ -44,10 +44,13 @@ if grep -qF 'github.com/anomalyco/rune"' Cargo.toml crates/*/Cargo.toml; then
   exit 1
 fi
 
-# The six entries: `rune` itself plus the five crates upstream patches. `tiny-skia-path` is a
-# path dependency of Rune's own manifest, not a patch, so the workspace does not name it.
-RUNECRATES=(rune rune-motion rune-staging rune-taffy)
-PATCHED=(winit parley_engine wgpu-hal accesskit_windows accesskit_macos)
+# `rune` itself, the Rune workspace crates it pulls in by path, and the nine crates upstream
+# patches. `tiny-skia-path` is a path dependency of rune-text's manifest (package name
+# `rune-tiny-skia-path`), not a patch, so the workspace does not name it.
+RUNECRATES=(rune rune-core rune-edit rune-gpu rune-image rune-justify rune-media rune-motion
+  rune-spell rune-staging rune-taffy rune-text)
+PATCHED=(wgpu-hal naga winit sctk-adwaita parley_engine accesskit_windows accesskit_atspi_common
+  accesskit_unix accesskit_macos)
 for c in rune; do
   grep -qF "rune = { path = \"$VENDOR/crates/rune\"" Cargo.toml || {
     echo "ERROR: Cargo.toml must depend on rune by path ($VENDOR/crates/rune)." >&2; exit 1; }
@@ -81,19 +84,20 @@ for c in "${RUNECRATES[@]}"; do
   v=$(sed -n 's/^version = "\(.*\)"/\1/p' "$VENDOR/crates/$c/Cargo.toml" | head -n1)
   lock_has_path_pkg "$c" "$v"
 done
-for c in "${PATCHED[@]}" tiny-skia-path; do
+for c in "${PATCHED[@]}"; do
   v=$(sed -n 's/^version = "\(.*\)"/\1/p' "$VENDOR/vendor/$c/Cargo.toml" | head -n1)
-  # `tiny-skia-path` legitimately has two lock entries: Rune's patched path copy and resvg's
-  # registry copy (the patch is deliberately not global for it).
-  if [[ "$c" == tiny-skia-path ]]; then
-    grep -q "^name = \"$c\"$" Cargo.lock || {
-      echo "ERROR: Cargo.lock has no $c entry for the vendored path copy." >&2; exit 1; }
-    grep -A2 "^name = \"$c\"$" Cargo.lock | grep -qF "version = \"$v\"" || {
-      echo "ERROR: the vendored $c ($v) is not resolved by Cargo.lock." >&2; exit 1; }
-  else
-    lock_has_path_pkg "$c" "$v"
-  fi
+  lock_has_path_pkg "$c" "$v"
 done
+# The vendored tiny-skia-path is renamed `rune-tiny-skia-path`, so resvg's registry
+# `tiny-skia-path` is a separate package and the path copy has exactly one lock entry.
+v=$(sed -n 's/^version = "\(.*\)"/\1/p' "$VENDOR/vendor/tiny-skia-path/Cargo.toml" | head -n1)
+lock_has_path_pkg rune-tiny-skia-path "$v"
+# A patch the graph does not use is silently not applied (the lock lists it as unused).
+if grep -q '^\[\[patch.unused\]\]' Cargo.lock; then
+  echo "ERROR: Cargo.lock lists an unused [patch.crates-io] entry; the patched fork is not built:" >&2
+  grep -A2 '^\[\[patch.unused\]\]' Cargo.lock >&2
+  exit 1
+fi
 if grep -q 'source = "git+https://github.com/anomalyco/rune' Cargo.lock; then
   echo "ERROR: Cargo.lock still has git-sourced Rune packages (stale lock after vendoring)." >&2
   exit 1
@@ -126,7 +130,7 @@ for p in "$VENDOR"/local/*.patch; do
   grep -qF "$(basename "$p")" "$VENDOR/local/README.md" || {
     echo "ERROR: $p is not described in $VENDOR/local/README.md." >&2; exit 1; }
 done
-# ... and the six patch files that document how the patched crates differ ship with it.
+# ... and the patch files that document how the patched crates differ ship with it.
 for c in "${PATCHED[@]}" tiny-skia-path; do
   [[ -s "$VENDOR/vendor/$c.patch" ]] || {
     echo "ERROR: missing provenance patch $VENDOR/vendor/$c.patch" >&2; exit 1; }
@@ -156,4 +160,4 @@ if ! grep -rqF 'cfg!(feature = "live-write")' crates/ui-rune/src; then
   exit 1
 fi
 
-echo "rune pin: OK ($REV; vendored $VENDOR, 6 patch entries, lock resolves the vendored paths, live-write off by default)"
+echo "rune pin: OK ($REV; vendored $VENDOR, ${#PATCHED[@]} patch entries, lock resolves the vendored paths, live-write off by default)"
