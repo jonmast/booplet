@@ -27,6 +27,16 @@
 #   --no-icon           omit the icon (AppKit's generic app icon)
 #   --sign IDENTITY     codesign identity; "-" is ad-hoc (default), "none" skips
 #   --entitlements FILE codesign entitlements (Developer ID + hardened runtime)
+#   --no-hardened-runtime  sign a named identity without `--options runtime`
+#                       (a self-signed identity: library validation would
+#                       refuse the bundled libheif, which has no Team ID)
+#
+# Self-update (docs/research/auto-update.md): the commit count is written as
+# CFBundleVersion and compiled in as BOOPLET_BUILD (override with the
+# BOOPLET_BUILD env var); BOOPLET_UPDATE_CHANNEL (e.g. `edge`) and
+# BOOPLET_COMMIT are passed through to the compile when set. Only a build with
+# the `self-update` feature, a channel and a committed public key checks for
+# updates, so a plain local build never replaces itself.
 #   --no-bundle-libs    do not copy third-party dylibs into the bundle
 #   --no-build          package the existing target/release/booplet-rune
 #   --open              open the finished bundle
@@ -39,6 +49,7 @@ ICON=""
 ICON_MODE="placeholder"
 SIGN_IDENTITY="-"
 ENTITLEMENTS=""
+HARDENED=1
 DO_BUILD=1
 DO_OPEN=0
 BUNDLE_LIBS=1
@@ -57,6 +68,7 @@ while [ $# -gt 0 ]; do
     --no-icon)       ICON_MODE="none"; shift ;;
     --sign)          SIGN_IDENTITY="${2:?--sign needs an identity}"; shift 2 ;;
     --entitlements)  ENTITLEMENTS="${2:?--entitlements needs a file}"; shift 2 ;;
+    --no-hardened-runtime) HARDENED=0; shift ;;
     --no-bundle-libs) BUNDLE_LIBS=0; shift ;;
     --no-build)      DO_BUILD=0; shift ;;
     --open)          DO_OPEN=1; shift ;;
@@ -90,8 +102,18 @@ fi
 VERSION="${VERSION#v}"
 SHORT_VERSION="$(printf '%s' "$VERSION" | sed -E 's/[^0-9.].*$//; s/^\.//; s/\.$//')"
 [ -n "$SHORT_VERSION" ] || SHORT_VERSION="0.1.0"
-BUILD_VERSION="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || printf '1')"
+BUILD_VERSION="${BOOPLET_BUILD:-$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || printf '1')}"
 [ -n "$BUILD_VERSION" ] || BUILD_VERSION=1
+case "$BUILD_VERSION" in
+  *[!0-9]*) die "BOOPLET_BUILD must be a number (got $BUILD_VERSION)" ;;
+esac
+# The updater compares this integer with the manifest's `build`; it must be the
+# same number as CFBundleVersion (the installer checks that they match).
+export BOOPLET_BUILD="$BUILD_VERSION"
+if [ -z "${BOOPLET_COMMIT:-}" ]; then
+  BOOPLET_COMMIT="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+fi
+export BOOPLET_COMMIT
 
 # `--features` is comma- or space-separated cargo syntax. The list is wrapped
 # in commas so a plain `case` match cannot confuse `heic` with `heic-foo`.
@@ -258,8 +280,12 @@ bundle_third_party_dylibs() {
     if [ "$ident" = "-" ]; then
       codesign --force --sign - "$dest" >/dev/null
     else
-      codesign --force --options runtime --timestamp --sign "$ident" \
-        "$dest" >/dev/null
+      if [ "$HARDENED" = 1 ]; then
+        codesign --force --options runtime --timestamp --sign "$ident" \
+          "$dest" >/dev/null
+      else
+        codesign --force --sign "$ident" "$dest" >/dev/null
+      fi
     fi
     codesign --verify --strict "$dest"
   done
@@ -349,7 +375,7 @@ if [ "$SIGN_IDENTITY" = "none" ]; then
 else
   echo "==> codesign ($SIGN_IDENTITY)"
   SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
-  if [ "$SIGN_IDENTITY" != "-" ]; then
+  if [ "$SIGN_IDENTITY" != "-" ] && [ "$HARDENED" = 1 ]; then
     # Hardened runtime + secure timestamp: what notarization expects.
     SIGN_ARGS+=(--options runtime --timestamp)
   fi
