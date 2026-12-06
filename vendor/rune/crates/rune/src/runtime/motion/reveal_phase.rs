@@ -11,7 +11,7 @@ use crate::machine::Effects;
 
 /// How a text arrived at one commit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Arrival {
+pub(in crate::runtime) enum Arrival {
     /// It was here at the last commit.
     Kept,
     /// It is new and shows whole: the commit lands its changes (`Tx::instant`), no input caused
@@ -25,7 +25,7 @@ pub(super) enum Arrival {
 }
 
 /// What a commit, a frame tick or a clock change says about one streaming text.
-pub(super) enum RevealEvent<'a> {
+pub(in crate::runtime) enum RevealEvent<'a> {
     /// A commit: its content now ends at `content.len()` bytes.
     Commit {
         content: &'a str,
@@ -46,14 +46,14 @@ pub(super) enum RevealEvent<'a> {
 
 /// What a transition asks the caller to carry out.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum RevealEffect {
+pub(in crate::runtime) enum RevealEffect {
     /// A word starts fading at this time; the window's chain queues the next text behind it.
     Started(f64),
 }
 
 /// A streaming text's word reveal.
 #[derive(Clone, Debug)]
-pub(super) enum RevealPhase {
+pub(in crate::runtime) enum RevealPhase {
     /// Caught up: `shown` bytes of its content are visible and no word fades.
     Idle { shown: usize },
     /// The words in `words` (`(start byte, start time)`, oldest first) fade in over `fade`
@@ -68,16 +68,20 @@ impl Default for RevealPhase {
 
 impl RevealPhase {
     /// The state after `event`, and the effects the caller carries out.
-    pub(super) fn step(&mut self, event: RevealEvent<'_>) -> Effects<RevealEffect> {
+    pub(in crate::runtime) fn step(&mut self, event: RevealEvent<'_>) -> Effects<RevealEffect> {
         match event {
             RevealEvent::Tick { now } => {
+                // Drop the words that have finished: their alpha is 1 whatever their entry says,
+                // so `Fade::alpha` reads 1 for every byte before the first still-fading word.
                 // Only once every word has shown does the phase go back to `Idle`: the front of
                 // the list leaving alone would move `shown` backwards.
-                if let RevealPhase::Fading { shown, words, fade } = self
-                    && words.iter().all(|w| now - w.1 >= f64::from(*fade))
-                {
-                    *self = RevealPhase::Idle { shown: *shown };
-                }
+                let caught_up = if let RevealPhase::Fading { shown, words, fade } = self {
+                    prune_finished(words, now, *fade);
+                    words.is_empty().then_some(*shown)
+                } else {
+                    None
+                };
+                if let Some(shown) = caught_up { *self = RevealPhase::Idle { shown }; }
                 Effects::none()
             }
             RevealEvent::Shift { shift } => {
@@ -103,15 +107,20 @@ impl RevealPhase {
         now: f64,
         reduced_motion: bool,
     ) -> Effects<RevealEffect> {
-        // The words a commit keeps, and the byte its fade had already consumed.
-        let (mut words, from) = match arrival {
+        // The words a commit keeps, the byte its fade had already consumed, and the fade those
+        // kept words were given (which may differ from this commit's).
+        let (mut words, from, was_fade) = match arrival {
             Arrival::Kept => match std::mem::take(self) {
-                RevealPhase::Idle { shown } => (Vec::new(), shown),
-                RevealPhase::Fading { shown, words, .. } => (words, shown),
+                RevealPhase::Idle { shown } => (Vec::new(), shown, fade),
+                RevealPhase::Fading { shown, words, fade: was } => (words, shown, was),
             },
-            Arrival::Entering => (Vec::new(), 0),
-            Arrival::Landed | Arrival::Replaced => (Vec::new(), content.len()),
+            Arrival::Entering => (Vec::new(), 0, fade),
+            Arrival::Landed | Arrival::Replaced => (Vec::new(), content.len(), fade),
         };
+        // Finished words are fully shown whatever the list says, so dropping them (under the
+        // longer of the two fades, which is opaque under both) bounds the list to the words
+        // still fading and leaves every byte's alpha where it was.
+        prune_finished(&mut words, now, was_fade.max(fade));
         let mut effects = Effects::none();
         if content.len() > from && fade > 0.0 {
             let mut starts = Vec::new();
@@ -149,10 +158,10 @@ impl RevealPhase {
     }
 
     /// Every word caught up: nothing fades.
-    pub(super) fn fading(&self) -> bool { matches!(self, RevealPhase::Fading { .. }) }
+    pub(in crate::runtime) fn fading(&self) -> bool { matches!(self, RevealPhase::Fading { .. }) }
 
     /// The byte its words have been shown up to.
-    pub(super) fn shown(&self) -> usize {
+    pub(in crate::runtime) fn shown(&self) -> usize {
         match *self {
             RevealPhase::Idle { shown } | RevealPhase::Fading { shown, .. } => shown,
         }
@@ -160,11 +169,11 @@ impl RevealPhase {
 
     /// Nothing fading, and `end` bytes of content are all shown: a memo or a cache holding this
     /// text holds what the text draws.
-    pub(super) fn caught_up(&self, end: usize) -> bool { !self.fading() && self.shown() == end }
+    pub(in crate::runtime) fn caught_up(&self, end: usize) -> bool { !self.fading() && self.shown() == end }
 
     /// The words still fading, oldest first; empty when the text has caught up.
     #[cfg(test)]
-    pub(super) fn words(&self) -> &[(u32, f64)] {
+    pub(in crate::runtime) fn words(&self) -> &[(u32, f64)] {
         match self {
             RevealPhase::Idle { .. } => &[],
             RevealPhase::Fading { words, .. } => words,
@@ -173,7 +182,7 @@ impl RevealPhase {
 
     /// The fade it is in, for paint to carry over a piece's glyphs: taken once per piece, so no
     /// glyph looks at the phase again.
-    pub(super) fn fade(&self) -> Option<Fade<'_>> {
+    pub(in crate::runtime) fn fade(&self) -> Option<Fade<'_>> {
         match self {
             RevealPhase::Fading { words, fade, .. } => Some(Fade { words, fade: *fade }),
             RevealPhase::Idle { .. } => None,
@@ -183,14 +192,14 @@ impl RevealPhase {
 
 /// The words still fading and how long each takes.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Fade<'a> {
+pub(in crate::runtime) struct Fade<'a> {
     words: &'a [(u32, f64)],
     fade: f32,
 }
 
 impl Fade<'_> {
     /// The alpha of `byte`'s word, `now` on the text's clock: 1 anywhere no word fades.
-    pub(super) fn alpha(self, byte: u32, now: f64) -> f32 {
+    pub(in crate::runtime) fn alpha(self, byte: u32, now: f64) -> f32 {
         let i = self.words.partition_point(|w| w.0 <= byte);
         if i == 0 { return 1.0; }
         let t0 = self.words[i - 1].1;
@@ -208,28 +217,31 @@ impl Fade<'_> {
 /// longer than a fade, and the texts behind it fade together rather than wait it out. A run
 /// that ended is replaced by the next word's start, so the chain never drifts into the past.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(super) struct RevealChain {
+pub(in crate::runtime) struct RevealChain {
     until: f64,
 }
 
 impl RevealChain {
     /// Where `now`'s first new word starts: behind the newest one while it still fades, else
     /// now.
-    pub(super) fn start(self, now: f64, fade: f32) -> f64 {
+    pub(in crate::runtime) fn start(self, now: f64, fade: f32) -> f64 {
         if self.until - now > f64::from(fade) { now } else { self.until.max(now) }
     }
 
     /// `at` is a word's start: the chain reaches no further back than it.
-    pub(super) fn started(&mut self, at: f64) { self.until = self.until.max(at); }
+    pub(in crate::runtime) fn started(&mut self, at: f64) { self.until = self.until.max(at); }
 
     /// The newest streaming word's start.
     #[cfg(test)]
-    pub(super) fn until(self) -> f64 { self.until }
+    pub(in crate::runtime) fn until(self) -> f64 { self.until }
 }
 
 /// Where each word of `s` after `from` starts, as byte offsets.
 fn word_starts(s: &str, from: usize, out: &mut Vec<u32>) {
-    let mut prev_space = true;
+    // The byte just before `from` says whether a new word can start there: an SSE chunk that
+    // splits a word (`"hel"` then `"lo"`) continues the word already fading rather than
+    // restarting its fade mid-word.
+    let mut prev_space = s.get(..from).and_then(|p| p.chars().next_back()).is_none_or(char::is_whitespace);
     for (i, c) in s[from..].char_indices() {
         let space = c.is_whitespace();
         if !space && prev_space {
@@ -239,8 +251,69 @@ fn word_starts(s: &str, from: usize, out: &mut Vec<u32>) {
     }
 }
 
+/// Drops the leading words that have finished fading at `now`. Their alpha is already 1, so
+/// removing them changes no byte's alpha; it bounds the list to the words still fading.
+fn prune_finished(words: &mut Vec<(u32, f64)>, now: f64, fade: f32) {
+    let done = if fade <= 0.0 {
+        words.partition_point(|w| now >= w.1)
+    } else {
+        words.partition_point(|w| now - w.1 >= f64::from(fade))
+    };
+    if done > 0 {
+        words.drain(..done);
+    }
+}
+
 /// A word's fade curve: fast in, easing to full.
 fn ease_out(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     1.0 - (1.0 - x) * (1.0 - x) * (1.0 - x)
+}
+
+#[cfg(test)]
+mod unit_tests {
+    use super::*;
+
+    #[test]
+    fn a_word_split_across_chunks_continues_instead_of_restarting() {
+        let mut starts = Vec::new();
+        word_starts("hello", 3, &mut starts);
+        assert!(starts.is_empty(), "`hel` + `lo` is one word, so no fade restarts mid-word: {starts:?}");
+        word_starts("hello world", 3, &mut starts);
+        assert_eq!(starts, [6], "a space still starts the next word");
+        let mut unicode = Vec::new();
+        word_starts("héllo there", "hé".len(), &mut unicode);
+        assert_eq!(unicode, ["héllo ".len() as u32], "a split after a multibyte character also continues");
+    }
+
+    #[test]
+    fn a_tick_drops_the_words_that_have_finished() {
+        let mut phase = RevealPhase::Fading { shown: 12, words: vec![(0, 0.0), (5, 0.05), (9, 0.3)], fade: 0.1 };
+        phase.step(RevealEvent::Tick { now: 0.2 });
+        assert_eq!(phase.words(), [(9, 0.3)], "only the still-fading word is kept");
+        assert_eq!(phase.shown(), 12, "shown never moves backwards");
+        let fade = phase.fade().expect("one word still fades");
+        assert_eq!(fade.alpha(0, 0.2), 1.0, "a dropped word is simply full alpha");
+        assert_eq!(fade.alpha(5, 0.2), 1.0);
+        phase.step(RevealEvent::Tick { now: 0.5 });
+        assert!(!phase.fading(), "every word finished, so the phase is idle");
+        assert_eq!(phase.shown(), 12);
+    }
+
+    #[test]
+    fn a_commit_drops_the_words_that_finished_before_appending() {
+        let mut phase = RevealPhase::Fading { shown: 10, words: vec![(0, 0.0), (5, 0.05)], fade: 0.1 };
+        phase.step(RevealEvent::Commit {
+            content: "0123456789 next",
+            fade: 0.1,
+            arrival: Arrival::Kept,
+            chain: None,
+            now: 0.2,
+            reduced_motion: false,
+        });
+        assert_eq!(phase.words(), [(11, 0.2)], "the finished words left and the new word started");
+        assert_eq!(phase.shown(), "0123456789 next".len());
+        let fade = phase.fade().expect("the new word fades");
+        assert_eq!(fade.alpha(0, 0.2), 1.0, "the dropped words keep their full alpha");
+    }
 }

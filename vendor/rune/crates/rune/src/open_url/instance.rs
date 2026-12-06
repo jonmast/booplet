@@ -16,11 +16,31 @@
 //! that died refuses the connection: the launch removes it and binds its own. One held by a
 //! process that doesn't answer is taken over the same way, as Windows passes over its name.
 //! Launches claim one at a time (a lock beside the socket), so two can't both take one over.
+//! A later launch also sends its activation token (`XDG_ACTIVATION_TOKEN`, `DESKTOP_STARTUP_ID`),
+//! which the window the launch brings forward (or the next one the app opens) is activated with.
+//!
+//! The first Linux process also owns the app's id as a name on the session bus and serves
+//! `org.freedesktop.Application` there (`dbus`), as a `DBusActivatable` desktop entry and
+//! `gio launch`/`gio open` expect: `Activate` and `ActivateAction` reopen the app, and `Open`
+//! sends its links to `App::on_open_url` and its `file://` URIs to `App::on_open_files`. The
+//! `activation-token` (or `desktop-startup-id`) in their platform data is kept as a socket
+//! launch's token is. The socket stays what decides which process is the first.
 //!
 //! The links of the launch that started the first process come from its arguments
-//! ([`launch_links`]), so `App::on_open_url` gets those too.
+//! ([`launch_arguments`]), so `App::on_open_url` gets those too (and on Linux
+//! `App::on_open_files` its `file://` URIs).
 //!
-//! macOS keeps one process per app itself and hands links to it, so there this only says yes.
+//! Which arguments are links: every `scheme://…` one, until the app names the schemes it
+//! registered ([`url_schemes`](crate::url_schemes)); from then on only an argument on one of
+//! them. Without that a flag's value (`--server http://localhost:4096`) is taken for a link, and
+//! a later launch that carries one doesn't reopen the app.
+//!
+//! macOS keeps one process per app bundle itself and hands links to it, so there a process
+//! started from its bundle only says yes. One started from an executable outside a bundle (a
+//! `target/debug` build, a launcher script's) gets nothing from Launch Services: a second one
+//! starts beside the first, and the links it was started with go nowhere. Such a process claims
+//! the same per-user socket as Linux (in `/tmp/rune-<uid>`, mode 0700), so a later launch's links reach the
+//! first one's `App::on_open_url`, and its own launch links reach its own.
 
 /// Makes this process the app's only running one, before it opens a window (Windows, Linux).
 ///
@@ -33,19 +53,41 @@
 /// `Tx::relaunch` does, instead of being lost with it. `id` names the app (its
 /// reverse-DNS identifier); builds that should run side by side use different ids.
 ///
-/// macOS and other platforms: always true. macOS already reaches the running app.
+/// Linux: the first process also owns `id` on the session bus (when it's a valid bus name and the
+/// `dbus` feature is on) and serves `org.freedesktop.Application` at `/` plus `id` with its dots
+/// as slashes, so a desktop entry with `DBusActivatable=true` (named `<id>.desktop`) reaches it.
+/// `Activate` and `ActivateAction` reopen the app (`App::on_reopen`; the action's name isn't
+/// passed on), and `Open` sends links to `App::on_open_url` and `file://` URIs to
+/// `App::on_open_files`. The launch's activation token is passed on to the window it brings
+/// forward, or else to the next window the app opens (`AppHandle::open`). The name is taken
+/// without queueing: while an earlier process still holds it (it hasn't exited or called
+/// `release_instance`, or it hangs and this one took its socket over), this process serves only
+/// the socket. A `DBusActivatable` entry also needs the desktop file named `<id>.desktop` and a
+/// session service file (`dbus-1/services/<id>.service`) that starts the app.
+///
+/// macOS: true for a process started from its app bundle (Launch Services already reaches the
+/// running app). A process started from an executable outside a bundle claims the socket as Linux
+/// does (without the session bus), so a later such launch's links reach this one.
+///
+/// Other platforms: always true.
 pub fn single_instance(id: &str) -> bool {
     // A relaunch (`Tx::relaunch`) claims once the process it restarts has let go.
-    crate::relaunch::wait_for_previous();
     #[cfg(target_os = "windows")]
     {
+        crate::relaunch::wait_for_previous_release();
         windows::claim(id)
     }
+    #[cfg(not(any(target_os = "windows", target_arch = "wasm32")))]
+    crate::relaunch::wait_for_previous();
     #[cfg(target_os = "linux")]
     {
         linux::claim(id)
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        if crate::relaunch::bundled() { true } else { linux::claim(id) }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = id;
         true
@@ -60,7 +102,7 @@ pub fn single_instance(id: &str) -> bool {
 pub fn release_instance() {
     #[cfg(target_os = "windows")]
     windows::release();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     linux::release();
 }
 
@@ -69,36 +111,156 @@ pub fn release_instance() {
 #[cfg_attr(not(any(target_os = "windows", target_os = "linux")), allow(dead_code))]
 pub(crate) fn is_link(arg: &str) -> bool {
     let Some((scheme, _)) = arg.split_once("://") else { return false };
-    scheme.len() >= 2
-        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    // A one-letter scheme is a Windows drive path (`C://...`), never a link.
+    scheme.len() >= 2 && super::scheme::is_scheme(scheme)
 }
 
-/// The links among this process's launch arguments (Windows passes a link to the process it
-/// starts for it as an argument).
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-pub(crate) fn launch_links() -> Vec<String> {
-    std::env::args().skip(1).filter(|a| is_link(a)).collect()
+/// The schemes the app named as its own (`url_schemes`), lowercased; none while it hasn't.
+static SCHEMES: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
+
+/// Names the URL schemes the app registered for itself (Windows, Linux): from now on only a
+/// launch argument on one of them is a link for `App::on_open_url`, as macOS hands the app only
+/// links on the schemes its bundle declares. Call it first thing in `main`, before
+/// `single_instance`.
+///
+/// Until it is called every `scheme://…` argument is a link. An app with flags that take a URL
+/// (`myapp --server http://localhost:4096`) then gets the flag's value in `App::on_open_url`,
+/// and with `single_instance` a later launch with such a flag isn't a launch without links, so
+/// it doesn't reopen the app.
+///
+/// It registers nothing with the system: an installer does that, or
+/// AppHandle::register_url_scheme. Schemes compare without case. macOS and other platforms:
+/// does nothing.
+pub fn url_schemes<I, S>(schemes: I)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let schemes = schemes.into_iter().map(|s| s.as_ref().to_ascii_lowercase()).collect();
+    *SCHEMES.lock().unwrap_or_else(|e| e.into_inner()) = Some(schemes);
+}
+
+/// Whether `arg` is a link the app opens: a link ([`is_link`]) and, when the app named its
+/// schemes, on one of them.
+pub(crate) fn opens(arg: &str, schemes: Option<&[String]>) -> bool {
+    if !is_link(arg) {
+        return false;
+    }
+    let Some(schemes) = schemes else { return true };
+    arg.split_once("://").is_some_and(|(scheme, _)| schemes.iter().any(|s| s.eq_ignore_ascii_case(scheme)))
+}
+
+/// Decides whether `single_instance`'s Linux session-bus `org.freedesktop.Application` service
+/// should start for the claimed app id (`App::single_instance_dbus`).
+#[cfg_attr(not(any(test, all(target_os = "linux", feature = "dbus"))), allow(dead_code))]
+pub(crate) fn should_serve_dbus(enabled: bool, claimed_id: Option<&str>, released: bool) -> bool {
+    enabled && !released && claimed_id.is_some()
+}
+
+/// Starts Linux's `org.freedesktop.Application` session-bus service for a claimed
+/// `single_instance` when `enabled` is true (`App::single_instance_dbus`). No-op on other
+/// platforms or when the `dbus` feature is off.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn start_dbus(enabled: bool) {
+    #[cfg(all(target_os = "linux", feature = "dbus"))]
+    linux::start_dbus(enabled);
+    #[cfg(not(all(target_os = "linux", feature = "dbus")))]
+    let _ = enabled;
+}
+
+/// A launch's arguments as links for `App::on_open_url` and files for `App::on_open_files`, in
+/// order. Linux: a local `file://` URI (what a desktop entry's `%U` passes for a file) is a file,
+/// and no `file:` URI is a link. Every other argument on a scheme the app opens is a link.
+/// Non-UTF-8 arguments and plain paths are neither: they stay intact in `LaunchArgs` for
+/// `App::on_open_args` and the app's own argument parsing.
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(crate) fn sort_arguments<A: AsRef<std::ffi::OsStr>>(args: &[A]) -> (Vec<String>, Vec<std::path::PathBuf>) {
+    let schemes = SCHEMES.lock().unwrap_or_else(|e| e.into_inner());
+    sort_with(args, schemes.as_deref())
+}
+
+/// `sort_arguments` with the app's schemes (`url_schemes`) given.
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(crate) fn sort_with<A: AsRef<std::ffi::OsStr>>(args: &[A], schemes: Option<&[String]>) -> (Vec<String>, Vec<std::path::PathBuf>) {
+    #[cfg(target_os = "linux")]
+    {
+        let mut links = Vec::new();
+        let mut files = Vec::new();
+        for arg in args {
+            let Some(arg) = arg.as_ref().to_str() else { continue };
+            if arg.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")) {
+                files.extend(file_uri::file_path(arg));
+            } else if opens(arg, schemes) {
+                links.push(arg.to_owned());
+            }
+        }
+        (links, files)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (
+            args.iter()
+                .filter_map(|a| a.as_ref().to_str())
+                .filter(|a| opens(a, schemes))
+                .map(str::to_owned)
+                .collect(),
+            Vec::new(),
+        )
+    }
+}
+
+/// The links and files among this process's launch arguments (Windows passes a link to the
+/// process it starts for it as an argument, Linux a link or a file's URI). Uses `args_os()` so
+/// valid non-UTF-8 Unix filenames never panic.
+#[cfg_attr(not(any(target_os = "windows", target_os = "linux", target_os = "macos")), allow(dead_code))]
+pub(crate) fn launch_arguments() -> (Vec<String>, Vec<std::path::PathBuf>) {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    sort_arguments(&args)
 }
 
 /// The loop's side of a later launch without links (`on_relaunch`), and the window it brings
 /// forward (Windows).
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 pub(crate) use handoff::{exited, launches_waiting, on_relaunch, served};
+#[cfg(target_os = "linux")]
+pub(crate) use handoff::token_waiting;
+
+/// A reopen is over (Linux): a token its launch left that no window took goes, so an unrelated
+/// window opened later doesn't take it. A launch with links keeps its token for the window the
+/// hook opens (`AppHandle::open` from `on_open_url`).
+#[cfg(target_os = "linux")]
+pub(crate) fn reopen_done() {
+    handoff::take_token();
+}
+
+/// The token a window opens with: its own, or else (Linux) the one a launch handed to this
+/// process (`single_instance`) left for the window it brings forward, used once.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn handed_token(own: Option<String>) -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        own.or_else(handoff::take_token)
+    }
+    #[cfg(not(target_os = "linux"))]
+    own
+}
 #[cfg(target_os = "windows")]
-pub(crate) use windows::raise_front;
+pub(crate) use windows::{raise_front, released};
 
 /// What Windows' pipe and Linux's socket share: the message, its answers and their waits, and
-/// what the first process does with a launch it took.
-#[cfg(any(target_os = "windows", target_os = "linux"))]
+/// what the first process does with a launch it took (and macOS's, outside a bundle).
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 mod handoff {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, Instant};
 
-    /// Opens every message, so a stray client's bytes aren't taken for arguments: a length and
-    /// the arguments follow, and the sender waits for one byte back (`ACCEPTED`, `QUITTING`).
-    pub(super) const MAGIC: &[u8] = b"rune-instance 2\0";
+    pub(super) use super::frame::{DecodedMessage, HEAD_LEN, MAGIC_LEN, MAGIC_V2, MAGIC_V3, decode_v2, decode_v3};
+    /// Legacy v2 magic alias kept for internal tests.
+    #[cfg(all(test, target_os = "windows"))]
+    pub(super) const MAGIC: &[u8] = MAGIC_V2;
     /// The running process took the launch.
     pub(super) const ACCEPTED: u8 = b'A';
     /// The running process quits: the launch claims the instance once it lets go.
@@ -115,40 +277,110 @@ mod handoff {
     /// How long a launch handed on by a quitting process waits for it to let go of the name.
     pub(super) const HANDED_WAIT: Duration = Duration::from_secs(10);
 
-    /// This launch's message: `MAGIC`, the body's length (u32, little-endian), and the body (the
-    /// arguments, NUL-separated).
-    pub(super) fn message() -> Vec<u8> {
-        let body = std::env::args().skip(1).collect::<Vec<_>>().join("\0").into_bytes();
-        let mut message = MAGIC.to_vec();
-        message.extend((body.len() as u32).to_le_bytes());
-        message.extend(body);
-        message
+    /// How long a handed-on activation token is kept for a window to use; compositors let them
+    /// lapse soon after.
+    const TOKEN_FOR: Duration = Duration::from_secs(20);
+    /// How many acted-on launch ids the running process remembers.
+    const IDS_KEPT: usize = 64;
+
+    /// This launch's id: random, once per process.
+    fn launch_id() -> &'static str {
+        static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        ID.get_or_init(|| {
+            use std::hash::BuildHasher;
+            let half = |salt: u8| std::collections::hash_map::RandomState::new().hash_one((salt, std::process::id(), crate::time::now()));
+            format!("{:016x}{:016x}", half(0), half(1))
+        })
     }
 
-    /// A message's body as the launch's arguments; none when it isn't UTF-8.
-    #[cfg_attr(target_os = "windows", allow(dead_code))]
-    pub(super) fn arguments(body: &[u8]) -> Option<Vec<String>> {
-        Some(std::str::from_utf8(body).ok()?.split('\0').filter(|a| !a.is_empty()).map(str::to_owned).collect())
+    /// This launch's v3 wire message: `MAGIC_V3`, body length (u32 LE), and byte-safe TLV records
+    /// for its launch id, optional activation token, optional caller `cwd`, and raw `OsString`
+    /// arguments (`args_os()`).
+    pub(super) fn message() -> Vec<u8> {
+        let token = launch_token();
+        let cwd = std::env::current_dir().ok();
+        let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+        super::frame::encode_v3(launch_id(), token.as_deref(), cwd.as_deref(), &args)
     }
+
+    /// The activation token the desktop started this launch with (Linux).
+    fn launch_token() -> Option<String> {
+        #[cfg(target_os = "linux")]
+        {
+            ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].into_iter().find_map(|k| crate::env::var(k).filter(|t| !t.is_empty()))
+        }
+        #[cfg(not(target_os = "linux"))]
+        None
+    }
+
     type Relaunch = Box<dyn Fn() -> bool + Send>;
 
     /// Sends a launch without links to the loop as a reopen; set once the loop runs.
     static RELAUNCH: Mutex<Option<Relaunch>> = Mutex::new(None);
 
-    /// Launches handed to the loop (a reopen, or links for `App::on_open_url`) that no shown
-    /// window has served yet; once the loop has ended (`exited`), a launch starts the app again
-    /// instead.
+    /// Launches handed to the loop (a reopen, raw args, or links for `App::on_open_url`) that no
+    /// shown window has served yet; once the loop has ended (`exited`), a launch starts the app
+    /// again instead.
+    type PendingLaunch = (Instant, Vec<OsString>, Option<PathBuf>, Option<String>);
+
     struct Waiting {
-        launches: Vec<(Instant, Vec<String>)>,
+        launches: Vec<PendingLaunch>,
         exited: bool,
     }
 
     static WAITING: Mutex<Waiting> = Mutex::new(Waiting { launches: Vec::new(), exited: false });
+    /// The ids of the last launches acted on, oldest first.
+    static ACTED: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
     /// Whether `WAITING` holds a launch: the loop's per-turn check costs a load.
     static PENDING: AtomicBool = AtomicBool::new(false);
     /// A launch older than this when the loop ends was served by a window that went later (an app
     /// that runs on without windows, then quits): it doesn't start the app again.
     const UNSERVED_FOR: Duration = Duration::from_secs(5);
+
+    /// The activation token of the last launch handed to this process, and when it came: used
+    /// once, and only within `TOKEN_FOR`.
+    #[derive(Default)]
+    pub(super) struct KeptToken(Option<(Instant, String)>);
+
+    impl KeptToken {
+        pub(super) fn keep(&mut self, token: Option<String>, now: Instant) {
+            if let Some(token) = token.filter(|t| !t.is_empty()) { self.0 = Some((now, token)); }
+        }
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        pub(super) fn waiting(&self, now: Instant) -> bool {
+            self.0.as_ref().is_some_and(|(at, _)| now.saturating_duration_since(*at) < TOKEN_FOR)
+        }
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        pub(super) fn take(&mut self, now: Instant) -> Option<String> {
+            self.0.take().filter(|(at, _)| now.saturating_duration_since(*at) < TOKEN_FOR).map(|(_, t)| t)
+        }
+    }
+
+    static TOKEN: Mutex<KeptToken> = Mutex::new(KeptToken(None));
+
+    /// Keeps a handed-on launch's activation token for the window it brings forward.
+    pub(super) fn keep_token(token: Option<String>) {
+        TOKEN.lock().unwrap_or_else(|e| e.into_inner()).keep(token, crate::time::now());
+    }
+
+    /// Whether a handed-on launch's activation token waits for a window, unlapsed.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn token_waiting() -> bool {
+        TOKEN.lock().unwrap_or_else(|e| e.into_inner()).waiting(crate::time::now())
+    }
+
+    /// A handed-on launch's activation token, once: the next window opened activates with it.
+    #[cfg(target_os = "linux")]
+    pub(super) fn take_token() -> Option<String> {
+        TOKEN.lock().unwrap_or_else(|e| e.into_inner()).take(crate::time::now())
+    }
+
+    /// Whether the loop has started (`on_relaunch`), whether or not it has ended since (`exited`).
+    #[cfg_attr(not(all(target_os = "linux", feature = "dbus")), allow(dead_code))]
+    pub(super) fn loop_started() -> bool {
+        let started = RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        started || WAITING.lock().unwrap_or_else(|e| e.into_inner()).exited
+    }
 
     /// Whether a launch waits for a shown window to serve it.
     pub(crate) fn launches_waiting() -> bool {
@@ -169,9 +401,9 @@ mod handoff {
             waiting.exited = true;
             std::mem::take(&mut waiting.launches)
         };
-        for (at, args) in launches {
+        for (at, args, cwd, token) in launches {
             if at.elapsed() < UNSERVED_FOR {
-                crate::relaunch::spawn_with(args);
+                crate::relaunch::spawn_with(args, cwd, token);
             }
         }
     }
@@ -181,25 +413,80 @@ mod handoff {
         *RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(relaunch));
     }
 
-    /// A later launch's arguments: its links to `App::on_open_url`, or, without links, a reopen.
-    /// One that comes while the app quits, or that the loop hadn't taken when it ended, starts the
-    /// app again with them once this process has exited, as `Tx::relaunch` does: the windows it
-    /// would reach are closing, and the launch would be lost.
-    pub(super) fn relaunched(args: Vec<String>) {
-        if crate::quit::quitting() {
-            return crate::relaunch::spawn_with(args);
+    /// What a later launch hands this process: its raw `OsString` arguments and optional caller
+    /// working directory (for `App::on_open_args` and quitting restarts), its links and files, its
+    /// activation token (`XDG_ACTIVATION_TOKEN` for a process it starts), and whether it came from
+    /// a secondary CLI process (`deliver_args`) rather than a D-Bus `Activate`/`Open` call.
+    pub(super) struct Launch {
+        pub(super) args: Vec<OsString>,
+        pub(super) cwd: Option<PathBuf>,
+        pub(super) links: Vec<String>,
+        pub(super) files: Vec<PathBuf>,
+        pub(super) token: Option<String>,
+        pub(super) deliver_args: bool,
+    }
+
+    /// A later launch's decoded message: its raw args to `App::on_open_args`, its links to
+    /// `App::on_open_url`, its `file://` URIs to `App::on_open_files`, or, when unhandled, a
+    /// reopen. One that comes while the app quits, or that the loop hadn't taken when it ended,
+    /// starts the app again with them once this process has exited, as `Tx::relaunch` does. A
+    /// launch whose id was acted on already is skipped: false.
+    pub(super) fn relaunched(msg: DecodedMessage) -> bool {
+        if let Some(id) = msg.id.as_ref().filter(|s| !s.is_empty()) {
+            let mut acted = ACTED.lock().unwrap_or_else(|e| e.into_inner());
+            if acted.contains(id) {
+                return false;
+            }
+            acted.push_back(id.clone());
+            if acted.len() > IDS_KEPT {
+                acted.pop_front();
+            }
         }
-        let links: Vec<String> = args.iter().filter(|a| super::is_link(a)).cloned().collect();
+        deliver(launch(msg));
+        true
+    }
+
+    /// Turns a decoded socket/pipe launch into a `Launch`.
+    pub(super) fn launch(msg: DecodedMessage) -> Launch {
+        let (links, files) = super::sort_arguments(&msg.args);
+        Launch {
+            args: msg.args,
+            cwd: msg.cwd,
+            links,
+            files,
+            token: msg.token,
+            deliver_args: true,
+        }
+    }
+
+    /// Whether a launch reopens the app: it brings neither links nor files for those hooks.
+    pub(super) fn reopens(links: &[String], files: &[PathBuf]) -> bool {
+        links.is_empty() && files.is_empty()
+    }
+
+    /// Hands a launch to the loop: raw `LaunchArgs` to `App::on_open_args`, its links and files
+    /// to their hooks, or, with none handled, a reopen. While the app quits, or once the loop has
+    /// ended, it starts the app again instead.
+    pub(super) fn deliver(launch: Launch) {
+        let Launch { args, cwd, links, files, token, deliver_args } = launch;
+        if crate::quit::quitting() {
+            crate::relaunch::spawn_with(args, cwd, token);
+            return;
+        }
         {
             let mut waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner());
             if waiting.exited {
                 drop(waiting);
-                return crate::relaunch::spawn_with(args);
+                crate::relaunch::spawn_with(args, cwd, token);
+                return;
             }
-            waiting.launches.push((Instant::now(), args));
+            waiting.launches.push((crate::time::now(), args.clone(), cwd.clone(), token.clone()));
             PENDING.store(true, Ordering::Release);
         }
-        if links.is_empty() {
+        keep_token(token);
+        let handled_by_args = deliver_args
+            && super::super::incoming::receive_args(super::LaunchArgs::new(args, cwd));
+        if reopens(&links, &files) && !handled_by_args {
             let sent = RELAUNCH.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|relaunch| relaunch());
             if !sent {
                 exited();
@@ -209,625 +496,31 @@ mod handoff {
         for link in links {
             super::super::incoming::receive(link);
         }
+        if !files.is_empty() {
+            #[cfg(target_os = "linux")]
+            super::super::incoming::receive_files(files);
+        }
     }
 }
+
+mod frame;
+pub use frame::LaunchArgs;
 
 #[cfg(target_os = "windows")]
-mod windows {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
+mod windows;
 
-    use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-        GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, WAIT_OBJECT_0,
-    };
-    use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, FlushFileBuffers, OPEN_EXISTING, PIPE_ACCESS_DUPLEX, ReadFile,
-        WriteFile,
-    };
-    use windows_sys::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
-    use windows_sys::Win32::System::Pipes::{
-        ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-        PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
-    };
-    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-    use windows_sys::Win32::System::Threading::{CreateEventW, GetCurrentProcessId, WaitForSingleObject};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        AllowSetForegroundWindow, EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
-    };
+/// Linux's socket, which a macOS process outside a bundle claims too.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod linux;
 
-    use super::handoff::{ACCEPTED, ANSWER_WITHIN, HANDED_WAIT, MAGIC, MAX_MESSAGE, QUITTING, REACH_FOR, relaunched};
+#[cfg(all(target_os = "linux", feature = "dbus"))]
+mod dbus;
 
-    /// An older build's message: the arguments until the sender closes, and no answer.
-    const MAGIC_V1: &[u8] = b"rune-instance 1\0";
-    /// Names tried before a launch runs unclaimed (each held by a process that doesn't answer).
-    const GENERATIONS: u32 = 8;
+#[cfg(test)]
+mod tests;
 
-    /// The claimed name, and the listener's thread, for `release`.
-    static CLAIMED: OnceLock<Vec<u16>> = OnceLock::new();
-    static LISTENER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
-    /// `release` asked the listener to close the name.
-    static RELEASED: AtomicBool = AtomicBool::new(false);
-
-    /// Closes the name: the listener takes what's connected (a launch then is handed on, since
-    /// the app is quitting), closes its handle and ends; this returns once it has.
-    pub(super) fn release() {
-        let Some(name) = CLAIMED.get() else { return };
-        if RELEASED.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        // An empty connection wakes the listener from ConnectNamedPipe; one that's busy with a
-        // launch sees the flag once it's done with it.
-        // SAFETY: `name` is NUL-terminated; the handle, when opened, is closed once.
-        let woken = unsafe {
-            let wake = CreateFileW(name.as_ptr(), GENERIC_WRITE, 0, std::ptr::null(), OPEN_EXISTING, 0, std::ptr::null_mut());
-            if wake != INVALID_HANDLE_VALUE {
-                CloseHandle(wake);
-                true
-            } else {
-                GetLastError() == ERROR_PIPE_BUSY
-            }
-        };
-        // A listener that can't be woken keeps the name until the process ends.
-        if let Some(listener) = LISTENER.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|_| woken) {
-            listener.join().ok();
-        }
-    }
-
-    pub(super) fn claim(id: &str) -> bool {
-        // A launch a quitting process handed on (`relaunch::spawn_with`) waits for that process to
-        // let go of the name (`release_instance`, or its end): sending to it would only come back.
-        let handed = crate::relaunch::handed_from().map(|pid| (pid, Instant::now() + HANDED_WAIT));
-        // A name held by a process that doesn't answer (killed, and still being torn down: its
-        // pipe stays until the last of its threads goes) is passed over for the next.
-        for generation in 0..GENERATIONS {
-            let name = wide(&pipe_name(id, generation));
-            let deadline = Instant::now() + REACH_FOR;
-            loop {
-                match create(&name) {
-                    Ok(pipe) => return claimed(name, pipe),
-                    Err(ERROR_ACCESS_DENIED) => {}
-                    // Not a pipe name this process may use: run unclaimed rather than not at all.
-                    Err(_) => return true,
-                }
-                if let Some((pid, until)) = handed
-                    && Instant::now() < until
-                    && crate::relaunch::alive(pid)
-                {
-                    std::thread::sleep(Duration::from_millis(1));
-                    continue;
-                }
-                match send(&name) {
-                    Sent::Delivered => return false,
-                    // It quits: the name is free once it has closed what it holds.
-                    Sent::Quitting(server) => match wait_free(&name, server) {
-                        Some(pipe) => return claimed(name, pipe),
-                        None => continue,
-                    },
-                    // The first process went between the two calls: claim the name again.
-                    Sent::Gone if Instant::now() < deadline => continue,
-                    Sent::Gone => return true,
-                    Sent::Nobody => break,
-                }
-            }
-        }
-        // Every name is held by a process that doesn't answer: run unclaimed rather than not at all.
-        true
-    }
-
-    fn claimed(name: Vec<u16>, pipe: HANDLE) -> bool {
-        CLAIMED.set(name).ok();
-        listen(pipe);
-        true
-    }
-
-    /// Claims `name` as soon as the quitting `server` lets go of it, for at most `HANDED_WAIT`;
-    /// none when it doesn't (then the name is asked again, and passed over if nobody answers).
-    fn wait_free(name: &[u16], server: u32) -> Option<HANDLE> {
-        let until = Instant::now() + HANDED_WAIT;
-        let mut gone_at = None;
-        while Instant::now() < until {
-            match create(name) {
-                Ok(pipe) => return Some(pipe),
-                Err(ERROR_ACCESS_DENIED) => {}
-                Err(_) => return None,
-            }
-            // Gone, yet its name is still held: not for long, or not by it.
-            if !crate::relaunch::alive(server) && gone_at.get_or_insert_with(Instant::now).elapsed() > ANSWER_WITHIN {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        None
-    }
-
-    /// Per user and session, so another account's app, or this account's in another session,
-    /// never takes this one's launches. Generation 0 is the name every build used; a later one is
-    /// tried when the names before it are held by processes that don't answer.
-    fn pipe_name(id: &str, generation: u32) -> String {
-        let mut session = 0;
-        // SAFETY: writes the session id into `session`.
-        unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) };
-        let user = user_sid();
-        let clean = |s: &str| s.chars().map(|c| if c == '\\' || c.is_control() { '-' } else { c }).collect::<String>();
-        let suffix = if generation == 0 { String::new() } else { format!("-{generation}") };
-        let name = format!(r"\\.\pipe\rune-instance-{session}-{}-{}{suffix}", clean(&user), clean(id));
-        name.chars().take(256).collect()
-    }
-
-    /// The user's SID from this process's token, as hex: what names the account without asking the
-    /// LSA (`GetUserNameW` loads SspiCli.dll and calls into the LSA before the first frame).
-    fn user_sid() -> String {
-        use windows_sys::Win32::Security::{GetLengthSid, GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
-        use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-        let mut token = std::ptr::null_mut();
-        let mut buf = [0u64; 64];
-        let mut len = 0u32;
-        // SAFETY: this process's token, queried into a buffer of `size_of_val(&buf)` bytes (8-aligned,
-        // as TOKEN_USER needs), closed after; the SID it points at lives in that buffer.
-        unsafe {
-            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 { return String::new(); }
-            let ok = GetTokenInformation(token, TokenUser, buf.as_mut_ptr().cast(), std::mem::size_of_val(&buf) as u32, &mut len) != 0;
-            CloseHandle(token);
-            if !ok { return String::new(); }
-            let sid = (*(buf.as_ptr() as *const TOKEN_USER)).User.Sid;
-            let bytes = std::slice::from_raw_parts(sid as *const u8, GetLengthSid(sid) as usize);
-            bytes.iter().map(|b| format!("{b:02x}")).collect()
-        }
-    }
-
-    fn wide(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(Some(0)).collect()
-    }
-
-    /// The pipe's first instance, or the error that says why not (`ERROR_ACCESS_DENIED`: another
-    /// process has it).
-    fn create(name: &[u16]) -> Result<HANDLE, u32> {
-        // SAFETY: `name` is NUL-terminated and outlives the call; no security attributes means
-        // the default ACL, which lets only this user (and administrators) write to it.
-        let pipe = unsafe {
-            CreateNamedPipeW(
-                name.as_ptr(),
-                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                PIPE_UNLIMITED_INSTANCES,
-                16,
-                64 * 1024,
-                0,
-                std::ptr::null(),
-            )
-        };
-        // SAFETY: reads this thread's last error.
-        if pipe == INVALID_HANDLE_VALUE { Err(unsafe { GetLastError() }) } else { Ok(pipe) }
-    }
-
-    /// Reads one launch at a time from the pipe until `release` (or the process ends), and answers
-    /// each (`ACCEPTED`, or `QUITTING` while the app quits: the launch then claims the instance
-    /// itself once this process lets go). The handle stays open meanwhile, so the name stays this
-    /// process's.
-    fn listen(pipe: HANDLE) {
-        let pipe = pipe as usize;
-        let spawned = std::thread::Builder::new().name("rune-instance".into()).spawn(move || {
-            let pipe = pipe as HANDLE;
-            loop {
-                // SAFETY: `pipe` is the open server handle; a client that connected before this
-                // call answers ERROR_PIPE_CONNECTED.
-                let connected = unsafe { ConnectNamedPipe(pipe, std::ptr::null_mut()) } != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED;
-                if connected && let Some(launch) = read(pipe) {
-                    let quitting = crate::quit::quitting();
-                    if launch.answers {
-                        let answer = [if quitting { QUITTING } else { ACCEPTED }];
-                        let mut written = 0;
-                        // SAFETY: one byte from `answer` to the connected client; the flush waits
-                        // for the client to read it (or to close), so the disconnect below
-                        // doesn't discard it.
-                        unsafe {
-                            WriteFile(pipe, answer.as_ptr(), 1, &mut written, std::ptr::null_mut());
-                            FlushFileBuffers(pipe);
-                        }
-                    }
-                    // A launch told the app quits claims the instance itself; one that couldn't
-                    // be told (an older sender) is started again once this process exits.
-                    if !(quitting && launch.answers) {
-                        relaunched(launch.args);
-                    }
-                }
-                // SAFETY: ends this client's connection, so the next can connect.
-                unsafe { DisconnectNamedPipe(pipe) };
-                if RELEASED.load(Ordering::Acquire) {
-                    // SAFETY: the server handle this thread owns, closed once: the name is free.
-                    unsafe { CloseHandle(pipe) };
-                    return;
-                }
-            }
-        });
-        match spawned {
-            Ok(listener) => *LISTENER.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener),
-            // SAFETY: the handle no thread took.
-            Err(_) => unsafe {
-                CloseHandle(pipe as HANDLE);
-            },
-        }
-    }
-
-    /// A launch read from the pipe: its arguments, and whether its sender waits for an answer.
-    struct Launch {
-        args: Vec<String>,
-        answers: bool,
-    }
-
-    /// One client's message: `MAGIC`, the body's length (u32, little-endian) and the body, after
-    /// which the client waits for its answer; or, from an older sender, `MAGIC_V1` and the body
-    /// until it closes its end. None for anything else.
-    fn read(pipe: HANDLE) -> Option<Launch> {
-        let mut message = Vec::new();
-        let mut buf = [0u8; 4096];
-        let complete = |m: &[u8]| {
-            let len = m.strip_prefix(MAGIC)?.get(..4)?;
-            let len = u32::from_le_bytes(len.try_into().ok()?) as usize;
-            (m.len() >= MAGIC.len() + 4 + len).then_some(len)
-        };
-        let (body, answers) = loop {
-            if let Some(len) = complete(&message) {
-                break (message[MAGIC.len() + 4..MAGIC.len() + 4 + len].to_vec(), true);
-            }
-            let mut got = 0;
-            // SAFETY: reads at most `buf.len()` bytes into `buf`.
-            let ok = unsafe { ReadFile(pipe, buf.as_mut_ptr(), buf.len() as u32, &mut got, std::ptr::null_mut()) } != 0;
-            message.extend_from_slice(&buf[..got as usize]);
-            if message.len() > MAX_MESSAGE {
-                return None;
-            }
-            // SAFETY: reads this thread's last error.
-            if !ok && unsafe { GetLastError() } == ERROR_BROKEN_PIPE {
-                break (message.strip_prefix(MAGIC_V1)?.to_vec(), false);
-            }
-            if !ok {
-                return None;
-            }
-        };
-        let text = std::str::from_utf8(&body).ok()?;
-        Some(Launch { args: text.split('\0').filter(|a| !a.is_empty()).map(str::to_owned).collect(), answers })
-    }
-
-    enum Sent {
-        /// The running process took the launch.
-        Delivered,
-        /// The running process quits: it lets go of the name once it has closed what it holds.
-        Quitting(u32),
-        /// No process has the name now.
-        Gone,
-        /// A process has the name and doesn't answer (killed and still being torn down, or hung):
-        /// nobody is there to take the launch.
-        Nobody,
-    }
-
-    /// Sends this launch's arguments to the process that has the pipe and waits, at most
-    /// `ANSWER_WITHIN`, for its answer.
-    fn send(name: &[u16]) -> Sent {
-        let deadline = Instant::now() + ANSWER_WITHIN;
-        let left = || u32::try_from(deadline.saturating_duration_since(Instant::now()).as_millis()).unwrap_or(u32::MAX);
-        let pipe = loop {
-            // SAFETY: `name` is NUL-terminated; opens the pipe's client end, overlapped so the
-            // answer can be waited for with a deadline.
-            let pipe = unsafe { CreateFileW(name.as_ptr(), GENERIC_READ | GENERIC_WRITE, 0, std::ptr::null(), OPEN_EXISTING, FILE_FLAG_OVERLAPPED, std::ptr::null_mut()) };
-            if pipe != INVALID_HANDLE_VALUE {
-                break pipe;
-            }
-            // SAFETY: reads this thread's last error.
-            match unsafe { GetLastError() } {
-                ERROR_FILE_NOT_FOUND => return Sent::Gone,
-                // Another launch is talking to it: wait for the pipe to be free.
-                // SAFETY: `name` is NUL-terminated.
-                ERROR_PIPE_BUSY if left() > 0 => unsafe {
-                    WaitNamedPipeW(name.as_ptr(), left());
-                },
-                _ => return Sent::Nobody,
-            }
-        };
-        let mut server = 0;
-        // SAFETY: `pipe` is the open client handle. The first process may take the foreground
-        // for the window this launch asks for, as this process, which the user just started, could.
-        unsafe {
-            if GetNamedPipeServerProcessId(pipe, &mut server) != 0 {
-                AllowSetForegroundWindow(server);
-            }
-        }
-        // A killed process's pipe can outlast it (its kernel objects go after its exit): nobody
-        // reads it, so don't wait for an answer.
-        if server != 0 && !crate::relaunch::alive(server) {
-            // SAFETY: the client handle, closed once.
-            unsafe { CloseHandle(pipe) };
-            return Sent::Nobody;
-        }
-        let message = super::handoff::message();
-        let mut answer = [0u8; 1];
-
-        let answered = io(pipe, deadline, |o| {
-            // SAFETY: writes `message`, which outlives the wait in `io`, to the open pipe.
-            unsafe { WriteFile(pipe, message.as_ptr(), message.len() as u32, std::ptr::null_mut(), o) }
-        })
-        .filter(|n| *n as usize == message.len())
-        .inspect(|_| crate::marks::mark("instance.sent"))
-        .and_then(|_| {
-            io(pipe, deadline, |o| {
-                // SAFETY: reads at most one byte into `answer`, which outlives the wait in `io`.
-                unsafe { ReadFile(pipe, answer.as_mut_ptr(), 1, std::ptr::null_mut(), o) }
-            })
-        });
-        // SAFETY: the client handle, closed once.
-        unsafe { CloseHandle(pipe) };
-        crate::marks::mark("instance.answered");
-        match (answered, answer[0]) {
-            (Some(1), ACCEPTED) => Sent::Delivered,
-            (Some(1), QUITTING) => Sent::Quitting(server),
-            _ => Sent::Nobody,
-        }
-    }
-
-    /// One overlapped read or write on `pipe`, waited for until `deadline`: the bytes it moved, or
-    /// none when it failed or didn't finish in time (then it's cancelled).
-    fn io(pipe: HANDLE, deadline: Instant, start: impl FnOnce(*mut OVERLAPPED) -> i32) -> Option<u32> {
-        // SAFETY: a manual-reset event, unnamed; closed once below.
-        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-        if event.is_null() {
-            return None;
-        }
-        // SAFETY: an all-zero OVERLAPPED is a valid start for an operation; it lives until the
-        // operation is done or cancelled and waited for.
-        let mut o: OVERLAPPED = unsafe { std::mem::zeroed() };
-        o.hEvent = event;
-        let left = u32::try_from(deadline.saturating_duration_since(Instant::now()).as_millis()).unwrap_or(u32::MAX);
-        // SAFETY: `o` outlives the operation: it's waited for, or cancelled and waited for, below.
-        unsafe {
-            let started = start(&mut o) != 0 || GetLastError() == ERROR_IO_PENDING;
-            let finished = started && WaitForSingleObject(event, left) == WAIT_OBJECT_0;
-            if started && !finished {
-                CancelIoEx(pipe, &o);
-            }
-            let mut n = 0;
-            let ok = started && GetOverlappedResult(pipe, &o, &mut n, 1) != 0;
-            CloseHandle(event);
-            (finished && ok).then_some(n)
-        }
-    }
-
-    /// Restores and activates this process's front app window: its topmost visible top-level
-    /// window that isn't owned or a tool window (an overlay).
-    pub(crate) fn raise_front() {
-        unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> i32 {
-            // SAFETY: `found` points at the `HWND` `raise_front` passed, alive for the walk.
-            unsafe {
-                let mut pid = 0;
-                GetWindowThreadProcessId(hwnd, &mut pid);
-                let tool = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW != 0;
-                let owned = !GetWindow(hwnd, GW_OWNER).is_null();
-                if pid == GetCurrentProcessId() && IsWindowVisible(hwnd) != 0 && !tool && !owned {
-                    *(found as *mut HWND) = hwnd;
-                    return 0;
-                }
-                1
-            }
-        }
-        let mut found: HWND = std::ptr::null_mut();
-        // SAFETY: the callback only writes `found`, which outlives the walk, front to back.
-        unsafe {
-            EnumWindows(Some(each), &mut found as *mut HWND as LPARAM);
-            if found.is_null() {
-                return;
-            }
-            if IsIconic(found) != 0 {
-                ShowWindow(found, SW_RESTORE);
-            }
-            SetForegroundWindow(found);
-        }
-    }
-}
+#[cfg(all(test, target_os = "linux"))]
+mod handoff_tests;
 
 #[cfg(target_os = "linux")]
-mod linux {
-    use std::io::{ErrorKind, Read, Write};
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
-    use std::os::unix::net::{UnixListener, UnixStream};
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
-
-    use super::handoff::{ACCEPTED, ANSWER_WITHIN, HANDED_WAIT, MAGIC, MAX_MESSAGE, QUITTING, REACH_FOR, arguments, message, relaunched};
-
-    /// `sockaddr_un`'s path holds 108 bytes, its NUL included.
-    const PATH_MAX: usize = 107;
-
-    /// The claimed socket's path and inode (a launch that took it over binds its own there, which
-    /// `release` leaves alone), and the listener's thread.
-    static CLAIMED: OnceLock<(PathBuf, u64)> = OnceLock::new();
-    static LISTENER: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
-    /// `release` asked the listener to stop.
-    static RELEASED: AtomicBool = AtomicBool::new(false);
-
-    pub(super) fn claim(id: &str) -> bool {
-        // No runtime folder of the user's own: run unclaimed rather than not at all.
-        let Some(path) = socket_path(id) else { return true };
-        let handed = crate::relaunch::handed_from().map(|pid| (pid, Instant::now() + HANDED_WAIT));
-        // One launch at a time decides: between finding the socket stale (or its process hung) and
-        // binding its own, no other launch looks. The kernel lets go of a killed holder's lock.
-        let Ok(lock) = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path.with_extension("lock")) else { return true };
-        if lock.lock().is_err() {
-            return true;
-        }
-        let deadline = Instant::now() + REACH_FOR;
-        loop {
-            match UnixListener::bind(&path) {
-                Ok(listener) => return claimed(path, listener),
-                Err(e) if e.kind() == ErrorKind::AddrInUse => {}
-                Err(_) => return true,
-            }
-            // A launch a quitting process handed on waits for it to let go (`release_instance`).
-            if let Some((pid, until)) = handed
-                && Instant::now() < until
-                && crate::relaunch::alive(pid)
-            {
-                std::thread::sleep(Duration::from_millis(1));
-                continue;
-            }
-            match send(&path) {
-                Sent::Delivered => return false,
-                Sent::Quitting => wait_free(&path),
-                // Nobody listens there: the process that bound it is gone. Or one listens and
-                // doesn't answer (hung): the launches from now on are this process's.
-                Sent::Refused | Sent::Nobody => {
-                    std::fs::remove_file(&path).ok();
-                }
-                // Removed between the bind and the connect: bind again.
-                Sent::Gone if Instant::now() < deadline => {}
-                Sent::Gone => return true,
-            }
-        }
-    }
-
-    /// The socket's path: in `$XDG_RUNTIME_DIR` (the user's own, mode 0700), else in a folder of
-    /// the user's own under the temporary folder. None when neither can be had, or the path is
-    /// too long for a socket.
-    fn socket_path(id: &str) -> Option<PathBuf> {
-        let clean: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).collect();
-        let dir = match std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute() && d.is_dir()) {
-            Some(dir) => dir,
-            None => own_temp_dir()?,
-        };
-        let path = dir.join(format!("rune-instance-{clean}.sock"));
-        (path.as_os_str().len() <= PATH_MAX).then_some(path)
-    }
-
-    /// `<temp>/rune-<uid>`, made 0700; none when it's someone else's or others may write to it.
-    fn own_temp_dir() -> Option<PathBuf> {
-        // SAFETY: getuid has no preconditions and can't fail.
-        let uid = unsafe { libc::getuid() };
-        let dir = std::env::temp_dir().join(format!("rune-{uid}"));
-        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-            Err(_) => return None,
-        }
-        let meta = std::fs::symlink_metadata(&dir).ok()?;
-        (meta.is_dir() && meta.uid() == uid && meta.permissions().mode() & 0o077 == 0).then_some(dir)
-    }
-
-    fn claimed(path: PathBuf, listener: UnixListener) -> bool {
-        let inode = std::fs::metadata(&path).map_or(0, |m| m.ino());
-        CLAIMED.set((path, inode)).ok();
-        let spawned = std::thread::Builder::new().name("rune-instance".into()).spawn(move || {
-            for stream in listener.incoming() {
-                if RELEASED.load(Ordering::Acquire) {
-                    return;
-                }
-                let Ok(mut stream) = stream else { continue };
-                // A client that connects and sends nothing doesn't hold the next launch up for long.
-                stream.set_read_timeout(Some(Duration::from_secs(1))).ok();
-                let Some(args) = read(&mut stream) else { continue };
-                let quitting = crate::quit::quitting();
-                // A sender that stopped waiting (this process didn't answer in time, and the launch
-                // went on without it) has closed its end: the answer fails and the launch is its own.
-                let told = stream.write_all(&[if quitting { QUITTING } else { ACCEPTED }]).is_ok();
-                drop(stream);
-                // A launch told the app quits claims the instance itself.
-                if told && !quitting {
-                    relaunched(args);
-                }
-            }
-        });
-        if let Ok(listener) = spawned {
-            *LISTENER.lock().unwrap_or_else(|e| e.into_inner()) = Some(listener);
-        }
-        true
-    }
-
-    /// Stops listening: a launch from now on binds the name itself (the socket is removed if it's
-    /// still this process's), and one already connected is told the app quits. Returns once the
-    /// listener has ended.
-    pub(super) fn release() {
-        let Some((path, inode)) = CLAIMED.get() else { return };
-        if RELEASED.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        // A launch took the name over while this process didn't answer: the socket there is its,
-        // and this listener, which nothing reaches any more, goes with the process.
-        if !std::fs::metadata(path).is_ok_and(|m| m.ino() == *inode) {
-            return;
-        }
-        // An empty connection wakes the listener from `accept`; it's made before the socket goes.
-        let wake = UnixStream::connect(path).ok();
-        std::fs::remove_file(path).ok();
-        if let Some(listener) = LISTENER.lock().unwrap_or_else(|e| e.into_inner()).take().filter(|_| wake.is_some()) {
-            listener.join().ok();
-        }
-    }
-
-    /// One client's message (`MAGIC`, the body's length, the body); none for anything else.
-    fn read(stream: &mut UnixStream) -> Option<Vec<String>> {
-        let mut head = [0u8; MAGIC.len() + 4];
-        stream.read_exact(&mut head).ok()?;
-        let len = u32::from_le_bytes(head.strip_prefix(MAGIC)?.try_into().ok()?) as usize;
-        if len > MAX_MESSAGE {
-            return None;
-        }
-        let mut body = vec![0u8; len];
-        stream.read_exact(&mut body).ok()?;
-        arguments(&body)
-    }
-
-    enum Sent {
-        /// The running process took the launch.
-        Delivered,
-        /// The running process quits: it removes the socket once it has closed what it holds.
-        Quitting,
-        /// No socket there now.
-        Gone,
-        /// A socket and nobody listening: its process died without removing it.
-        Refused,
-        /// A process listens and doesn't answer within `ANSWER_WITHIN` (hung, or stopped).
-        Nobody,
-    }
-
-    /// Sends this launch's arguments to the process listening at `path` and waits, at most
-    /// `ANSWER_WITHIN`, for its answer.
-    fn send(path: &Path) -> Sent {
-        let deadline = Instant::now() + ANSWER_WITHIN;
-        let mut stream = match UnixStream::connect(path) {
-            Ok(stream) => stream,
-            Err(e) if e.kind() == ErrorKind::ConnectionRefused => return Sent::Refused,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Sent::Gone,
-            Err(_) => return Sent::Nobody,
-        };
-        let left = || Some(deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(1)));
-        stream.set_write_timeout(left()).ok();
-        let mut answer = [0u8; 1];
-        let answered = stream.write_all(&message()).is_ok() && {
-            crate::marks::mark("instance.sent");
-            stream.set_read_timeout(left()).ok();
-            stream.read_exact(&mut answer).is_ok()
-        };
-        crate::marks::mark("instance.answered");
-        match (answered, answer[0]) {
-            (true, ACCEPTED) => Sent::Delivered,
-            (true, QUITTING) => Sent::Quitting,
-            _ => Sent::Nobody,
-        }
-    }
-
-    /// Waits, at most `HANDED_WAIT`, for a quitting process to remove its socket (or to die with
-    /// it); a socket still there then is taken over.
-    fn wait_free(path: &Path) {
-        let until = Instant::now() + HANDED_WAIT;
-        while Instant::now() < until {
-            match UnixStream::connect(path) {
-                Err(e) if e.kind() == ErrorKind::NotFound => return,
-                Err(e) if e.kind() == ErrorKind::ConnectionRefused => break,
-                _ => std::thread::sleep(Duration::from_millis(1)),
-            }
-        }
-        std::fs::remove_file(path).ok();
-    }
-}
+mod file_uri;

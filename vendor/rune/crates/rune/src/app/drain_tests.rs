@@ -42,7 +42,7 @@ fn drain_orders_focus_at_publication_not_at_wake_or_collection() {
             worker.join().unwrap();
             assert_eq!(batch.activation == Some(Activation::Focus), publish < 4);
             // differs from dev: only a later focus collected in this batch cancels the minimize.
-            assert_eq!(rt.minimize.field(), !(2..4).contains(&publish), "publish={publish} finish={finish}");
+            assert_eq!(rt.host.minimize.field(), !(2..4).contains(&publish), "publish={publish} finish={finish}");
             let next = shared.drain_window(&mut rt, |_| unreachable!());
             assert_eq!(next.activation == Some(Activation::Focus), publish == 4);
         }
@@ -61,25 +61,94 @@ fn drain_orders_restores_even_if_a_show_replaces_the_window_request() {
             h.show();
         });
         assert_eq!(batch.window, Some(WindowRequest::Show));
-        assert_eq!(rt.minimize.field(), !restore);
+        assert_eq!(rt.host.minimize.field(), !restore);
     }
 }
 
 #[test]
 fn a_pick_callback_that_puts_back_its_tx_discards_the_minimize() {
-    // queue an update that minimizes, then restores its saved Tx from a pick miss.
+    for recover in [false, true] {
+        // queue an update that minimizes, then restores its saved Tx from a pick miss.
+        let shared = Arc::new(Shared::default());
+        let mut rt = Runtime::new((), |_: &(), _: &mut Cx<()>| el(), (100.0, 100.0), Env::default());
+        if recover {
+            rt.core_mut().set_panic_recovery_enabled(true);
+        }
+        shared.queue_update(Box::new(|_, tx| {
+            let before = tx.clone();
+            tx.minimize();
+            // Outside the viewport: nothing to pick.
+            tx.element_at::<()>(-50.0, -50.0, move |_, hit, tx| {
+                assert!(hit.is_none(), "the pick misses");
+                *tx = before;
+            });
+            false
+        }));
+        shared.drain_window(&mut rt, |_| {});
+        assert!(
+            !rt.host.minimize.field(),
+            "the callback discarded the update's minimize (recover={recover})",
+        );
+    }
+
+    // With panic recovery enabled, a panicking pick callback rolls back its partial Tx edits
+    // so an outer minimize survives intact.
     let shared = Arc::new(Shared::default());
     let mut rt = Runtime::new((), |_: &(), _: &mut Cx<()>| el(), (100.0, 100.0), Env::default());
+    rt.core_mut().set_panic_recovery_enabled(true);
     shared.queue_update(Box::new(|_, tx| {
         let before = tx.clone();
         tx.minimize();
-        // Outside the viewport: nothing to pick.
-        tx.element_at::<()>(-50.0, -50.0, move |_, hit, tx| {
-            assert!(hit.is_none(), "the pick misses");
+        tx.element_at::<()>(-50.0, -50.0, move |_, _, tx| {
             *tx = before;
+            panic!("pick callback boom");
         });
         false
     }));
     shared.drain_window(&mut rt, |_| {});
-    assert!(!rt.minimize.field(), "the callback discarded the update's minimize, as on dev");
+    assert!(rt.core().is_panicked(), "panic recovery caught pick callback unwind");
+    assert!(rt.host.minimize.field(), "panicking pick callback must not discard outer minimize");
+}
+
+#[test]
+fn wake_urgent_and_update_urgent_coalesce_and_consume_once() {
+    let shared = Arc::new(Shared::<u32>::default());
+    let handle = AppHandle { shared: shared.clone() };
+    let mut rt = Runtime::new(0u32, |_: &u32, _: &mut Cx<u32>| el(), (100.0, 100.0), Env::default());
+
+    // Ordinary wake/update keep urgent false by default.
+    handle.wake();
+    let batch = shared.drain_window(&mut rt, |_| {});
+    assert!(batch.woken);
+    assert!(!batch.urgent);
+    assert!(!rt.core_mut().take_urgent_frame());
+
+    // Multiple wake_urgent calls coalesce into one urgent wake and are not treated as only_updates.
+    handle.wake_urgent();
+    handle.wake_urgent();
+    let batch = shared.drain_window(&mut rt, |_| {});
+    assert!(batch.woken);
+    assert!(batch.urgent);
+    assert!(!batch.only_updates());
+    let next = shared.drain_window(&mut rt, |_| {});
+    assert!(!next.urgent, "draining consumes urgent wake");
+
+    // update_urgent runs the closure and latches Tx::request_urgent_frame once.
+    handle.update_urgent(|s, _| *s += 1);
+    handle.update_urgent(|s, _| *s += 1);
+    let batch = shared.drain_window(&mut rt, |_| {});
+    assert_eq!(rt.state, 2);
+    assert!(!batch.urgent);
+    assert!(rt.core_mut().take_urgent_frame(), "update_urgent latches urgent_frame");
+    assert!(!rt.core_mut().take_urgent_frame(), "take_urgent_frame consumes once");
+
+    // update_if can opt in conditionally via Tx::request_urgent_frame.
+    handle.update_if(|s, tx| {
+        *s += 10;
+        tx.request_urgent_frame();
+        true
+    });
+    let _ = shared.drain_window(&mut rt, |_| {});
+    assert_eq!(rt.state, 12);
+    assert!(rt.core_mut().take_urgent_frame());
 }

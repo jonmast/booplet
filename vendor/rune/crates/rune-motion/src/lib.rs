@@ -27,6 +27,8 @@
 //! assert!(o > 0.5 && o < 1.0);
 //! ```
 
+#![forbid(unsafe_code)]
+
 mod animated;
 mod carry;
 mod choreo;
@@ -39,7 +41,9 @@ mod keyframes;
 mod layer;
 mod looping;
 pub mod math;
+mod playback;
 mod props;
+mod rate;
 mod scene;
 mod sequence;
 pub mod snap;
@@ -61,6 +65,7 @@ pub use choreo::StepId;
 pub use choreo::When;
 pub use choreo::stagger;
 pub use clock::Clock;
+pub use clock::ManualClock;
 pub use curve::Anim;
 pub use curve::AnimExt;
 pub use curve::Blend;
@@ -83,13 +88,19 @@ pub use layer::Eps;
 pub use looping::LoopKind;
 pub use looping::LoopSpec;
 pub use looping::LoopTrack;
+pub use playback::AnimLoop;
+pub use playback::AnimPlayback;
+pub use playback::PlaybackClock;
+pub use playback::PlaybackSample;
 pub use props::NodeId;
 pub use props::Prop;
 pub use props::PropClass;
 pub use props::PropId;
 pub use props::REDUCED_FADE;
 pub use props::prop;
+pub use rate::AnimRate;
 pub use scene::FrameOutput;
+pub use scene::Handover;
 pub use scene::LayoutAnim;
 pub use scene::Mask;
 pub use scene::Mount;
@@ -101,6 +112,8 @@ pub use scene::Travel;
 pub use scene::WIDTH_LEAD;
 pub use sequence::Beat;
 pub use sequence::Sequence;
+pub use sequence::ShadowBeat;
+pub use sequence::ShadowSequence;
 pub use spring::Spring;
 pub use spring::SpringPair;
 pub use store::AnimationStore;
@@ -154,6 +167,7 @@ pub mod prelude {
     pub use crate::Edge;
     pub use crate::Keyframes;
     pub use crate::LayoutAnim;
+    pub use crate::ManualClock;
     pub use crate::Mount;
     pub use crate::NodeId;
     pub use crate::NodeSpec;

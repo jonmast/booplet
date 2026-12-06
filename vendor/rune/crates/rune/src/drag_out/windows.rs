@@ -15,8 +15,10 @@
 //! it with the drop description every Windows drag shows; a file drag without a picture gets
 //! the shell's own image of the files.
 
-use std::cell::RefCell;
-use std::sync::OnceLock;
+#![allow(unsafe_code)]
+
+use std::cell::{Cell, RefCell};
+use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicU8, AtomicUsize, Ordering}};
 
 use windows::Win32::Foundation::{DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS, HGLOBAL, POINT, SIZE, S_OK};
 use windows::Win32::Graphics::Gdi::HBITMAP;
@@ -24,8 +26,8 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, DVASPE
 use windows::Win32::System::Ole::{CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, DoDragDrop, IDropSource, IDropSource_Impl, OleInitialize};
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{CLSID_DragDropHelper, IDragSourceHelper, ILClone, ILCreateFromPathW, ILFindLastID, ILFree, ILIsParent, ILRemoveLastID, SHCreateDataObject, SHDRAGIMAGE};
-use windows::core::{BOOL, HRESULT, PCWSTR, implement};
+use windows::Win32::UI::Shell::{CLSID_DragDropHelper, DSH_ALLOWDROPDESCRIPTIONTEXT, IDragSourceHelper, IDragSourceHelper2, ILClone, ILCreateFromPathW, ILFindLastID, ILFree, ILIsParent, ILRemoveLastID, SHCreateDataObject, SHDRAGIMAGE};
+use windows::core::{BOOL, HRESULT, Interface, PCWSTR, implement};
 
 use super::{DragImage, DragItem, DragOperation, DragOutStart, DragOutcome, path_text};
 
@@ -33,17 +35,28 @@ type Done = Box<dyn FnOnce(DragOutcome)>;
 
 /// A session waiting for its posted message.
 struct Pending {
+    hwnd: usize,
+    id: usize,
     start: DragOutStart,
     picture: Option<DragImage>,
     done: Done,
     scale: f32,
 }
 
+static NEXT_DRAG: AtomicUsize = AtomicUsize::new(0x5255_4e47);
+
 thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
+    static DRAGGING: Cell<bool> = const { Cell::new(false) };
 }
 
-const SUBCLASS: usize = 0x5255_4e47;
+struct DragGuard;
+
+impl Drop for DragGuard {
+    fn drop(&mut self) {
+        DRAGGING.with(|d| d.set(false));
+    }
+}
 
 fn message() -> u32 {
     static MESSAGE: OnceLock<u32> = OnceLock::new();
@@ -52,40 +65,75 @@ fn message() -> u32 {
 }
 
 pub(super) fn begin(window: &winit::window::Window, start: DragOutStart, picture: Option<DragImage>, done: Done) {
+    // Refuse re-entrant drag loops while `DoDragDrop` is already on the stack.
+    if DRAGGING.with(Cell::get) { return done(DragOutcome::Cancelled); }
     let Some(hwnd) = crate::platform::win32::hwnd(window) else { return done(DragOutcome::Cancelled) };
-    let pending = Pending { start, picture, done, scale: window.scale_factor() as f32 };
-    // One drag at a time: one that never got to run ends now.
-    if let Some(old) = PENDING.with(|p| p.borrow_mut().replace(pending)) { (old.done)(DragOutcome::Cancelled); }
+    let id = NEXT_DRAG.fetch_add(1, Ordering::Relaxed);
+    let pending = Pending { hwnd: hwnd as usize, id, start, picture, done, scale: window.scale_factor() as f32 };
     use windows_sys::Win32::UI::Shell::{RemoveWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW};
+    // One drag at a time: remove any earlier window's pending subclass and cancel it.
+    if let Some(old) = PENDING.with(|p| p.borrow_mut().replace(pending)) {
+        // SAFETY: removes the old drag's subclass if its window is still live.
+        unsafe {
+            if IsWindow(old.hwnd as _) != 0 {
+                RemoveWindowSubclass(old.hwnd as _, Some(procedure), old.id);
+            }
+        }
+        (old.done)(DragOutcome::Cancelled);
+    }
     // SAFETY: Win32 calls on a live window this thread owns; the subclass keeps no pointer.
     let posted = unsafe {
-        SetWindowSubclass(hwnd, Some(procedure), SUBCLASS, 0) != 0
-            && (windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(hwnd, message(), 0, 0) != 0
-                || { RemoveWindowSubclass(hwnd, Some(procedure), SUBCLASS); false })
+        SetWindowSubclass(hwnd, Some(procedure), id, 0) != 0
+            && (PostMessageW(hwnd, message(), id, 0) != 0
+                || { RemoveWindowSubclass(hwnd, Some(procedure), id); false })
     };
-    if !posted { run(); }
+    if !posted {
+        if let Some(p) = PENDING.with(|p| {
+            let mut slot = p.borrow_mut();
+            slot.as_ref().is_some_and(|cur| cur.id == id).then(|| slot.take()).flatten()
+        }) {
+            (p.done)(DragOutcome::Cancelled);
+        }
+    }
 }
 
-unsafe extern "system" fn procedure(hwnd: windows_sys::Win32::Foundation::HWND, msg: u32, w: usize, l: isize, _: usize, _: usize) -> isize {
+unsafe extern "system" fn procedure(hwnd: windows_sys::Win32::Foundation::HWND, msg: u32, w: usize, l: isize, id: usize, _: usize) -> isize {
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::WM_NCDESTROY;
-    if msg == message() || msg == WM_NCDESTROY {
+    if (msg == message() && w == id) || msg == WM_NCDESTROY {
         // SAFETY: removes this subclass from the window it was set on.
-        unsafe { RemoveWindowSubclass(hwnd, Some(procedure), SUBCLASS) };
+        unsafe { RemoveWindowSubclass(hwnd, Some(procedure), id) };
         if msg == message() {
-            run();
+            run(hwnd as usize, id);
             return 0;
         }
-        if let Some(p) = PENDING.with(|p| p.borrow_mut().take()) { (p.done)(DragOutcome::Cancelled); }
+        if let Some(p) = PENDING.with(|p| {
+            let mut slot = p.borrow_mut();
+            slot.as_ref().is_some_and(|cur| cur.hwnd == hwnd as usize && cur.id == id).then(|| slot.take()).flatten()
+        }) {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (p.done)(DragOutcome::Cancelled))).ok();
+        }
     }
     // SAFETY: passes every other message on.
     unsafe { DefSubclassProc(hwnd, msg, w, l) }
 }
 
 /// Runs the pending session to its end and reports how it ended.
-fn run() {
-    let Some(p) = PENDING.with(|p| p.borrow_mut().take()) else { return };
-    let outcome = session(&p).unwrap_or(DragOutcome::Cancelled);
+fn run(hwnd: usize, id: usize) {
+    let Some(p) = PENDING.with(|p| {
+        let mut slot = p.borrow_mut();
+        slot.as_ref().is_some_and(|cur| cur.hwnd == hwnd && cur.id == id).then(|| slot.take()).flatten()
+    }) else { return };
+    if DRAGGING.with(|d| d.replace(true)) {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (p.done)(DragOutcome::Cancelled))).ok();
+        return;
+    }
+    let _guard = DragGuard;
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| session(&p)))
+        .ok()
+        .flatten()
+        .unwrap_or(DragOutcome::Cancelled);
     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (p.done)(outcome))).is_err() {
         eprintln!("rune: drag end callback panicked");
     }
@@ -97,7 +145,79 @@ fn session(p: &Pending) -> Option<DragOutcome> {
     // Every object made here is released when it drops; media handed to `SetData` with
     // `fRelease` belong to the data object.
     unsafe {
-        let _ = OleInitialize(None);
+        OleInitialize(None).ok();
+        let data = populate_data_object(item)?;
+        if let Ok(helper) = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) {
+            // Allow drop targets' CFSTR_DROPDESCRIPTION labels ("Copy to …", "Move to …") to
+            // render beneath the drag image, including when initialized from a custom bitmap.
+            if let Ok(helper2) = helper.cast::<IDragSourceHelper2>() {
+                helper2.SetFlags(DSH_ALLOWDROPDESCRIPTIONTEXT.0 as u32).ok();
+            }
+            let picture = p.picture.as_ref().and_then(|pic| drag_image(pic, &p.start, p.scale));
+            match picture {
+                Some(shdi) => if helper.InitializeFromBitmap(&shdi, &data).is_err() { windows_sys::Win32::Graphics::Gdi::DeleteObject(shdi.hbmpDragImage.0); },
+                // The shell's own picture of the files, under the pointer.
+                None if !item.paths().is_empty() => { helper.InitializeFromWindow(None, None, &data).ok(); }
+                None => {}
+            }
+        }
+        let within_app = item.drops_within_app();
+        if !within_app { crate::platform::win32::drop_target::mute(true); }
+        let end = Arc::new(AtomicU8::new(SourceEnd::None as u8));
+        let source: IDropSource = Source { end: Arc::clone(&end) }.into();
+        let mut effect = DROPEFFECT_NONE;
+        let result = DoDragDrop(&data, &source, effects(item), &mut effect);
+        if !within_app { crate::platform::win32::drop_target::mute(false); }
+        Some(outcome(result, effect, SourceEnd::from_raw(end.load(Ordering::Acquire))))
+    }
+}
+
+/// Maximum distinct custom MIME clipboard formats registered per process via
+/// `RegisterClipboardFormatW`. Windows' session USER atom table holds 16,384 entries and
+/// registered clipboard formats cannot be freed until session end, so this cap prevents a
+/// caller from exhausting the table (matching Chromium's bounded registration guard).
+const MAX_CUSTOM_FORMATS: usize = 256;
+
+struct FormatCache {
+    by_name: rustc_hash::FxHashMap<String, u16>,
+}
+
+impl FormatCache {
+    fn new() -> Self { Self { by_name: rustc_hash::FxHashMap::default() } }
+
+    fn get_or_register(&mut self, mime: &str, register: impl FnOnce(&str) -> u16) -> Option<u16> {
+        let key = mime.to_ascii_lowercase();
+        if let Some(&id) = self.by_name.get(&key) {
+            return Some(id);
+        }
+        if self.by_name.len() >= MAX_CUSTOM_FORMATS {
+            return None;
+        }
+        let id = register(mime);
+        if id == 0 {
+            return None;
+        }
+        self.by_name.insert(key, id);
+        Some(id)
+    }
+}
+
+fn custom_format(mime: &str) -> Option<u16> {
+    static CACHE: OnceLock<Mutex<FormatCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(FormatCache::new()));
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    guard.get_or_register(mime, |name| {
+        // SAFETY: `wide(name)` is a NUL-terminated UTF-16 string.
+        unsafe { windows_sys::Win32::System::DataExchange::RegisterClipboardFormatW(wide(name).as_ptr()) as u16 }
+    })
+}
+
+/// Builds and populates the shell `IDataObject` with built-in formats (files, PNG, text) and any
+/// custom MIME entries from `DragItem::data`.
+unsafe fn populate_data_object(item: &DragItem) -> Option<IDataObject> {
+    // SAFETY: caller ensures COM/OLE is initialized on this thread; every HGLOBAL handed to
+    // `set` is either owned by `data` on success or freed on error.
+    unsafe {
         let data = data_object(item)?;
         if let Some(png) = item.png_data() { set(&data, png_format(), hglobal(png)?); }
         let text = item.plain_text().map(str::to_owned).or_else(|| item.paths().first().map(|f| native(f)));
@@ -105,22 +225,12 @@ fn session(p: &Pending) -> Option<DragOutcome> {
             let units: Vec<u16> = text.encode_utf16().chain([0]).collect();
             set(&data, CF_UNICODETEXT.0, hglobal(std::slice::from_raw_parts(units.as_ptr().cast(), units.len() * 2))?);
         }
-        if let Ok(helper) = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) {
-            let picture = p.picture.as_ref().and_then(|pic| drag_image(pic, &p.start, p.scale));
-            match picture {
-                Some(shdi) => if helper.InitializeFromBitmap(&shdi, &data).is_err() { windows_sys::Win32::Graphics::Gdi::DeleteObject(shdi.hbmpDragImage.0); },
-                // The shell's own picture of the files, under the pointer.
-                None if !item.paths().is_empty() => { let _ = helper.InitializeFromWindow(None, None, &data); }
-                None => {}
-            }
+        for (mime, bytes) in item.custom_data() {
+            let Some(fmt) = custom_format(mime) else { continue };
+            let Some(medium) = hglobal(bytes) else { continue };
+            set(&data, fmt, medium);
         }
-        let within_app = item.drops_within_app();
-        if !within_app { crate::platform::win32::drop_target::mute(true); }
-        let source: IDropSource = Source.into();
-        let mut effect = DROPEFFECT_NONE;
-        let result = DoDragDrop(&data, &source, effects(item), &mut effect);
-        if !within_app { crate::platform::win32::drop_target::mute(false); }
-        Some(if result == DRAGDROP_S_DROP { outcome(effect) } else { DragOutcome::Cancelled })
+        Some(data)
     }
 }
 
@@ -158,25 +268,36 @@ fn drop_files(item: &DragItem) -> Option<HGLOBAL> {
 }
 
 fn hglobal(bytes: &[u8]) -> Option<HGLOBAL> {
-    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-    // SAFETY: a new movable block of the bytes' size, filled while locked.
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock};
+    // SAFETY: a new zeroed movable block of at least 1 byte (Windows refuses to lock a 0-byte
+    // GMEM_MOVEABLE handle), filled while locked and freed if locking fails.
     unsafe {
-        let h = GlobalAlloc(GMEM_MOVEABLE, bytes.len().max(1));
+        let h = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len().max(1));
         if h.is_null() { return None; }
         let p = GlobalLock(h);
-        if p.is_null() { return None; }
-        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.cast(), bytes.len());
+        if p.is_null() {
+            GlobalFree(h);
+            return None;
+        }
+        if !bytes.is_empty() {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), p.cast(), bytes.len());
+        }
         GlobalUnlock(h);
         Some(HGLOBAL(h))
     }
 }
 
-/// Hands `medium` to `data` as `format`; the data object owns it from then on.
+/// Hands `medium` to `data` as `format`; the data object owns it on success, otherwise it is
+/// freed here so a refused format does not leak.
 unsafe fn set(data: &IDataObject, format: u16, medium: HGLOBAL) {
     let format = FORMATETC { cfFormat: format, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-    let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: medium }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
-    // SAFETY: a valid format and an HGLOBAL medium the call takes ownership of.
-    unsafe { let _ = data.SetData(&format, &medium, true); }
+    let stg = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: medium }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+    // SAFETY: a valid format and an HGLOBAL medium the call takes ownership of on success.
+    if unsafe { data.SetData(&format, &stg, true) }.is_err() {
+        // SAFETY: `SetData` failed, so ownership of `medium` remained with the caller.
+        unsafe { windows_sys::Win32::Foundation::GlobalFree(medium.0); }
+    }
 }
 
 fn png_format() -> u16 {
@@ -213,16 +334,51 @@ fn drag_image(picture: &DragImage, start: &DragOutStart, scale: f32) -> Option<S
     Some(SHDRAGIMAGE { sizeDragImage: SIZE { cx: w, cy: h }, ptOffset: offset, hbmpDragImage: HBITMAP(bitmap), crColorKey: windows::Win32::Foundation::COLORREF(0xFFFF_FFFF) })
 }
 
+/// Maps offered operations to OLE `DROPEFFECT` flags; `DragOperation::Ask` has no Win32
+/// equivalent and is ignored.
 fn effects(item: &DragItem) -> DROPEFFECT {
     [(DragOperation::Copy, DROPEFFECT_COPY), (DragOperation::Move, DROPEFFECT_MOVE), (DragOperation::Link, DROPEFFECT_LINK)]
         .into_iter().filter(|&(op, _)| item.offers(op)).fold(DROPEFFECT_NONE, |m, (_, e)| m | e)
 }
 
-fn outcome(effect: DROPEFFECT) -> DragOutcome {
-    if effect.0 & DROPEFFECT_COPY.0 != 0 { DragOutcome::Copied }
-    else if effect.0 & DROPEFFECT_MOVE.0 != 0 { DragOutcome::Moved }
-    else if effect.0 & DROPEFFECT_LINK.0 != 0 { DragOutcome::Linked }
-    else { DragOutcome::Cancelled }
+/// How [`Source::QueryContinueDrag`] told OLE to end the drag loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum SourceEnd {
+    /// OLE ended the loop without `QueryContinueDrag` asking to drop or cancel
+    /// (for example capture loss, `WM_CANCELMODE`, or an OLE error).
+    None = 0,
+    /// `QueryContinueDrag` saw Escape and returned `DRAGDROP_S_CANCEL`.
+    Escaped = 1,
+    /// `QueryContinueDrag` saw left-button release and returned `DRAGDROP_S_DROP`.
+    Released = 2,
+}
+
+impl SourceEnd {
+    fn from_raw(raw: u8) -> Self {
+        match raw {
+            1 => Self::Escaped,
+            2 => Self::Released,
+            _ => Self::None,
+        }
+    }
+}
+
+fn outcome(result: HRESULT, effect: DROPEFFECT, end: SourceEnd) -> DragOutcome {
+    if result == DRAGDROP_S_DROP {
+        if effect.0 & DROPEFFECT_COPY.0 != 0 { DragOutcome::Copied }
+        else if effect.0 & DROPEFFECT_MOVE.0 != 0 { DragOutcome::Moved }
+        else if effect.0 & DROPEFFECT_LINK.0 != 0 { DragOutcome::Linked }
+        else { DragOutcome::NotAccepted }
+    } else if result == DRAGDROP_S_CANCEL {
+        match end {
+            SourceEnd::Escaped => DragOutcome::Escaped,
+            SourceEnd::Released => DragOutcome::NotAccepted,
+            SourceEnd::None => DragOutcome::Cancelled,
+        }
+    } else {
+        DragOutcome::Cancelled
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
@@ -232,14 +388,178 @@ fn native(path: &std::path::Path) -> String { path_text(path).replace('/', "\\")
 
 /// Ends the drag when the left button comes up, cancels it on Escape; the system's cursors.
 #[implement(IDropSource)]
-struct Source;
+struct Source {
+    end: Arc<AtomicU8>,
+}
 
 impl IDropSource_Impl for Source_Impl {
     fn QueryContinueDrag(&self, escape: BOOL, keys: MODIFIERKEYS_FLAGS) -> HRESULT {
-        if escape.as_bool() { return DRAGDROP_S_CANCEL; }
-        if keys.0 & MK_LBUTTON.0 == 0 { return DRAGDROP_S_DROP; }
+        if escape.as_bool() {
+            self.end.store(SourceEnd::Escaped as u8, Ordering::Release);
+            return DRAGDROP_S_CANCEL;
+        }
+        if keys.0 & MK_LBUTTON.0 == 0 {
+            self.end.store(SourceEnd::Released as u8, Ordering::Release);
+            return DRAGDROP_S_DROP;
+        }
         S_OK
     }
 
     fn GiveFeedback(&self, _: DROPEFFECT) -> HRESULT { DRAGDROP_S_USEDEFAULTCURSORS }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::DATADIR_GET;
+    use windows::Win32::System::Ole::ReleaseStgMedium;
+
+    #[test]
+    fn format_cache_reuses_entries_and_caps_at_256() {
+        let mut cache = FormatCache::new();
+        let calls = Cell::new(0u16);
+        let reg = |_: &str| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            0xC000 + n
+        };
+        let first = cache.get_or_register("text/uri-list", reg);
+        assert_eq!(first, Some(0xC001));
+        assert_eq!(cache.get_or_register("text/uri-list", reg), Some(0xC001));
+        assert_eq!(cache.get_or_register("TEXT/URI-LIST", reg), Some(0xC001));
+        assert_eq!(calls.get(), 1, "exact and case-variant lookups must reuse the cached format");
+
+        // A failed registration (0) is not cached and does not consume a slot.
+        assert_eq!(cache.get_or_register("application/x-fail", |_| 0), None);
+        assert_eq!(cache.by_name.len(), 1);
+
+        for i in 1..MAX_CUSTOM_FORMATS {
+            let name = format!("application/x-rune-cap-{i}");
+            assert!(cache.get_or_register(&name, reg).is_some());
+        }
+        assert_eq!(cache.by_name.len(), MAX_CUSTOM_FORMATS);
+        let before = calls.get();
+        assert_eq!(cache.get_or_register("application/x-rune-overflow", reg), None);
+        assert_eq!(calls.get(), before, "overflow must not call RegisterClipboardFormatW");
+        assert_eq!(cache.get_or_register("text/uri-list", reg), Some(0xC001), "existing entries stay reachable at the cap");
+    }
+
+    #[test]
+    fn populate_data_object_enumerates_and_reads_custom_formats_in_process() {
+        let item = DragItem::new()
+            .data("text/uri-list", "sftp://host/file.txt\r\n")
+            .data("x-special/gnome-copied-files", "copy\nsftp://host/file.txt")
+            .data("application/x-kde-cutselection", b"0".as_slice())
+            .data("application/x-rune-test-id", b"drag-42".as_slice());
+
+        // SAFETY: in-process COM/OLE data object test (no window, no DoDragDrop, no clipboard).
+        unsafe {
+            OleInitialize(None).ok();
+            let data = populate_data_object(&item).expect("IDataObject");
+
+            let enumerator = data.EnumFormatEtc(DATADIR_GET.0 as u32).expect("EnumFormatEtc");
+            let mut enumerated = Vec::new();
+            let mut slot = [FORMATETC::default(); 1];
+            let mut fetched = 0u32;
+            while enumerator.Next(&mut slot, Some(&mut fetched)) == S_OK && fetched == 1 {
+                enumerated.push(slot[0].cfFormat);
+            }
+
+            for (mime, expected) in [
+                ("text/uri-list", b"sftp://host/file.txt\r\n".as_slice()),
+                ("x-special/gnome-copied-files", b"copy\nsftp://host/file.txt".as_slice()),
+                ("application/x-kde-cutselection", b"0".as_slice()),
+                ("application/x-rune-test-id", b"drag-42".as_slice()),
+            ] {
+                let fmt = custom_format(mime).expect("registered clipboard format");
+                assert!(enumerated.contains(&fmt), "EnumFormatEtc missing format {fmt} for {mime}; got {enumerated:?}");
+                let query = FORMATETC {
+                    cfFormat: fmt,
+                    ptd: std::ptr::null_mut(),
+                    dwAspect: DVASPECT_CONTENT.0,
+                    lindex: -1,
+                    tymed: TYMED_HGLOBAL.0 as u32,
+                };
+                let mut stg = data.GetData(&query).expect("GetData");
+                assert_eq!(stg.tymed, TYMED_HGLOBAL.0 as u32);
+                let h = stg.u.hGlobal.0;
+                let size = windows_sys::Win32::System::Memory::GlobalSize(h);
+                let ptr = windows_sys::Win32::System::Memory::GlobalLock(h);
+                assert!(!ptr.is_null());
+                let got = std::slice::from_raw_parts(ptr.cast::<u8>(), size).to_vec();
+                windows_sys::Win32::System::Memory::GlobalUnlock(h);
+                ReleaseStgMedium(&mut stg);
+                assert_eq!(got, expected, "payload mismatch for {mime}");
+            }
+        }
+    }
+
+    #[test]
+    fn drag_image_hotspot_sets_shdragimage_offset() {
+        let img = DragImage::rgba(48, 48, &[255; 48 * 48 * 4]).unwrap().size(48.0, 48.0).hotspot(12.0, 18.0);
+        let start = DragOutStart {
+            path: "row".into(),
+            item: DragItem::new().image(img.clone()),
+            rect: [0.0, 0.0, 100.0, 30.0],
+            bounds: [0.0, 0.0, 100.0, 30.0],
+            press: (50.0, 60.0),
+        };
+        let shdi = drag_image(&img, &start, 1.0).expect("SHDRAGIMAGE");
+        assert_eq!((shdi.ptOffset.x, shdi.ptOffset.y), (12, 18));
+        // SAFETY: `shdi.hbmpDragImage` was created by `CreateDIBSection` above and is not handed to the shell.
+        unsafe { windows_sys::Win32::Graphics::Gdi::DeleteObject(shdi.hbmpDragImage.0); }
+    }
+
+    #[test]
+    fn effects_map_operations_and_ignore_ask() {
+        assert_eq!(effects(&DragItem::new()), DROPEFFECT_COPY);
+        assert_eq!(effects(&DragItem::new().allow_move()), DROPEFFECT_COPY | DROPEFFECT_MOVE);
+        assert_eq!(effects(&DragItem::new().allow(DragOperation::Ask)), DROPEFFECT_COPY);
+        assert_eq!(
+            effects(&DragItem::new().allow_move().allow(DragOperation::Ask)),
+            DROPEFFECT_COPY | DROPEFFECT_MOVE,
+        );
+        assert_eq!(effects(&DragItem::new().operation(DragOperation::Ask)), DROPEFFECT_NONE);
+    }
+
+    #[test]
+    fn query_continue_drag_records_escape_and_release_separately() {
+        let end = Arc::new(AtomicU8::new(SourceEnd::None as u8));
+        let source: IDropSource = Source { end: Arc::clone(&end) }.into();
+        // SAFETY: calling our own in-process `IDropSource` implementation.
+        unsafe {
+            assert_eq!(source.QueryContinueDrag(false, MK_LBUTTON), S_OK);
+            assert_eq!(SourceEnd::from_raw(end.load(Ordering::Acquire)), SourceEnd::None);
+
+            assert_eq!(source.QueryContinueDrag(false, MODIFIERKEYS_FLAGS(0)), DRAGDROP_S_DROP);
+            assert_eq!(SourceEnd::from_raw(end.load(Ordering::Acquire)), SourceEnd::Released);
+
+            assert_eq!(source.QueryContinueDrag(true, MK_LBUTTON), DRAGDROP_S_CANCEL);
+            assert_eq!(SourceEnd::from_raw(end.load(Ordering::Acquire)), SourceEnd::Escaped);
+
+            // Escape takes precedence even if the left button was also up in the same call.
+            end.store(SourceEnd::None as u8, Ordering::Release);
+            assert_eq!(source.QueryContinueDrag(true, MODIFIERKEYS_FLAGS(0)), DRAGDROP_S_CANCEL);
+            assert_eq!(SourceEnd::from_raw(end.load(Ordering::Acquire)), SourceEnd::Escaped);
+        }
+    }
+
+    #[test]
+    fn outcome_distinguishes_escape_unaccepted_drop_and_ole_cancel() {
+        assert_eq!(outcome(DRAGDROP_S_DROP, DROPEFFECT_COPY, SourceEnd::Released), DragOutcome::Copied);
+        assert_eq!(outcome(DRAGDROP_S_DROP, DROPEFFECT_MOVE, SourceEnd::Released), DragOutcome::Moved);
+        assert_eq!(outcome(DRAGDROP_S_DROP, DROPEFFECT_LINK, SourceEnd::Released), DragOutcome::Linked);
+        // Target accepted in DragOver, then declined in Drop (DROPEFFECT_NONE).
+        assert_eq!(outcome(DRAGDROP_S_DROP, DROPEFFECT_NONE, SourceEnd::Released), DragOutcome::NotAccepted);
+        // Released where no target accepted: OLE returns DRAGDROP_S_CANCEL after QueryContinueDrag returned DRAGDROP_S_DROP.
+        assert_eq!(outcome(DRAGDROP_S_CANCEL, DROPEFFECT_NONE, SourceEnd::Released), DragOutcome::NotAccepted);
+        // User pressed Escape: QueryContinueDrag saw escape and returned DRAGDROP_S_CANCEL.
+        assert_eq!(outcome(DRAGDROP_S_CANCEL, DROPEFFECT_NONE, SourceEnd::Escaped), DragOutcome::Escaped);
+        // OLE aborted without Escape or button release (e.g. capture loss / WM_CANCELMODE).
+        assert_eq!(outcome(DRAGDROP_S_CANCEL, DROPEFFECT_NONE, SourceEnd::None), DragOutcome::Cancelled);
+        // Unexpected OLE error HRESULT always maps to Cancelled.
+        let err = windows::Win32::Foundation::E_UNEXPECTED;
+        assert_eq!(outcome(err, DROPEFFECT_NONE, SourceEnd::Released), DragOutcome::Cancelled);
+        assert_eq!(outcome(err, DROPEFFECT_NONE, SourceEnd::Escaped), DragOutcome::Cancelled);
+    }
 }

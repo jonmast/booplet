@@ -4,17 +4,19 @@
 //! anything that didn't move with the content).
 //!
 //! A tile counts as moved only if what draws there is, instance for instance and in order,
-//! what drew `dy` rows away last frame: each the same bytes but for its rect's y moved by `dy`
-//! (and its clip's, or a clip that stayed put and is whole over both places), or the same bytes
-//! where it paints one colour over both places. Every position the shading reads is relative to
-//! the instance's rect, so those draw the same pixels `dy` rows away.
+//! what drew `dy` rows away last frame: each the same bytes but for every point it places moved
+//! by `dy` (`Instance::translate_geometry`: its rect, and a segment's ends, a wrapped image's
+//! placement, an outline glyph's pen, a hole's centre), and its clip's, or a clip that stayed
+//! put and is whole over both places; or the same bytes where it paints one colour over both
+//! places. Those draw the same pixels `dy` rows away.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use super::Scene;
-use super::bin::{Bins, Show, Solid, TILE_H, TILE_W, covers, interior};
-use super::shade::{Clip, has_sides};
-use crate::render::{Instance, KIND_LAYER, KIND_LAYER_END};
+use super::bin::{Bins, Show, Solid, TILE_H, TILE_W, covers, cut, interior};
+use super::shade::{Clip, has_sides, is_slanted};
+use crate::render::instance::shader_consts;
+use crate::render::{INSTANCE_WORDS, Instance, Kind, word};
 
 /// What the last frame drew, kept for the next frame's comparison.
 pub(super) struct Prev {
@@ -30,34 +32,36 @@ pub(super) struct Shift {
     pub clean: Vec<bool>,
 }
 
-/// Words of an instance (as 32 `u32`s) that move with it: its rect's y and its clip's y edges.
-const RECT_Y: usize = 1;
-const CLIP_Y0: usize = 25;
-const CLIP_Y1: usize = 27;
+fn words(i: &Instance) -> &[u32; INSTANCE_WORDS] { bytemuck::cast_ref(i) }
 
-fn words(i: &Instance) -> &[u32; 32] { bytemuck::cast_ref(i) }
-
-/// An instance's bytes with what moves with it left out.
+/// An instance's bytes with every y-coordinate moved by a vertical scroll left out.
 fn key(i: &Instance) -> u64 {
+    let skip = (1u32 << word::RECT_Y) | (1u32 << word::CLIP_Y0) | (1u32 << word::CLIP_Y1) | i.points().y_words_mask();
     let mut h = 0u64;
     for (k, &w) in words(i).iter().enumerate() {
-        if k == RECT_Y || k == CLIP_Y0 || k == CLIP_Y1 { continue; }
+        if (skip >> k) & 1 != 0 { continue; }
         h = (h.rotate_left(5) ^ u64::from(w)).wrapping_mul(0x517c_c1b7_2722_0a95);
     }
     h
 }
 
-/// Kinds whose every position is relative to their rect (segments and triangles hold absolute
-/// points, so they never count as moved).
-fn movable(kind: f32) -> bool {
-    matches!(kind as u32, 0 | 1 | 2 | 3 | 4 | 7 | 8 | 9 | 10 | 11)
+/// Kinds that draw the same pixels when every point they place moves (an effect slot or a
+/// backdrop blur draws what's under it, which doesn't).
+fn movable(kind: Option<Kind>) -> bool {
+    match kind {
+        Some(
+            Kind::Rect | Kind::Shadow | Kind::Glyph | Kind::Inset | Kind::Gradient | Kind::Segment | Kind::Triangle
+            | Kind::Image | Kind::Layer | Kind::LayerEnd | Kind::Dashed | Kind::Radial,
+        ) => true,
+        Some(Kind::Effect | Kind::BackdropBlur) | None => false,
+    }
 }
 
 /// The shift that explains this frame, if one does: the whole-pixel `dy` most of the moved
 /// instances agree on, inside the clip they share.
 pub(super) fn plan(prev: &Prev, scene: &Scene<'_>, bins: &Bins, exec: &dyn super::raster::Exec) -> Option<Shift> {
     let old = &prev.instances;
-    let voter = |i: &Instance| i.params[1] == crate::render::KIND_GLYPH || i.params[1] == crate::render::KIND_RECT;
+    let voter = |i: &Instance| matches!(i.kind(), Some(Kind::Glyph | Kind::Rect));
     // The old voters by key, sorted: those with one key are a run.
     let mut by_key: Vec<(u64, u32)> = old.iter().enumerate().filter(|(_, i)| voter(i)).map(|(m, i)| (key(i), m as u32)).collect();
     by_key.sort_unstable();
@@ -68,8 +72,13 @@ pub(super) fn plan(prev: &Prev, scene: &Scene<'_>, bins: &Bins, exec: &dyn super
         let at = by_key.partition_point(|e| e.0 < k);
         // One vote each, for the smallest move that explains it: repeated glyphs (a column of
         // the same letter in code) match other lines too, and staying put (0) beats them.
-        let dy = by_key[at..].iter().take_while(|e| e.0 == k).map(|e| &old[e.1 as usize]).filter(|o| i.clip == o.clip).map(|o| i.rect[1] - o.rect[1])
-            .filter(|dy| dy.fract() == 0.0 && dy.abs() < scene.size.1 as f32).min_by(|a, b| a.abs().total_cmp(&b.abs()));
+        let dy = by_key[at..].iter().take_while(|e| e.0 == k).map(|e| &old[e.1 as usize])
+            .filter(|o| i.clip == o.clip)
+            .filter_map(|o| {
+                let dy = i.rect[1] - o.rect[1];
+                (dy.fract() == 0.0 && dy.abs() < scene.size.1 as f32 && moved_by(i, o, dy as i32)).then_some(dy)
+            })
+            .min_by(|a, b| a.abs().total_cmp(&b.abs()));
         let Some(dy) = dy else { continue };
         let vote = (dy as i32, i.clip.map(f32::to_bits));
         match votes.iter_mut().find(|v| v.0 == vote) {
@@ -135,7 +144,23 @@ fn tile_moved(prev: &Prev, scene: &Scene<'_>, bins: &Bins, t: usize, r: [u32; 4]
         if reaches(m) { return Some(m); }
     });
     let both = [r[0] as f32, r[1].min(back[1] as u32) as f32, r[2] as f32, r[3].max(back[3] as u32) as f32];
-    bins.tile(t).iter().all(|&n| olds.next().is_some_and(|m| same(scene, bins, prev, n, m, dy, both))) && olds.next().is_none()
+    let tile = [r[0] as i32, r[1] as i32, r[2] as i32, r[3] as i32];
+    let matches = |n: u32, m: u32| {
+        let new_r = cut(bins.bounds[n as usize], tile);
+        let old_r = cut(prev.bins.bounds[m as usize], back);
+        new_r == [old_r[0], old_r[1] + dy, old_r[2], old_r[3] + dy] && same(scene, bins, prev, n, m, dy, both)
+    };
+    let mut news = bins.tile(t).iter().copied();
+    // When tile `t` starts with an opaque box covering all of `r`, `Bins` culled everything
+    // before it; if `back` straddles an old tile that box didn't cover whole, `olds` still
+    // carries those occluded instances ahead of it, so skip to the matching opaque box in `TOP`.
+    if bins.covered[t] {
+        let Some(n0) = news.next() else { return false };
+        if !olds.any(|m| prev.bins.within[m as usize] == super::bin::TOP && matches(n0, m)) {
+            return false;
+        }
+    }
+    news.all(|n| olds.next().is_some_and(|m| matches(n, m))) && olds.next().is_none()
 }
 
 /// Whether new instance `n` draws over the tile what old instance `m` drew `dy` rows back:
@@ -143,14 +168,16 @@ fn tile_moved(prev: &Prev, scene: &Scene<'_>, bins: &Bins, t: usize, r: [u32; 4]
 fn same(scene: &Scene<'_>, bins: &Bins, prev: &Prev, n: u32, m: u32, dy: i32, both: [f32; 4]) -> bool {
     let (a, b) = (&scene.instances[n as usize], &prev.instances[m as usize]);
     let (wa, wb) = (words(a), words(b));
-    if !movable(a.params[1]) { return false; }
-    let marker = a.params[1] == KIND_LAYER || a.params[1] == KIND_LAYER_END;
+    let kind = a.kind();
+    if !movable(kind) { return false; }
+    let marker = matches!(kind, Some(Kind::Layer | Kind::LayerEnd));
+    // A turned layer's end draws its contents turned, which moving rows doesn't follow.
+    if marker && bins.scope.get(&n).is_some_and(|&p| bins.layers[p as usize].turn.is_some()) { return false; }
     if wa == wb {
         // In place: it must look the same everywhere it reaches over both.
         return if marker { layer_same(bins, prev, n, m, 0) && layer_covers(scene, bins, n, both) } else { flat_over(a, both) || rows_alike(a, both) };
     }
-    let rest = (0..32).all(|k| k == RECT_Y || k == CLIP_Y0 || k == CLIP_Y1 || wa[k] == wb[k]);
-    if !rest || a.rect[1] != b.rect[1] + dy as f32 { return false; }
+    if !moved_by(a, b, dy) { return false; }
     // Its clip moved with it, or stayed put and cuts every row over both places alike.
     let clip_moved = a.clip[1] == b.clip[1] + dy as f32 && a.clip[3] == b.clip[3] + dy as f32;
     let clip_kept = a.clip[1] == b.clip[1] && a.clip[3] == b.clip[3] && clip_rows_alike(&Clip::of(a), both);
@@ -158,11 +185,22 @@ fn same(scene: &Scene<'_>, bins: &Bins, prev: &Prev, n: u32, m: u32, dy: i32, bo
     !marker || layer_same(bins, prev, n, m, dy)
 }
 
+/// Whether `a` is `b` with every point it places moved down `dy` rows (its clip aside), bit
+/// for bit.
+fn moved_by(a: &Instance, b: &Instance, dy: i32) -> bool {
+    let mut shifted = *b;
+    shifted.translate_geometry(0.0, dy as f32);
+    let (wa, ws) = (words(a), words(&shifted));
+    a.rect[1] == b.rect[1] + dy as f32 && (0..INSTANCE_WORDS).all(|k| k == word::CLIP_Y0 || k == word::CLIP_Y1 || wa[k] == ws[k])
+}
+
 /// Whether the layer plans of markers `n` (new) and `m` (old) are the same `dy` rows apart.
 fn layer_same(bins: &Bins, prev: &Prev, n: u32, m: u32, dy: i32) -> bool {
     let (Some(&p), Some(&q)) = (bins.scope.get(&n), prev.bins.scope.get(&m)) else { return false };
     let (l, o) = (&bins.layers[p as usize], &prev.bins.layers[q as usize]);
-    l.show == o.show && l.additive == o.additive && l.hole == o.hole
+    // A hole moves with its layer (`Instance::points`).
+    let hole = if o.hole[3] > 0.0 { [o.hole[0], o.hole[1] + dy as f32, o.hole[2], o.hole[3]] } else { o.hole };
+    l.show == o.show && l.additive == o.additive && l.hole == hole
         && l.bounds == [o.bounds[0], o.bounds[1] + dy, o.bounds[2], o.bounds[3] + dy]
 }
 
@@ -184,16 +222,20 @@ fn rows_alike(i: &Instance, r: [f32; 4]) -> bool {
     let (top, bottom) = (r[1] + 0.5, r[3] - 0.5);
     let middle = |margin: f32| top >= i.rect[1] + margin && bottom <= i.rect[1] + i.rect[3] - margin;
     let reach = i.radii.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    let alike = match i.params[1] as u32 {
+    let alike = match i.kind() {
         // `sd_rounded` there is `|x| - half width`, or deep inside past the border's reach.
-        0 => !has_sides(i) && middle(reach + 4.0 * (i.params[0].max(0.0) + i.params[2].max(0.5)) + 4.0),
+        Some(Kind::Rect) => !has_sides(i) && !is_slanted(i) && middle(reach + 4.0 * (i.params[0].max(0.0) + i.params[2].max(shader_consts::SOFT_MIN)) + 4.0),
         // `shadow_row`'s samples and its interior test are the same on every row there.
-        1 => i.uv[2] <= 0.0 && {
+        Some(Kind::Shadow) => i.uv[2] <= 0.0 && {
             let half = [i.rect[2] * 0.5, i.rect[3] * 0.5];
-            let corner = i.radii[0].abs().min(half[0].min(half[1]));
-            middle(corner + 6.0 * i.params[2].max(0.01) + 1.0)
+            let corner = reach.min(half[0].min(half[1]));
+            middle(corner + shader_consts::SHADOW_INSIDE_SIGMA * i.params[2].max(shader_consts::SHADOW_MIN_SIGMA) + 1.0)
         },
-        _ => false,
+        Some(
+            Kind::Glyph | Kind::Inset | Kind::Gradient | Kind::Segment | Kind::Triangle
+            | Kind::Image | Kind::Layer | Kind::LayerEnd | Kind::Dashed | Kind::Radial
+            | Kind::Effect | Kind::BackdropBlur,
+        ) | None => false,
     };
     alike && clip_rows_alike(&Clip::of(i), r)
 }
@@ -212,5 +254,9 @@ fn clip_rows_alike(c: &Clip, r: [f32; 4]) -> bool {
 
 /// Whether a box in place paints one colour over all of `r`.
 fn flat_over(i: &Instance, r: [f32; 4]) -> bool {
-    i.params[1] == crate::render::KIND_RECT && interior(i).is_some_and(|s| covers(Some(&s), &Clip::of(i), r))
+    i.kind() == Some(Kind::Rect) && interior(i).is_some_and(|s| covers(Some(&s), &Clip::of(i), r))
 }
+
+#[cfg(test)]
+#[path = "scroll_tests.rs"]
+mod tests;

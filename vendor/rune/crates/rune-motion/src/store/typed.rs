@@ -100,20 +100,21 @@ impl AnimationStore {
                 for i in 0..n {
                     let l = l0 + i;
                     let (x, v) = (cur[i], vel[i]);
+                    // Bounds given the wrong way round still mean the range between them.
+                    let (lo, hi) = (lo[i].min(hi[i]), lo[i].max(hi[i]));
                     self.cancel_pending(l);
-                    if x < lo[i] || x > hi[i] {
-                        let bound = x.clamp(lo[i], hi[i]);
+                    if x < lo || x > hi {
+                        let bound = x.max(lo).min(hi);
                         self.start_lane(l, now, bound, Curve::Spring(spring), Blend::Merge, Some(v), eps);
                         continue;
                     }
                     let proj = x + v / k;
                     self.start_lane(l, now, x, Curve::Decay(decay), Blend::Merge, Some(v), eps);
-                    let bound = if proj > hi[i] { Some(hi[i]) } else if proj < lo[i] { Some(lo[i]) } else { None };
+                    let bound = if proj > hi { Some(hi) } else if proj < lo { Some(lo) } else { None };
                     if let Some(b) = bound {
-                        // x + (v/k)(1 − e^{−kτ}) = b  →  τ = −ln(1 − (b − x)k/v) / k
-                        let tau = -((1.0 - (b - x) * k / v) as f64).ln() / k as f64;
+                        let tau = decay_reaches(x, v, b, k, eps.pos);
                         self.push_pending(l, Pending {
-                            at: now + tau.max(0.0),
+                            at: now + tau,
                             target: b,
                             velocity: f32::NAN,
                             curve: Curve::Spring(spring),
@@ -183,6 +184,41 @@ impl AnimationStore {
 
     pub fn is_animating<T>(&self, node: NodeId, prop: Prop<T>) -> bool {
         self.index.get(&(node.0, prop.id.0)).is_some_and(|&t| self.t_slot[t as usize] != NONE)
+    }
+
+    /// True when `prop` on `node` is actively moving now (not settled, frozen on a stopped clock,
+    /// or waiting on a delayed start).
+    pub fn is_moving<T>(&self, node: NodeId, prop: Prop<T>) -> bool {
+        self.index.get(&(node.0, prop.id.0)).is_some_and(|&t| {
+            let t = t as usize;
+            self.t_slot[t] != NONE && matches!(self.mode(t), tracks::Mode::Moving | tracks::Mode::Due)
+        })
+    }
+
+    /// True when lane `lane` of `prop` on `node` is currently animating (running, stacked or
+    /// waiting on a delayed start). Out-of-range lanes return `false`.
+    pub fn is_lane_animating<T>(&self, node: NodeId, prop: Prop<T>, lane: usize) -> bool {
+        let Some(&t) = self.index.get(&(node.0, prop.id.0)) else { return false };
+        let t = t as usize;
+        if self.t_slot[t] == NONE || lane >= self.t_n[t] as usize {
+            return false;
+        }
+        let l = self.t_lane0[t] as usize + lane;
+        if self.l_pending[l] != NONE {
+            return true;
+        }
+        let now = self.time_of(t);
+        if self.l_layer[l].kind != Kind::Rest && self.l_layer[l].end > now {
+            return true;
+        }
+        let mut m = self.l_more[l];
+        while m != NONE {
+            if self.extra[m as usize].layer.end > now {
+                return true;
+            }
+            m = self.extra[m as usize].next;
+        }
+        false
     }
 
     /// True when any property track on `node` is currently active.
@@ -283,4 +319,17 @@ impl AnimationStore {
             }
         }
     }
+}
+
+/// When a decay from `x` at `v` (rate `k`) reaches `b`, short of where it stops:
+/// x + (v/k)(1 − e^{−kτ}) = b, so τ = −ln(1 − (b − x)k/v) / k. With `b` within rounding of the stop,
+/// f32 can leave the log nothing finite or a remainder of noise; the decay hands over by the time
+/// it settles within `eps` of the stop, ln(|v| / (k·eps)) / k, which is then within `eps` of `b`.
+/// Always finite and not negative.
+fn decay_reaches(x: f32, v: f32, b: f32, k: f32, eps: f32) -> f64 {
+    let settles = (v.abs() as f64 / (k as f64 * eps as f64)).ln() / k as f64;
+    let arg = 1.0 - (b - x) * k / v;
+    let reaches = if arg > 0.0 && arg.is_finite() { -(arg as f64).ln() / k as f64 } else { f64::INFINITY };
+    let tau = reaches.min(settles);
+    if tau.is_finite() { tau.max(0.0) } else { 0.0 }
 }

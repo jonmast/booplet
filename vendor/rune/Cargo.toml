@@ -2,28 +2,43 @@
 #
 # This is NOT a workspace of this repository: booplet's root `Cargo.toml` excludes
 # `vendor/`, and its `rune` dependency and `[patch.crates-io]` entries point into this tree by
-# path. The file exists so the vendored Rune crates, which inherit `edition`, `license` and
-# `[lints]` from Rune's own workspace (`edition.workspace = true`, `[lints] workspace = true`),
-# can be built unchanged. It mirrors upstream's root manifest at the rev in `../REV`: only the
-# members and the patch table are trimmed (the patch table lives at booplet's root, because
-# a `[patch]` only applies from the workspace being built).
+# path. The file exists so the vendored Rune crates, which inherit `edition`, `license`,
+# `[lints]` and their dependency versions from Rune's own workspace (`edition.workspace = true`,
+# `foo = { workspace = true }`, `[lints] workspace = true`), can be built unchanged. It mirrors
+# upstream's root manifest at the rev in `../REV`: the members, the internal entries of
+# `[workspace.dependencies]` (only the vendored crates are kept) and the patch table are
+# trimmed (the patch table lives at booplet's root, because a `[patch]` only applies from the
+# workspace being built); `[workspace.package]`, the external `[workspace.dependencies]` and
+# `[workspace.lints]` are verbatim.
 #
 # Do not edit the vendored sources. To bump, follow "Bumping Rune" in `../README.md`.
 [workspace]
 resolver = "3"
 members = [
+    "crates/procwatch",
     "crates/rune",
+    "crates/rune-core",
+    "crates/rune-edit",
+    "crates/rune-gpu",
+    "crates/rune-image",
+    "crates/rune-justify",
+    "crates/rune-media",
     "crates/rune-motion",
+    "crates/rune-spell",
     "crates/rune-staging",
     "crates/rune-taffy",
-    "crates/procwatch",
+    "crates/rune-text",
 ]
 # Upstream excludes its patched third-party crates from its workspace too; they are consumed
 # through the patch table at the root of whatever builds Rune (here: booplet's Cargo.toml).
 exclude = [
+    "vendor/accesskit_atspi_common",
     "vendor/accesskit_macos",
+    "vendor/accesskit_unix",
     "vendor/accesskit_windows",
+    "vendor/naga",
     "vendor/parley_engine",
+    "vendor/sctk-adwaita",
     "vendor/tiny-skia-path",
     "vendor/wgpu-hal",
     "vendor/winit",
@@ -34,24 +49,86 @@ exclude = [
 edition = "2024"
 license = "MIT"
 
+# From upstream `Cargo.toml` `[workspace.dependencies]`: internal entries trimmed to the
+# vendored crates, external entries verbatim.
+[workspace.dependencies]
+# Internal workspace crates.
+procwatch = { path = "crates/procwatch" }
+rune = { path = "crates/rune", default-features = false }
+rune-core = { path = "crates/rune-core" }
+rune-edit = { path = "crates/rune-edit" }
+rune-gpu = { path = "crates/rune-gpu", default-features = false }
+rune-image = { path = "crates/rune-image", default-features = false }
+rune-media = { path = "crates/rune-media", default-features = false }
+rune-justify = { path = "crates/rune-justify" }
+rune-motion = { path = "crates/rune-motion" }
+rune-spell = { path = "crates/rune-spell", default-features = false }
+rune-staging = { path = "crates/rune-staging" }
+rune-taffy = { path = "crates/rune-taffy" }
+rune-text = { path = "crates/rune-text", default-features = false }
+
+# Shared external crates.
+blake3 = "1"
+block2 = "0.6"
+bytemuck = { version = "1.25", features = ["derive"] }
+half = "2"
+image = { version = "0.25", default-features = false }
+jpeg-decoder = { version = "0.3", default-features = false }
+js-sys = "0.3"
+libc = "0.2"
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+moxcms = "0.8"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false }
+objc2-core-foundation = { version = "0.3", default-features = false }
+objc2-core-graphics = { version = "0.3", default-features = false }
+objc2-core-video = { version = "0.3", default-features = false }
+objc2-foundation = { version = "0.3", default-features = false }
+objc2-metal = { version = "0.3", default-features = false }
+parley = { version = "0.12", default-features = false }
+parley_engine = { version = "0.12", default-features = false }
+png = "0.18"
+pollster = "1"
+psychoscript = { git = "https://github.com/anomalyco/psychoscript", rev = "9586ffb408eb21b8a6181c5296aa4acb6b5ec8f7", default-features = false }
+resvg = { version = "0.45", default-features = false }
+rustc-hash = "2"
+serde = "1"
+serde_json = "1"
+skrifa = "0.44"
+taffy = { version = "0.15", default-features = false }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+unicode-segmentation = "1.13"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+wasmi = { version = "1.1", default-features = false }
+web-sys = "0.3"
+wgpu = { version = "~30.0.1", default-features = false }
+wgpu-naga-bridge = "~30.0.1"
+windows = "0.62"
+windows-core = "0.62"
+windows-sys = "0.61"
+winit = { version = "0.30.13", default-features = false }
+zeno = "0.3.3"
+zeroize = "1.8"
+
 # Verbatim from upstream `Cargo.toml` `[workspace.lints]`.
 [workspace.lints.rust]
 # shared-lints begin
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 # shared-lints end
-unsafe_code = "allow" # shared: forbid; GPU and FFI code needs unsafe
+unsafe_code = "deny" # pure-Rust crates use #![forbid(unsafe_code)]; FFI/SIMD leaf modules opt in locally
 
 [workspace.lints.clippy]
 # shared-lints begin
 await_holding_lock = "deny"
 await_holding_refcell_ref = "deny"
 dbg_macro = "deny"
+disallowed_methods = "deny"
 disallowed_types = "deny"
 expect_used = "warn"
+let_underscore_must_use = "deny"
 todo = "warn"
+undocumented_unsafe_blocks = "deny"
 unwrap_used = "warn"
 # shared-lints end
-undocumented_unsafe_blocks = "warn" # shared: deny; errors left
-let_underscore_must_use = "warn" # shared: deny; errors left
-disallowed_methods = "warn" # shared: deny; errors left

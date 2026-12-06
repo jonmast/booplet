@@ -13,8 +13,7 @@ pub(super) struct FillPass {
     /// `projection` for each page height, copied in before each page's pass.
     projections: wgpu::Buffer,
     bind: wgpu::BindGroup,
-    instances: wgpu::Buffer,
-    capacity: usize,
+    instances: rune_staging::GrowBuffer,
 }
 
 /// What a fill pass binds besides its own buffers.
@@ -26,28 +25,21 @@ pub(super) struct FillBindings<'a> {
 }
 
 impl FillPass {
+    pub(super) fn build_pipeline(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &dxbc::Shaders) -> wgpu::RenderPipeline {
+        super::pipelines::fullscreen::fullscreen_pipeline(
+            device,
+            super::pipelines::fullscreen::FullscreenPipeline::new(
+                "atlas fill", layout, &shader.vertex, &shader.fragment, wgpu::TextureFormat::R8Unorm,
+            ).uber(&[Some(metallib::uber_vertex_layout())], metallib::uber_primitive()),
+        )
+    }
+
     pub(super) fn new(device: &wgpu::Device, layout: &wgpu::PipelineLayout, shader: &dxbc::Shaders, bindings: FillBindings<'_>) -> FillPass {
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("atlas fill"),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module: &shader.vertex,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[Some(metallib::uber_vertex_layout())],
-            },
-            primitive: metallib::uber_primitive(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader.fragment,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::R8Unorm, blend: None, write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = Self::build_pipeline(device, layout, shader);
+        Self::from_pipeline(device, pipeline, bindings)
+    }
+
+    pub(super) fn from_pipeline(device: &wgpu::Device, pipeline: wgpu::RenderPipeline, bindings: FillBindings<'_>) -> FillPass {
         let projection = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("atlas fill projection"), size: 16, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false,
         });
@@ -63,8 +55,19 @@ impl FillPass {
         }
         projections.unmap();
         let bind = Self::bind(device, &bindings, &projection);
-        let capacity = 64;
-        FillPass { pipeline, projection, projections, bind, instances: Renderer::instance_buffer(device, capacity), capacity }
+        let instances = rune_staging::GrowBuffer::new(
+            device,
+            "instances",
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            std::mem::size_of::<Instance>(),
+            64,
+            0,
+        );
+        FillPass { pipeline, projection, projections, bind, instances }
+    }
+
+    pub(super) fn pipeline(&self) -> &wgpu::RenderPipeline {
+        &self.pipeline
     }
 
     fn bind(device: &wgpu::Device, b: &FillBindings<'_>, projection: &wgpu::Buffer) -> wgpu::BindGroup {
@@ -80,12 +83,9 @@ impl FillPass {
     /// instance range each page draws.
     fn stage(&mut self, device: &wgpu::Device, staging: &rune_staging::Staging, pages: &[(usize, Vec<QueuedFill>)]) -> Vec<(usize, std::ops::Range<u32>)> {
         let count: usize = pages.iter().map(|(_, f)| f.len()).sum();
-        if count > self.capacity {
-            self.capacity = count.next_power_of_two();
-            self.instances = Renderer::instance_buffer(device, self.capacity);
-        }
+        self.instances.ensure(device, count);
         let instances: Vec<Instance> = pages.iter().flat_map(|(_, fills)| fills.iter().map(instance)).collect();
-        staging.write_buffer(&self.instances, 0, bytemuck::cast_slice(&instances));
+        staging.write_buffer(self.instances.buffer(), 0, bytemuck::cast_slice(&instances));
         let mut first = 0u32;
         pages.iter().map(|(page, fills)| {
             let last = first + fills.len() as u32;
@@ -194,6 +194,7 @@ impl Renderer {
     pub(super) fn encode_fills(&self, encoder: &mut wgpu::CommandEncoder) {
         let Some(pending) = self.fills.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
         let variant::Uber::Windfoil { fill, .. } = &self.uber else { return };
+        let _glyph_atlas = crate::frame::stage::StageGuard::enter(crate::frame::stage::FrameStage::GlyphAtlas);
         let pages: Vec<(&wgpu::Texture, std::ops::Range<u32>)> = pending.pages.iter().filter_map(|(page, range)| {
             let texture = if *page == 0 { Some(&self.atlas) } else { self.atlas_pages.get(page - 1).map(|p| &p.0) };
             texture.map(|t| (t, range.clone()))
@@ -238,9 +239,11 @@ impl Renderer {
             let mut encoder = device.create_command_encoder(&Default::default());
             encoder.copy_texture_to_buffer(texture.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &buffer, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ATLAS_SIZE), rows_per_image: Some(rows) } }, wgpu::Extent3d { width: ATLAS_SIZE, height: rows, depth_or_array_layers: 1 });
             queue.submit([encoder.finish()]);
+            // A callback never panics: one that did while a failed wait unwinds (wgpu aborts the map
+            // then) would abort the process. A failed map shows as `get_mapped_range`'s error.
             let slice = buffer.slice(..);
-            slice.map_async(wgpu::MapMode::Read, |r| r.expect("map fill drift"));
-            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            slice.map_async(wgpu::MapMode::Read, |_| {});
+            rune_gpu::health::poll(device, wgpu::PollType::wait_indefinitely()).expect("poll");
             let out = slice.get_mapped_range().expect("mapped").to_vec();
             buffer.unmap();
             out

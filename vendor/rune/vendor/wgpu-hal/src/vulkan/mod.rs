@@ -167,6 +167,13 @@ pub struct InstanceShared {
     memory_budget_thresholds: wgt::MemoryBudgetThresholds,
     debug_utils: Option<DebugUtils>,
     get_physical_device_properties: Option<khr::get_physical_device_properties2::Instance>,
+    /// Rune: ICD libraries opened with `RTLD_NODELETE` for `VK_LUNARG_direct_driver_loading`.
+    /// `InstanceShared::drop` destroys `raw` (`vkDestroyInstance`) before any field drops;
+    /// declaring `_direct_drivers` before `entry` then releases our handle while `libvulkan.so`
+    /// is still open, and `RTLD_NODELETE` prevents `dlclose` from unmapping driver code or
+    /// running `.fini_array` destructors while the loader or another thread could still use it.
+    #[cfg(target_os = "linux")]
+    _direct_drivers: Vec<libloading::Library>,
     entry: ash::Entry,
     has_nv_optimus: bool,
     android_sdk_version: u32,
@@ -192,6 +199,8 @@ impl fmt::Debug for InstanceShared {
             memory_budget_thresholds,
             debug_utils: _,
             get_physical_device_properties: _,
+            #[cfg(target_os = "linux")]
+            _direct_drivers: _,
             entry: _,
             has_nv_optimus,
             android_sdk_version,
@@ -275,6 +284,30 @@ impl Surface {
             .expect("Surface should have a native Vulkan swapchain")
             .set_next_present_time(present_timing);
     }
+
+    /// Rune: the only rectangles the next present changed, in the swap chain's pixels
+    /// (`[left, top, right, bottom]` each). Empty means the whole surface. Ignored when the
+    /// surface is unconfigured, not a native Vulkan swap chain, or the device did not enable
+    /// `VK_KHR_incremental_present`. Cleared by present, acquire or discard.
+    pub fn set_present_rects(&self, rects: &[[i32; 4]]) {
+        let mut swapchain = self.swapchain.write();
+        if let Some(sc) = swapchain
+            .as_mut()
+            .and_then(|sc| sc.as_any_mut().downcast_mut::<swapchain::NativeSwapchain>())
+        {
+            sc.set_present_rects(rects);
+        }
+    }
+
+    /// Rune: whether this surface's active swap chain can forward partial present rectangles via
+    /// `VK_KHR_incremental_present`.
+    pub fn presents_rects(&self) -> bool {
+        let swapchain = self.swapchain.read();
+        swapchain
+            .as_ref()
+            .and_then(|sc| sc.as_any().downcast_ref::<swapchain::NativeSwapchain>())
+            .is_some_and(swapchain::NativeSwapchain::presents_rects)
+    }
 }
 
 #[derive(Debug)]
@@ -323,6 +356,9 @@ struct DeviceExtensionFunctions {
     debug_utils: Option<ext::debug_utils::Device>,
     draw_indirect_count: Option<khr::draw_indirect_count::Device>,
     timeline_semaphore: Option<ExtensionFn<khr::timeline_semaphore::Device>>,
+    /// Rune: `vkTrimCommandPool` from `VK_KHR_maintenance1` or core Vulkan 1.1
+    /// (gfx-rs/wgpu#10880).
+    maintenance1: Option<ExtensionFn<khr::maintenance1::Device>>,
     ray_tracing: Option<RayTracingDeviceExtensionFunctions>,
     ray_tracing_pipelines: Option<khr::ray_tracing_pipeline::Device>,
     mesh_shading: Option<ext::mesh_shader::Device>,

@@ -428,14 +428,29 @@ pub trait EventLoopBuilderExtMacOS {
     /// ```
     fn with_default_menu(&mut self, enable: bool) -> &mut Self;
 
-    /// Used to prevent the application from automatically activating when launched if
-    /// another application is already active.
+    /// Used to prevent the application from automatically activating when launched.
     ///
     /// The default behavior is to ignore other applications and activate when launched.
+    /// When set to `false`, `applicationDidFinishLaunching:` skips both
+    /// `window_activation_hack` and `activateIgnoringOtherApps:`.
     fn with_activate_ignoring_other_apps(&mut self, ignore: bool) -> &mut Self;
+
+    /// Whether a bundled app with no activation policy of its own gets `NewEvents(Init)` and
+    /// `Resumed` in `applicationWillFinishLaunching:` instead of `applicationDidFinishLaunching:`,
+    /// so its first window is made and drawn before AppKit's own launch work, not after it.
+    /// Activation still waits for `applicationDidFinishLaunching:`.
+    ///
+    /// Off by default.
+    fn with_init_before_finish_launching(&mut self, early: bool) -> &mut Self;
 }
 
 impl<T> EventLoopBuilderExtMacOS for EventLoopBuilder<T> {
+    #[inline]
+    fn with_init_before_finish_launching(&mut self, early: bool) -> &mut Self {
+        self.platform_specific.init_before_finish_launching = early;
+        self
+    }
+
     #[inline]
     fn with_activation_policy(&mut self, activation_policy: ActivationPolicy) -> &mut Self {
         self.platform_specific.activation_policy = Some(activation_policy);
@@ -530,6 +545,15 @@ pub enum OptionAsAlt {
     None,
 }
 
+/// Rune: the default menu `with_default_menu` installs before the init events, for an app that
+/// turned it off there to install it later in the same launch (after its first window's first
+/// frame). On the main thread; elsewhere it does nothing.
+pub fn install_default_menu() {
+    if let Some(mtm) = objc2_foundation::MainThreadMarker::new() {
+        crate::platform_impl::menu::initialize(&objc2_app_kit::NSApplication::sharedApplication(mtm));
+    }
+}
+
 /// Rune: the focused field's text around its selection (the selection a byte range of it), which
 /// the input method reads through `selectedRange` and `attributedSubstringForProposedRange:` to
 /// convert committed text again; `None` when nothing takes text.
@@ -550,4 +574,11 @@ pub fn take_ime_clauses(preedit: &str) -> Vec<(std::ops::Range<usize>, bool)> {
 /// replaces, once.
 pub fn take_ime_replacement() -> Option<std::ops::Range<usize>> {
     crate::platform_impl::ime_text::REPLACEMENT.with_borrow_mut(|r| r.take())
+}
+
+/// Rune: whether AppKit's current `NSEvent` is the mouse-down event it just asked
+/// `WinitView::acceptsFirstMouse:` about (i.e. a click that brought an inactive window forward).
+/// Returns `false` off the main thread or for any other event.
+pub fn current_event_is_first_mouse() -> bool {
+    crate::platform_impl::current_event_is_first_mouse()
 }

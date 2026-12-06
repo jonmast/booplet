@@ -50,6 +50,48 @@ pub(crate) struct Layer {
 /// Longest any single layer may run before it is considered settled.
 const MAX_SETTLE: f64 = 120.0;
 
+/// Computes `(effective_duration, next_origin)` for a [`crate::Blend::Proportional`] tween
+/// retarget, matching CSS Transitions' reversing shortening factor.
+///
+/// When `in_flight` and heading back toward `origin` (`target == origin` or `target - x` opposes
+/// `old_target - origin`), scales `duration` by `(|target - x| / |old_target - origin|).clamp(0, 1)`.
+/// Flips `origin` to `old_target` when shortened or returning exactly to `origin` so repeated
+/// mid-flight flips keep the full endpoint span; otherwise resets `origin` to `x`.
+pub(crate) fn proportional_tween(
+    duration: f32,
+    in_flight: bool,
+    origin: f32,
+    old_target: f32,
+    x: f32,
+    target: f32,
+) -> (f32, f32) {
+    if duration <= 0.0 || duration.is_nan() {
+        return (0.0, target);
+    }
+    if in_flight {
+        let old_span = f64::from(old_target) - f64::from(origin);
+        if old_span != 0.0 && old_span.is_finite() {
+            let new_delta = f64::from(target) - f64::from(x);
+            let exact_reverse = target == origin;
+            let opposes = (old_span > 0.0 && new_delta < 0.0) || (old_span < 0.0 && new_delta > 0.0);
+            if exact_reverse || opposes {
+                let ratio = new_delta.abs() / old_span.abs();
+                if ratio.is_finite() {
+                    if ratio < 1.0 {
+                        let frac = ratio.max(0.0) as f32;
+                        let scaled = if frac == 0.0 { 0.0 } else { duration * frac };
+                        return (scaled, old_target);
+                    }
+                    if exact_reverse {
+                        return (duration, old_target);
+                    }
+                }
+            }
+        }
+    }
+    (duration, x)
+}
+
 impl Layer {
     pub const REST: Layer =
         Layer { t0: 0.0, end: f64::NEG_INFINITY, c: [0.0; 6], kind: Kind::Rest, easing: Easing::Linear };
@@ -103,13 +145,17 @@ impl Layer {
 
     /// `velocity` is the motion carried in from before the tween; it fades out by the end.
     pub fn tween(duration: f32, easing: Easing, t0: f64, offset: f32, velocity: f32) -> Layer {
-        if duration <= 0.0 || (offset == 0.0 && velocity == 0.0) {
+        if duration <= 0.0 || duration.is_nan() || (offset == 0.0 && velocity == 0.0) {
+            return Layer::REST;
+        }
+        let inv = 1.0 / duration;
+        if !inv.is_finite() {
             return Layer::REST;
         }
         Layer {
             t0,
             end: t0 + duration as f64,
-            c: [offset, duration, 1.0 / duration, velocity, 0.0, 0.0],
+            c: [offset, duration, inv, velocity, 0.0, 0.0],
             kind: Kind::Tween,
             easing,
         }
@@ -258,6 +304,10 @@ mod bench {
     use std::hint::black_box;
     use std::time::Instant;
 
+    // rune-motion has no Rune dependencies; this benchmark runs natively.
+    #[allow(clippy::disallowed_methods)]
+    fn now() -> Instant { Instant::now() }
+
     #[test]
     #[ignore]
     fn bench_layer_kinds() {
@@ -267,7 +317,7 @@ mod bench {
                 .map(|i| Layer::spring(s, 0.0, -100.0 - (i % 13) as f32, 0.0, Eps { pos: 1e-3, vel: 1e-2 }))
                 .collect();
             let mut out = vec![0.0f32; n];
-            let t0 = Instant::now();
+            let t0 = now();
             for f in 0..120 {
                 let now = f as f64 / 120.0;
                 for (o, l) in out.iter_mut().zip(&layers) {
@@ -279,7 +329,7 @@ mod bench {
             println!("{name}: {:.2} ns/lane", t0.elapsed().as_nanos() as f64 / (120 * n) as f64);
         }
         let xs: Vec<f32> = (0..n).map(|i| -(i as f32) * 1e-4).collect();
-        let t0 = Instant::now();
+        let t0 = now();
         let mut acc = 0.0;
         for _ in 0..120 {
             for &x in &xs {
@@ -288,7 +338,7 @@ mod bench {
         }
         black_box(acc);
         println!("exp: {:.2} ns", t0.elapsed().as_nanos() as f64 / (120 * n) as f64);
-        let t0 = Instant::now();
+        let t0 = now();
         for _ in 0..120 {
             for &x in &xs {
                 let (s, c) = sin_cos(black_box(x * 100.0));

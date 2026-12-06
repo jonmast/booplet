@@ -7,7 +7,7 @@ recorded as a patch in this directory.
 
 | Patch | What it changes | Why |
 |---|---|---|
-| `0001-hover-group-hidden-action-takes-no-press.patch` | `runtime/paint/build.rs`: a node revealed by a hover group (`El::group_opacity(0.0, 1.0)`) takes presses at its hovered level only while its group is hovered, and at its rest level otherwise | Booplet's message action bar and inbox row actions rest at zero opacity and are revealed by the row's `hover_group`, with no `on_hover_change` and so no view commit. Upstream computed the *hit* opacity with the group assumed hovered, so a press whose point never arrived as a hover (a touch tap, a press after a scroll carried content under a still pointer) could land on an invisible action. Filed upstream as "a hover group's hidden control must not take a press nobody can see" |
+| `0001-hover-group-hidden-action-takes-no-press.patch` | `runtime/paint/build.rs` (and a comment in `runtime/paint/build/finish.rs`): a node revealed by a hover group (`El::group_opacity(0.0, 1.0)`) takes presses at its hovered level only while its group is hovered, and at its rest level otherwise | Booplet's message action bar and inbox row actions rest at zero opacity and are revealed by the row's `hover_group`, with no `on_hover_change` and so no view commit. Upstream computed the *hit* opacity with the group assumed hovered, so a press whose point never arrived as a hover (a touch tap, a press after a scroll carried content under a still pointer) could land on an invisible action. Filed upstream as "a hover group's hidden control must not take a press nobody can see" |
 
 ## Applying them after a bump
 

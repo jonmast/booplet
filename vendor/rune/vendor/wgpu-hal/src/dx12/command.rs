@@ -389,29 +389,22 @@ impl crate::CommandEncoder for super::CommandEncoder {
     type A = super::Api;
 
     unsafe fn begin_encoding(&mut self, label: crate::Label) -> Result<(), crate::DeviceError> {
-        // An armed list (`Device::reserve_command_lists`) is open already, with an allocator of
-        // its own: nothing is reset or made here.
-        let armed = self.shared.armed.take();
-        let list = match &armed {
-            Some(super::Armed(list, _)) => Some(list.clone()),
-            None => loop {
-                if let Some(list) = self.free_lists.pop() {
-                    // TODO: Is an error expected here and should we print it?
-                    let reset_result = unsafe { list.Reset(&self.allocator, None) };
-                    if reset_result.is_ok() {
-                        break Some(list);
-                    }
-                } else {
-                    break None;
+        let reused = loop {
+            if let Some((list, list2)) = self.free_lists.pop() {
+                // TODO: Is an error expected here and should we print it?
+                let reset_result = unsafe { list.Reset(&self.allocator, None) };
+                if reset_result.is_ok() {
+                    break Some((list, list2));
                 }
-            },
+            } else {
+                break None;
+            }
         };
-        self.list_allocator = armed.map(|super::Armed(_, allocator)| allocator);
 
-        let list = if let Some(list) = list {
-            list
+        let (list, list2) = if let Some(pair) = reused {
+            pair
         } else {
-            unsafe {
+            let list: Direct3D12::ID3D12GraphicsCommandList = unsafe {
                 self.device.CreateCommandList(
                     0,
                     Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT,
@@ -419,7 +412,13 @@ impl crate::CommandEncoder for super::CommandEncoder {
                     None,
                 )
             }
-            .into_device_result("Create command list")?
+            .into_device_result("Create command list")?;
+            let list2 = if self.shared.drain.has_marker() {
+                list.cast::<Direct3D12::ID3D12GraphicsCommandList2>().ok()
+            } else {
+                None
+            };
+            (list, list2)
         };
 
         if let Some(label) = label {
@@ -432,31 +431,34 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.end_of_pass_timer_query = None;
 
         self.list = Some(list);
+        self.list2 = list2;
         Ok(())
     }
     unsafe fn discard_encoding(&mut self) {
+        let list2 = self.list2.take();
         if let Some(list) = self.list.take() {
             if unsafe { list.Close() }.is_ok() {
-                match self.list_allocator.take() {
-                    Some(allocator) => self.shared.armed.give_back(list, allocator),
-                    None => self.free_lists.push(list),
-                }
+                self.free_lists.push((list, list2));
             }
         }
     }
     unsafe fn end_encoding(&mut self) -> Result<super::CommandBuffer, crate::DeviceError> {
         let raw = self.list.take().unwrap();
-        let armed = self.list_allocator.take();
+        let list2 = self.list2.take();
+        let marker = self.shared.drain.record(list2.as_ref());
         unsafe { raw.Close() }.into_device_result("GraphicsCommandList::close")?;
-        Ok(super::CommandBuffer { raw, armed })
+        Ok(super::CommandBuffer { raw, list2, marker })
     }
     unsafe fn reset_all<I: Iterator<Item = super::CommandBuffer>>(&mut self, command_buffers: I) {
         self.intermediate_copy_bufs.clear();
         for cmd_buf in command_buffers {
-            match cmd_buf.armed {
-                Some(allocator) => self.shared.armed.give_back(cmd_buf.raw, allocator),
-                None => self.free_lists.push(cmd_buf.raw),
-            }
+            self.free_lists.push((cmd_buf.raw, cmd_buf.list2));
+        }
+        // Rune: never reset a command allocator on a removed device; no new commands will ever
+        // be recorded on it, and a timed-out drain on a removed device could still have the
+        // driver unwinding a list recorded in this allocator.
+        if self.shared.drain.is_removed() {
+            return;
         }
         if let Err(e) = unsafe { self.allocator.Reset() } {
             log::error!("ID3D12CommandAllocator::Reset() failed with {e}");
@@ -1413,7 +1415,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             .special_constants
             .as_ref()
             .and_then(|sc| sc.indirect_cmd_signatures.as_ref())
-            .unwrap_or_else(|| &self.shared.cmd_signatures)
+            .unwrap_or_else(|| self.shared.cmd_signatures.get(&self.device))
             .draw;
         unsafe {
             self.list.as_ref().unwrap().ExecuteIndirect(
@@ -1452,7 +1454,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             .special_constants
             .as_ref()
             .and_then(|sc| sc.indirect_cmd_signatures.as_ref())
-            .unwrap_or_else(|| &self.shared.cmd_signatures)
+            .unwrap_or_else(|| self.shared.cmd_signatures.get(&self.device))
             .draw_indexed;
         unsafe {
             self.list.as_ref().unwrap().ExecuteIndirect(
@@ -1474,7 +1476,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.prepare_dispatch([0; 3]);
         let cmd_list6: Direct3D12::ID3D12GraphicsCommandList6 =
             self.list.as_ref().unwrap().cast().unwrap();
-        let Some(cmd_signature) = &self.shared.cmd_signatures.draw_mesh else {
+        let Some(cmd_signature) = &self.shared.cmd_signatures.get(&self.device).draw_mesh else {
             panic!("Feature `MESH_SHADING` not enabled");
         };
         unsafe {
@@ -1492,7 +1494,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         unsafe { self.prepare_draw(0, 0) };
         unsafe {
             self.list.as_ref().unwrap().ExecuteIndirect(
-                &self.shared.cmd_signatures.draw,
+                &self.shared.cmd_signatures.get(&self.device).draw,
                 max_count,
                 &buffer.resource,
                 offset,
@@ -1512,7 +1514,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         unsafe { self.prepare_draw(0, 0) };
         unsafe {
             self.list.as_ref().unwrap().ExecuteIndirect(
-                &self.shared.cmd_signatures.draw_indexed,
+                &self.shared.cmd_signatures.get(&self.device).draw_indexed,
                 max_count,
                 &buffer.resource,
                 offset,
@@ -1532,7 +1534,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.prepare_dispatch([0; 3]);
         let cmd_list6: Direct3D12::ID3D12GraphicsCommandList6 =
             self.list.as_ref().unwrap().cast().unwrap();
-        let Some(ref command_signature) = self.shared.cmd_signatures.draw_mesh else {
+        let Some(ref command_signature) = self.shared.cmd_signatures.get(&self.device).draw_mesh else {
             panic!("Feature `MESH_SHADING` not enabled");
         };
         unsafe {
@@ -1612,7 +1614,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
             .special_constants
             .as_ref()
             .and_then(|sc| sc.indirect_cmd_signatures.as_ref())
-            .unwrap_or_else(|| &self.shared.cmd_signatures)
+            .unwrap_or_else(|| self.shared.cmd_signatures.get(&self.device))
             .dispatch;
         unsafe {
             self.list.as_ref().unwrap().ExecuteIndirect(

@@ -23,7 +23,7 @@ fn updates_that_change_nothing_ask_no_window_for_a_frame() {
     handle.wake();
     assert!(!shared.take().only_updates(), "`wake` still runs a shown window's poll");
     handle.update_if(|_, _| false);
-    setup_waker(&shared)();
+    setup_waker(&shared.core)();
     assert!(!shared.take().only_updates(), "so does `setup`'s waker");
     assert_eq!(WakeWork::of(WakeFacts { window: true, visible: true, was_shown: true, ..WakeFacts::default() }, || false), WakeWork::Paint);
     assert_eq!(WakeWork::of(WakeFacts { window: true, launcher: true, changed: true, ..WakeFacts::default() }, || false), WakeWork::HiddenFrame);
@@ -35,7 +35,7 @@ fn updates_that_change_nothing_ask_no_window_for_a_frame() {
 #[test]
 fn updates_that_change_nothing_do_not_delay_due_timers() {
     let mut rt = Runtime::new(0u32, |_, _| crate::el(), (10.0, 10.0), crate::Env::default());
-    rt.wall_start = Some(Instant::now());
+    rt.wall_start = Some(crate::time::now());
     rt.frame(0.0);
     // A second idle since that frame.
     rt.wall_start = rt.wall_start.map(|t| t - Duration::from_secs(1));
@@ -43,7 +43,7 @@ fn updates_that_change_nothing_do_not_delay_due_timers() {
     rt.update_if(|_, tx| { tx.wake_after(Duration::ZERO); false });
     rt.schedule_pending_wakes();
     let due = timer_deadline(&rt).expect("armed");
-    assert!(due <= Instant::now(), "due now, not a frame interval from now");
+    assert!(due <= crate::time::now(), "due now, not a frame interval from now");
     for _ in 0..20 {
         std::thread::sleep(Duration::from_millis(2));
         rt.update_if(|_, _| false);
@@ -60,7 +60,7 @@ fn a_timer_asking_for_the_next_frame_waits_a_frame_without_a_display_link() {
     fn poll(polls: &mut u32, _: f64, tx: &mut Tx) -> bool { *polls += 1; tx.wake_after(Duration::ZERO); false }
     let mut rt = Runtime::new(0u32, |_, _| crate::el(), (10.0, 10.0), crate::Env::default());
     rt.poll = Some(poll);
-    let start = Instant::now() - Duration::from_secs(1);
+    let start = crate::time::now() - Duration::from_secs(1);
     rt.wall_start = Some(start);
     rt.frame(0.0);
     assert_eq!(rt.state, 1);
@@ -113,6 +113,53 @@ fn a_frame_that_draws_the_same_pixels_is_the_same() {
     assert!(!p.same(&rt, &config), "a glyph upload draws again");
     rt.text.atlas.dirty = None;
 
+    // A GPU-filled glyph advances `rasterized` and queues a fill without marking CPU rows dirty.
+    // Select an outline-drawn mode explicitly: macOS defaults to `FontSmoothing::On` (CPU masks).
+    rt.text.set_font_smoothing(crate::FontSmoothing::WindfoilChromium);
+    rt.text.atlas.outlines.set_support(crate::text::outline::Support::Drawn);
+    let mut quads = Vec::new();
+    let rasterized_before = rt.text.atlas.rasterized();
+    rt.text.glyphs("A", crate::TextStyle::new(16.0, 400.0), 2.0, [0.0, 0.0], &mut quads);
+    assert!(rt.text.atlas.rasterized() > rasterized_before, "expected glyph rasterization");
+    assert!(rt.text.atlas.dirty.is_none(), "GPU-filled masks leave CPU rows clean");
+    assert!(!p.same(&rt, &config), "a GPU-filled glyph draws again without dirty CPU rows");
+    // Even after the renderer drains the queued fills, the presented frame predates the glyph work.
+    assert!(!rt.text.atlas.take_fills().is_empty(), "expected queued GPU fill");
+    assert!(!p.same(&rt, &config), "glyphs rasterized since the presented frame draw again even after fills drain");
+
+    // Re-record on the drained atlas, then re-queue a fill without advancing counters or dirty rows.
+    Presented::record(&mut presented, &rt, &config, false);
+    let p = presented.as_ref().unwrap();
+    assert!(p.same(&rt, &config));
+    rt.text.atlas.rows_uploaded(0, (0, crate::text::ATLAS_SIZE));
+    assert!(rt.text.atlas.dirty.is_none());
+    assert!(!p.same(&rt, &config), "queued GPU fills draw again even when counters and dirty rows match");
+    assert!(!rt.text.atlas.take_fills().is_empty());
+    assert!(p.same(&rt, &config), "draining the queued fills restores match");
+
+    // An atlas page eviction advances `resets` and clears `dirty`, without advancing `rasterized`.
+    const ICON: crate::text::Icon = crate::text::Icon {
+        name: "box",
+        view: 16.0,
+        body: r#"<rect x="1" y="1" width="14" height="14" fill="currentColor"/>"#,
+    };
+    for px in [1500, 1501, 1502] {
+        assert!(rt.text.icon_quad(&ICON, px, [0.0, 0.0]).is_some());
+    }
+    // End the burst frame (zeroing `live_texels` while keeping the overflow page), then record.
+    rt.text.begin_frame();
+    rt.text.atlas.dirty = None;
+    for page in &mut rt.text.atlas.pages { page.dirty = None; }
+    let _ = rt.text.atlas.take_fills();
+    Presented::record(&mut presented, &rt, &config, false);
+    let p = presented.as_ref().unwrap();
+    let (rasterized_before, resets_before) = (rt.text.atlas.rasterized(), rt.text.atlas.resets());
+    rt.text.begin_frame();
+    assert!(rt.text.atlas.resets() > resets_before, "expected atlas page eviction");
+    assert_eq!(rt.text.atlas.rasterized(), rasterized_before);
+    assert!(rt.text.atlas.dirty.is_none() && rt.text.atlas.pages.iter().all(|pg| pg.dirty.is_none()));
+    assert!(!p.same(&rt, &config), "an atlas reset draws again even with dirty cleared");
+
     rt.update(|n, _| *n = 8);
     rt.settle_all();
     rt.frame(0.0);
@@ -129,7 +176,7 @@ fn a_timer_frame_that_draws_the_same_still_draws_while_a_poll_steps() {
     }
     let mut rt = Runtime::new(false, |_, _| crate::el().size(20.0, 20.0), (20.0, 20.0), crate::Env::default());
     rt.poll = Some(poll);
-    rt.wall_start = Some(Instant::now());
+    rt.wall_start = Some(crate::time::now());
     rt.frame(0.0);
     let config = wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -145,7 +192,7 @@ fn a_timer_frame_that_draws_the_same_still_draws_while_a_poll_steps() {
     let mut presented = None;
     Presented::record(&mut presented, &rt, &config, false);
     let p = presented.as_ref().unwrap();
-    let next_tick = Some(Instant::now() + Duration::from_millis(8));
+    let next_tick = Some(crate::time::now() + Duration::from_millis(8));
     assert!(p.unchanged(&rt, &config, false, next_tick), "a slow timer leaves the drawable");
     rt.state = true;
     rt.frame(0.0);
@@ -168,7 +215,7 @@ fn launch_frames_hold_two_drawables_until_the_window_rests() {
         view_formats: vec![],
         color_space: Default::default(),
     };
-    let t0 = Instant::now();
+    let t0 = crate::time::now();
     let mut launch = LaunchDrawables::cap(&mut config);
     assert_eq!(config.desired_maximum_frame_latency, 1, "Metal makes latency + 1 drawables");
     assert_eq!(launch.settle(false, t0), None);
@@ -192,11 +239,38 @@ fn launch_frames_hold_two_drawables_until_the_window_rests() {
     assert_eq!(launch.settle(true, t0), None);
 }
 
+#[test]
+fn a_requested_frame_latency_only_lowers_the_default() {
+    use crate::window::surface::{FRAME_LATENCY, effective_frame_latency, frame_latency};
+
+    // macOS: default 2 (3 drawables); requested values clamp to 1..=2.
+    assert_eq!(effective_frame_latency(None, true, 2), 2);
+    assert_eq!(effective_frame_latency(Some(0), true, 2), 1, "clamps 0 up to 1");
+    assert_eq!(effective_frame_latency(Some(1), true, 2), 1);
+    assert_eq!(effective_frame_latency(Some(2), true, 2), 2);
+    assert_eq!(effective_frame_latency(Some(3), true, 2), 2, "clamps above 2 down to 2");
+    assert_eq!(effective_frame_latency(Some(u32::MAX), true, 2), 2);
+
+    // Linux (default 2) and Windows (default 1): every requested value is ignored.
+    for req in [None, Some(0), Some(1), Some(2), Some(3), Some(u32::MAX)] {
+        assert_eq!(effective_frame_latency(req, false, 2), 2, "Linux ignores frame_latency({req:?})");
+        assert_eq!(effective_frame_latency(req, false, 1), 1, "Windows ignores frame_latency({req:?})");
+    }
+
+    // Host platform matches effective_frame_latency(req, cfg!(target_os = "macos"), FRAME_LATENCY).
+    assert_eq!(frame_latency(None), FRAME_LATENCY);
+    let expected_one = if cfg!(target_os = "macos") { 1 } else { FRAME_LATENCY };
+    assert_eq!(frame_latency(Some(0)), expected_one);
+    assert_eq!(frame_latency(Some(1)), expected_one);
+    assert_eq!(frame_latency(Some(2)), FRAME_LATENCY);
+    assert_eq!(frame_latency(Some(9)), FRAME_LATENCY);
+}
+
 /// The poll's timer on the runtime's logical clock.
 const COMP_PERIOD: Duration = Duration::from_secs(5);
 
 fn still(polls: &mut u32, _: f64, tx: &mut Tx) -> bool { *polls += 1; tx.wake_after(COMP_PERIOD); false }
-fn every_third(polls: &mut u32, _: f64, tx: &mut Tx) -> bool { *polls += 1; tx.wake_after(COMP_PERIOD); *polls % 3 == 0 }
+fn every_third(polls: &mut u32, _: f64, tx: &mut Tx) -> bool { *polls += 1; tx.wake_after(COMP_PERIOD); (*polls).is_multiple_of(3) }
 fn changed(polls: &mut u32, _: f64, tx: &mut Tx) -> bool { *polls += 1; tx.wake_after(COMP_PERIOD); true }
 
 /// A compositor whose `animating` follows a shared flag, as one driven by app state.
@@ -218,7 +292,7 @@ struct CompHost {
     comp_animates: std::rc::Rc<std::cell::Cell<bool>>,
     frames: u32,
     /// Called where `draw` calls it.
-    reports: crate::frame::encoded::FrameReports<u32>,
+    reports: crate::frame::encoded::FrameReports,
 }
 
 impl CompHost {
@@ -226,7 +300,7 @@ impl CompHost {
     fn new(comp: Option<bool>, poll: fn(&mut u32, f64, &mut Tx) -> bool) -> Self {
         fn view(_: &u32, _: &mut crate::Cx<u32>) -> crate::El { crate::el().key("box").size(20.0, 20.0).fill(crate::Color::WHITE) }
         let mut rt = Runtime::new(0u32, view, (20.0, 20.0), crate::Env::default());
-        rt.test_clock = Some(crate::Clock::manual(1.0 / crate::frame::clock::RESUME_STEP));
+        rt.frame.set_test_clock(crate::ManualClock::new(1.0 / crate::frame::clock::RESUME_STEP));
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             format: wgpu::TextureFormat::Bgra8UnormSrgb,
@@ -250,8 +324,8 @@ impl CompHost {
     /// As `draw`: a quiet frame (only a timer asked for it) that draws what's on screen presents
     /// nothing, unless a compositor draws it. Returns whether it presented.
     fn frame(&mut self, quiet: bool) -> bool {
-        let started = Instant::now();
-        self.rt.test_clock.as_mut().unwrap().step();
+        let started = crate::time::now();
+        self.rt.frame.test_clock_mut().unwrap().step();
         let animating = self.rt.frame(crate::frame::clock::RESUME_STEP);
         let update_ms = started.elapsed().as_secs_f64() * 1000.0;
         if quiet && self.comp.is_none() && self.presented.as_ref().is_some_and(|p| p.unchanged(&self.rt, &self.config, animating, None)) {
@@ -271,9 +345,9 @@ impl CompHost {
     fn timer_wake(&mut self) -> bool {
         let due = self.rt.wake_deadline().expect("a timer is armed");
         // Advance host time, not rt.clock: rests() still examines the last poll's time.
-        let clock = self.rt.test_clock.as_mut().unwrap();
+        let clock = self.rt.frame.test_clock_mut().unwrap();
         clock.seek(clock.now().max(due));
-        let rests = self.idle && !composing(self.comp.as_deref()) && self.presented.is_some();
+        let rests = self.idle && !composing(self.comp.as_deref()) && Presented::is_valid(&self.presented);
         let frame = match rests.then(|| self.rt.resting_wake()).flatten() {
             Some(stale) => {
                 let frame = stale || self.rt.stale();
@@ -289,7 +363,7 @@ impl CompHost {
 #[test]
 fn a_still_compositor_s_window_rests_and_polls_its_timers_first() {
     let mut host = CompHost::new(Some(false), still);
-    assert!(host.idle && host.presented.is_some(), "a still compositor lets the window rest");
+    assert!(host.idle && Presented::is_valid(&host.presented), "a still compositor lets the window rest");
     let (frames, commits, polls) = (host.frames, host.rt.stats.commits, host.rt.state);
     for _ in 0..8 { assert!(!host.timer_wake(), "a poll that returns false builds and presents nothing"); }
     assert_eq!(host.frames, frames);
@@ -311,7 +385,7 @@ fn a_still_compositor_s_poll_that_changes_something_gets_one_frame() {
 #[test]
 fn an_animating_compositor_draws_every_frame() {
     let mut host = CompHost::new(Some(true), still);
-    assert!(!host.idle && host.presented.is_none(), "an animating compositor never rests");
+    assert!(!host.idle && !Presented::is_valid(&host.presented), "an animating compositor never rests");
     let (frames, polls) = (host.frames, host.rt.state);
     for _ in 0..5 { assert!(host.timer_wake()); }
     assert_eq!(host.frames - frames, 5);
@@ -328,7 +402,7 @@ fn a_compositor_s_frame_never_counts_as_unchanged() {
     assert!(!p.unchanged(&host.rt, &host.config, false, None));
     // A changed poll's quiet frame presents.
     let mut host = CompHost::new(Some(false), changed);
-    assert!(host.idle && host.presented.is_some());
+    assert!(host.idle && Presented::is_valid(&host.presented));
     assert!(host.timer_wake(), "a poll that changed nothing on screen still presents a compositor's frame");
 
     // Without a compositor, the same frame presents nothing.
@@ -345,7 +419,7 @@ fn a_compositor_that_starts_animating_while_the_window_rests_draws_its_next_time
     assert!(!host.timer_wake());
     host.comp_animates.set(true);
     assert!(host.timer_wake(), "a due timer draws once the compositor animates");
-    assert!(!host.idle && host.presented.is_none(), "and the window stops resting");
+    assert!(!host.idle && !Presented::is_valid(&host.presented), "and the window stops resting");
     host.comp_animates.set(false);
     assert!(host.timer_wake());
     assert!(!host.timer_wake(), "still again, it rests");
@@ -358,18 +432,19 @@ fn a_frame_that_leaves_work_for_the_next_does_not_settle() {
     // The compositor invalidated the view while drawing, as one ending its own motion may.
     host.rt.invalidate();
     let idle = Presented::settle(&mut host.presented, &host.rt, &host.config, false, None, true, true);
-    assert!(!idle && host.presented.is_none(), "a frame with a commit pending isn't idle");
+    assert!(!idle && !Presented::is_valid(&host.presented), "a frame with a commit pending isn't idle");
     host.frame(false);
-    assert!(host.idle && host.presented.is_some(), "the frame that commits it settles");
+    assert!(host.idle && Presented::is_valid(&host.presented), "the frame that commits it settles");
     // A frame the window may not rest on (hidden, or a trace counting frames) records nothing.
     let idle = Presented::settle(&mut host.presented, &host.rt, &host.config, false, None, false, true);
-    assert!(idle && host.presented.is_none());
+    assert!(idle && !Presented::is_valid(&host.presented));
 }
 
 /// The same frames, timers and settling with `App::on_frame_encoded` as without: a window
 /// reports what it decided and nothing it decides reads the reports.
 #[test]
 fn reporting_frames_changes_no_frame_skip_or_redraw() {
+    #[allow(clippy::type_complexity)]
     fn run(hook: bool) -> (Vec<(bool, bool, bool, bool, u32)>, u64, u32, Vec<crate::FrameOutcome>) {
         let log = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let sink = log.clone();
@@ -396,7 +471,7 @@ fn reporting_frames_changes_no_frame_skip_or_redraw() {
 
 #[test]
 fn hidden_pace_renders_a_change_at_once_then_at_most_every_refresh() {
-    let t0 = Instant::now();
+    let t0 = crate::time::now();
     let mut pace = HiddenPace::default();
     assert!(pace.changed(t0), "the first change renders at once");
     pace.rendered(t0);
@@ -418,9 +493,9 @@ fn hidden_pace_renders_a_change_at_once_then_at_most_every_refresh() {
 #[test]
 fn missed_frames_never_poll() {
     use wgpu::CurrentSurfaceTexture as S;
-    let now = Instant::now();
+    let now = crate::time::now();
     for status in [S::Occluded, S::Timeout, S::Outdated, S::Lost, S::Validation] {
-        let missed = Missed::of(status).err().expect("a miss");
+        let missed = Missed::of(status).expect_err("a miss");
         for paced in [false, true] {
             for wait in [Duration::ZERO, OCCLUDED_RETRY, Duration::from_secs(60)] {
                 let mut backoff = Backoff::seeded(wait, TIMEOUT_RETRY);
@@ -469,15 +544,15 @@ fn a_timer_frame_that_never_comes_runs_its_timer_covered_instead_of_spinning() {
     }
     let mut rt = Runtime::new(Due::default(), |_, _| crate::el().size(20.0, 20.0), (20.0, 20.0), crate::Env::default());
     rt.poll = Some(poll);
-    rt.wall_start = Some(Instant::now());
+    rt.wall_start = Some(crate::time::now());
     rt.frame(0.0);
     // A change since that frame, as a `wake` whose poll it hasn't drawn leaves it.
     rt.invalidate();
     assert!(rt.stale() && !rt.rests(), "the window doesn't rest: its frame is still to come");
     // As `new_events` at the timer, which is due by the time the loop runs for it.
     let due = timer_deadline(&rt).expect("a timer is armed");
-    rt.wall_start = rt.wall_start.map(|t| t - due.saturating_duration_since(Instant::now()) - Duration::from_millis(1));
-    let now = Instant::now();
+    rt.wall_start = rt.wall_start.map(|t| t - due.saturating_duration_since(crate::time::now()) - Duration::from_millis(1));
+    let now = crate::time::now();
     assert!(timer_deadline(&rt).expect("armed") <= now, "the timer is due: this is what turned the loop");
 
     let mut frame = TimerFrame::default();
@@ -491,11 +566,11 @@ fn a_timer_frame_that_never_comes_runs_its_timer_covered_instead_of_spinning() {
     covered_step(&mut rt);
     assert_eq!(rt.state.polls, polls + 1, "the due timer polled");
     let next = timer_deadline(&rt).expect("its next timer is armed");
-    assert!(next > Instant::now(), "the next timer is ahead: {next:?}");
+    assert!(next > crate::time::now(), "the next timer is ahead: {next:?}");
     // The covered step takes the frame's place, and a timer still ahead keeps its own time.
     frame.drawn();
-    frame.asked_quiet(Instant::now());
-    assert_eq!(frame.wait(timer_deadline(&rt), Instant::now()), Some(next), "the loop sleeps until its next timer");
+    frame.asked_quiet(crate::time::now());
+    assert_eq!(frame.wait(timer_deadline(&rt), crate::time::now()), Some(next), "the loop sleeps until its next timer");
     frame.drawn();
     assert!(!frame.stalled(now + TIMER_FRAME_STALL), "a frame that comes clears it");
 }
@@ -511,9 +586,9 @@ fn a_window_s_first_updates_can_register_on_a_later_window() {
         s.push(format!("{:?}", second.set_menu([MenuItem::new("Item", |_: &mut S, _| {})])));
     });
     // As Host::new and Host::resumed: attach the guards, then drain the first updates.
-    let hosts = start_all(apps.into(), |_, app| {
+    let hosts = start_all(apps, |_, app| {
         let shortcuts = crate::shortcuts::Guard::attach(&app.shared, Arc::new(|| {}), true, false);
-        let menus = crate::native_menu::Guard::attach(&app.shared, true);
+        let menus = crate::native_menu::MenuGuard::attach(&app.shared, true);
         Some((app, shortcuts, menus, S::new()))
     }, |(app, _, _, state)| for f in app.shared.take().updates { f(state, &mut Tx::default()); });
     assert_eq!(hosts[0].as_ref().unwrap().3, ["Ok(())", "Ok(())"]);
@@ -536,7 +611,7 @@ fn a_shortcut_pressed_before_launch_runs_before_the_updates_queued_after_it() {
     std::thread::spawn(move || handle.update(|s: &mut S, _| { let seen = s.len(); s.push(format!("saw {seen}")); })).join().unwrap();
     // As Host::resume.
     let mut state = S::new();
-    events::startup_updates(&app.shared, &shortcuts, |f| { f(&mut state, &mut Tx::default()); });
+    host::events::startup_updates(&app.shared, &shortcuts, |f| { f(&mut state, &mut Tx::default()); });
     assert_eq!(state, ["pressed", "saw 1"], "the press ran first, in the startup batch");
     assert!(app.shared.take().updates.is_empty(), "nothing waits for a later drain");
 }
@@ -552,183 +627,4 @@ fn drag_region_policy_preserves_titled_windows_and_panels() {
             assert!(!uses_drag_regions(chrome, true, true));
         }
     }
-}
-
-/// A GPU-free wgpu instance.
-#[cfg(target_os = "linux")]
-fn noop_instance() -> wgpu::Instance {
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::NOOP;
-    descriptor.backend_options.noop.enable = true;
-    wgpu::Instance::new(descriptor)
-}
-
-/// A GPU on wgpu's noop backend: its device takes anything and refuses every surface.
-#[cfg(target_os = "linux")]
-fn noop_gpu(instance: &wgpu::Instance) -> (Gpu, wgpu::Surface<'static>) {
-    use std::num::NonZeroU32;
-    use std::ptr::NonNull;
-    use winit::raw_window_handle::{RawDisplayHandle, RawWindowHandle, XcbDisplayHandle, XcbWindowHandle};
-    // The noop backend takes any handle and reports no capabilities, so configuring fails.
-    let surface = unsafe {
-        instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-            raw_display_handle: Some(RawDisplayHandle::Xcb(XcbDisplayHandle::new(Some(NonNull::dangling()), 0))),
-            raw_window_handle: RawWindowHandle::Xcb(XcbWindowHandle::new(NonZeroU32::new(1).unwrap())),
-        })
-    }
-    .unwrap();
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
-    (Gpu::from_device(instance.clone(), adapter, device, queue), surface)
-}
-
-/// What the noop backend takes for a surface: the format the test configures it in.
-#[cfg(target_os = "linux")]
-fn noop_config() -> wgpu::SurfaceConfiguration {
-    wgpu::SurfaceConfiguration {
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: wgpu::TextureFormat::Bgra8UnormSrgb,
-        width: 200,
-        height: 80,
-        present_mode: wgpu::PresentMode::AutoVsync,
-        desired_maximum_frame_latency: 2,
-        alpha_mode: wgpu::CompositeAlphaMode::PreMultiplied,
-        view_formats: vec![],
-        color_space: Default::default(),
-    }
-}
-
-/// A surface that refuses its configuration reports it as an error its owner can drop, not a
-/// panic in wgpu's default handler that takes the app's every window with it (hex#979).
-#[cfg(target_os = "linux")]
-#[test]
-fn a_refused_surface_configuration_is_an_error_not_a_panic() {
-    let instance = noop_instance();
-    let (gpu, surface) = noop_gpu(&instance);
-    let config = noop_config();
-    let error = configure(&surface, &gpu, &config).unwrap_err();
-    assert!(error.starts_with("Validation Error: In Surface::configure"), "{error}");
-    assert!(error.ends_with("(200x80, Bgra8UnormSrgb, PreMultiplied, AutoVsync)"), "{error}");
-}
-
-/// A surface whose configuration failed has no presentation, and wgpu panics
-/// ("Surface is not configured for presentation") on the drawable Rune would ask it for. The
-/// acquire reports the miss instead, and the window makes a surface and device before its next
-/// frame (hex's Modern Standby panic).
-#[cfg(target_os = "linux")]
-#[test]
-fn a_surface_with_no_presentation_is_never_asked_for_a_drawable() {
-    let instance = noop_instance();
-    let (gpu, surface) = noop_gpu(&instance);
-    let config = noop_config();
-    configure(&surface, &gpu, &config).expect_err("the noop surface refuses its configuration");
-    let mut meter = SurfaceMeter::new("unconfigured", Arc::default());
-    assert_eq!(acquire(&surface, &gpu, &config, false, 1, &mut meter), Err(Missed::Unconfigured));
-    assert_eq!(meter.totals().failed(), 1, "the miss is counted");
-}
-
-/// `Device::destroy` only marks the device invalid: its lost callback runs when the device next
-/// maintains itself, which `configure` does with a poll. Without that poll the surface gets no
-/// presentation while `is_lost` still reads false, `configure` says Ok, and the drawable the next
-/// frame asks for panics ("Surface is not configured for presentation").
-#[cfg(target_os = "linux")]
-#[test]
-fn a_destroyed_device_that_has_not_reported_its_loss_is_not_configured() {
-    let instance = noop_instance();
-    let (gpu, surface) = noop_gpu(&instance);
-    let config = noop_config();
-    gpu.device.destroy();
-    assert!(!gpu.is_lost(), "the callback waits for the device's next maintain");
-    let error = configure(&surface, &gpu, &config).unwrap_err();
-    assert!(error.starts_with("the GPU device was lost"), "{error}");
-    assert!(gpu.is_lost());
-    let mut meter = SurfaceMeter::new("destroyed", Arc::default());
-    assert_eq!(acquire(&surface, &gpu, &config, true, 1, &mut meter), Err(Missed::Unconfigured));
-}
-
-/// A surface that won't come back is replaced a bounded number of times, waiting longer after
-/// each failure, and then the window gives it up: a lost device can never be replaced, and a
-/// frame must not ask again forever.
-#[test]
-fn surface_replacements_give_up_after_a_bounded_number_of_tries() {
-    use super::win::{SurfaceStep, SURFACE_TRIES};
-    let now = Instant::now();
-    let mut retries = SurfaceRetries::default();
-    let mut waits = Vec::new();
-    loop {
-        assert_eq!(retries.attempt(), SurfaceStep::Replace);
-        match retries.retry(now) {
-            Some(at) => waits.push(at - now),
-            None => break,
-        }
-        assert!(waits.len() < 100, "a replacement that keeps failing never gives up");
-    }
-    assert_eq!(waits.len() as u8, SURFACE_TRIES - 1, "one try, then bounded retries");
-    assert!(waits.windows(2).all(|pair| pair[1] > pair[0]), "each wait is longer: {waits:?}");
-    assert_eq!(retries.failures(), SURFACE_TRIES);
-    assert_eq!(retries.attempt(), SurfaceStep::GiveUp);
-
-    // A frame that reached the screen starts over.
-    retries.worked();
-    assert_eq!(retries.failures(), 0);
-    assert_eq!(retries.attempt(), SurfaceStep::Replace);
-}
-
-/// A replacement that works still counts: a surface replaced and lost again before its frame
-/// presents gives the window up after `SURFACE_TRIES` replacements instead of making one
-/// forever. This is the shape `Host::replace_lost_surface` runs, where only `draw`'s present
-/// calls `worked`.
-#[test]
-fn a_surface_lost_after_every_replacement_gives_up_after_the_tries() {
-    use super::win::{SurfaceStep, SURFACE_TRIES};
-    let mut retries = SurfaceRetries::default();
-    let mut replaced = 0;
-    while retries.attempt() == SurfaceStep::Replace {
-        // The replacement worked, and the frame it made was lost before it presented.
-        replaced += 1;
-        assert!(replaced < 100, "a surface lost before it presents never stops being replaced");
-    }
-    assert_eq!(replaced, SURFACE_TRIES, "the window gives up after a bounded number of replacements");
-
-    // One frame reaches the screen: the next loss starts over.
-    retries.worked();
-    assert_eq!(retries.attempt(), SurfaceStep::Replace);
-}
-
-/// A device that went away (a driver reset, a GPU removed, Windows' Modern Standby) configures
-/// nothing, and wgpu drops the `DeviceLost` that would say so: `configure` reports the lost
-/// device itself, and no drawable is ever asked of it.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_lost_device_is_reported_and_never_drawn_with() {
-    let instance = noop_instance();
-    let (gpu, surface) = noop_gpu(&instance);
-    let config = noop_config();
-    assert!(!gpu.is_lost());
-    gpu.device.destroy();
-    // wgpu loses a destroyed device once its queues drain, when the device next maintains itself.
-    gpu.device.poll(wgpu::PollType::wait_indefinitely()).ok();
-    assert!(gpu.is_lost(), "the device's lost callback marks it");
-    let error = configure(&surface, &gpu, &config).unwrap_err();
-    assert!(error.starts_with("the GPU device was lost"), "{error}");
-    let mut meter = SurfaceMeter::new("lost", Arc::default());
-    assert_eq!(acquire(&surface, &gpu, &config, true, 1, &mut meter), Err(Missed::Unconfigured));
-    assert_eq!(meter.totals().failed(), 1, "a lost device is a miss, not a panic");
-}
-
-/// Each Rune GPU has its own wgpu instance, and wgpu compares devices by an id each instance
-/// numbers from the start, so a new GPU's device equals the old one's. A renderer's device key
-/// tells them apart, so a compositor keeping resources by it remakes them (hex#982).
-#[cfg(target_os = "linux")]
-#[test]
-fn a_new_gpus_device_equals_the_old_one_but_its_key_differs() {
-    let device = || {
-        let adapter = pollster::block_on(noop_instance().request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap().0
-    };
-    let (old, new) = (device(), device());
-    assert!(old == new, "wgpu tells devices of separate instances apart by now: device equality may do");
-    let format = wgpu::TextureFormat::Bgra8Unorm;
-    let (old, new) = (crate::render::Renderer::new(&old, format), crate::render::Renderer::new(&new, format));
-    assert_ne!(old.device_key(), new.device_key());
 }

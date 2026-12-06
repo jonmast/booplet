@@ -3,13 +3,12 @@
 //! shader writes for it (`outline.wgsl`'s `outline_glyph`, through `text::outline::fill_shared`,
 //! its CPU form).
 //!
-//! A filled mask becomes one the CPU drew (`Residency::Uploaded`) and its rows are marked for
+//! A filled mask becomes one the CPU drew (`Residency::Uploaded`) and its rectangle is marked for
 //! upload: a renderer that arrives later uploads these texels and samples them, never filling
 //! them again, so text at the hand-over is the same texels on both sides.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use crate::time::Instant;
 
 use crate::text::{ATLAS_SIZE, Atlas, QueuedFill, outline};
 
@@ -43,7 +42,7 @@ pub(super) const TEXELS_PER_THREAD: u64 = 1_500;
 
 /// `fill_masks` on the threads `exec` gives for this many.
 pub(super) fn fill_with<E: super::raster::Exec>(atlas: &mut Atlas, exec: &dyn Fn(usize) -> E) -> FillReport {
-    let started = Instant::now();
+    let started = crate::time::now();
     let fills: Vec<(usize, QueuedFill)> = atlas.take_cpu_fills().into_iter().flat_map(|(page, f)| f.into_iter().map(move |q| (page, q))).collect();
     let queued: Vec<QueuedFill> = fills.iter().map(|f| f.1).collect();
     // Masks of one glyph at several x phases share their rows (`outline::share_rows`): a group is
@@ -65,24 +64,22 @@ pub(super) fn fill_with<E: super::raster::Exec>(atlas: &mut Atlas, exec: &dyn Fn
     let exec = exec(texels.div_ceil(TEXELS_PER_THREAD).max(1) as usize);
     let threads = exec.threads();
     if !fills.is_empty() { exec.run(&worker); }
-    let covered = Instant::now();
+    let covered = crate::time::now();
     for (group, masks) in groups.iter().zip(done) {
         for (&i, mask) in group.iter().zip(masks.into_inner().unwrap_or_else(|e| e.into_inner())) {
             let (page, q) = &fills[i as usize];
-            let (data, dirty) = if *page == 0 { (&mut atlas.data, &mut atlas.dirty) } else {
+            let data = if *page == 0 { &mut atlas.data } else {
                 let Some(p) = atlas.pages.get_mut(page - 1) else { continue };
-                (&mut p.data, &mut p.dirty)
+                &mut p.data
             };
             let [x, y, w, h] = q.rect;
             for row in 0..h {
                 let at = ((y + row) * ATLAS_SIZE + x) as usize;
                 data[at..at + w as usize].copy_from_slice(&mask[(row * w) as usize..((row + 1) * w) as usize]);
             }
-            let rows = (y - 1, y + h + 1);
-            let d = dirty.get_or_insert(rows);
-            *d = (d.0.min(rows.0), d.1.max(rows.1));
+            atlas.mark_dirty_rect(*page, (x - 1, y - 1, x + w + 1, y + h + 1));
         }
     }
-    let end = Instant::now();
+    let end = crate::time::now();
     FillReport { threads, masks: fills.len(), texels, cover_ns: super::ns(covered - started), copy_ns: super::ns(end - covered) }
 }

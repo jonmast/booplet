@@ -191,10 +191,14 @@ impl CompactStyle {
 
     #[inline(always)]
     pub fn set_flex_wrap(&mut self, wrap: FlexWrap) {
-        self.box_flags = (self.box_flags & !(0b11 << 2)) | (encode_wrap(wrap) << 2);
-        if let Some(s) = &mut self.extra {
-            s.flex_wrap = wrap;
+        if let Some(code) = encode_wrap(wrap) {
+            self.box_flags = (self.box_flags & !(0b11 << 2)) | (code << 2);
+            if let Some(s) = &mut self.extra {
+                s.flex_wrap = wrap;
+            }
+            return;
         }
+        self.modify_cold(|s| s.flex_wrap = wrap);
     }
 
     #[inline(always)]
@@ -223,10 +227,15 @@ impl CompactStyle {
 
     #[inline(always)]
     pub fn set_justify_content(&mut self, j: JustifyContent) {
-        self.justify_content_u8 = pack_align_content(j);
+        self.justify_content_u8 = (self.justify_content_u8 & JUSTIFY_WHOLE_ROWS) | pack_align_content(j);
         if let Some(s) = &mut self.extra {
             s.justify_content = j;
         }
+    }
+
+    #[inline(always)]
+    pub fn set_whole_rows(&mut self) {
+        self.justify_content_u8 |= JUSTIFY_WHOLE_ROWS;
     }
 
     #[inline(always)]
@@ -243,6 +252,55 @@ impl CompactStyle {
             s.display = Display::Grid;
             s.grid_template_columns = vec![fr(1.0); n.max(1)];
         });
+    }
+
+    /// A grid of these columns, each `(min, share)`: `minmax(min, share fr)`, or exactly `min`
+    /// with no share. Rows are automatic.
+    #[inline(always)]
+    pub fn set_grid_columns(&mut self, tracks: &[(f32, f32)]) {
+        self.modify_cold(|s| {
+            s.display = Display::Grid;
+            s.grid_template_columns = tracks
+                .iter()
+                .map(|&(min, share)| {
+                    let min = if min.is_finite() { min.max(0.0) } else { 0.0 };
+                    if share.is_finite() && share > 0.0 { minmax(length(min), fr(share)) } else { length(min) }
+                })
+                .collect();
+        });
+    }
+
+    /// In a grid, over columns `col..col + cols` and rows `row..row + rows` (0-based).
+    #[inline(always)]
+    pub fn set_grid_place(&mut self, col: usize, cols: usize, row: usize, rows: usize) {
+        let at = |i: usize| (i.min(i16::MAX as usize - 1) + 1) as i16;
+        let over = |n: usize| n.clamp(1, u16::MAX as usize) as u16;
+        self.modify_cold(|s| {
+            s.grid_column = Line { start: line(at(col)), end: span(over(cols)) };
+            s.grid_row = Line { start: line(at(row)), end: span(over(rows)) };
+        });
+    }
+
+    #[inline(always)]
+    fn set_auto_columns(&mut self, count: RepetitionCount, min_width: f32) {
+        self.modify_cold(|s| {
+            s.display = Display::Grid;
+            s.grid_template_columns = if min_width.is_finite() && min_width > 0.0 {
+                vec![repeat(count, vec![minmax(length(min_width), fr(1.0))])]
+            } else {
+                vec![fr(1.0)]
+            };
+        });
+    }
+
+    #[inline(always)]
+    pub fn set_auto_fit_columns(&mut self, min_width: f32) {
+        self.set_auto_columns(RepetitionCount::AutoFit, min_width);
+    }
+
+    #[inline(always)]
+    pub fn set_auto_fill_columns(&mut self, min_width: f32) {
+        self.set_auto_columns(RepetitionCount::AutoFill, min_width);
     }
 
     #[inline(always)]
@@ -354,6 +412,7 @@ impl CompactStyle {
             self.align_self_u8 = ALIGN_SELF_NONE;
             return outer;
         }
+        let whole = self.whole_rows();
         let mut s = match self.extra.take() {
             Some(b) => *b,
             None => self.to_style(),
@@ -406,6 +465,9 @@ impl CompactStyle {
         s.grid_row = Line { start: GridPlacement::Auto, end: GridPlacement::Auto };
         s.grid_column = Line { start: GridPlacement::Auto, end: GridPlacement::Auto };
         *self = Self::from_style(s);
+        if whole {
+            self.justify_content_u8 |= JUSTIFY_WHOLE_ROWS;
+        }
         Self::from_style(outer)
     }
 }

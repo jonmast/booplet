@@ -28,7 +28,21 @@ impl El {
     /// own position would round. Pass the containing box's origin even when this element
     /// isn't it (a panel inset inside a `main` that has the containment).
     pub fn paint_contained(mut self, origin: [f32; 2]) -> Self {
-        self.vis.cold_mut().paint_contain = Some(origin);
+        self.vis.cold_mut().paint_contain = Some(crate::el::PaintContain::Origin(origin));
+        self
+    }
+
+    /// Snaps this element and its subtree rigidly against this element's own resting window
+    /// origin: the outer box, borders, icons, shapes, and text baselines all move by one shared
+    /// whole-pixel shift `round(origin * s)` without requiring the caller to compute or snap
+    /// coordinates manually.
+    ///
+    /// Intended for containers outside a scroll viewport—floating `.absolute(x, y)` overlays,
+    /// split-pane children, and resizing panels—rather than individual rows inside a scrolling
+    /// list (it drops parent centring on this element and disables outer scroll shift-copy for
+    /// its ancestors). Anchored overlays (`El::anchored`) already establish rigid containment.
+    pub fn paint_contained_self(mut self) -> Self {
+        self.vis.cold_mut().paint_contain = Some(crate::el::PaintContain::SelfOrigin);
         self
     }
 
@@ -39,6 +53,23 @@ impl El {
     /// CSS transform, and its edges blend over the pixels they cross.
     pub fn motion_snaps(mut self) -> Self {
         self.vis.cold_mut().motion_snaps = true;
+        self
+    }
+
+    /// Scales this element's thin axis by half around its midpoint at paint time, matching
+    /// Chromium's `height: 1px; transform: scaleY(0.5)` (or vertical `width: 1px; transform: scaleX(0.5)`):
+    /// 0.50 coverage in one pixel at 1x, and 0.625 / 0.375 across two pixels at 1.5x, while layout
+    /// keeps its full 1 pt slot.
+    pub fn hairline(mut self) -> Self {
+        self.vis.cold_mut().hairline = true;
+        self
+    }
+
+    /// Clamps this card's painted bottom to its enclosing streaming growth row's presented bottom
+    /// minus `inset_bottom` (clamped above `min_h`), clearing the row's bottom feather on the card
+    /// frame so its rounded bottom border stays complete and crisp while content streams inside.
+    pub fn growth_card(mut self, inset_bottom: f32, min_h: f32) -> Self {
+        self.vis.cold_mut().growth_card = Some([inset_bottom.max(0.0), min_h.max(0.0)]);
         self
     }
 }

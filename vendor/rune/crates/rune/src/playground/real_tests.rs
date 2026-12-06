@@ -2,7 +2,7 @@ use super::*;
 
 fn open(rt: &mut Runtime<Real>, name: &str) {
     let name = name.to_string();
-    rt.update(move |_, tx| tx.playground.push(Request::Open(Some(name))));
+    rt.update(move |_, tx| tx.cold_mut().playground.push(Request::Open(Some(name))));
     rt.frame(DT);
 }
 
@@ -91,10 +91,10 @@ fn a_fresh_stage_shares_the_real_waker_and_a_wake_from_another_thread_reaches_it
     let wakes = Arc::new(AtomicUsize::new(0));
     let counted = wakes.clone();
     let mut rt = crate::tooling::runtime_for(&spec, (spec.init)(), spec.size, Env::new(false, 1.0), Arc::new(move || { counted.fetch_add(1, Ordering::SeqCst); }));
-    attach(&mut rt, Some(fresh), &spec, Some(Some("Still".into())), None, false);
+    attach(&mut rt, Some(fresh), &spec, Some(Some("Still".into())), None, false).unwrap();
     rt.frame(0.0);
     rt.frame(DT);
-    let stage = &rt.playground.as_ref().unwrap().scene().expect("a scene's stage").state;
+    let stage = &rt.hooks.playground.as_ref().unwrap().scene().expect("a scene's stage").state;
     let (waker, inbox) = (stage.waker.clone().expect("the real waker"), stage.inbox.clone().unwrap());
     let before = wakes.load(Ordering::SeqCst);
     std::thread::spawn(move || {
@@ -124,10 +124,10 @@ fn a_side_view_reads_the_real_state_and_keep_writes_the_preview_back() {
     assert_eq!(shows(&rt, "compare"), "stage 3 real 3");
     tap(&mut rt, "inc");
     assert_eq!(shows(&rt, "compare"), "stage 4 real 3", "the stage previews; the app's own choice shows beside it");
-    let generation = rt.playground.as_ref().unwrap().generation;
+    let generation = rt.hooks.playground.as_ref().unwrap().generation;
     tap(&mut rt, "keep");
     assert_eq!(shows(&rt, "compare"), "stage 4 real 4");
-    assert_eq!((rt.state.count, rt.playground.as_ref().unwrap().generation), (4, generation), "kept, and the stage stays");
+    assert_eq!((rt.state.count, rt.hooks.playground.as_ref().unwrap().generation), (4, generation), "kept, and the stage stays");
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn a_replay_while_closed_makes_no_stage_for_the_next_open_to_keep() {
     rt.state.count = 5;
     rt.update(|_, tx| tx.replay_playground());
     rt.frame(DT);
-    assert!(rt.playground.as_ref().unwrap().scene().is_none(), "closed, a replay does nothing");
+    assert!(rt.hooks.playground.as_ref().unwrap().scene().is_none(), "closed, a replay does nothing");
     rt.update(|_, tx| tx.toggle_playground());
     rt.frame(DT);
     assert_eq!(rt.state.count, 5, "opening keeps nothing back from a stage nobody saw");

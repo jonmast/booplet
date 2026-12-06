@@ -11,13 +11,17 @@ use crate::trace::{Intent, MotionTrace, flags};
 use crate::transition::{Effect, Reveal, Transition};
 use crate::value::{Animatable, Color, Corners, MAX_LANES, Rect, Sides, Transform, Vec2, lanes};
 
+mod compact;
+mod frame;
+mod layout;
 mod phase;
 mod presence;
 mod props;
 mod trailing;
 mod travel;
 
-use phase::{Act, Event as PhaseEvent, Presence, lerp_fx};
+use layout::D;
+use phase::{Act, Event as PhaseEvent, Presence, sample_fx};
 
 const NONE: u32 = u32::MAX;
 const B: usize = prop::BUILTIN_COUNT;
@@ -90,6 +94,12 @@ impl LayoutAnim {
     }
     pub const INSTANT: LayoutAnim =
         LayoutAnim { x: Anim::INSTANT, y: Anim::INSTANT, lead: None, travel: Travel::Parent };
+
+    pub(crate) fn is_instant(&self) -> bool {
+        self.x.is_instant()
+            && self.y.is_instant()
+            && self.lead.is_none_or(|(lead, trail)| lead.is_instant() && trail.is_instant())
+    }
 }
 
 impl From<Spring> for LayoutAnim {
@@ -210,6 +220,16 @@ impl Presented {
     }
 }
 
+/// One matched-geometry handover completed by [`Scene::match_geometry`] and its siblings:
+/// `from` left the scene immediately and `to` took over from `start` toward `end`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Handover {
+    pub from: NodeId,
+    pub to: NodeId,
+    pub start: Rect,
+    pub end: Rect,
+}
+
 /// One frame's output.
 pub struct FrameOutput<'a> {
     /// Nodes whose presented values changed, parents before children.
@@ -227,10 +247,13 @@ struct Path {
     end_local: Rect,
     /// Its parent's root-space target origin as the last frame drew it.
     origin: Vec2,
+    /// Matched source rotation (radians) blended along the shortest arc into the node's own
+    /// `prop::ROTATION` as travel runs from 0 to 1. `None` for non-matched screen paths.
+    start_rotation: Option<f32>,
 }
 
 #[derive(Clone)]
-struct Node {
+pub(super) struct Node {
     id: NodeId,
     parent: u32,
     first_child: u32,
@@ -254,18 +277,48 @@ struct Node {
     path: Option<Path>,
     /// `set_ride_trailing`: x is kept against the parent's trailing edge while its width moves.
     ride_trailing: bool,
+    /// `set_ride_vertical`: y is kept against the parent's anchored vertical edge (`0.0` top,
+    /// `0.5` centre, `1.0` bottom) while its height moves.
+    ride_vertical: f32,
     tracks: [Option<TrackId>; B],
+    /// Presents again next frame, with its subtree: what places it, sizes it or draws its
+    /// children changed.
     dirty: bool,
+    /// Presents again next frame, alone: only what it draws itself changed (see [`self_only`]).
+    paint_dirty: bool,
+    /// Its subtree presents again in the walk under way. Written for each node before its
+    /// children read it, so it is never stale where it's read.
+    cascades: bool,
+    /// Already queued in `Scene::to_remove` for end-of-frame unmount (avoids O(E²) `.contains`).
+    retiring: bool,
     /// Root-space layout rect this frame (unsnapped) and the origin children ride (with offsets).
     world: Rect,
     origin: Vec2,
     last: Option<Presented>,
 }
 
+/// A change to `p` shows on its node alone: the fill and corner radius a node draws are read
+/// by no descendant. (The renderer clips children to a rounded parent through its own
+/// inherited state, not through the children's presented values.)
+fn self_only(p: PropId) -> bool {
+    p == prop::FILL.id || p == prop::RADIUS.id
+}
+
 impl Node {
-    /// Moves this node's presence one event on, and asks for what the scene should do about it.
-    fn phase_step(&mut self, event: PhaseEvent) -> phase::Acts {
-        phase::step(&mut self.presence, &mut self.generation, event)
+    /// Moves this node's presence one event on, updating `exiting`, and asks for what the scene
+    /// should do about it.
+    fn phase_step(&mut self, exiting: &mut Vec<NodeId>, event: PhaseEvent) -> phase::Acts {
+        let was_exiting = self.presence.exiting();
+        let acts = phase::step(&mut self.presence, &mut self.generation, event);
+        let now_exiting = self.presence.exiting();
+        if !was_exiting && now_exiting {
+            exiting.push(self.id);
+        } else if was_exiting && !now_exiting
+            && let Some(k) = exiting.iter().position(|&x| x == self.id)
+        {
+            exiting.swap_remove(k);
+        }
+        acts
     }
 }
 
@@ -282,27 +335,6 @@ struct Rest {
 
 const REST_ZERO: Rest = Rest { rect: Rect::ZERO, origin: Vec2::ZERO, moving: false };
 
-/// A small dual number: value and time derivative, for exact velocity of composed geometry.
-#[derive(Clone, Copy, Default)]
-struct D {
-    x: f32,
-    v: f32,
-}
-impl D {
-    fn c(x: f32) -> D {
-        D { x, v: 0.0 }
-    }
-    fn add(self, o: D) -> D {
-        D { x: self.x + o.x, v: self.v + o.v }
-    }
-    fn sub(self, o: D) -> D {
-        D { x: self.x - o.x, v: self.v - o.v }
-    }
-    fn mul(self, o: D) -> D {
-        D { x: self.x * o.x, v: self.v * o.x + self.x * o.v }
-    }
-}
-
 /// The render thread's animated tree.
 pub struct Scene {
     store: AnimationStore,
@@ -313,10 +345,17 @@ pub struct Scene {
     root_head: u32,
     root_tail: u32,
     order: Vec<u32>,
+    order_pos: Vec<u32>,
     order_dirty: bool,
+    dirty_slots: Vec<u32>,
+    dirty_all: bool,
+    #[cfg(test)]
+    pub(super) force_full_present: bool,
     out: Vec<Presented>,
     /// What [`Scene::present`] presented after the motion trace wrote its frame, for the next.
     late: Vec<Presented>,
+    /// Nodes currently in [`Phase::Exiting`], in no fixed order.
+    exiting: Vec<NodeId>,
     exited: Carry<NodeId>,
     to_remove: Vec<u32>,
     /// Who is on a screen path, in the order the paths started. It only says who travels and in
@@ -324,6 +363,10 @@ pub struct Scene {
     travelling: Vec<u32>,
     trace: Option<MotionTrace>,
     intents: Vec<(NodeId, u32, f32)>,
+    /// Matched-geometry handovers completed since the last [`Scene::take_handovers`].
+    handovers: Vec<Handover>,
+    /// Per-node enter/exit curves overriding `Transition::springs` (`set_transition_motion`).
+    transition_motion: FxMap<u64, (Anim, Anim)>,
     /// `keep_flights`: landings leave motion already on its way to the same value.
     keep: bool,
 }
@@ -345,14 +388,22 @@ impl Scene {
             root_head: NONE,
             root_tail: NONE,
             order: Vec::new(),
+            order_pos: Vec::new(),
             order_dirty: false,
+            dirty_slots: Vec::new(),
+            dirty_all: false,
+            #[cfg(test)]
+            force_full_present: false,
             out: Vec::new(),
             late: Vec::new(),
+            exiting: Vec::new(),
             exited: Carry::new(),
             to_remove: Vec::new(),
             travelling: Vec::new(),
             trace: None,
             intents: Vec::new(),
+            handovers: Vec::new(),
+            transition_motion: FxMap::default(),
             keep: false,
         }
     }
@@ -396,36 +447,81 @@ impl Scene {
     pub fn now(&self) -> f64 {
         self.store.now()
     }
+    #[inline]
+    pub(super) fn mark_dirty(&mut self, i: usize) {
+        let n = &mut self.nodes[i];
+        if !n.alive {
+            return;
+        }
+        if !self.dirty_all && !n.dirty && !n.paint_dirty {
+            self.dirty_slots.push(i as u32);
+        }
+        n.dirty = true;
+    }
+
+    #[inline]
+    pub(super) fn mark_changed(&mut self, i: usize, p: PropId) {
+        Self::push_changed(&mut self.nodes, &mut self.dirty_slots, self.dirty_all, i, p);
+    }
+
+    #[inline]
+    pub(super) fn push_changed(nodes: &mut [Node], dirty_slots: &mut Vec<u32>, dirty_all: bool, i: usize, p: PropId) {
+        let n = &mut nodes[i];
+        if !n.alive {
+            return;
+        }
+        if !dirty_all && !n.dirty && !n.paint_dirty {
+            dirty_slots.push(i as u32);
+        }
+        if self_only(p) {
+            n.paint_dirty = true;
+        } else {
+            n.dirty = true;
+        }
+    }
+
+    fn mark_all_dirty(&mut self) {
+        let mut any = false;
+        for node in self.nodes.iter_mut().filter(|n| n.alive) {
+            node.dirty = true;
+            any = true;
+        }
+        self.dirty_slots.clear();
+        self.dirty_all = any;
+    }
+
     pub fn set_pixel_scale(&mut self, s: f32) {
         let previous = self.store.pixel_scale();
         self.store.set_pixel_scale(s);
         if self.store.pixel_scale() != previous {
-            for node in self.nodes.iter_mut().filter(|n| n.alive) { node.dirty = true; }
+            self.mark_all_dirty();
         }
     }
     pub fn set_reduced_motion(&mut self, on: bool) {
         self.store.set_reduced_motion(on);
-        for n in self.nodes.iter_mut().filter(|n| n.alive) {
-            n.dirty = true;
-        }
+        self.mark_all_dirty();
     }
 
     /// Records every frame as motion-lint JSONL.
     pub fn set_trace(&mut self, trace: Option<MotionTrace>) {
         self.trace = trace;
-        for node in self.nodes.iter_mut().filter(|n| n.alive) { node.dirty = true; }
+        self.mark_all_dirty();
     }
     pub fn tracing(&self) -> bool { self.trace.is_some() }
     pub fn trace_mut(&mut self) -> Option<&mut MotionTrace> { self.trace.as_mut() }
     /// Updates metadata even if the node's geometry has not changed.
     pub fn trace_name(&mut self, id: NodeId, name: Option<&'static str>) {
-        if self.trace.as_mut().is_some_and(|trace| trace.name(id, name)) {
-            if let Some(i) = self.slot(id) { self.nodes[i].dirty = true; }
+        if self.trace.as_mut().is_some_and(|trace| trace.name(id, name))
+            && let Some(i) = self.slot(id)
+        {
+            self.mark_dirty(i);
         }
     }
     pub fn trace_namespace(&mut self, id: NodeId, namespace: Option<(&'static str, &'static str)>) {
-        if self.trace.as_mut().is_some_and(|trace| trace.namespace(id, namespace)) {
-            if let Some(i) = self.slot(id) { self.nodes[i].dirty = true; }
+        if self.trace.as_mut().is_some_and(|trace| trace.namespace(id, namespace))
+            && let Some(i) = self.slot(id)
+        {
+            self.mark_dirty(i);
         }
     }
     pub fn take_trace(&mut self) -> Option<MotionTrace> {
@@ -439,9 +535,31 @@ impl Scene {
         let i = self.slot(id)?;
         Some(self.nodes[i].presence.public(self.nodes[i].generation))
     }
+    /// Whether `id`'s active presence looks scale the node (false under Reduce Motion, where
+    /// `sample_fx` clamps scale to `1.0`).
+    pub fn presence_scales(&self, id: NodeId) -> bool {
+        if self.store.reduced_motion() {
+            return false;
+        }
+        self.slot(id).is_some_and(|i| {
+            let (at0, at1) = self.nodes[i].presence.pair();
+            (at0[1] - 1.0).abs() > 1e-5 || (at1[1] - 1.0).abs() > 1e-5
+        })
+    }
+    /// Nodes currently in [`Phase::Exiting`], in no fixed order.
+    pub fn exiting(&self) -> &[NodeId] {
+        &self.exiting
+    }
     /// The last presented snapshot (hit-test against what the user sees). Not tracked.
     pub fn presented(&self, id: NodeId) -> Option<Presented> {
         self.slot(id).and_then(|i| self.nodes[i].last)
+    }
+    /// The last presented rect in root-space points before 1/64 device-px snapping
+    /// (for subtrees opting out of pixel snapping). Returns `None` before the first present.
+    pub fn exact_rect(&self, id: NodeId) -> Option<Rect> {
+        let i = self.slot(id)?;
+        let n = &self.nodes[i];
+        n.last.map(|_| Rect::new(n.origin.x, n.origin.y, n.world.w, n.world.h))
     }
     /// The rect the node comes to rest at once every track (its own and its ancestors') reaches
     /// its target, snapped like [`Presented::rect`], while that differs from where it is: the
@@ -450,6 +568,11 @@ impl Scene {
     pub fn rest(&self, id: NodeId) -> Option<Rect> {
         let r = &self.rests[self.slot(id)?];
         r.moving.then(|| snap_rect(r.rect, self.store.pixel_scale()))
+    }
+    /// Unquantized resting rect matching [`Self::rest`] (before 1/64 device-px snapping).
+    pub fn exact_rest(&self, id: NodeId) -> Option<Rect> {
+        let r = &self.rests[self.slot(id)?];
+        r.moving.then_some(r.rect)
     }
     /// Root-space layout rect this frame (without this node's own offset or presence offset),
     /// snapped to the same 1/64 device-px grid as [`Presented::rect`].
@@ -472,529 +595,6 @@ impl Scene {
         let mut x = [0.0; MAX_LANES];
         let mut v = [0.0; MAX_LANES];
         self.store.sample_exact(t, &mut x, &mut v).then_some((x, v))
-    }
-
-    // ------------------------------------------------------------------------------------------
-    // Layout
-
-    /// The node's layout frame (parent space) changed. Each moving edge animates; a stationary
-    /// edge gets no motion at all. With `Travel::Screen` the node takes one straight root-space
-    /// path instead, whatever its ancestors do.
-    pub fn set_frame(&mut self, id: NodeId, frame: Rect, anim: impl Into<LayoutAnim>) {
-        self.set_frame_drawn(id, frame, anim.into(), [Vec2::ZERO; 2]);
-    }
-
-    /// [`set_frame`](Self::set_frame) for a node drawn `drawn[0]` away from its scene rect,
-    /// moving `drawn[1]` faster: a screen path starts there, at that speed.
-    pub(super) fn set_frame_drawn(&mut self, id: NodeId, frame: Rect, anim: LayoutAnim, drawn: [Vec2; 2]) {
-        let Some(i) = self.slot(id) else { return };
-        let old = self.nodes[i].frame;
-        if old == frame && self.nodes[i].path.is_none() && self.nodes[i].tracks[prop::FRAME.id.0 as usize].is_none() {
-            return;
-        }
-        if frame.w != old.w {
-            self.rebase_trailing(i, frame.w - old.w);
-        }
-        let had_path = self.nodes[i].path.is_some();
-        // An explicit landing also cancels motion toward an unchanged target. Comparing only
-        // target frames here used to leave a spring running after Runtime::settle_all().
-        if anim == LayoutAnim::INSTANT && !had_path && self.in_flight_to(id, prop::FRAME, frame) {
-            return;
-        }
-        if anim == LayoutAnim::INSTANT && (had_path || self.store.is_animating(id, prop::FRAME)) {
-            self.end_path(i);
-            self.nodes[i].frame = frame;
-            self.track_set(i, prop::FRAME, frame);
-            self.nodes[i].dirty = true;
-            return;
-        }
-        if old == frame && !had_path {
-            return;
-        }
-        let ms = match anim.x.curve {
-            Curve::Spring(s) => s.duration,
-            c => c.logical_duration(),
-        };
-        self.intent(id, Intent::POSITION | Intent::SIZE, ms);
-        if anim.travel == Travel::Screen && !self.store.reduced_motion() {
-            // A path restarts from where it was drawn: under the origin the last frame drew it
-            // against, which an ancestor laid out elsewhere in this commit has already moved.
-            let (mut start, mut vel) = match self.nodes[i].path {
-                Some(path) => {
-                    let e = self.path_dual(i, path, path.origin);
-                    (e.map(|d| d.x), e.map(|d| d.v))
-                }
-                None => self.exact_world(i),
-            };
-            for k in 0..4 {
-                let [offset, speed] = drawn.map(|v| if k % 2 == 0 { v.x } else { v.y });
-                start[k] += offset;
-                vel[k] += speed;
-            }
-            self.nodes[i].frame = frame;
-            self.start_path(i, start, vel, anim);
-            return;
-        }
-        if had_path {
-            // Leave screen travel: continue in parent space from the exact current place.
-            let (w, wv) = self.exact_world(i);
-            let (mut po, mut pv) = self.parent_origin_exact(i);
-            let trail = self.trail_dual(i);
-            po.x += trail.x;
-            pv.x += trail.v;
-            let local = Rect::from_edges(w[0] - po.x, w[1] - po.y, w[2] - po.x, w[3] - po.y);
-            let lv = [wv[0] - pv.x, wv[1] - pv.y, wv[2] - pv.x, wv[3] - pv.y];
-            self.end_path(i);
-            self.track_set(i, prop::FRAME, local);
-            let t = self.nodes[i].tracks[prop::FRAME.id.0 as usize].unwrap();
-            // Give the lanes their velocity, then retarget per axis.
-            let tid = t.index_usize();
-            self.store.animate_raw(tid, &local.edges(), Anim::new(Curve::Spring(Spring::SMOOTH)), Some(&lv));
-        } else if self.nodes[i].tracks[prop::FRAME.id.0 as usize].is_none() {
-            self.track_set(i, prop::FRAME, old);
-        }
-        self.nodes[i].frame = frame;
-        let t = self.nodes[i].tracks[prop::FRAME.id.0 as usize].unwrap().index_usize();
-        let mut cur = self.store.lane_targets_4(t);
-        let e = frame.edges();
-        if let Some((lead, trail)) = anim.lead {
-            for axis in 0..2 {
-                let (a, b) = (axis, axis + 2);
-                let (sa, sb) = if e[a] + e[b] > cur[a] + cur[b] { (trail, lead) } else { (lead, trail) };
-                let mut tg = cur;
-                tg[a] = e[a];
-                self.store.animate_raw(t, &tg, sa, None);
-                cur[a] = e[a];
-                let mut tg = cur;
-                tg[b] = e[b];
-                self.store.animate_raw(t, &tg, sb, None);
-                cur[b] = e[b];
-            }
-        } else {
-            // X edges on the X curve, Y edges on the Y curve; unchanged lanes are skipped.
-            self.store.animate_raw(t, &[e[0], cur[1], e[2], cur[3]], anim.x, None);
-            self.store.animate_raw(t, &e, anim.y, None);
-        }
-        self.nodes[i].dirty = true;
-    }
-
-    fn parent_target_origin(&self, i: usize) -> Vec2 {
-        let mut o = Vec2::ZERO;
-        let mut p = self.nodes[i].parent;
-        while p != NONE {
-            let f = self.nodes[p as usize].frame;
-            o.x += f.x;
-            o.y += f.y;
-            p = self.nodes[p as usize].parent;
-        }
-        o
-    }
-
-    /// Root-space layout edges of node `i` at `now()`, with velocities, sampled exactly.
-    fn exact_world(&self, i: usize) -> ([f32; 4], [f32; 4]) {
-        let e = self.world_dual(i);
-        (e.map(|d| d.x), e.map(|d| d.v))
-    }
-
-    /// Trace-only check of presented scene edges against unsnapped analytic tracks at `now`.
-    /// Returns (edge samples, maximum device-pixel error). Renderer-owned growth/scroll and
-    /// post-layout scale transforms are outside this metric.
-    pub fn sampling_error(&self) -> (usize, f32) {
-        let mut count = 0;
-        let mut error = 0.0f32;
-        for &slot in &self.order {
-            let i = slot as usize;
-            let Some(p) = self.nodes[i].last else { continue };
-            if !self.nodes[i].alive { continue; }
-            let w = self.world_dual(i);
-            let o = self.origin_dual(i);
-            let ideal = [o[0].x, o[1].x, o[0].x + w[2].x - w[0].x, o[1].x + w[3].x - w[1].x];
-            for (shown, exact) in p.rect.edges().into_iter().zip(ideal) {
-                error = error.max((shown - exact).abs() * self.store.pixel_scale());
-                count += 1;
-            }
-        }
-        (count, error)
-    }
-
-    fn parent_origin_exact(&self, i: usize) -> (Vec2, Vec2) {
-        let p = self.nodes[i].parent;
-        if p == NONE {
-            return (Vec2::ZERO, Vec2::ZERO);
-        }
-        let o = self.origin_dual(p as usize);
-        (Vec2::new(o[0].x, o[1].x), Vec2::new(o[0].v, o[1].v))
-    }
-
-    /// Overwrites `out` with the property's exact lanes, if its track has a sample.
-    fn lanes_dual(&self, i: usize, p: PropId, out: &mut [D]) {
-        let Some((x, v)) = self.nodes[i].tracks[p.0 as usize].and_then(|t| self.sample(t)) else { return };
-        for (k, o) in out.iter_mut().enumerate() {
-            *o = D { x: x[k], v: v[k] };
-        }
-    }
-
-    fn world_dual(&self, i: usize) -> [D; 4] {
-        let n = &self.nodes[i];
-        if let Some(path) = n.path {
-            return self.path_dual(i, path, self.parent_target_origin(i));
-        }
-        self.laid_dual(i)
-    }
-
-    /// Where node `i` is on its screen path, ending at its layout under parent origin `origin`.
-    fn path_dual(&self, i: usize, path: Path, origin: Vec2) -> [D; 4] {
-        let mut p = [D::c(1.0); 2];
-        self.lanes_dual(i, prop::TRAVEL.id, &mut p);
-        let s = path.start.edges();
-        let end = path.end_local.translated(origin).edges();
-        core::array::from_fn(|k| D::c(s[k]).add(D::c(end[k] - s[k]).mul(p[k % 2])))
-    }
-
-    /// The origin children of `i` ride: layout origin plus offsets (own and presence).
-    fn origin_dual(&self, i: usize) -> [D; 2] {
-        let w = self.world_dual(i);
-        let mut off = [D::c(0.0); 2];
-        self.lanes_dual(i, prop::OFFSET.id, &mut off);
-        let mut p = [D::c(1.0)];
-        self.lanes_dual(i, prop::PRESENCE.id, &mut p);
-        let n = &self.nodes[i];
-        let (at0, at1) = n.presence.pair();
-        let fx = |k: usize| D::c(at0[k]).mul(D::c(1.0).sub(p[0])).add(D::c(at1[k]).mul(p[0]));
-        let size = [w[2].sub(w[0]), w[3].sub(w[1])];
-        let reduced = self.store.reduced_motion();
-        core::array::from_fn(|a| {
-            let mut o = w[a].add(off[a]);
-            if !reduced {
-                o = o.add(fx(2 + a)).add(fx(4 + a).mul(size[a]));
-            }
-            o
-        })
-    }
-
-    // ------------------------------------------------------------------------------------------
-    // The frame
-
-    /// `set_time(t)`, then [`frame`](Self::frame).
-    pub fn frame_at(&mut self, t: f64) -> FrameOutput<'_> {
-        self.set_time(t);
-        self.frame()
-    }
-
-    /// Samples every active track at `now()`, finishes exits, and returns the presented values of
-    /// every node that changed. Apply this frame's commits (insert/remove/set_frame/animate)
-    /// between `set_time` and `frame`.
-    pub fn frame(&mut self) -> FrameOutput<'_> {
-        self.store.tick();
-        // Keep removals made since the last frame (matched geometry), drop last frame's.
-        self.exited.begin();
-        self.to_remove.clear();
-
-        // Presence settles: finish entrances, retire an exit that is still the node's own (a
-        // node that revived and left again is a different exit, and its settle retires it then).
-        for ev in self.store.events() {
-            if let MotionEvent::Settled { node, prop: p, .. } = *ev {
-                if p != prop::PRESENCE.id {
-                    continue;
-                }
-                let Some(&i) = self.index.get(&node.0) else { continue };
-                let acts = self.nodes[i as usize].phase_step(PhaseEvent::Settle);
-                for act in acts {
-                    if let Act::Retire = act {
-                        self.to_remove.push(i);
-                    }
-                }
-            }
-        }
-        // An exit nobody can see is over. Presence settles at 1e-5, ~40 frames after the node
-        // fades below one 8-bit step; retire it there so whatever waits on the unmount (focus,
-        // hit-testing, the next layer) doesn't wait on an invisible tail.
-        let mut retire = core::mem::take(&mut self.to_remove);
-        for (t, node, p) in self.store.touched_tracks() {
-            if p != prop::PRESENCE.id {
-                continue;
-            }
-            let Some(&i) = self.index.get(&node.0) else { continue };
-            if !self.nodes[i as usize].presence.exiting() || retire.contains(&i) {
-                continue;
-            }
-            let Some(&[presence, ..]) = self.store.values_of(t) else { continue };
-            let acts = self.nodes[i as usize].phase_step(PhaseEvent::Faded { p: presence });
-            for act in acts {
-                if let Act::Retire = act {
-                    retire.push(i);
-                }
-            }
-        }
-        self.to_remove = retire;
-        // Mark what moved; refresh the track cache from the store.
-        for (tid, node, p) in self.store.touched_tracks() {
-            if let Some(&i) = self.index.get(&node.0) {
-                let n = &mut self.nodes[i as usize];
-                n.dirty = true;
-                if (p.0 as usize) < B {
-                    n.tracks[p.0 as usize] = Some(tid);
-                }
-            }
-        }
-        // Screen travel ends once it has arrived and no ancestor is still moving or transitioning.
-        // `travelling` is the order the paths started in, not the tree's: a child whose path
-        // started first is checked before its parent, as dev checked it.
-        let mut k = 0;
-        while k < self.travelling.len() {
-            let i = self.travelling[k] as usize;
-            let travel = self.nodes[i].tracks[prop::TRAVEL.id.0 as usize];
-            let arrived = travel.is_none_or(|t| !self.store.is_active(t));
-            if arrived && !self.ancestor_moving(i) {
-                let end_local = self.nodes[i].path.map(|p| p.end_local).unwrap_or(self.nodes[i].frame);
-                self.end_path(i);
-                self.track_set(i, prop::FRAME, end_local);
-                continue;
-            }
-            let po = self.parent_target_origin(i);
-            if let Some(path) = &mut self.nodes[i].path {
-                path.origin = po;
-            }
-            k += 1;
-        }
-        if self.order_dirty {
-            self.rebuild_order();
-        }
-        self.out.clear();
-        // Written first, so this frame's own values for the same nodes win.
-        self.out.append(&mut self.late);
-        self.present_dirty();
-        for k in 0..self.to_remove.len() {
-            let i = self.to_remove[k] as usize;
-            if self.nodes[i].alive {
-                self.remove_now(i);
-            }
-        }
-        self.exited.end();
-        // A node still travelling waits on an active track of its own or an ancestor's, so this
-        // covers it, and a frozen one doesn't keep the frames coming.
-        let animating = self.store.running();
-        if let Some(trace) = self.trace.as_mut() {
-            trace.frame(self.store.now(), &self.out, self.exited.as_slice(), self.store.events(), &self.intents);
-            self.intents.clear();
-        }
-        FrameOutput { changed: &self.out, exited: self.exited.as_slice(), events: self.store.events(), animating }
-    }
-
-    /// What [`frame`](Self::frame) and any [`present`](Self::present) since presented.
-    pub fn changed(&self) -> &[Presented] {
-        &self.out
-    }
-
-    /// Presents what was set or animated since [`frame`](Self::frame), without stepping time,
-    /// so a value worked out from something that frame moved afterwards (a scroll offset)
-    /// shows in the same frame. The motion trace, already written for that frame, records them
-    /// with the next.
-    pub fn present(&mut self) {
-        if self.order_dirty {
-            self.rebuild_order();
-        }
-        let from = self.out.len();
-        self.present_dirty();
-        if self.trace.is_some() {
-            self.late.extend_from_slice(&self.out[from..]);
-        }
-    }
-
-    /// Recomputes the presented values of dirty nodes and their subtrees, into `out`.
-    fn present_dirty(&mut self) {
-        let scale = self.store.pixel_scale();
-        let reduced = self.store.reduced_motion();
-        for k in 0..self.order.len() {
-            let i = self.order[k] as usize;
-            let parent = self.nodes[i].parent;
-            let parent_dirty = parent != NONE && self.nodes[parent as usize].dirty;
-            let own = self.nodes[i].dirty;
-            if parent_dirty {
-                self.nodes[i].dirty = true;
-            }
-            if self.nodes[i].dirty {
-                let p = self.compute(i, scale, reduced, own, parent_dirty);
-                self.nodes[i].last = Some(p);
-                self.out.push(p);
-            }
-        }
-        for k in 0..self.order.len() {
-            let i = self.order[k] as usize;
-            self.nodes[i].dirty = false;
-        }
-    }
-
-    /// An ancestor still moving or changing how it draws its subtree: a node ending screen travel
-    /// under it would jump onto its mid-transition offset, scale, opacity or blur.
-    fn ancestor_moving(&self, i: usize) -> bool {
-        let mut p = self.nodes[i].parent;
-        while p != NONE {
-            let n = &self.nodes[p as usize];
-            for prop in [prop::FRAME.id, prop::TRAVEL.id, prop::OFFSET.id, prop::PRESENCE.id, prop::SCALE.id, prop::OPACITY.id, prop::BLUR.id] {
-                if n.tracks[prop.0 as usize].is_some_and(|t| self.store.is_active(t)) {
-                    return true;
-                }
-            }
-            p = n.parent;
-        }
-        false
-    }
-
-    fn values(&self, i: usize, p: PropId) -> Option<&[f32]> {
-        self.nodes[i].tracks[p.0 as usize].and_then(|t| self.store.values_of(t))
-    }
-
-    fn targets<const N: usize>(&self, i: usize, p: PropId) -> Option<[f32; N]> {
-        let mut out = [0.0; N];
-        let t = self.nodes[i].tracks[p.0 as usize]?;
-        self.store.targets_of(t, &mut out).then_some(out)
-    }
-
-    /// Where `compute` would put node `i` with every track at its target. It repeats the same
-    /// arithmetic so that, at rest, the two rects are bit-identical.
-    fn rest_of(&self, i: usize, reduced: bool) -> Rect {
-        let n = &self.nodes[i];
-        let parent = n.parent;
-        let world = match n.path {
-            Some(path) => {
-                let p = self.targets::<2>(i, prop::TRAVEL.id).unwrap_or([1.0, 1.0]);
-                let s = path.start.edges();
-                let e = path.end_local.translated(self.parent_target_origin(i)).edges();
-                let ed: [f32; 4] = core::array::from_fn(|k| s[k] + (e[k] - s[k]) * p[k % 2]);
-                Rect::from_edges(ed[0], ed[1], ed[2], ed[3])
-            }
-            None => {
-                let origin = if parent == NONE { Vec2::ZERO } else { self.rests[parent as usize].origin };
-                let local = self.targets::<4>(i, prop::FRAME.id).map_or(n.frame, |v| Rect::read_lanes(&v));
-                local.translated(origin)
-            }
-        };
-        let p = self.targets::<1>(i, prop::PRESENCE.id).map_or(1.0, |v| v[0]);
-        let (at0, at1) = n.presence.pair();
-        let s = lerp_fx(at0, at1, p);
-        let s = if reduced { [s[0], 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] } else { s };
-        let own = self.targets::<2>(i, prop::OFFSET.id).map_or(Vec2::ZERO, |v| Vec2::read_lanes(&v));
-        world.translated(Vec2::new(own.x + s[2] + s[4] * world.w, own.y + s[3] + s[5] * world.h))
-    }
-
-    fn compute(&mut self, i: usize, scale: f32, reduced: bool, own_dirty: bool, parent_dirty: bool) -> Presented {
-        let parent = self.nodes[i].parent;
-        let parent_origin = if parent == NONE { Vec2::ZERO } else { self.nodes[parent as usize].origin };
-        let n = &self.nodes[i];
-        let world = match n.path {
-            Some(path) => {
-                let p = self.values(i, prop::TRAVEL.id).map_or([1.0, 1.0], |v| [v[0], v[1]]);
-                let s = path.start.edges();
-                let e = path.end_local.translated(self.parent_target_origin(i)).edges();
-                let ed: [f32; 4] = core::array::from_fn(|k| s[k] + (e[k] - s[k]) * p[k % 2]);
-                Rect::from_edges(ed[0], ed[1], ed[2], ed[3])
-            }
-            None => {
-                let local = self.values(i, prop::FRAME.id).map_or(n.frame, Rect::read_lanes);
-                let mut world = local.translated(parent_origin);
-                if n.ride_trailing && parent != NONE {
-                    let p = &self.nodes[parent as usize];
-                    world.x += p.world.w - p.frame.w;
-                }
-                world
-            }
-        };
-        let p = self.values(i, prop::PRESENCE.id).map_or(1.0, |v| v[0]);
-        let (at0, at1) = n.presence.pair();
-        let s = lerp_fx(at0, at1, p);
-        let s = if reduced { [s[0], 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0] } else { s };
-        let own_opacity = self.values(i, prop::OPACITY.id).map_or(n.opacity, |v| v[0]);
-        let own_scale = self.values(i, prop::SCALE.id).map_or(1.0, |v| v[0]);
-        let own_offset = self.values(i, prop::OFFSET.id).map_or(Vec2::ZERO, Vec2::read_lanes);
-        let rotation = self.values(i, prop::ROTATION.id).map_or(0.0, |v| v[0]);
-        let own_blur = self.values(i, prop::BLUR.id).map_or(0.0, |v| v[0]);
-        let radius = self.values(i, prop::RADIUS.id).map_or(n.radius, Corners::read_lanes);
-        let fill = self.values(i, prop::FILL.id).map_or(n.fill, Color::read_lanes);
-        let own_mask = self.values(i, prop::MASK.id).map_or(Sides::ZERO, Sides::read_lanes);
-
-        let offset = Vec2::new(
-            own_offset.x + s[2] + s[4] * world.w,
-            own_offset.y + s[3] + s[5] * world.h,
-        );
-        let shown = world.translated(offset);
-        let sc = (own_scale * s[1]).max(0.0);
-        let mut blur = (own_blur + s[6]).max(0.0);
-        if blur < 1.0 / 64.0 {
-            blur = 0.0;
-        }
-        let mut mask = Mask { inset: own_mask, feather: Sides::ZERO };
-        if let Some(rv) = n.reveal {
-            let hidden = s[7].clamp(0.0, 1.0);
-            if hidden > 0.0 {
-                let (side, len) = match rv.edge {
-                    crate::Edge::Leading => (0, shown.w),
-                    crate::Edge::Top => (1, shown.h),
-                    crate::Edge::Trailing => (2, shown.w),
-                    crate::Edge::Bottom => (3, shown.h),
-                };
-                // The content is hidden behind `edge`: the opposite side's inset grows.
-                let opposite = (side + 2) % 4;
-                mask.inset.0[opposite] += hidden * len;
-                // The ramp fades in with the wipe instead of popping (min(1, travel / feather)).
-                mask.feather.0[opposite] = rv.feather * (hidden * len / rv.feather.max(1e-3)).min(1.0);
-            }
-        }
-        let anchor = Vec2::new(shown.x + n.anchor.x * shown.w, shown.y + n.anchor.y * shown.h);
-        let mut fl = 0u32;
-        let mut own_bits = 0u32;
-        for (k, t) in n.tracks.iter().enumerate() {
-            if t.is_some_and(|t| self.store.is_active(t)) {
-                own_bits |= Intent::for_prop(PropId(k as u16));
-            }
-        }
-        if n.path.is_some() {
-            own_bits |= Intent::POSITION | Intent::SIZE;
-        }
-        if own_bits != 0 || (own_dirty && !parent_dirty) {
-            fl |= flags::ANIMATED;
-        }
-        if parent_dirty {
-            fl |= flags::ANCESTOR_ANIMATED;
-            let pb = self.nodes[parent as usize].last.map_or(0, |p| (p.flags >> 8) & 0xff | (p.flags >> 16) & 0xff);
-            fl |= pb << 16;
-        }
-        fl |= own_bits << 8;
-        if !mask.is_none() {
-            fl |= flags::CLIPPED;
-        }
-        if blur > 0.0 {
-            fl |= flags::FILTERED;
-        }
-        let in_flow = !n.presence.exiting() || !n.transition.pop_layout;
-        let out = Presented {
-            node: n.id,
-            parent: (parent != NONE).then(|| self.nodes[parent as usize].id),
-            rect: snap_rect(shown, scale),
-            opacity: (own_opacity * s[0]).clamp(0.0, 1.0),
-            transform: Transform { translate: Vec2::ZERO, scale: Vec2::new(sc, sc), rotate: rotation },
-            anchor,
-            blur,
-            radius,
-            fill,
-            mask,
-            phase: n.presence.public(n.generation),
-            in_flow,
-            flags: fl,
-            draw: s[8].clamp(0.0, 1.0),
-        };
-        // Where it is is where it rests while nothing that places it is in flight. A node riding
-        // its parent's trailing edge also moves with the parent's width.
-        let still = !self.nodes[i].ride_trailing
-            && (parent == NONE || self.rests[parent as usize].origin == self.nodes[parent as usize].origin) && [prop::TRAVEL.id, prop::FRAME.id, prop::PRESENCE.id, prop::OFFSET.id]
-            .iter()
-            .all(|p| self.nodes[i].tracks[p.0 as usize].is_none_or(|t| self.store.is_settled(t)));
-        let rest = if still { shown } else { self.rest_of(i, reduced) };
-        let n = &mut self.nodes[i];
-        n.world = world;
-        n.origin = Vec2::new(shown.x, shown.y);
-        self.rests[i] = Rest { rect: rest, origin: Vec2::new(rest.x, rest.y), moving: rest != shown };
-        out
     }
 
     /// Unmounts a node and its subtree now (no exit), reporting them in `exited`.
@@ -1025,12 +625,27 @@ impl Scene {
         } else {
             self.nodes[next as usize].prev_sibling = prev;
         }
-        self.travelling.retain(|&x| x as usize != i);
+        if self.nodes[i].presence.exiting()
+            && let Some(k) = self.exiting.iter().position(|&x| x == id)
+        {
+            self.exiting.swap_remove(k);
+        }
+        if self.nodes[i].path.is_some() {
+            self.travelling.retain(|&x| x as usize != i);
+        }
         self.store.remove_node(id);
+        if !self.transition_motion.is_empty() {
+            self.transition_motion.remove(&id.0);
+        }
         self.index.remove(&id.0);
         let n = &mut self.nodes[i];
+        n.presence = Presence::LANDED;
+        n.path = None;
         n.alive = false;
         n.dirty = false;
+        n.paint_dirty = false;
+        n.cascades = false;
+        n.retiring = false;
         n.first_child = NONE;
         n.last_child = NONE;
         n.next_sibling = NONE;
@@ -1056,6 +671,15 @@ impl Scene {
                 c = self.nodes[c as usize].next_sibling;
             }
             k += 1;
+        }
+        self.order_pos.clear();
+        self.order_pos.resize(self.nodes.len(), NONE);
+        for (pos, &slot) in self.order.iter().enumerate() {
+            self.order_pos[slot as usize] = pos as u32;
+        }
+        let need = self.nodes.len().max(8);
+        if self.dirty_slots.capacity() < need {
+            self.dirty_slots.reserve(need - self.dirty_slots.capacity());
         }
         self.order_dirty = false;
     }

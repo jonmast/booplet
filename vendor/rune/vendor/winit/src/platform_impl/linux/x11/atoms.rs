@@ -55,6 +55,8 @@ atom_manager! {
     _NET_WM_STATE_HIDDEN,
     _NET_WM_STATE_MAXIMIZED_HORZ,
     _NET_WM_STATE_MAXIMIZED_VERT,
+    _NET_WM_SYNC_REQUEST,
+    _NET_WM_SYNC_REQUEST_COUNTER,
     _NET_WM_WINDOW_TYPE,
 
     // Activation atoms.
@@ -93,7 +95,9 @@ atom_manager! {
     None: b"None",
 
     // Miscellaneous Atoms
+    _GTK_EDGE_CONSTRAINTS,
     _GTK_THEME_VARIANT,
+    _NET_WM_ALLOWED_ACTIONS,
     _MOTIF_WM_HINTS,
     _NET_ACTIVE_WINDOW,
     _NET_CLIENT_LIST,

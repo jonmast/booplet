@@ -12,7 +12,7 @@
 
 use accesskit::{
     Action, ActionData, ActionRequest, AriaCurrent, HasPopup, Live, NodeId, Orientation, Point,
-    Role, SortDirection, Toggled, TreeId,
+    Role, SortDirection, TextSelection, Toggled, TreeId,
 };
 use accesskit_consumer::{FilterResult, FullNodeId, NodeRef, Tree, TreeState};
 use std::{
@@ -31,6 +31,7 @@ use windows::{
 use crate::{
     context::Context,
     filters::{filter, filter_with_root_exception},
+    long_text::{Text, byte_at_point, long_text},
     text::PlatformRange as PlatformTextRange,
     util::*,
 };
@@ -687,8 +688,13 @@ impl NodeWrapper<'_> {
     }
 
     fn size_of_set(&self) -> Option<i32> {
-        self.node
-            .size_of_set_from_container(&filter)
+        // Rune (vendor/accesskit_windows.patch): a levelled item in a flat tree carries its own
+        // level's set size; read it on item roles before falling back to the container, so
+        // containers never report their children's count as their own sibling set size.
+        (self.node.is_item_like() || self.node.role() == Role::Row)
+            .then(|| self.node.size_of_set())
+            .flatten()
+            .or_else(|| self.node.size_of_set_from_container(&filter))
             .and_then(|s| s.try_into().ok())
     }
 
@@ -708,7 +714,7 @@ impl NodeWrapper<'_> {
     }
 
     fn is_text_pattern_supported(&self) -> bool {
-        self.node.supports_text_ranges()
+        self.node.supports_text_ranges() || long_text(&self.node).is_some()
     }
 
     fn is_expand_collapse_pattern_supported(&self) -> bool {
@@ -805,6 +811,10 @@ impl NodeWrapper<'_> {
     }
 }
 
+fn long_value_unchanged(new: &NodeRef, old: &NodeRef) -> bool {
+    long_text(new).is_some() && long_text(old).is_some() && new.raw_value() == old.raw_value()
+}
+
 fn enqueue_property_change(
     queue: &mut Vec<QueuedEvent>,
     element: &IRawElementProviderSimple,
@@ -834,8 +844,11 @@ fn enqueue_property_change(
     ISelectionItemProvider,
     ISelectionProvider,
     ITextProvider,
+    ITextProvider2,
     IExpandCollapseProvider,
-    IWindowProvider
+    IWindowProvider,
+    IGridItemProvider,
+    IGridProvider
 )]
 pub(crate) struct PlatformNode {
     pub(crate) context: Weak<Context>,
@@ -860,7 +873,7 @@ impl PlatformNode {
     }
 
     fn upgrade_context(&self) -> Result<Arc<Context>> {
-        upgrade(&self.context)
+        Context::upgrade(&self.context)
     }
 
     fn with_tree_state_and_context<F, T>(&self, f: F) -> Result<T>
@@ -874,9 +887,12 @@ impl PlatformNode {
     where
         F: FnOnce(&Tree, &Arc<Context>) -> Result<T>,
     {
-        let context = self.upgrade_context()?;
-        let tree = context.read_tree();
-        f(&tree, &context)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let context = self.upgrade_context()?;
+            let tree = context.read_tree();
+            f(&tree, &context)
+        }))
+        .unwrap_or_else(|_| Err(element_not_available()))
     }
 
     fn node<'a>(&self, tree: &'a Tree) -> Result<NodeRef<'a>> {
@@ -942,6 +958,18 @@ impl PlatformNode {
         })
     }
 
+    /// Rune: if this node is a long field ([`long_text`]), its range `f` picks, in its value's
+    /// bytes.
+    fn long_range(&self, f: impl FnOnce(Text, &TextSelection) -> (usize, usize)) -> Result<Option<ITextRangeProvider>> {
+        self.resolve(|node| {
+            Ok(long_text(&node).map(|(text, selection)| {
+                let (a, b) = f(text, selection);
+                let (a, b) = (text.clamp(a.min(b)), text.clamp(a.max(b)));
+                PlatformTextRange::new_long(&self.context, node.id(), a, b).into()
+            }))
+        })
+    }
+
     fn resolve_for_text_pattern<F, T>(&self, f: F) -> Result<T>
     where
         for<'a> F: FnOnce(NodeRef<'a>) -> Result<T>,
@@ -953,17 +981,20 @@ impl PlatformNode {
     where
         for<'a> F: FnOnce(NodeRef<'a>, NodeId, TreeId) -> Result<Option<ActionRequest>>,
     {
-        let context = self.upgrade_context()?;
-        if context.is_placeholder.load(Ordering::SeqCst) {
-            return Err(element_not_enabled());
-        }
-        let tree = context.read_tree();
-        let (node, target_node, target_tree) = self.node_with_location(&tree)?;
-        if let Some(request) = f(node, target_node, target_tree)? {
-            drop(tree);
-            context.do_action(request);
-        }
-        Ok(())
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let context = self.upgrade_context()?;
+            if context.is_placeholder.load(Ordering::SeqCst) {
+                return Err(element_not_enabled());
+            }
+            let tree = context.read_tree();
+            let (node, target_node, target_tree) = self.node_with_location(&tree)?;
+            if let Some(request) = f(node, target_node, target_tree)? {
+                drop(tree);
+                context.do_action(request);
+            }
+            Ok(())
+        }))
+        .unwrap_or_else(|_| Err(element_not_available()))
     }
 
     fn do_action<F>(&self, f: F) -> Result<()>
@@ -1307,7 +1338,10 @@ macro_rules! patterns {
                 old: &mut NodeWrapper,
             ) {
                 $(if self.$is_supported() && old.$is_supported() {
-                    $({
+                    $(
+                    // Rune: a long field's unchanged value isn't copied twice to UTF-16 to find
+                    // it unchanged (14.5 MB each way at 200,000 lines, on every caret move).
+                    if !(stringify!($getter) == "value" && long_value_unchanged(&self.node, &old.node)) {
                         let old_value = old.$getter();
                         let new_value = self.$getter();
                         if old_value != new_value {
@@ -1367,7 +1401,119 @@ properties! {
     (UIA_LocalizedLandmarkTypePropertyId, localized_landmark_type)
 }
 
+// Rune (vendor/accesskit_windows.patch): a table cell's place and span (UIA GridItem: Row, Column,
+// RowSpan, ColumnSpan, ContainingGrid) and its table's size (UIA Grid: RowCount, ColumnCount,
+// GetItem), from ARIA's row and column index, span and count, which Narrator reads with a merged
+// cell ("spans 2 rows").
+fn is_table_cell(node: &NodeRef) -> bool {
+    matches!(node.role(), Role::Cell | Role::GridCell | Role::ColumnHeader | Role::RowHeader) && cell_row(node).is_some() && node.data().column_index().is_some()
+}
+
+/// A cell's row index, else its row's: ARIA's `aria-rowindex` on a row applies to its cells.
+fn cell_row(node: &NodeRef) -> Option<usize> {
+    node.data().row_index().or_else(|| node.filtered_parent(&filter).filter(|p| p.role() == Role::Row).and_then(|p| p.data().row_index()))
+}
+
+fn is_table(node: &NodeRef) -> bool {
+    matches!(node.role(), Role::Table | Role::Grid | Role::TreeGrid) && node.data().row_count().is_some() && node.data().column_count().is_some()
+}
+
+/// The table a cell belongs to: its nearest table, grid or tree grid, when that one has its row
+/// and column counts (UIA Grid). A cell of a table without counts has no GridItem.
+fn containing_grid<'a>(node: &NodeRef<'a>) -> Option<NodeRef<'a>> {
+    let mut up = node.filtered_parent(&filter);
+    while let Some(p) = up {
+        if matches!(p.role(), Role::Table | Role::Grid | Role::TreeGrid) {
+            return is_table(&p).then_some(p);
+        }
+        up = p.filtered_parent(&filter);
+    }
+    None
+}
+
+/// The cell of `node`'s table covering `row`, `column` (0-based), not looking into a table inside it.
+fn grid_item<'a>(node: &NodeRef<'a>, row: usize, column: usize) -> Option<NodeRef<'a>> {
+    for child in node.filtered_children(&filter) {
+        if is_table_cell(&child) {
+            let d = child.data();
+            let (r, c) = (cell_row(&child).unwrap_or(0), d.column_index().unwrap_or(0));
+            let (h, w) = (d.row_span().unwrap_or(1).max(1), d.column_span().unwrap_or(1).max(1));
+            if (r..r.saturating_add(h)).contains(&row) && (c..c.saturating_add(w)).contains(&column) {
+                return Some(child);
+            }
+        } else if !is_table(&child) && let Some(found) = grid_item(&child, row, column) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn as_i32(n: usize) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
+impl NodeWrapper<'_> {
+    fn is_grid_item_pattern_supported(&self) -> bool {
+        is_table_cell(self.node) && containing_grid(self.node).is_some()
+    }
+
+    fn grid_row(&self) -> i32 {
+        as_i32(cell_row(self.node).unwrap_or(0))
+    }
+
+    fn grid_column(&self) -> i32 {
+        as_i32(self.node.data().column_index().unwrap_or(0))
+    }
+
+    fn grid_row_span(&self) -> i32 {
+        as_i32(self.node.data().row_span().unwrap_or(1).max(1))
+    }
+
+    fn grid_column_span(&self) -> i32 {
+        as_i32(self.node.data().column_span().unwrap_or(1).max(1))
+    }
+
+    fn is_grid_pattern_supported(&self) -> bool {
+        is_table(self.node)
+    }
+
+    fn grid_row_count(&self) -> i32 {
+        as_i32(self.node.data().row_count().unwrap_or(0))
+    }
+
+    fn grid_column_count(&self) -> i32 {
+        as_i32(self.node.data().column_count().unwrap_or(0))
+    }
+}
+
 patterns! {
+    (UIA_GridItemPatternId, IGridItemProvider, IGridItemProvider_Impl, is_grid_item_pattern_supported, (
+        (UIA_GridItemRowPropertyId, Row, grid_row, i32),
+        (UIA_GridItemColumnPropertyId, Column, grid_column, i32),
+        (UIA_GridItemRowSpanPropertyId, RowSpan, grid_row_span, i32),
+        (UIA_GridItemColumnSpanPropertyId, ColumnSpan, grid_column_span, i32)
+    ), (
+        fn ContainingGrid(&self) -> Result<IRawElementProviderSimple> {
+            self.resolve_with_context(|node, context| match containing_grid(&node) {
+                Some(grid) => Ok(context.get_or_create_platform_node(grid.id()).into_interface()),
+                None => Err(E_FAIL.into()),
+            })
+        }
+    )),
+    (UIA_GridPatternId, IGridProvider, IGridProvider_Impl, is_grid_pattern_supported, (
+        (UIA_GridRowCountPropertyId, RowCount, grid_row_count, i32),
+        (UIA_GridColumnCountPropertyId, ColumnCount, grid_column_count, i32)
+    ), (
+        fn GetItem(&self, row: i32, column: i32) -> Result<IRawElementProviderSimple> {
+            self.resolve_with_context(|node, context| {
+                let (Ok(row), Ok(column)) = (usize::try_from(row), usize::try_from(column)) else { return Err(E_INVALIDARG.into()) };
+                match grid_item(&node, row, column) {
+                    Some(cell) => Ok(context.get_or_create_platform_node(cell.id()).into_interface()),
+                    None => Err(E_INVALIDARG.into()),
+                }
+            })
+        }
+    )),
     (UIA_TogglePatternId, IToggleProvider, IToggleProvider_Impl, is_toggle_pattern_supported, (
         (UIA_ToggleToggleStatePropertyId, ToggleState, toggle_state, ToggleState)
     ), (
@@ -1469,6 +1615,9 @@ patterns! {
     )),
     (UIA_TextPatternId, ITextProvider, ITextProvider_Impl, is_text_pattern_supported, (), (
         fn GetSelection(&self) -> Result<*mut SAFEARRAY> {
+            if let Some(range) = self.long_range(|_, s| (s.anchor.character_index, s.focus.character_index))? {
+                return Ok(safe_array_from_com_slice(&[range.cast::<IUnknown>()?]));
+            }
             self.resolve_for_text_pattern(|node| {
                 if let Some(range) = node.text_selection() {
                     let platform_range: ITextRangeProvider = PlatformTextRange::new(&self.context, range).into();
@@ -1493,6 +1642,21 @@ patterns! {
         },
 
         fn RangeFromPoint(&self, point: &UiaPoint) -> Result<ITextRangeProvider> {
+            let hit = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.resolve_with_context(|node, context| {
+                    Ok(long_text(&node).map(|(text, s)| {
+                        let client_top_left = context.client_top_left();
+                        let pt = Point::new(point.x - client_top_left.x, point.y - client_top_left.y);
+                        let pt = node.transform().inverse() * pt;
+                        let at = byte_at_point(&node, text, pt, false).unwrap_or_else(|| text.clamp(s.focus.character_index));
+                        PlatformTextRange::new_long(&self.context, node.id(), at, at).into()
+                    }))
+                })
+            }))
+            .unwrap_or_else(|_| Err(element_not_available()))?;
+            if let Some(range) = hit {
+                return Ok(range);
+            }
             self.resolve_with_context_for_text_pattern(|node, context| {
                 let client_top_left = context.client_top_left();
                 let point = Point::new(point.x - client_top_left.x, point.y - client_top_left.y);
@@ -1504,6 +1668,9 @@ patterns! {
         },
 
         fn DocumentRange(&self) -> Result<ITextRangeProvider> {
+            if let Some(range) = self.long_range(|text, _| (0, text.len()))? {
+                return Ok(range);
+            }
             self.resolve_for_text_pattern(|node| {
                 let range = node.document_range();
                 Ok(PlatformTextRange::new(&self.context, range).into())
@@ -1511,6 +1678,9 @@ patterns! {
         },
 
         fn SupportedTextSelection(&self) -> Result<SupportedTextSelection> {
+            if self.long_range(|_, _| (0, 0))?.is_some() {
+                return Ok(SupportedTextSelection_Single);
+            }
             self.resolve_for_text_pattern(|node| {
                 if node.has_text_selection() {
                     Ok(SupportedTextSelection_Single)
@@ -1518,6 +1688,36 @@ patterns! {
                     Ok(SupportedTextSelection_None)
                 }
             })
+        }
+    )),
+    (UIA_TextPattern2Id, ITextProvider2, ITextProvider2_Impl, is_text_pattern_supported, (), (
+        fn RangeFromAnnotation(&self, _annotation: Ref<IRawElementProviderSimple>) -> Result<ITextRangeProvider> {
+            Err(not_supported())
+        },
+
+        fn GetCaretRange(&self, is_active: *mut BOOL) -> Result<ITextRangeProvider> {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let long_caret = self.resolve(|node| {
+                    Ok(long_text(&node).map(|(text, s)| {
+                        if !is_active.is_null() {
+                            unsafe { *is_active = node.is_focused().into() };
+                        }
+                        let at = text.clamp(s.focus.character_index);
+                        PlatformTextRange::new_long(&self.context, node.id(), at, at).into()
+                    }))
+                })?;
+                if let Some(range) = long_caret {
+                    return Ok(range);
+                }
+                self.resolve_for_text_pattern(|node| {
+                    if !is_active.is_null() {
+                        unsafe { *is_active = node.is_focused().into() };
+                    }
+                    let pos = node.text_selection_focus().unwrap_or_else(|| node.document_start());
+                    Ok(PlatformTextRange::new(&self.context, pos.to_degenerate_range()).into())
+                })
+            }))
+            .unwrap_or_else(|_| Err(element_not_available()))
         }
     )),
     (UIA_ExpandCollapsePatternId, IExpandCollapseProvider, IExpandCollapseProvider_Impl, is_expand_collapse_pattern_supported, (
@@ -1574,4 +1774,92 @@ patterns! {
 fn platform_node_impl_send_sync() {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<PlatformNode>();
+}
+
+#[test]
+fn item_size_of_set_overrides_container_without_leaking_onto_containers() {
+    use accesskit::{Node, TreeInfo, TreeUpdate};
+    use accesskit_consumer::Tree;
+
+    let mut root = Node::new(Role::Window);
+    root.set_children(vec![NodeId(1), NodeId(6), NodeId(8), NodeId(10)]);
+
+    let mut tree = Node::new(Role::Tree);
+    tree.set_author_id("tree");
+    tree.set_size_of_set(2);
+    tree.set_children(vec![NodeId(2), NodeId(3)]);
+
+    let mut level1 = Node::new(Role::TreeItem);
+    level1.set_author_id("level1");
+    level1.set_level(0);
+    level1.set_position_in_set(0);
+    level1.set_size_of_set(2);
+
+    let mut level2 = Node::new(Role::TreeItem);
+    level2.set_author_id("level2");
+    level2.set_level(1);
+    level2.set_position_in_set(2);
+    level2.set_size_of_set(3);
+
+    let mut listbox = Node::new(Role::ListBox);
+    listbox.set_author_id("listbox");
+    listbox.set_size_of_set(4);
+    listbox.set_children(vec![NodeId(7)]);
+
+    let mut option = Node::new(Role::ListBoxOption);
+    option.set_author_id("option");
+    option.set_position_in_set(1);
+
+    let mut treegrid = Node::new(Role::TreeGrid);
+    treegrid.set_author_id("treegrid");
+    treegrid.set_size_of_set(2);
+    treegrid.set_children(vec![NodeId(9)]);
+
+    let mut row = Node::new(Role::Row);
+    row.set_author_id("row");
+    row.set_level(1);
+    row.set_position_in_set(0);
+    row.set_size_of_set(5);
+
+    let mut group = Node::new(Role::Group);
+    group.set_author_id("group");
+    group.set_size_of_set(3);
+
+    let update = TreeUpdate {
+        nodes: vec![
+            (NodeId(0), root),
+            (NodeId(1), tree),
+            (NodeId(2), level1),
+            (NodeId(3), level2),
+            (NodeId(6), listbox),
+            (NodeId(7), option),
+            (NodeId(8), treegrid),
+            (NodeId(9), row),
+            (NodeId(10), group),
+        ],
+        tree: Some(TreeInfo::new(NodeId(0))),
+        tree_id: TreeId::ROOT,
+        focus: NodeId(0),
+    };
+    let t = Tree::new(update, false);
+    fn find<'a>(node: NodeRef<'a>, key: &str) -> Option<NodeRef<'a>> {
+        if node.author_id() == Some(key) {
+            return Some(node);
+        }
+        node.children().find_map(|c| find(c, key))
+    }
+    let size_of = |key: &str| {
+        let node = find(t.state().root(), key).unwrap();
+        let mut buf = Vec::new();
+        NodeWrapper { node: &node, string_buffer: &mut buf }.size_of_set()
+    };
+
+    assert_eq!(size_of("tree"), None, "tree container must not report its own children count");
+    assert_eq!(size_of("level1"), Some(2), "level-1 treeitem reads its own size");
+    assert_eq!(size_of("level2"), Some(3), "level-2 treeitem overrides the tree container's size");
+    assert_eq!(size_of("listbox"), None, "listbox container must not report its own children count");
+    assert_eq!(size_of("option"), Some(4), "unlevelled option falls back to container size");
+    assert_eq!(size_of("treegrid"), None, "treegrid container must not report its own children count");
+    assert_eq!(size_of("row"), Some(5), "levelled treegrid row reads its own size");
+    assert_eq!(size_of("group"), None, "group container must not report its own children count");
 }

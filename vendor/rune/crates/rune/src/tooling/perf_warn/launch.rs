@@ -29,8 +29,9 @@ static LAUNCH: Mutex<Launch> = Mutex::new(Launch { run: None, init: None, view: 
 pub(crate) fn run_starts() {
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     {
+        super::warm();
         let age = process_age();
-        LAUNCH.lock().unwrap().run.get_or_insert((Instant::now(), age));
+        LAUNCH.lock().unwrap().run.get_or_insert((crate::time::now(), age));
     }
 }
 
@@ -38,7 +39,7 @@ pub(crate) fn run_starts() {
 #[inline(always)]
 pub(crate) fn init<T>(f: impl FnOnce() -> T) -> T {
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
-    let start = Instant::now();
+    let start = crate::time::now();
     let out = super::timed("init", f);
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     {
@@ -60,7 +61,7 @@ impl FirstView {
     pub(crate) fn start(first: bool) -> Self {
         FirstView {
             #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
-            start: first.then(Instant::now),
+            start: first.then(crate::time::now),
         }
     }
 }
@@ -106,32 +107,65 @@ pub(crate) fn report(setup: f64, init: f64, view: f64, total: f64) -> Option<Str
     ))
 }
 
-/// How long this process has run, from the system's record of its start.
+/// How long this process has run, from the system's record of its start: with [marks](crate::marks),
+/// what places a launch's steps from the process's start, the time before `main` included. In a
+/// browser, how long the page has existed, from the start of its navigation: the time spent
+/// fetching and compiling the module included.
+pub fn process_age() -> Option<std::time::Duration> {
+    #[cfg(target_arch = "wasm32")]
+    return crate::time::page_age();
+    #[cfg(not(target_arch = "wasm32"))]
+    system_process_age()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn process_age() -> Option<std::time::Duration> {
+#[allow(unsafe_code)]
+fn system_process_age() -> Option<std::time::Duration> {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     use std::time::Duration;
     #[cfg(target_os = "macos")]
     {
-        // SAFETY: `info` is a live, writable `proc_bsdinfo` of the size passed, and an all-zero
-        // `proc_bsdinfo` is a valid value of that plain C struct.
+        // SAFETY: `libc::proc_bsdinfo` is a plain C struct for which all zeroes is valid.
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+        // SAFETY: `info` is a live, writable `proc_bsdinfo` of `size` bytes; `getpid` has no preconditions.
         let got = unsafe { libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
         if got != size { return None }
         let start = std::time::UNIX_EPOCH + Duration::new(info.pbi_start_tvsec, info.pbi_start_tvusec as u32 * 1000);
-        std::time::SystemTime::now().duration_since(start).ok()
+        crate::time::system_now().duration_since(start).ok()
     }
     #[cfg(target_os = "linux")]
     {
-        // Field 22 of /proc/self/stat is the start in clock ticks since boot; fields after the
-        // command's closing parenthesis start at field 3.
+        // Field 22 of /proc/self/stat is the start in clock ticks since boot (10 ms on most
+        // systems), so the age lies in the tick before `now - start`. The main thread's time on a
+        // CPU and waiting for one (/proc/self/schedstat, in ns; zeros where the kernel keeps no
+        // such stats) is at most the age, and is the age while the thread has never blocked
+        // (no voluntary context switch), as before `main`; otherwise the age is taken as the
+        // middle of what is left of the tick. Both are read before the clock, so neither runs
+        // past it. Fields after the command's closing parenthesis start at field 3.
         let stat = std::fs::read_to_string("/proc/self/stat").ok()?;
         let start: f64 = stat[stat.rfind(')')? + 1..].split_whitespace().nth(19)?.parse().ok()?;
+        let ran = std::fs::read_to_string("/proc/self/schedstat").ok().and_then(|s| {
+            let mut ns = s.split_whitespace().map(|v| v.parse::<f64>().ok());
+            Some((ns.next()?? + ns.next()??) * 1e-9).filter(|ran| *ran > 0.0)
+        });
+        let never_blocked = std::fs::read_to_string("/proc/self/status").ok().is_some_and(|s| {
+            s.lines().any(|l| l.strip_prefix("voluntary_ctxt_switches:").is_some_and(|n| n.trim() == "0"))
+        });
         // SAFETY: sysconf reads a configuration value and takes no pointers.
         let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) } as f64;
-        let up: f64 = std::fs::read_to_string("/proc/uptime").ok()?.split_whitespace().next()?.parse().ok()?;
-        (ticks > 0.0).then(|| Duration::from_secs_f64((up - start / ticks).max(0.0)))
+        let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: `now` is a live, writable timespec.
+        if ticks <= 0.0 || unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut now) } != 0 { return None }
+        let now = now.tv_sec as f64 + now.tv_nsec as f64 * 1e-9;
+        let latest = (now - start / ticks).max(0.0);
+        let earliest = (now - (start + 1.0) / ticks).clamp(0.0, latest);
+        let age = match ran {
+            Some(ran) if never_blocked => ran.clamp(earliest, latest),
+            Some(ran) => (ran.clamp(earliest, latest) + latest) / 2.0,
+            None => (earliest + latest) / 2.0,
+        };
+        Some(Duration::from_secs_f64(age))
     }
     #[cfg(windows)]
     {
@@ -144,7 +178,7 @@ pub(crate) fn process_age() -> Option<std::time::Duration> {
         // FILETIME counts 100 ns ticks from 1601.
         let ticks = ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)).checked_sub(116_444_736_000_000_000)?;
         let start = std::time::UNIX_EPOCH + Duration::from_nanos(ticks * 100);
-        std::time::SystemTime::now().duration_since(start).ok()
+        crate::time::system_now().duration_since(start).ok()
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     { None }

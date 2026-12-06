@@ -9,6 +9,7 @@ use sctk::reexports::client::backend::ObjectId;
 use sctk::reexports::client::protocol::wl_seat::WlSeat;
 use sctk::reexports::client::protocol::wl_touch::WlTouch;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
+use sctk::reexports::protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1;
 use sctk::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1;
 use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
 
@@ -24,8 +25,11 @@ mod pointer;
 mod text_input;
 mod touch;
 
+pub use pointer::pointer_gestures::{PinchGestureData, PointerGesturesState};
 pub use pointer::relative_pointer::RelativePointerState;
-pub use pointer::{PointerConstraintsState, WinitPointerData, WinitPointerDataExt};
+pub use pointer::{
+    PointerConstraintsState, PointerWarpState, WinitPointerData, WinitPointerDataExt,
+};
 pub use text_input::{TextInputState, ZwpTextInputV3Ext};
 
 use keyboard::{KeyboardData, KeyboardState};
@@ -48,6 +52,9 @@ pub struct WinitSeatState {
 
     /// The relative pointer bound on the seat.
     relative_pointer: Option<ZwpRelativePointerV1>,
+
+    /// The pointer pinch gesture bound on the seat.
+    pinch_gesture: Option<ZwpPointerGesturePinchV1>,
 
     /// The keyboard bound on the seat.
     keyboard_state: Option<KeyboardState>,
@@ -122,6 +129,14 @@ impl SeatHandler for WinitState {
                     )
                 });
 
+                seat_state.pinch_gesture = self.pointer_gestures.as_ref().map(|manager| {
+                    manager.get_pinch_gesture(
+                        themed_pointer.pointer(),
+                        queue_handle,
+                        PinchGestureData::new(),
+                    )
+                });
+
                 let themed_pointer = Arc::new(themed_pointer);
 
                 // Register cursor surface.
@@ -158,10 +173,6 @@ impl SeatHandler for WinitState {
             },
         };
 
-        if let Some(text_input) = seat_state.text_input.take() {
-            text_input.destroy();
-        }
-
         match capability {
             SeatCapability::Touch => {
                 if let Some(touch) = seat_state.touch.take() {
@@ -171,6 +182,15 @@ impl SeatHandler for WinitState {
                 }
             },
             SeatCapability::Pointer => {
+                if let Some(pinch_gesture) = seat_state.pinch_gesture.take() {
+                    pointer::pointer_gestures::cancel_pinch_gesture(
+                        &mut self.events_sink,
+                        self.windows.get_mut(),
+                        &pinch_gesture,
+                    );
+                    pinch_gesture.destroy();
+                }
+
                 if let Some(relative_pointer) = seat_state.relative_pointer.take() {
                     relative_pointer.destroy();
                 }
@@ -214,12 +234,37 @@ impl SeatHandler for WinitState {
         _queue_handle: &QueueHandle<Self>,
         seat: WlSeat,
     ) {
-        let _ = self.seats.remove(&seat.id());
+        if let Some(pinch_gesture) =
+            self.seats.get_mut(&seat.id()).and_then(|seat| seat.pinch_gesture.take())
+        {
+            self.destroy_pinch_gesture(pinch_gesture);
+        }
+        // Rune: `zwp_text_input_v3` belongs to the `wl_seat`, not to any individual capability,
+        // so keep it alive across capability changes and destroy it only when the seat is removed.
+        if let Some(text_input) = self.seats.remove(&seat.id()).and_then(|seat| seat.text_input) {
+            self.on_text_input_destroy(&text_input);
+            text_input.destroy();
+        }
         self.on_keyboard_destroy(&seat.id());
     }
 }
 
 impl WinitState {
+    fn destroy_pinch_gesture(&mut self, pinch_gesture: ZwpPointerGesturePinchV1) {
+        pointer::pointer_gestures::cancel_pinch_gesture(
+            &mut self.events_sink,
+            self.windows.get_mut(),
+            &pinch_gesture,
+        );
+        pinch_gesture.destroy();
+    }
+
+    fn on_text_input_destroy(&mut self, text_input: &ZwpTextInputV3) {
+        for window in self.windows.get_mut().values() {
+            window.lock().unwrap().text_input_left(text_input);
+        }
+    }
+
     fn on_keyboard_destroy(&mut self, seat: &ObjectId) {
         for (window_id, window) in self.windows.get_mut() {
             let mut window = window.lock().unwrap();

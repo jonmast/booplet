@@ -39,7 +39,7 @@ fn runtime() -> Runtime<Real> {
 fn size_at_small(story: &str, key: &str) -> (f32, f32) {
     let mut rt = runtime();
     rt.open_playground(story, None);
-    rt.update(|_, tx| tx.playground.push(Request::Size(1)));
+    rt.update(|_, tx| tx.cold_mut().playground.push(Request::Size(1)));
     rt.frame(1.0 / 60.0);
     let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key)).unwrap_or_else(|| panic!("no {key}"));
     (e.rect[2], e.rect[3])
@@ -59,8 +59,8 @@ fn a_scrolling_story_takes_its_width_inside_the_margin() {
 fn a_scrolling_story_keeps_the_root_handlers() {
     let mut rt = runtime();
     rt.open_playground("Cards/Tall", None);
-    let root = rt.playground.as_ref().unwrap().root;
-    assert_eq!(rt.nodes[root].key.as_deref(), Some("tall"), "the story's root, not the margin around it");
+    let root = rt.tree.app_root();
+    assert_eq!(rt.tree.nodes[root].key.as_deref(), Some("tall"), "the story's root, not the margin around it");
 }
 
 #[test]

@@ -23,6 +23,22 @@ impl Curve {
     pub const fn tween(duration: f32, easing: Easing) -> Curve {
         Curve::Tween { duration, easing }
     }
+    /// A CSS-style eased tween whose mid-flight reversals scale duration proportionally to the
+    /// remaining travel fraction (reversing shortening factor, capped at `duration`).
+    ///
+    /// Uses [`Blend::Proportional`] and [`Velocity::Zero`] so reversing while in flight replaces
+    /// the running segment and starts returning immediately with no backward dip. Chain
+    /// [`.velocity(Velocity::Inherit)`](AnimExt::velocity) to carry incoming velocity across the
+    /// turnaround.
+    pub const fn tween_proportional(duration: f32, easing: Easing) -> Anim {
+        Anim {
+            curve: Curve::Tween { duration, easing },
+            delay: 0.0,
+            blend: Blend::Proportional,
+            velocity: Velocity::Zero,
+            token: 0,
+        }
+    }
     pub const fn linear(duration: f32) -> Curve {
         Curve::Tween { duration, easing: Easing::Linear }
     }
@@ -38,6 +54,17 @@ impl Curve {
             Curve::Tween { duration, .. } | Curve::Hermite { duration, .. } => duration,
             Curve::Decay(d) => 1.0 / d.k(),
             Curve::Instant => 0.0,
+        }
+    }
+
+    /// Whether this curve lands immediately with no motion (`Instant`, `Spring::NONE`, or a
+    /// non-positive tween/Hermite duration).
+    pub(crate) fn is_instant(self) -> bool {
+        match self {
+            Curve::Instant => true,
+            Curve::Spring(s) => s == Spring::NONE,
+            Curve::Tween { duration, .. } | Curve::Hermite { duration, .. } => duration <= 0.0 || duration.is_nan(),
+            Curve::Decay(_) => false,
         }
     }
 
@@ -93,6 +120,11 @@ pub enum Blend {
     /// Keep running segments and add a new one that animates the target delta to 0
     /// (Core Animation additive animations). Each curve keeps its own shape.
     Additive,
+    /// Replace running segments like [`Blend::Merge`], and when reversing a [`Curve::Tween`]
+    /// mid-flight, scale its duration proportionally to the remaining travel fraction (CSS
+    /// transition reversing shortening factor, capped at `duration`). Non-tween curves behave
+    /// like [`Blend::Merge`].
+    Proportional,
 }
 
 /// Starting velocity for a new segment.
@@ -125,6 +157,10 @@ impl Anim {
         Anim { curve, delay: 0.0, blend: Blend::Auto, velocity: Velocity::Inherit, token: 0 }
     }
     pub const INSTANT: Anim = Anim::new(Curve::Instant);
+
+    pub(crate) fn is_instant(&self) -> bool {
+        (self.delay <= 0.0 || self.delay.is_nan()) && self.curve.is_instant()
+    }
 
     pub(crate) fn resolved_blend(&self) -> Blend {
         match self.blend {
@@ -164,6 +200,14 @@ pub trait AnimExt: Into<Anim> + Sized {
     }
     fn merge(self) -> Anim {
         self.blend(Blend::Merge)
+    }
+    /// Use [`Blend::Proportional`] so mid-flight [`Curve::Tween`] reversals replace running
+    /// segments and scale duration proportionally to the remaining travel fraction.
+    ///
+    /// Keeps the animation's existing [`Velocity`] policy; use [`Curve::tween_proportional`] for
+    /// CSS transition semantics (`Blend::Proportional` with [`Velocity::Zero`]).
+    fn proportional(self) -> Anim {
+        self.blend(Blend::Proportional)
     }
     fn velocity(self, velocity: Velocity) -> Anim {
         Anim { velocity, ..self.into() }

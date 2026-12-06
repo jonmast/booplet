@@ -10,14 +10,18 @@ use accesskit_consumer::{FilterResult, FullNodeId, NodeRef, Tree, TreeChangeHand
 use hashbrown::{HashMap, HashSet};
 use std::fmt::{Debug, Formatter};
 use std::sync::{Arc, atomic::Ordering};
-use windows::Win32::{
-    Foundation::*,
-    UI::{Accessibility::*, WindowsAndMessaging::*},
+use windows::{
+    Win32::{
+        Foundation::*,
+        UI::{Accessibility::*, WindowsAndMessaging::*},
+    },
+    core::ComObject,
 };
 
 use crate::{
     context::{ActionHandlerNoMut, ActionHandlerWrapper, Context},
     filters::filter,
+    long_text::long_text,
     node::{NodeWrapper, PlatformNode},
     util::{QueuedEvent, StringBuffer},
     window_handle::WindowHandle,
@@ -52,7 +56,7 @@ impl<'a> AdapterChangeHandler<'a> {
 
 impl AdapterChangeHandler<'_> {
     fn insert_text_change_if_needed_parent(&mut self, node: NodeRef) {
-        if !node.supports_text_ranges() {
+        if !node.supports_text_ranges() && long_text(&node).is_none() {
             return;
         }
         let id = node.id();
@@ -75,6 +79,10 @@ impl AdapterChangeHandler<'_> {
     }
 
     fn insert_text_change_if_needed(&mut self, node: &NodeRef) {
+        // Rune: a long field's text is its value.
+        if long_text(node).is_some() {
+            return self.insert_text_change_if_needed_parent(*node);
+        }
         if node.role() != Role::TextRun {
             return;
         }
@@ -469,7 +477,7 @@ impl Adapter {
             State::Placeholder(context) => {
                 let is_window_focused = context.read_tree().state().is_host_focused();
                 let tree = Tree::new(update_factory(), is_window_focused);
-                *context.tree.write().unwrap() = tree;
+                *context.tree.write().unwrap_or_else(|e| e.into_inner()) = tree;
                 context.is_placeholder.store(false, Ordering::SeqCst);
                 let result = context
                     .read_tree()
@@ -481,7 +489,7 @@ impl Adapter {
             }
             State::Active(context) => {
                 let mut handler = AdapterChangeHandler::new(context);
-                let mut tree = context.tree.write().unwrap();
+                let mut tree = context.tree.write().unwrap_or_else(|e| e.into_inner());
                 tree.update_and_process_changes(update_factory(), &mut handler);
                 handler.enqueue_selection_changes(&tree);
                 Some(QueuedEvents(handler.queue))
@@ -507,13 +515,13 @@ impl Adapter {
             }
             State::Placeholder(context) => {
                 let mut handler = AdapterChangeHandler::new(context);
-                let mut tree = context.tree.write().unwrap();
+                let mut tree = context.tree.write().unwrap_or_else(|e| e.into_inner());
                 tree.update_host_focus_state_and_process_changes(is_focused, &mut handler);
                 Some(QueuedEvents(handler.queue))
             }
             State::Active(context) => {
                 let mut handler = AdapterChangeHandler::new(context);
-                let mut tree = context.tree.write().unwrap();
+                let mut tree = context.tree.write().unwrap_or_else(|e| e.into_inner());
                 tree.update_host_focus_state_and_process_changes(is_focused, &mut handler);
                 Some(QueuedEvents(handler.queue))
             }
@@ -572,12 +580,12 @@ impl Adapter {
                     let placeholder_tree = Tree::new(placeholder_update, *is_window_focused);
                     let context =
                         Context::new(hwnd, placeholder_tree, Arc::clone(action_handler), true);
-                    let platform_node = PlatformNode::unspecified_root(&context);
+                    let platform_node = context.get_or_create_placeholder_root();
                     self.state = State::Placeholder(context);
                     (hwnd, platform_node)
                 }
             },
-            State::Placeholder(context) => (context.hwnd, PlatformNode::unspecified_root(context)),
+            State::Placeholder(context) => (context.hwnd, context.get_or_create_placeholder_root()),
             State::Active(context) => {
                 let node_id = context.read_tree().state().root_id();
                 (context.hwnd, context.get_or_create_platform_node(node_id))
@@ -590,6 +598,57 @@ impl Adapter {
             lparam,
             el,
         })
+    }
+}
+
+fn disconnect_platform_node(node: ComObject<PlatformNode>) {
+    let el: IRawElementProviderSimple = node.into_interface();
+    // SAFETY: `el` is a live COM `IRawElementProviderSimple` backed by `PlatformNode`, and no
+    // `Context` mutex or tree lock is held while UI Automation disconnects it.
+    unsafe {
+        let _ = UiaDisconnectProvider(&el);
+    }
+}
+
+// Rune (vendor/accesskit_windows.patch): detach the HWND and disconnect cached UIA COM providers
+// (including the cached placeholder root) when an adapter drops, following Microsoft's UI
+// Automation window-destroy guidance (`UiaReturnRawElementProvider(hwnd, 0, 0, NULL)` and
+// `UiaDisconnectProvider`). Keeping the single cached placeholder root alive until drop (rather
+// than disconnecting it on `Placeholder` -> `Active`) preserves AccessKit's `unspecified_root`
+// handoff for clients that queried the window before the initial tree arrived, while avoiding
+// `UiaDisconnectProvider` inside `update_if_active` where callers may hold borrows.
+impl Drop for Adapter {
+    fn drop(&mut self) {
+        let (State::Placeholder(context) | State::Active(context)) = &self.state else {
+            return;
+        };
+        context.mark_disconnected();
+        let placeholder = context.take_placeholder_root();
+        let nodes = context.take_platform_nodes();
+        // SAFETY: `IsWindow` accepts any handle; `UiaReturnRawElementProvider` with a null
+        // provider is only called while the HWND is still live, on the window's owning thread,
+        // with no adapter, context, or tree lock held.
+        unsafe {
+            if IsWindow(Some(context.hwnd.0)).as_bool() {
+                let _ = UiaReturnRawElementProvider(
+                    context.hwnd.0,
+                    WPARAM(0),
+                    LPARAM(0),
+                    None::<&IRawElementProviderSimple>,
+                );
+            }
+        }
+        if let Some(root) = placeholder {
+            disconnect_platform_node(root);
+        }
+        for node in nodes {
+            disconnect_platform_node(node);
+        }
+        // Drain any nodes created by an in-flight UIA call that upgraded the context just before
+        // `mark_disconnected` and finished while its parent provider was being disconnected above.
+        for node in context.take_platform_nodes() {
+            disconnect_platform_node(node);
+        }
     }
 }
 

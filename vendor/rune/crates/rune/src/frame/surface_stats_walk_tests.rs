@@ -18,6 +18,7 @@ struct OldCounts {
     outdated: u64,
     turns: u64,
     wakes: u64,
+    configures: u64,
 }
 
 impl OldCounts {
@@ -34,6 +35,7 @@ impl OldCounts {
             outdated: self.outdated - earlier.outdated,
             turns: self.turns - earlier.turns,
             wakes: self.wakes - earlier.wakes,
+            configures: self.configures - earlier.configures,
         }
     }
 
@@ -42,6 +44,7 @@ impl OldCounts {
         OldCounts {
             redraws: r(self.redraws), unpaced: r(self.unpaced), presents: r(self.presents), skipped: r(self.skipped),
             occluded: r(self.occluded), timeouts: r(self.timeouts), outdated: r(self.outdated), turns: r(self.turns), wakes: r(self.wakes),
+            configures: r(self.configures),
         }
     }
 }
@@ -69,9 +72,9 @@ impl OldStats {
     fn summary(&self) -> String {
         let (t, r) = (&self.totals, &self.per_second);
         format!(
-            "{}: {} redraws/s ({} unpaced), {} presents/s, {} failed acquires/s (occluded {}, timeout {}, outdated {}), {} skipped/s, {} loop turns/s ({} wakes); totals {} presents, {} failed, {} skipped; pacing: {}",
+            "{}: {} redraws/s ({} unpaced), {} presents/s, {} failed acquires/s (occluded {}, timeout {}, outdated {}), {} skipped/s, {} loop turns/s ({} wakes); totals {} presents, {} failed, {} skipped, {} configures; pacing: {}",
             self.name, r.redraws, r.unpaced, r.presents, r.failed(), r.occluded, r.timeouts, r.outdated, r.skipped, r.turns, r.wakes,
-            t.presents, t.failed(), t.skipped, old_pacing(self.pacing),
+            t.presents, t.failed(), t.skipped, t.configures, old_pacing(self.pacing),
         )
     }
 }
@@ -97,19 +100,24 @@ impl Old {
         self.totals.redraws += 1;
         if !paced && !self.waited { self.totals.unpaced += 1; }
         self.waited = false;
-        self.tick(Instant::now());
+        self.tick(crate::time::now());
     }
 
     fn waited(&mut self) { self.waited = true; }
 
     fn presented(&mut self) {
         self.totals.presents += 1;
-        self.tick(Instant::now());
+        self.tick(crate::time::now());
+    }
+
+    fn configured(&mut self) {
+        self.totals.configures += 1;
+        self.tick(crate::time::now());
     }
 
     fn skipped(&mut self) {
         self.totals.skipped += 1;
-        self.tick(Instant::now());
+        self.tick(crate::time::now());
     }
 
     fn failed(&mut self, missed: Missed) {
@@ -118,14 +126,14 @@ impl Old {
             Missed::Timeout => self.totals.timeouts += 1,
             Missed::Outdated | Missed::Unconfigured => self.totals.outdated += 1,
         }
-        self.tick(Instant::now());
+        self.tick(crate::time::now());
     }
 
     fn turn(&mut self, woke: bool, waited: bool) {
         self.totals.turns += 1;
         if woke { self.totals.wakes += 1; }
         self.waited |= waited;
-        self.tick(Instant::now());
+        self.tick(crate::time::now());
     }
 
     fn set_pacing(&mut self, pacing: Pacing) {
@@ -175,17 +183,17 @@ enum Ev {
 
 const ALPHABET: [Ev; 7] = [Ev::Failing, Ev::Unpaced, Ev::Calm, Ev::Waits, Ev::Early, Ev::Quiet, Ev::Pace];
 
-fn counts(c: &SurfaceCounts) -> [u64; 9] {
-    [c.redraws, c.unpaced, c.presents, c.skipped, c.occluded, c.timeouts, c.outdated, c.turns, c.wakes]
+fn counts(c: &SurfaceCounts) -> [u64; 10] {
+    [c.redraws, c.unpaced, c.presents, c.skipped, c.occluded, c.timeouts, c.outdated, c.turns, c.wakes, c.configures]
 }
 
-fn old_counts(c: &OldCounts) -> [u64; 9] {
-    [c.redraws, c.unpaced, c.presents, c.skipped, c.occluded, c.timeouts, c.outdated, c.turns, c.wakes]
+fn old_counts(c: &OldCounts) -> [u64; 10] {
+    [c.redraws, c.unpaced, c.presents, c.skipped, c.occluded, c.timeouts, c.outdated, c.turns, c.wakes, c.configures]
 }
 
 fn walk(events: &[Ev]) {
     // Rolls happen only at the walk's times: every count's own tick lands before `start`.
-    let start = Instant::now() + Duration::from_secs(3600);
+    let start = crate::time::now() + Duration::from_secs(3600);
     let mut new = SurfaceMeter::new("main", Arc::default());
     new.started = start;
     let mut old = Old::new("main", start);
@@ -204,6 +212,7 @@ fn walk(events: &[Ev]) {
                 Some(Duration::from_secs(1))
             }
             Ev::Calm => {
+                n.configured(); o.configured();
                 for _ in 0..60 { n.redraw(true); o.redraw(true); n.presented(); o.presented(); }
                 n.skipped(); o.skipped();
                 n.turn(true, false); o.turn(true, false);

@@ -9,16 +9,24 @@
 //!
 //! `dcomp.dll` loads here, when the GPU is ready, not at launch.
 
+#![allow(unsafe_code)]
+
+use std::sync::OnceLock;
+
 use windows::Win32::Graphics::DirectComposition::{IDCompositionDevice, IDCompositionTarget, IDCompositionVisual};
 use windows::core::{GUID, HRESULT, Interface};
 
 pub(crate) struct Handover {
-    device: IDCompositionDevice,
-    _target: IDCompositionTarget,
-    /// The target's root: no content of its own; the UI's visual and, under it, any clip's layer.
-    root: IDCompositionVisual,
     /// The UI's visual, which the wgpu surface goes on.
     visual: IDCompositionVisual,
+    /// The target's root: no content of its own; the UI's visual and, under it, any clip's layer.
+    root: IDCompositionVisual,
+    target: IDCompositionTarget,
+    device: IDCompositionDevice,
+    /// Which of the HWND's two documented DirectComposition target slots (`topmost = false` or
+    /// `topmost = true`) `target` currently occupies.
+    #[cfg_attr(not(feature = "windows-system-material"), allow(dead_code))]
+    topmost: bool,
 }
 
 // SAFETY: DirectComposition objects can be used from any thread one at a time; a `Handover` is
@@ -26,18 +34,68 @@ pub(crate) struct Handover {
 unsafe impl Send for Handover {}
 
 impl Handover {
-    /// A device, a target for `hwnd` below its child windows, and a root visual holding the UI's,
-    /// uncommitted.
+    /// A device, a target for `hwnd` below its child windows (`topmost = false`), and a root
+    /// visual holding the UI's, uncommitted.
     pub(crate) fn new(hwnd: isize) -> Result<Handover, String> {
+        Self::new_with_topmost(hwnd, false)
+    }
+
+    /// A device, a target for `hwnd` in either the non-topmost (`false`) or topmost (`true`)
+    /// DirectComposition slot, and a root visual holding the UI's, uncommitted.
+    pub(crate) fn new_with_topmost(hwnd: isize, topmost: bool) -> Result<Handover, String> {
         let device = create_device()?;
         // SAFETY: COM calls on objects made here, for a window of this process.
         unsafe {
-            let target = device.CreateTargetForHwnd(windows::Win32::Foundation::HWND(hwnd as *mut _), false).map_err(|e| format!("CreateTargetForHwnd: {e}"))?;
+            let target = device
+                .CreateTargetForHwnd(windows::Win32::Foundation::HWND(hwnd as *mut _), topmost)
+                .map_err(|e| format!("CreateTargetForHwnd(topmost={topmost}): {e}"))?;
             let root = device.CreateVisual().map_err(|e| format!("CreateVisual: {e}"))?;
             let visual = device.CreateVisual().map_err(|e| format!("CreateVisual: {e}"))?;
             root.AddVisual(&visual, true, None).map_err(|e| format!("AddVisual: {e}"))?;
             target.SetRoot(&root).map_err(|e| format!("SetRoot: {e}"))?;
-            Ok(Handover { device, _target: target, root, visual })
+            Ok(Handover {
+                device,
+                target,
+                root,
+                visual,
+                topmost,
+            })
+        }
+    }
+
+    /// Moves this DirectComposition target between the HWND's non-topmost (`false`, default) and
+    /// topmost (`true`) composition target slots so a `Windows.UI.Composition`
+    /// `DesktopWindowTarget(isTopmost = false)` can composite host backdrop brushes underneath
+    /// Rune's premultiplied UI swap chain.
+    #[cfg(feature = "windows-system-material")]
+    pub(crate) fn set_topmost(&mut self, hwnd: isize, topmost: bool) -> Result<(), String> {
+        if self.topmost == topmost {
+            return Ok(());
+        }
+        // SAFETY: COM calls on our device, visuals, and live HWND of this process. Creating the
+        // replacement target in the opposite slot while the old slot is still bound succeeds when
+        // the destination slot is free; detaching, attaching, committing, and dropping the old
+        // target switches slots without a blank frame and frees the old slot for another target.
+        unsafe {
+            let next_target = self
+                .device
+                .CreateTargetForHwnd(windows::Win32::Foundation::HWND(hwnd as *mut _), topmost)
+                .map_err(|e| format!("CreateTargetForHwnd(topmost={topmost}): {e}"))?;
+            self.target
+                .SetRoot(None)
+                .map_err(|e| format!("SetRoot(None): {e}"))?;
+            if let Err(err) = next_target.SetRoot(&self.root) {
+                // Best-effort restore of the previous target root before returning the error.
+                drop(self.target.SetRoot(&self.root));
+                return Err(format!("SetRoot(root): {err}"));
+            }
+            self.device
+                .Commit()
+                .map_err(|e| format!("IDCompositionDevice::Commit: {e}"))?;
+            let old_target = std::mem::replace(&mut self.target, next_target);
+            self.topmost = topmost;
+            drop(old_target);
+            Ok(())
         }
     }
 
@@ -68,7 +126,7 @@ impl Handover {
     /// Takes a visual `add_under` made out of the tree, uncommitted.
     pub(crate) fn remove(&self, visual: &IDCompositionVisual) {
         // SAFETY: a COM call on our root visual.
-        let _ = unsafe { self.root.RemoveVisual(visual) };
+        unsafe { self.root.RemoveVisual(visual) }.ok();
     }
 
     /// Commits, and returns once DWM has taken the commit: a frame presented after this shows
@@ -79,23 +137,99 @@ impl Handover {
         unsafe { self.device.WaitForCommitCompletion() }.map_err(|e| format!("IDCompositionDevice::WaitForCommitCompletion: {e}"))
     }
 
+    /// Detaches the root visual from the window's DirectComposition target and waits for DWM to
+    /// take the commit, revealing the HWND's own redirection surface (used during opt-in
+    /// synchronized drag resize).
+    pub(crate) fn detach_root(&self) -> Result<(), String> {
+        // SAFETY: `SetRoot(None)` is documented to detach the visual tree from `target`.
+        unsafe { self.target.SetRoot(None) }.map_err(|e| format!("SetRoot(None): {e}"))?;
+        self.commit_and_wait()
+    }
+
+    /// Re-attaches the root visual to the window's DirectComposition target and waits for DWM to
+    /// take the commit, restoring normal flip-model DirectComposition presentation.
+    pub(crate) fn attach_root(&self) -> Result<(), String> {
+        // SAFETY: `self.root` is a live visual created on `self.device`.
+        unsafe { self.target.SetRoot(&self.root) }.map_err(|e| format!("SetRoot(root): {e}"))?;
+        self.commit_and_wait()
+    }
 }
 
-/// `DCompositionCreateDevice2(NULL, ...)`, from `dcomp.dll` loaded now rather than imported.
+/// Runs the DirectComposition teardown sequence in order: clear visual content, remove child
+/// visuals from the root, detach the root from the target, and commit to DWM. Each step is
+/// best-effort so an error on one (such as a destroyed HWND or lost device) never skips later
+/// cleanup steps.
+fn teardown_with<E>(
+    clear_content: impl FnOnce() -> Result<(), E>,
+    remove_visuals: impl FnOnce() -> Result<(), E>,
+    clear_root: impl FnOnce() -> Result<(), E>,
+    commit: impl FnOnce() -> Result<(), E>,
+) {
+    clear_content().ok();
+    remove_visuals().ok();
+    clear_root().ok();
+    commit().ok();
+}
+
+impl Drop for Handover {
+    fn drop(&mut self) {
+        // SAFETY: COM calls on live DirectComposition objects owned by this `Handover`.
+        unsafe {
+            teardown_with(
+                || self.visual.SetContent(None),
+                || self.root.RemoveAllVisuals(),
+                || self.target.SetRoot(None),
+                || self.device.Commit(),
+            );
+        }
+    }
+}
+
+fn load_dll(name: &str) -> windows_sys::Win32::Foundation::HMODULE {
+    super::load_system_dll(name)
+}
+
+type CreateDeviceFn =
+    unsafe extern "system" fn(*mut std::ffi::c_void, *const GUID, *mut *mut std::ffi::c_void) -> HRESULT;
+
+fn create_device_fn() -> Result<CreateDeviceFn, &'static str> {
+    static CREATE_DEVICE: OnceLock<Result<CreateDeviceFn, &'static str>> = OnceLock::new();
+    *CREATE_DEVICE.get_or_init(|| {
+        // SAFETY: `dcomp.dll` stays loaded in the process-wide cache and
+        // `DCompositionCreateDevice2` has the exact signature declared in `dcomp.h`.
+        unsafe {
+            let lib = load_dll("dcomp.dll");
+            if lib.is_null() {
+                return Err("dcomp.dll did not load");
+            }
+            let Some(create) = windows_sys::Win32::System::LibraryLoader::GetProcAddress(
+                lib,
+                c"DCompositionCreateDevice2".as_ptr().cast(),
+            ) else {
+                return Err("dcomp.dll has no DCompositionCreateDevice2");
+            };
+            Ok(std::mem::transmute::<unsafe extern "system" fn() -> isize, CreateDeviceFn>(create))
+        }
+    })
+}
+
+/// `DCompositionCreateDevice2(NULL, ...)`, from `dcomp.dll` loaded once on demand rather than imported.
 fn create_device() -> Result<IDCompositionDevice, String> {
-    type Create = unsafe extern "system" fn(*mut std::ffi::c_void, *const GUID, *mut *mut std::ffi::c_void) -> HRESULT;
-    let name: Vec<u16> = "dcomp.dll\0".encode_utf16().collect();
-    // SAFETY: a system DLL by name; the entry point has the signature dcomp.h declares, and the
-    // pointer it writes is an owned reference to the interface asked for.
+    let create = create_device_fn()?;
+    // SAFETY: `create` is the cached `DCompositionCreateDevice2` export; the pointer it writes is
+    // an owned reference to the interface asked for.
     unsafe {
-        let lib = windows_sys::Win32::System::LibraryLoader::LoadLibraryW(name.as_ptr());
-        if lib.is_null() { return Err("dcomp.dll did not load".into()); }
-        let Some(create) = windows_sys::Win32::System::LibraryLoader::GetProcAddress(lib, c"DCompositionCreateDevice2".as_ptr().cast()) else {
-            return Err("dcomp.dll has no DCompositionCreateDevice2".into());
-        };
-        let create: Create = std::mem::transmute(create);
         let mut raw = std::ptr::null_mut();
-        create(std::ptr::null_mut(), &IDCompositionDevice::IID, &mut raw).ok().map_err(|e| format!("DCompositionCreateDevice2: {e}"))?;
+        create(std::ptr::null_mut(), &IDCompositionDevice::IID, &mut raw)
+            .ok()
+            .map_err(|e| format!("DCompositionCreateDevice2: {e}"))?;
+        if raw.is_null() {
+            return Err("DCompositionCreateDevice2 returned null".into());
+        }
         Ok(IDCompositionDevice::from_raw(raw))
     }
 }
+
+#[cfg(test)]
+#[path = "dcomp_handover_tests.rs"]
+mod tests;

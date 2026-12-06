@@ -48,6 +48,7 @@ pub struct EventProcessor {
     pub dnd: Dnd,
     pub ime_receiver: ImeReceiver,
     pub ime_event_receiver: ImeEventReceiver,
+    pub pending_ime_events: VecDeque<(XWindow, ImeEvent)>,
     pub randr_event_offset: u8,
     pub devices: RefCell<HashMap<DeviceId, Device>>,
     pub xi2ext: ExtensionInformation,
@@ -75,16 +76,17 @@ pub struct EventProcessor {
 }
 
 impl EventProcessor {
-    pub fn process_event<T: 'static, F>(&mut self, xev: &mut XEvent, mut callback: F)
-    where
-        F: FnMut(&RootAEL, Event<T>),
-    {
-        self.process_xevent(xev, &mut callback);
+    pub fn has_pending_ime_events(&self) -> bool {
+        !self.pending_ime_events.is_empty()
+    }
 
+    pub fn process_ime_requests(&mut self) {
         let window_target = Self::window_target_mut(&mut self.target);
+        let mut handled = false;
 
         // Handle IME requests.
         while let Ok(request) = self.ime_receiver.try_recv() {
+            handled = true;
             let ime = match window_target.ime.as_mut() {
                 Some(ime) => ime,
                 None => continue,
@@ -100,8 +102,27 @@ impl EventProcessor {
             }
         }
 
-        // Drain IME events.
-        while let Ok((window, event)) = self.ime_event_receiver.try_recv() {
+        if handled {
+            let _ = window_target.xconn.flush_requests();
+        }
+
+        while let Ok(item) = self.ime_event_receiver.try_recv() {
+            self.pending_ime_events.push_back(item);
+        }
+    }
+
+    pub fn drain_ime<T: 'static, F>(&mut self, mut callback: F)
+    where
+        F: FnMut(&RootAEL, Event<T>),
+    {
+        self.process_ime_requests();
+
+        // Drain the IME events buffered so far without unbounded re-entrancy.
+        let count = self.pending_ime_events.len();
+        for _ in 0..count {
+            let Some((window, event)) = self.pending_ime_events.pop_front() else {
+                break;
+            };
             let window_id = mkwid(window as xproto::Window);
             let event = match event {
                 ImeEvent::Enabled => WindowEvent::Ime(Ime::Enabled),
@@ -126,6 +147,21 @@ impl EventProcessor {
 
             callback(&self.target, Event::WindowEvent { window_id, event });
         }
+
+        self.process_ime_requests();
+    }
+
+    pub fn process_event<T: 'static, F>(&mut self, xev: &mut XEvent, mut callback: F)
+    where
+        F: FnMut(&RootAEL, Event<T>),
+    {
+        // Apply any queued IME requests before evaluating `is_ime_allowed` / `XFilterEvent`
+        // for this X event so the first key after `set_ime_allowed(true)` is not missed.
+        self.drain_ime(&mut callback);
+
+        self.process_xevent(xev, &mut callback);
+
+        self.drain_ime(&mut callback);
     }
 
     /// XFilterEvent tells us when an event has been discarded by the input method.
@@ -451,7 +487,26 @@ impl EventProcessor {
             return;
         }
 
+        if xev.message_type == atoms[WM_PROTOCOLS] as c_ulong
+            && xev.format == 32
+            && xev.data.get_long(0) as xproto::Atom == wt.net_wm_sync_request
+        {
+            let timestamp = xev.data.get_long(1) as xproto::Timestamp;
+            if timestamp != 0 {
+                wt.xconn.set_timestamp(timestamp);
+            }
+            let lo = xev.data.get_long(2) as u32;
+            let hi = xev.data.get_long(3) as i32;
+            if hi != 0 || lo != 0 {
+                self.with_window(window, |window| {
+                    window.note_sync_request(x11rb::protocol::sync::Int64 { hi, lo });
+                });
+            }
+            return;
+        }
+
         if xev.message_type == atoms[XdndEnter] as c_ulong {
+            self.dnd.reset();
             let source_window = xev.data.get_long(0) as xproto::Window;
             let flags = xev.data.get_long(1);
             let version = flags >> 24;
@@ -530,9 +585,10 @@ impl EventProcessor {
                 }
             }
 
+            let status = Dnd::status_state(self.dnd.result.as_ref());
             unsafe {
                 self.dnd
-                    .send_status(window, source_window, DndState::Accepted)
+                    .send_status(window, source_window, status)
                     .expect("Failed to send `XdndStatus` message.");
             }
             return;
@@ -540,6 +596,7 @@ impl EventProcessor {
 
         if xev.message_type == atoms[XdndDrop] as c_ulong {
             let (source_window, state) = if let Some(source_window) = self.dnd.source_window {
+                let state = Dnd::finish_state(self.dnd.result.as_ref());
                 if let Some(Ok(ref path_list)) = self.dnd.result {
                     for path in path_list {
                         let event = Event::WindowEvent {
@@ -549,7 +606,7 @@ impl EventProcessor {
                         callback(&self.target, event);
                     }
                 }
-                (source_window, DndState::Accepted)
+                (source_window, state)
             } else {
                 // `source_window` won't be part of our DND state if we already rejected the drop in
                 // our `XdndPosition` handler.
@@ -593,8 +650,8 @@ impl EventProcessor {
 
         // This is where we receive data from drag and drop
         self.dnd.result = None;
-        if let Ok(mut data) = unsafe { self.dnd.read_data(window) } {
-            let parse_result = self.dnd.parse_data(&mut data);
+        if let Ok(data) = unsafe { self.dnd.read_data(window) } {
+            let parse_result = Dnd::parse_data(&data);
             if let Ok(ref path_list) = parse_result {
                 for path in path_list {
                     let event = Event::WindowEvent {
@@ -780,6 +837,10 @@ impl EventProcessor {
             let _ = window.set_cursor_hittest(true);
         }
 
+        // Pair any pending `_NET_WM_SYNC_REQUEST` with this `ConfigureNotify` before
+        // emitting `Resized` so post-present or end-of-turn ack can update the counter.
+        window.note_sync_configure();
+
         if resized {
             callback(&self.target, Event::WindowEvent {
                 window_id,
@@ -857,6 +918,18 @@ impl EventProcessor {
             || atom == atoms[_XSETTINGS_SETTINGS]
         {
             self.process_dpi_change(&mut callback);
+        } else if atom == atoms[_NET_WM_STATE]
+            || atom == atoms[_NET_WM_ALLOWED_ACTIONS]
+            || atom == atoms[_GTK_EDGE_CONSTRAINTS]
+            || atom == atoms[_NET_FRAME_EXTENTS]
+        {
+            let xwindow = xev.window as xproto::Window;
+            if self.with_window(xwindow, |window| window.mark_wm_state_changed()).is_some() {
+                callback(&self.target, Event::WindowEvent {
+                    window_id: mkwid(xwindow),
+                    event: WindowEvent::RedrawRequested,
+                });
+            }
         }
     }
 

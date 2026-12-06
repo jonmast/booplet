@@ -3,6 +3,7 @@
 //! encoders, presents, completion handlers), counted by replacing those methods on the GPU's
 //! command buffer class.
 #![allow(dead_code)]
+#![allow(unsafe_code)]
 
 pub fn thread_cpu_ms() -> f64 {
     #[cfg(unix)]
@@ -21,6 +22,7 @@ pub fn process_cpu_ms() -> f64 {
     {
         // SAFETY: a zeroed rusage is valid, and getrusage only writes it.
         let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: `u` is a live, writable `libc::rusage` for `RUSAGE_SELF`.
         unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) };
         let ms = |t: libc::timeval| t.tv_sec as f64 * 1e3 + t.tv_usec as f64 / 1e3;
         ms(u.ru_utime) + ms(u.ru_stime)
@@ -201,11 +203,11 @@ mod mac {
                 assert!(!method.is_null(), "no {name:?}");
                 method_setImplementation(method, imp)
             };
-            COMMIT = std::mem::transmute(swap(c"commit", commit as *const c_void));
-            RENDER = std::mem::transmute(swap(c"renderCommandEncoderWithDescriptor:", render_encoder as *const c_void));
-            BLIT = std::mem::transmute(swap(c"blitCommandEncoder", blit_encoder as *const c_void));
-            PRESENT = std::mem::transmute(swap(c"presentDrawable:", present as *const c_void));
-            HANDLER = std::mem::transmute(swap(c"addCompletedHandler:", completed_handler as *const c_void));
+            COMMIT = std::mem::transmute::<*const c_void, Option<unsafe extern "C" fn(*mut c_void, *mut c_void)>>(swap(c"commit", commit as *const c_void));
+            RENDER = std::mem::transmute::<*const c_void, Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void>>(swap(c"renderCommandEncoderWithDescriptor:", render_encoder as *const c_void));
+            BLIT = std::mem::transmute::<*const c_void, Option<unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void>>(swap(c"blitCommandEncoder", blit_encoder as *const c_void));
+            PRESENT = std::mem::transmute::<*const c_void, Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void)>>(swap(c"presentDrawable:", present as *const c_void));
+            HANDLER = std::mem::transmute::<*const c_void, Option<unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void)>>(swap(c"addCompletedHandler:", completed_handler as *const c_void));
         }
     }
 

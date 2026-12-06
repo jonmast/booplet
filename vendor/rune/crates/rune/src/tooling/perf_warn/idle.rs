@@ -81,7 +81,7 @@ fn step(streak: &mut Streak, r: Reading) -> crate::machine::Effects<(Woke, f64)>
     }
     if r.same.is_none() || !(r.timer || r.live) { return Effects::none(); }
     let (from, frames, previous) = match *streak {
-        Streak::Counting { from, frames, woke } if !(r.clock - from > IDLE_SECS) => (from, frames, Some(woke)),
+        Streak::Counting { from, frames, woke } if { let elapsed = r.clock - from; elapsed.is_nan() || elapsed <= IDLE_SECS } => (from, frames, Some(woke)),
         _ => (r.clock, 0, None),
     };
     let timer = r.timer || matches!(previous, Some(Woke::Timer | Woke::TimerLive | Woke::TimerPoll));
@@ -121,7 +121,13 @@ impl IdleMeter {
     /// The frame drew `drawn` at `clock` seconds, leaving motion running if `animating`. `name`
     /// names the window, when it has a title.
     #[cfg(debug_assertions)]
+    #[inline]
     pub(crate) fn ends(&mut self, clock: f64, animating: bool, drawn: Drawn, name: impl Fn() -> Option<String>) {
+        self.ends_dyn(clock, animating, drawn, &name);
+    }
+
+    #[cfg(debug_assertions)]
+    fn ends_dyn(&mut self, clock: f64, animating: bool, drawn: Drawn, name: &dyn Fn() -> Option<String>) {
         let m = &mut self.meter;
         let Some(start) = m.frame.take() else { return };
         let polled = std::mem::take(&mut m.polled);

@@ -1,4 +1,4 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use super::*;
 use crate::el::{col, row};
@@ -14,6 +14,7 @@ fn list(key: &'static str, rows: usize) -> El {
 
 #[test]
 fn a_virtualize_list_that_builds_far_more_rows_than_it_mounts_warns_once() {
+    let _clock = FakeStallClock::new();
     take_log();
     fn view(_: &u32, _: &mut Cx<u32>) -> El { list("overbuilt-rows", 1000) }
     let mut rt = Runtime::new(0u32, view, (200.0, 200.0), Env::new(true, 1.0));
@@ -27,6 +28,7 @@ fn a_virtualize_list_that_builds_far_more_rows_than_it_mounts_warns_once() {
 
 #[test]
 fn a_short_virtualize_list_stays_quiet() {
+    let _clock = FakeStallClock::new();
     take_log();
     fn view(_: &u32, _: &mut Cx<u32>) -> El { list("short-rows", 150) }
     let mut rt = Runtime::new(0u32, view, (200.0, 200.0), Env::new(true, 1.0));
@@ -35,14 +37,72 @@ fn a_short_virtualize_list_stays_quiet() {
 }
 
 #[test]
-fn a_callback_blocked_past_its_cpu_time_warns_once_per_site() {
-    if super::runq::wait_ms().is_none() && super::runq::overloaded() {
-        return eprintln!("skipped: the machine has no core to spare, so a sleep can't be told from a wait");
+fn reveal_selected_on_virtual_rows_warns_once() {
+    let _clock = FakeStallClock::new();
+    take_log();
+    fn view(_: &u32, _: &mut Cx<u32>) -> El {
+        col().size(200.0, 200.0).scroll(ScrollSpec { stick_bottom: false }).child(
+            col().key("vr-reveal").w_full().growth(GrowthSpec::default()).reveal_selected(true)
+                .virtual_rows(100, 20.0, |_: &u32, i| format!("r{i}").into(), |n: &u32, i| {
+                    row().w_full().h(20.0).focus_selected(i == *n as usize)
+                }),
+        )
     }
+    let mut rt = Runtime::new(0u32, view, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|n, _| *n = 60);
+    rt.frame(1.0 / 60.0);
+    let log = take_log();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(
+        log[0].contains("vr-reveal")
+            && log[0].contains("scroll_into_view")
+            && log[0].contains("tests.rs")
+            && !log[0].contains("virtual_rows.rs"),
+        "{}",
+        log[0]
+    );
+}
+
+#[test]
+fn virtual_rows_without_reveal_selected_and_virtualize_with_reveal_selected_stay_quiet() {
+    let _clock = FakeStallClock::new();
+    take_log();
+    fn vr_view(_: &u32, _: &mut Cx<u32>) -> El {
+        col().size(200.0, 200.0).scroll(ScrollSpec { stick_bottom: false }).child(
+            col().key("vr-quiet").w_full().growth(GrowthSpec::default())
+                .virtual_rows(100, 20.0, |_: &u32, i| format!("r{i}").into(), |n: &u32, i| {
+                    row().w_full().h(20.0).focus_selected(i == *n as usize)
+                }),
+        )
+    }
+    let mut rt = Runtime::new(0u32, vr_view, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|n, _| *n = 60);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(take_log(), Vec::<String>::new());
+
+    fn vz_view(n: &u32, _: &mut Cx<u32>) -> El {
+        let sel = *n as usize;
+        col().size(200.0, 200.0).scroll(ScrollSpec { stick_bottom: false }).child(
+            col().key("vz-reveal").w_full().growth(GrowthSpec::default()).virtualize(20.0).reveal_selected(true)
+                .children((0..50).map(|i| row().key(format!("r{i}")).w_full().h(20.0).focus_selected(i == sel))),
+        )
+    }
+    let mut rt = Runtime::new(0u32, vz_view, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|n, _| *n = 40);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(take_log(), Vec::<String>::new());
+}
+
+#[test]
+fn a_callback_blocked_past_its_cpu_time_warns_once_per_site() {
+    let _clock = FakeStallClock::new();
     take_log();
     for _ in 0..2 {
         let stall = Stall::start();
-        std::thread::sleep(Duration::from_millis(30));
+        FakeStallClock::advance(30.0, 0.0, Some(0.0));
         stall.end(|| ("test-blocked".into(), "`poll`".into()));
     }
     let log = take_log();
@@ -50,18 +110,12 @@ fn a_callback_blocked_past_its_cpu_time_warns_once_per_site() {
     assert!(log[0].starts_with("rune: `poll` blocked ") && log[0].contains("on the main thread: move IO off it with `rune::Latest` or a thread"), "{}", log[0]);
 }
 
-/// Computes 30 ms of this thread's CPU time. A machine too loaded to give the thread a quarter of
-/// a core makes that look blocked, as it would in an app, so the test skips then.
 #[test]
 fn a_callback_that_computes_is_not_a_stall() {
+    let _clock = FakeStallClock::new();
     take_log();
-    let (wall, cpu) = (Instant::now(), crate::frame::profile::cpu_ms().unwrap());
     let stall = Stall::start();
-    let mut n = 0u64;
-    while crate::frame::profile::cpu_ms().unwrap() - cpu < 30.0 { n = std::hint::black_box(n.wrapping_add(1)); }
-    if wall.elapsed() > Duration::from_millis(30 * STALL_CPU_RATIO as u64 / 2) {
-        return eprintln!("skipped: the thread got too little CPU to compute in time");
-    }
+    FakeStallClock::advance(30.0, 30.0, Some(0.0));
     stall.end(|| ("test-computing".into(), "`poll`".into()));
     let quick = Stall::start();
     quick.end(|| ("test-quick".into(), "`poll`".into()));
@@ -70,17 +124,70 @@ fn a_callback_that_computes_is_not_a_stall() {
 
 #[test]
 fn a_blocking_poll_names_poll() {
-    if super::runq::wait_ms().is_none() && super::runq::overloaded() {
-        return eprintln!("skipped: the machine has no core to spare, so a sleep can't be told from a wait");
-    }
+    let _clock = FakeStallClock::new();
     take_log();
     fn view(_: &u32, _: &mut Cx<u32>) -> El { col() }
     let mut rt = Runtime::new(0u32, view, (100.0, 100.0), Env::new(true, 1.0));
-    rt.poll = Some(|_, _, _| { std::thread::sleep(Duration::from_millis(30)); false });
+    rt.poll = Some(|_, _, _| { FakeStallClock::advance(30.0, 0.0, Some(0.0)); false });
     rt.frame(0.0);
     rt.frame(1.0 / 60.0);
     let log = take_log();
     assert!(log.len() == 1 && log[0].starts_with("rune: `poll` blocked "), "{log:?}");
+}
+
+#[test]
+fn a_blocking_update_names_update() {
+    let _clock = FakeStallClock::new();
+    take_log();
+    fn view(_: &u32, _: &mut Cx<u32>) -> El { col() }
+    let mut rt = Runtime::new(0u32, view, (100.0, 100.0), Env::new(true, 1.0));
+    rt.update(|_, _| FakeStallClock::advance(30.0, 0.0, Some(0.0)));
+    rt.update(|_, _| FakeStallClock::advance(30.0, 0.0, Some(0.0)));
+    let log = take_log();
+    assert!(log.len() == 1 && log[0].starts_with("rune: an `update` closure blocked "), "{log:?}");
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn a_first_blocking_callback_before_cpu_rate_is_known_still_warns() {
+    take_log();
+    let stall = Stall::start();
+    std::thread::sleep(Duration::from_millis(30));
+    stall.end(|| ("first-blocked-real".into(), "`init`".into()));
+    let log = take_log();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(log[0].starts_with("rune: `init` blocked "), "{}", log[0]);
+}
+
+#[test]
+fn fast_updates_do_not_probe_the_run_queue() {
+    fn view(_: &u32, _: &mut Cx<u32>) -> El { col() }
+    let mut rt = Runtime::new(0u32, view, (100.0, 100.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let _ = runq::take_probe_calls();
+    let mut slow = 0;
+    for _ in 0..100 {
+        let started = crate::time::now();
+        rt.update(|n, _| *n += 1);
+        if started.elapsed().as_secs_f64() * 1000.0 > STALL_MS { slow += 1; }
+    }
+    assert!(slow < 100, "at least one update finished within STALL_MS");
+    assert!(runq::take_probe_calls() <= slow, "updates within STALL_MS must not probe the run queue");
+
+    if let Some(mark) = crate::frame::profile::thread_cpu_mark() {
+        end_slow(STALL_MS, mark, &mut || ("test-slow-probe".into(), "`update`".into()));
+        assert_eq!(runq::take_probe_calls(), 1, "judging a slow callback consults the load probe");
+    }
+}
+
+#[test]
+fn a_slow_callback_without_a_cpu_reading_does_not_invent_a_stall() {
+    let _clock = FakeStallClock::new();
+    take_log();
+    let stall = Stall::start();
+    FakeStallClock::advance_without_cpu(15.0);
+    stall.end(|| ("test-no-cpu".into(), "`poll`".into()));
+    assert_eq!(take_log(), Vec::<String>::new());
 }
 
 #[test]
@@ -91,7 +198,7 @@ fn rows_of_one_list_share_a_handler_site() {
 
 fn titled<S: 'static>(state: S, view: fn(&S, &mut Cx<S>) -> El, title: &str, poll: fn(&mut S, f64, &mut crate::Tx) -> bool) -> Runtime<S> {
     let mut rt = Runtime::new(state, view, (200.0, 200.0), Env::new(true, 1.0));
-    rt.window_title.start(title);
+    rt.host.window_title.start(title);
     rt.poll = Some(poll);
     rt
 }
@@ -102,6 +209,7 @@ fn still(_: &u32, _: &mut Cx<u32>) -> El {
 
 #[test]
 fn a_poll_that_always_says_changed_but_changes_nothing_warns_after_30_frames() {
+    let _clock = FakeStallClock::new();
     take_log();
     let mut rt = titled(0u32, still, "poll-noop", |n, _, _| { *n += 1; true });
     for _ in 0..29 { rt.frame(1.0 / 60.0); }
@@ -115,6 +223,7 @@ fn a_poll_that_always_says_changed_but_changes_nothing_warns_after_30_frames() {
 
 #[test]
 fn a_frame_whose_poll_does_not_say_changed_breaks_the_run() {
+    let _clock = FakeStallClock::new();
     take_log();
     // 29 quiet identical frames whose `poll` returns true, one whose `poll` returns false, one
     // more that returns true: the false frame ends the run, so 30 in a row never happened.
@@ -133,6 +242,7 @@ fn a_frame_whose_poll_does_not_say_changed_breaks_the_run() {
 
 #[test]
 fn a_poll_that_changes_what_shows_stays_quiet() {
+    let _clock = FakeStallClock::new();
     take_log();
     fn view(n: &u32, _: &mut Cx<u32>) -> El {
         col().size(200.0, 200.0).child(crate::el::text(format!("tick {n}")))
@@ -144,6 +254,7 @@ fn a_poll_that_changes_what_shows_stays_quiet() {
 
 #[test]
 fn an_endless_16_ms_wake_after_loop_on_an_idle_window_warns() {
+    let _clock = FakeStallClock::new();
     take_log();
     let mut rt = titled(0u32, still, "idle-loop", |_, _, tx| { tx.wake_after(Duration::from_millis(16)); false });
     for _ in 0..100 { rt.frame(1.0 / 60.0); }
@@ -157,6 +268,7 @@ fn an_endless_16_ms_wake_after_loop_on_an_idle_window_warns() {
 
 #[test]
 fn a_wake_after_loop_that_always_says_changed_names_poll_too() {
+    let _clock = FakeStallClock::new();
     take_log();
     let mut rt = titled(0u32, still, "idle-poll-loop", |_, _, tx| { tx.wake_after(Duration::from_millis(16)); true });
     for _ in 0..200 { rt.frame(1.0 / 60.0); }
@@ -168,6 +280,7 @@ fn a_wake_after_loop_that_always_says_changed_names_poll_too() {
 
 #[test]
 fn a_wake_after_loop_that_stops_stays_quiet() {
+    let _clock = FakeStallClock::new();
     take_log();
     let mut rt = titled(0u32, still, "loop-stops", |n, _, tx| {
         *n += 1;
@@ -180,6 +293,7 @@ fn a_wake_after_loop_that_stops_stays_quiet() {
 
 #[test]
 fn a_wake_after_loop_under_running_motion_stays_quiet() {
+    let _clock = FakeStallClock::new();
     take_log();
     fn view(_: &u32, _: &mut Cx<u32>) -> El {
         col().size(200.0, 200.0).child(row().size(20.0, 20.0).fill(crate::Color::WHITE)
@@ -216,6 +330,7 @@ fn a_slow_launch_names_its_slowest_part_and_rune_s_own_time_stays_quiet() {
 
 #[test]
 fn a_memo_over_a_differently_keyed_root_warns_once_per_site() {
+    let _clock = FakeStallClock::new();
     take_log();
     fn view(_: &u32, _: &mut Cx<u32>) -> El {
         let same = crate::memo("same", 0, || col().key("same"));
@@ -230,4 +345,321 @@ fn a_memo_over_a_differently_keyed_root_warns_once_per_site() {
     assert_eq!(log.len(), 1, "{log:?}");
     assert!(log[0].contains("\"outer\"") && log[0].contains("\"inner\""), "{}", log[0]);
     assert!(rt.find("outer").is_some() && rt.find("inner").is_none());
+}
+
+#[test]
+fn a_memo_id_reused_in_one_build_warns_once_per_site() {
+    let _clock = FakeStallClock::new();
+    take_log();
+    let dup_line = line!() + 4;
+    fn view(_: &u32, _: &mut Cx<u32>) -> El {
+        col().children([
+            col().key("a").child(crate::memo("dup", 0, || col().key("dup"))),
+            col().key("b").child(crate::memo("dup", 0, || col().key("dup"))),
+        ])
+    }
+    let mut rt = Runtime::new(0u32, view, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|n, _| *n += 1);
+    rt.frame(1.0 / 60.0);
+    let log = take_log();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(
+        log[0].contains("\"dup\"")
+            && log[0].contains("uncached")
+            && log[0].contains(&format!("{}:{dup_line}:", file!()))
+            && !log[0].contains("memo.rs")
+            && log[0].contains("RUNE_PERF_WARN=0"),
+        "{}",
+        log[0]
+    );
+}
+
+#[test]
+fn a_memo_id_reused_in_a_loop_warns_once_and_distinct_sites_warn_separately() {
+    let _clock = FakeStallClock::new();
+    take_log();
+    fn view(_: &u32, _: &mut Cx<u32>) -> El {
+        let mut children: Vec<El> = (0..4)
+            .map(|i| col().key(format!("r{i}")).child(crate::memo("loop-dup", 0, col)))
+            .collect();
+        children.push(col().key("extra").child(crate::memo("loop-dup", 0, || col().key("other"))));
+        col().children(children)
+    }
+    let mut rt = Runtime::new(0u32, view, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|n, _| *n += 1);
+    rt.frame(1.0 / 60.0);
+    let log = take_log();
+    // 1 warning for the loop call site, 1 for the extra call site's id collision, and 1 for the
+    // extra call site's root key replacement (proving memo_id_reused and memo_key_replaced use
+    // distinct deduplication keys).
+    assert_eq!(log.len(), 3, "{log:?}");
+    assert_eq!(log.iter().filter(|m| m.contains("already used in this build")).count(), 2, "{log:?}");
+    assert_eq!(log.iter().filter(|m| m.contains("replaced its root's key")).count(), 1, "{log:?}");
+}
+
+#[test]
+fn memo_id_reused_respects_rune_perf_warn_zero() {
+    use std::ffi::OsStr;
+    assert!(enabled_for(None));
+    assert!(enabled_for(Some(OsStr::new("1"))));
+    assert!(!enabled_for(Some(OsStr::new("0"))));
+
+    let _clock = FakeStallClock::new();
+    take_log();
+    fn view(_: &u32, _: &mut Cx<u32>) -> El {
+        col().children([
+            col().key("a").child(crate::memo("silenced-dup", 0, col)),
+            col().key("b").child(crate::memo("silenced-dup", 0, col)),
+        ])
+    }
+    let mut rt = Runtime::new(0u32, view, (200.0, 200.0), Env::new(true, 1.0));
+    {
+        let _off = FakeEnabled::new(enabled_for(Some(OsStr::new("0"))));
+        rt.frame(0.0);
+        assert_eq!(take_log(), Vec::<String>::new(), "RUNE_PERF_WARN=0 silences memo_id_reused");
+    }
+    {
+        let _on = FakeEnabled::new(true);
+        rt.update(|n, _| *n += 1);
+        rt.frame(1.0 / 60.0);
+        let log = take_log();
+        assert_eq!(log.len(), 1, "being silenced once does not suppress future enabled runs: {log:?}");
+        assert!(log[0].contains("\"silenced-dup\""), "{}", log[0]);
+    }
+}
+
+#[test]
+fn equal_memo_ids_under_distinct_enclosing_memos_stay_quiet_and_same_scope_warns() {
+    let _clock = FakeStallClock::new();
+    take_log();
+    fn quiet_view(_: &u32, _: &mut Cx<u32>) -> El {
+        col().children([
+            crate::memo("first", 0, || col().child(crate::memo("header", 0, col))),
+            crate::memo("second", 0, || col().child(crate::memo("header", 0, col))),
+        ])
+    }
+    let mut rt = Runtime::new(0u32, quiet_view, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.update(|n, _| *n += 1);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(take_log(), Vec::<String>::new());
+
+    let nested_line = line!() + 5;
+    fn nested_dup_view(_: &u32, _: &mut Cx<u32>) -> El {
+        crate::memo("outer-scope", 0, || {
+            col().children([
+                col().key("a").child(crate::memo("header", 0, col)),
+                col().key("b").child(crate::memo("header", 0, col)),
+            ])
+        })
+    }
+    let mut rt = Runtime::new(0u32, nested_dup_view, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let log = take_log();
+    assert_eq!(log.len(), 1, "{log:?}");
+    assert!(
+        log[0].contains("\"outer-scope/header\"")
+            && log[0].contains(&format!("{}:{nested_line}:", file!())),
+        "{}",
+        log[0]
+    );
+}
+
+#[test]
+fn memo_with_hash_and_region_id_reuse_warn_at_caller_sites() {
+    let _clock = FakeStallClock::new();
+    take_log();
+    let hash_line = line!() + 5;
+    let region_line = line!() + 6;
+    fn view(_: &u32, _: &mut Cx<u32>) -> El {
+        col().children([
+            col().key("h1").child(crate::memo::memo_with_hash("hash-dup", 1, col)),
+            col().key("h2").child(crate::memo::memo_with_hash("hash-dup", 1, col)),
+            col().key("r1").child(crate::memo::region("region-dup", col)),
+            col().key("r2").child(crate::memo::region("region-dup", col)),
+        ])
+    }
+    let mut rt = Runtime::new(0u32, view, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let log = take_log();
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(
+        log[0].contains("\"hash-dup\"")
+            && log[0].contains(&format!("{}:{hash_line}:", file!()))
+            && !log[0].contains("memo.rs"),
+        "{}",
+        log[0]
+    );
+    assert!(
+        log[1].contains("\"region-dup\"")
+            && log[1].contains(&format!("{}:{region_line}:", file!()))
+            && !log[1].contains("region.rs")
+            && !log[1].contains("memo.rs"),
+        "{}",
+        log[1]
+    );
+}
+
+#[test]
+fn live_text_ignored_warns_once_per_site_with_caller_location_and_reason() {
+    let _clock = FakeStallClock::new();
+    take_log();
+
+    struct State {
+        tick: u32,
+        live: crate::LiveText,
+        edit: crate::TextEdit,
+        positioned: crate::PositionedText,
+        run: crate::text::Run,
+    }
+
+    let base = line!();
+
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        let style = crate::TextStyle::new(14.0, 400.0);
+        let hi = crate::Color { r: 0.9, g: 0.8, b: 0.1, a: 1.0 };
+        col()
+            .size(300.0, 300.0)
+            .child(
+                crate::text("spanned").key("spanned")
+                    .spans(vec![crate::Span { start: 0, end: 4, weight: Some(700.0), ..Default::default() }])
+                    .live_text(&s.live),
+            )
+            .child(crate::text("link").key("link").link(crate::Link::new(0..4, "https://example.com")).live_text(&s.live))
+            .child(crate::text("pill").key("pill").pill(0..4, crate::PillStyle::default()).live_text(&s.live))
+            .child(crate::text("hi").key("hi").text_highlight(crate::TextHighlight::new(0..2, hi)).live_text(&s.live))
+            .child(crate::text("rev").key("rev").reveal(0.2).live_text(&s.live))
+            .child(crate::text("sec1").key("sec1").secure().live_text(&s.live))
+            .child(crate::text("sec2").key("sec2").live_text(&s.live).secure())
+            .child(crate::positioned_text(&s.positioned).key("pos").size(60.0, 20.0).live_text(&s.live))
+            .child(crate::text("fam").key("fam").span_family(0..3, "monospace").live_text(&s.live))
+            .child(crate::text("adv").key("adv").advance_in(&s.run, 0).live_text(&s.live))
+            .child(crate::text_input(&s.edit, style).key("input").live_text(&s.live))
+            .child(crate::el().key("box").size(20.0, 20.0).live_text(&s.live))
+    }
+
+    let state = State {
+        tick: 0,
+        live: crate::LiveText::new("updated"),
+        edit: crate::TextEdit::new("hello"),
+        positioned: crate::PositionedText::new("ab", vec![[0.0, 0.0, 8.0, 12.0], [8.0, 0.0, 8.0, 12.0]]),
+        run: crate::text::Run::new("adv"),
+    };
+    let mut rt = Runtime::new(state, view, (300.0, 300.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    let log = take_log();
+
+    let expected: &[(u32, &str)] = &[
+        (base + 10, "rich `.spans(..)`"),
+        (base + 12, "inline `.link(..)`"),
+        (base + 13, "inline `.pill(..)`"),
+        (base + 14, "`.text_highlight(..)`"),
+        (base + 15, "streaming `.reveal(..)`"),
+        (base + 16, "marked `.secure()`"),
+        (base + 17, "marked `.secure()`"),
+        (base + 18, "`positioned_text`"),
+        (base + 19, "`.span_family(..)`"),
+        (base + 20, "`.advance_in(..)`"),
+        (base + 21, "editable text field"),
+        (base + 22, "not a text element"),
+    ];
+    assert_eq!(log.len(), expected.len(), "expected {} warnings, got {log:?}", expected.len());
+    for &(line, reason) in expected {
+        let loc = format!("{}:{line}:", file!());
+        assert!(
+            log.iter().any(|entry| {
+                entry.contains(&loc)
+                    && entry.contains(reason)
+                    && entry.contains("bind a plain `text(..)`")
+                    && !entry.contains("el/text.rs")
+                    && !entry.contains("el\\text.rs")
+                    && !entry.contains("flatten.rs")
+            }),
+            "missing warning for {loc} ({reason}) in {log:?}"
+        );
+    }
+
+    // Rebuilding across subsequent frames must stay silent (deduplicated per call site).
+    for step in 1..=5 {
+        rt.update(|s, _| s.tick = step);
+        rt.frame(step as f64 / 60.0);
+    }
+    assert_eq!(take_log(), Vec::<String>::new(), "repeat commits must not re-warn");
+}
+
+#[test]
+fn live_text_supported_modifiers_do_not_warn() {
+    let _clock = FakeStallClock::new();
+    take_log();
+
+    struct State {
+        live: crate::LiveText,
+    }
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        col()
+            .size(200.0, 200.0)
+            .child(crate::text("00:00").key("plain").live_text(&s.live))
+            .child(crate::text("wrap").key("wrap").size(100.0, 40.0).wrap().live_text(&s.live))
+            .child(crate::text("clamp").key("clamp").size(100.0, 40.0).max_lines(2).live_text(&s.live))
+            .child(crate::text("trunc").key("trunc").size(80.0, 20.0).truncate().live_text(&s.live))
+            .child(crate::text("mid").key("mid").size(80.0, 20.0).truncate_middle().live_text(&s.live))
+            .child(crate::text("head").key("head").size(80.0, 20.0).truncate_head().live_text(&s.live))
+            .child(crate::text("fade").key("fade").size(80.0, 20.0).truncate_fade().live_text(&s.live))
+            .child(crate::text("case").key("case").text_case(crate::TextCase::Uppercase).live_text(&s.live))
+            .child(crate::text("feat").key("feat").font_features([(*b"tnum", 1)]).live_text(&s.live))
+            .child(crate::text("chip ").key("chip").inline(5, crate::text::InlineBox::new(10.0, 10.0), crate::el().size(10.0, 10.0)).live_text(&s.live))
+    }
+
+    let mut rt = Runtime::new(State { live: crate::LiveText::new("initial") }, view, (200.0, 200.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    rt.state.live.set("updated live content that is longer than eighty points");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(take_log(), Vec::<String>::new(), "supported live_text modifiers must stay silent");
+}
+
+#[test]
+fn live_text_ignored_respects_rune_perf_warn_zero() {
+    use std::ffi::OsStr;
+
+    let _clock = FakeStallClock::new();
+    take_log();
+
+    struct State {
+        tick: u32,
+        live: crate::LiveText,
+        edit: crate::TextEdit,
+    }
+    fn view(s: &State, _: &mut Cx<State>) -> El {
+        let style = crate::TextStyle::new(14.0, 400.0);
+        col()
+            .size(200.0, 200.0)
+            .child(
+                crate::text("spanned").key("spanned")
+                    .spans(vec![crate::Span { start: 0, end: 4, weight: Some(700.0), ..Default::default() }])
+                    .live_text(&s.live),
+            )
+            .child(crate::text_input(&s.edit, style).key("input").live_text(&s.live))
+            .child(crate::el().key("box").size(10.0, 10.0).live_text(&s.live))
+    }
+
+    let state = State {
+        tick: 0,
+        live: crate::LiveText::new("next"),
+        edit: crate::TextEdit::new("hello"),
+    };
+    let mut rt = Runtime::new(state, view, (200.0, 200.0), Env::new(true, 1.0));
+    {
+        let _off = FakeEnabled::new(enabled_for(Some(OsStr::new("0"))));
+        rt.frame(0.0);
+        assert_eq!(take_log(), Vec::<String>::new(), "RUNE_PERF_WARN=0 silences live_text_ignored");
+    }
+    {
+        let _on = FakeEnabled::new(true);
+        rt.update(|s, _| s.tick += 1);
+        rt.frame(1.0 / 60.0);
+        let log = take_log();
+        assert_eq!(log.len(), 3, "re-enabling after suppression still warns once per site: {log:?}");
+    }
 }

@@ -8,9 +8,8 @@
 //! lie strictly between them.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
+use super::walk_support::{self, Prefixes, Walker};
 use super::*;
 use crate::runtime::selectable::Unit;
 use crate::runtime::selectable::phase::Phase;
@@ -142,6 +141,8 @@ impl Dev {
         let clicks = self.press_count(&path(row), point(spot)).min(3);
         let unit = match clicks { 1 => U::Char, 2 => U::Word, _ => U::Paragraph };
         let origin = unit_at(at, unit);
+        // On Windows a double-click on "row" takes the space after it (`selectable::with_trailing_space`).
+        let origin = if cfg!(target_os = "windows") && unit == U::Word && origin == (0, 3) { (0, 4) } else { origin };
         (self.unit, self.origin) = (unit, origin);
         (self.anchor, self.focus) = origin;
         self.path = Some(path(row));
@@ -227,9 +228,9 @@ impl Walk {
 
     fn reset(&mut self) {
         self.rt.cancel_pointer();
-        self.rt.selectable = Default::default();
+        self.rt.edit.selectable = Default::default();
         self.rt.sync_selection_pins();
-        self.rt.queue.retain(|_| false);
+        self.rt.frame.queue.retain(|_| false);
         if !self.top { self.scroll(true); }
         self.rt.clock = 0.0;
         self.dev = Dev::new();
@@ -278,9 +279,9 @@ impl Walk {
 
     fn compare(&self, letter: Letter) -> Result<(), String> {
         let dev = &self.dev;
-        match (&self.rt.selectable.phase, &dev.path) {
-            (Phase::Empty, None) if !dev.dragging && self.rt.selectable.mounted_between.is_empty() => {}
-            (phase @ (Phase::Placed(sel) | Phase::Dragging { selection: sel, .. }), Some(path)) => {
+        match (&self.rt.edit.selectable.phase, &dev.path) {
+            (Phase::Empty, None) if !dev.dragging && self.rt.edit.selectable.mounted_between.is_empty() => {}
+            (phase @ (Phase::Placed(sel) | Phase::Keyboard(sel) | Phase::Dragging { selection: sel, .. }), Some(path)) => {
                 let unit = match phase {
                     Phase::Dragging { unit, .. } => Some(match unit { Unit::Char => U::Char, Unit::Word => U::Word, Unit::Paragraph => U::Paragraph }),
                     _ => None,
@@ -304,12 +305,12 @@ impl Walk {
                 }
                 let (h, f) = (row_of(path), dev.far.as_ref().map_or(row_of(path), |(p, _)| row_of(p)));
                 let between: HashSet<String> = (h.min(f) + 1..h.max(f)).map(|r| format!("r{r}")).collect();
-                if let Some(k) = self.rt.selectable.mounted_between.keys().find(|k| !between.contains(*k)) {
+                if let Some(k) = self.rt.edit.selectable.mounted_between.keys().find(|k| !between.contains(*k)) {
                     return Err(format!("after {letter:?}: row {k} hashed as between rows {h} and {f}"));
                 }
             }
             (phase, _) => {
-                let phase = match phase { Phase::Empty => "empty", Phase::Placed(_) => "placed", Phase::Dragging { .. } => "dragging" };
+                let phase = match phase { Phase::Empty => "empty", Phase::Placed(_) => "placed", Phase::Keyboard(_) => "keyboard", Phase::Armed { .. } => "armed", Phase::Dragging { .. } => "dragging" };
                 return Err(format!("after {letter:?}: {phase}, dev path {:?} dragging {}", dev.path, dev.dragging));
             }
         }
@@ -320,51 +321,23 @@ impl Walk {
     }
 }
 
-fn visit(walk: &mut Walk, sequence: &mut Vec<Letter>, ran: &mut usize, failure: &mut Option<String>) {
-    if failure.is_some() { return; }
-    *ran += 1;
-    walk.reset();
-    for &letter in sequence.iter() {
-        if let Err(why) = walk.play(letter) {
-            *failure = Some(format!("{sequence:?}: {why}"));
-            return;
-        }
+/// Every sequence starts from `reset`, which checks nothing about what the last one left, so
+/// the full-length sequences check every shorter one on the way.
+impl Walker for Walk {
+    type Seed = ();
+    type Letter = Letter;
+
+    fn start(&mut self, (): ()) -> Result<(), String> {
+        self.reset();
+        Ok(())
     }
-    if sequence.len() == LENGTH { return; }
-    for letter in ALPHABET {
-        sequence.push(letter);
-        visit(walk, sequence, ran, failure);
-        sequence.pop();
-    }
+
+    fn step(&mut self, letter: Letter) -> Result<(), String> { self.play(letter) }
 }
 
 #[test]
 fn every_short_sequence_over_virtual_rows_leaves_what_dev_left() {
-    let next = AtomicUsize::new(0);
-    let results = Mutex::new(Vec::new());
-    let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(8);
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                let mut walk = Walk::new();
-                let (mut ran, mut failure) = (0, None);
-                while let Some(&letter) = ALPHABET.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    visit(&mut walk, &mut vec![letter], &mut ran, &mut failure);
-                }
-                results.lock().unwrap().push((ran, failure));
-            });
-        }
-    });
-    let mut total = 0;
-    let mut failures = Vec::new();
-    for (ran, failure) in results.into_inner().unwrap() {
-        total += ran;
-        failures.extend(failure);
-    }
-    println!("{total} sequences up to length {LENGTH}");
-    assert!(failures.is_empty(), "sequences differ from dev: {failures:#?}");
-    let expected: usize = (1..=LENGTH as u32).map(|n| ALPHABET.len().pow(n)).sum();
-    assert_eq!(total, expected, "every sequence ran");
+    walk_support::walk_all(Walk::new, &[()], &ALPHABET, LENGTH, Prefixes::Covered);
 }
 
 /// The facts the reference takes as constants: the row under each spot at either end of the
@@ -383,11 +356,11 @@ fn the_virtual_reference_knows_which_row_each_spot_is_on() {
         }
     }
     walk.reset();
-    assert!(walk.rt.virtuals[LIST].range.contains(&0));
+    assert!(walk.rt.commit.virtuals[LIST].range.contains(&0));
     walk.scroll(false);
-    assert!(!walk.rt.virtuals[LIST].range.contains(&0) && !walk.rt.virtuals[LIST].range.contains(&2), "{:?}", walk.rt.virtuals[LIST].range);
+    assert!(!walk.rt.commit.virtuals[LIST].range.contains(&0) && !walk.rt.commit.virtuals[LIST].range.contains(&2), "{:?}", walk.rt.commit.virtuals[LIST].range);
     walk.scroll(true);
-    assert!(!walk.rt.virtuals[LIST].range.contains(&(ROWS - 1)), "{:?}", walk.rt.virtuals[LIST].range);
+    assert!(!walk.rt.commit.virtuals[LIST].range.contains(&(ROWS - 1)), "{:?}", walk.rt.commit.virtuals[LIST].range);
 }
 
 /// A selection made again over the same rows reuses the buckets of the map that hashes the
@@ -395,14 +368,14 @@ fn the_virtual_reference_knows_which_row_each_spot_is_on() {
 #[test]
 fn a_repeated_drag_across_virtual_rows_keeps_the_mounted_row_map() {
     let mut walk = Walk::new();
-    let capacity = |walk: &Walk| walk.rt.selectable.mounted_between.capacity();
+    let capacity = |walk: &Walk| walk.rt.edit.selectable.mounted_between.capacity();
     for letter in [Letter::Press(Spot::HiStart), Letter::Drag(Spot::LoEnd), Letter::Up] { walk.play(letter).unwrap(); }
-    assert!(walk.rt.selectable.mounted_between.contains_key("r1"), "row 1 lies between rows 0 and 2");
+    assert!(walk.rt.edit.selectable.mounted_between.contains_key("r1"), "row 1 lies between rows 0 and 2");
     let warm = capacity(&walk);
     assert!(warm > 0);
     for letter in [Letter::Press(Spot::HiStart), Letter::Drag(Spot::LoEnd), Letter::Up, Letter::Clear, Letter::Press(Spot::HiStart), Letter::Drag(Spot::LoEnd)] {
         walk.play(letter).unwrap();
         assert_eq!(capacity(&walk), warm, "after {letter:?}");
     }
-    assert!(walk.rt.selectable.mounted_between.contains_key("r1"));
+    assert!(walk.rt.edit.selectable.mounted_between.contains_key("r1"));
 }

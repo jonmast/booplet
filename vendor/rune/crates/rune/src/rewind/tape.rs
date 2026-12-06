@@ -71,21 +71,27 @@ impl Tape {
     }
 
     /// One element as this frame presents it. `name` runs only the first time `node` is seen.
+    #[inline]
     pub(crate) fn sample(&mut self, node: u64, q: Q, name: impl FnOnce() -> String) {
         let id = match self.ids.get(&node) {
             Some(&id) => id,
-            None => {
-                let id = self.names.len() as u32;
-                let name = name();
-                self.name_bytes += name.len();
-                self.names.push(name);
-                self.ids.insert(node, id);
-                self.last.push([i32::MIN; FIELDS]);
-                self.seen.push(0);
-                self.base.push(None);
-                id
-            }
+            None => self.intern(node, name()),
         };
+        self.record_sample(id, q);
+    }
+
+    fn intern(&mut self, node: u64, name: String) -> u32 {
+        let id = self.names.len() as u32;
+        self.name_bytes += name.len();
+        self.names.push(name);
+        self.ids.insert(node, id);
+        self.last.push([i32::MIN; FIELDS]);
+        self.seen.push(0);
+        self.base.push(None);
+        id
+    }
+
+    fn record_sample(&mut self, id: u32, q: Q) {
         let i = id as usize;
         if self.seen[i] == self.serial { return; }
         // On screen last frame: sampled in the frame before this one.
@@ -94,13 +100,13 @@ impl Tape {
         self.next_present.push(id);
         let old = self.last[i];
         let mut mask = 0u32;
-        for f in 0..FIELDS {
-            if !was || old[f] != q[f] { mask |= 1 << f; }
+        for (f, (&o, &n)) in old.iter().zip(&q).enumerate() {
+            if !was || o != n { mask |= 1 << f; }
         }
         if mask == 0 { return; }
         self.words.push_back(id << MASK_BITS | mask);
-        for f in 0..FIELDS {
-            if mask & (1 << f) != 0 { self.words.push_back(q[f] as u32); }
+        for (f, &value) in q.iter().enumerate() {
+            if mask & (1 << f) != 0 { self.words.push_back(value as u32); }
         }
         self.last[i] = q;
     }
@@ -126,6 +132,7 @@ impl Tape {
     /// A window at rest: forgets the elements nothing kept refers to now, not at the next
     /// `compact_at` (each session or terminal opened and closed adds its own, and frames past
     /// the window have gone into the base since), and gives back the space the ring grew to.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn rest(&mut self) {
         if self.paused { return; }
         self.compact();

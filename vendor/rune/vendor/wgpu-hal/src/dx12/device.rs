@@ -37,6 +37,22 @@ use crate::{
 // this has to match Naga's HLSL backend, and also needs to be null-terminated
 const NAGA_LOCATION_SEMANTIC: &[u8] = c"LOC".to_bytes();
 
+// Serialize raw D3D12 Create*PipelineState FFI calls process-wide.
+//
+// Microsoft's dxilconv.dll (observed in 101.9.2602.1360, commit a9caaf7fb) converts DXBC
+// bytecode to DXIL inside D3D12Core.dll during pipeline creation when the driver cache is
+// cold. Its process-wide ManagedStatic<llvm::PassRegistry> has no lock around PassInfoMap
+// (an LLVM DenseMap) in PassRegistry::getPassInfo (+0xB28B4) or PassRegistry::registerPass
+// (+0xB292C), and its five initialize*Pass functions use bare InterlockedCompareExchange
+// guards that return immediately without waiting for the winning thread to finish
+// registerPass. When two threads enter CreatePipelineState with DXBC concurrently (for
+// example Rune's beside, start_pinned, effect_warm, start_lcd, or rune-video-pipeline),
+// Thread A's DenseMap::find can observe an empty map (it == nullptr) while Thread B
+// allocates PassInfoMap.Buckets before Thread A computes end(), causing a null+0x8 read
+// (0xC0000005 at dxilconv.dll+0xB28E5). Guarding only the raw FFI calls covers every
+// caller while keeping non-FFI pipeline setup parallel.
+static DX12_PIPELINE_STATE_LOCK: Mutex<()> = Mutex::new(());
+
 impl super::Device {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
@@ -118,60 +134,15 @@ impl super::Device {
         // maximum number of CBV/SRV/UAV descriptors in heap for Tier 1
         let capacity_views = limits.max_non_sampler_bindings as u64;
 
-        let draw_mesh = if features
-            .features_wgpu
-            .contains(wgt::FeaturesWGPU::EXPERIMENTAL_MESH_SHADER)
-        {
-            Some(Self::create_command_signature(
-                &raw,
-                None,
-                size_of::<wgt::DispatchIndirectArgs>(),
-                &[Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
-                    Type: Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH,
-                    ..Default::default()
-                }],
-                0,
-            )?)
-        } else {
-            None
-        };
-
+        let drain = Arc::new(super::DrainTracker::new(&adapter, &raw));
         let shared = super::DeviceShared {
             adapter,
             zero_buffer,
-            armed: Arc::new(super::ArmedLists { ready: Mutex::new(Vec::new()), rearm: Mutex::new(None) }),
-            cmd_signatures: super::CommandSignatures {
-                draw: Self::create_command_signature(
-                    &raw,
-                    None,
-                    size_of::<wgt::DrawIndirectArgs>(),
-                    &[Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
-                        Type: Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DRAW,
-                        ..Default::default()
-                    }],
-                    0,
-                )?,
-                draw_indexed: Self::create_command_signature(
-                    &raw,
-                    None,
-                    size_of::<wgt::DrawIndexedIndirectArgs>(),
-                    &[Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
-                        Type: Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED,
-                        ..Default::default()
-                    }],
-                    0,
-                )?,
-                draw_mesh,
-                dispatch: Self::create_command_signature(
-                    &raw,
-                    None,
-                    size_of::<wgt::DispatchIndirectArgs>(),
-                    &[Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
-                        Type: Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
-                        ..Default::default()
-                    }],
-                    0,
-                )?,
+            cmd_signatures: super::LazyCommandSignatures {
+                mesh: features
+                    .features_wgpu
+                    .contains(wgt::FeaturesWGPU::EXPERIMENTAL_MESH_SHADER),
+                made: std::sync::OnceLock::new(),
             },
             heap_views: descriptor::GeneralHeap::new(
                 &raw,
@@ -180,6 +151,7 @@ impl super::Device {
             )?,
             sampler_heap: super::sampler::SamplerHeap::new(&raw, &private_caps)?,
             private_caps,
+            drain,
         };
 
         let mut rtv_pool =
@@ -233,6 +205,61 @@ impl super::Device {
         })
     }
 
+    /// Rune: the device's own indirect command signatures (`LazyCommandSignatures`), which
+    /// `Device::new` made with the device.
+    pub(super) fn create_command_signatures(
+        raw: &Direct3D12::ID3D12Device,
+        mesh: bool,
+    ) -> Result<super::CommandSignatures, crate::DeviceError> {
+        let draw_mesh = if mesh {
+            Some(Self::create_command_signature(
+                raw,
+                None,
+                size_of::<wgt::DispatchIndirectArgs>(),
+                &[Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
+                    Type: Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH,
+                    ..Default::default()
+                }],
+                0,
+            )?)
+        } else {
+            None
+        };
+        Ok(super::CommandSignatures {
+            draw: Self::create_command_signature(
+                raw,
+                None,
+                size_of::<wgt::DrawIndirectArgs>(),
+                &[Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
+                    Type: Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DRAW,
+                    ..Default::default()
+                }],
+                0,
+            )?,
+            draw_indexed: Self::create_command_signature(
+                raw,
+                None,
+                size_of::<wgt::DrawIndexedIndirectArgs>(),
+                &[Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
+                    Type: Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED,
+                    ..Default::default()
+                }],
+                0,
+            )?,
+            draw_mesh,
+            dispatch: Self::create_command_signature(
+                raw,
+                None,
+                size_of::<wgt::DispatchIndirectArgs>(),
+                &[Direct3D12::D3D12_INDIRECT_ARGUMENT_DESC {
+                    Type: Direct3D12::D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
+                    ..Default::default()
+                }],
+                0,
+            )?,
+        })
+    }
+
     fn create_command_signature(
         raw: &Direct3D12::ID3D12Device,
         root_signature: Option<&Direct3D12::ID3D12RootSignature>,
@@ -257,23 +284,71 @@ impl super::Device {
         signature.ok_or(crate::DeviceError::Unexpected)
     }
 
+    /// Rune: the highest value `fence` has reached, or None once the device is removed. A
+    /// removed device's fence reads `u64::MAX` (a GPU reset after a timeout, a driver update, a
+    /// GPU unplugged), which wgpu-core would take as every submission finished: each pending
+    /// work-done callback and buffer map would complete as if its work had run. Reporting the
+    /// value the fence last really reached leaves them pending, which they are: they will never
+    /// finish. An error here instead would make wgpu's `Device::poll` panic ("Parent device is
+    /// lost"). The removal itself is seen by the caller (Rune's `rune_gpu::health::removed`) and
+    /// by wgpu at the device's next submission, whose signal fails.
+    fn reached(&self, fence: &super::Fence) -> Option<crate::FenceValue> {
+        let value = unsafe { fence.raw.GetCompletedValue() };
+        if value == u64::MAX {
+            // Never stored: read a moment before D3D12 reports the removal, it would stay
+            // "everything finished" for good.
+            if unsafe { self.raw.GetDeviceRemovedReason() }.is_err() {
+                self.shared.drain.mark_removed();
+                return None;
+            }
+            return Some(fence.reached.load(core::sync::atomic::Ordering::Relaxed));
+        }
+        Some(fence.reached.fetch_max(value, core::sync::atomic::Ordering::Relaxed).max(value))
+    }
+
     // Blocks until the dedicated present queue is finished with all of its work.
     //
     // Once this method completes, the surface is able to be resized or deleted.
     pub(super) unsafe fn wait_for_present_queue_idle(&self) -> Result<(), crate::DeviceError> {
+        let on_removed = || {
+            self.shared.drain.mark_removed();
+            self.shared.drain.wait_after_removal();
+            Err(crate::DeviceError::Lost)
+        };
         let cur_value = unsafe { self.idler.fence.GetCompletedValue() };
         if cur_value == !0 {
-            return Err(crate::DeviceError::Lost);
+            return on_removed();
         }
 
         let event = Event::create(false, false)?;
 
         let value = cur_value + 1;
-        unsafe { self.present_queue.Signal(&self.idler.fence, value) }
-            .into_device_result("Signal")?;
-        let hr = unsafe { self.idler.fence.SetEventOnCompletion(value, event.0) };
-        hr.into_device_result("Set event")?;
-        unsafe { Threading::WaitForSingleObject(event.0, Threading::INFINITE) };
+        if let Err(err) = unsafe { self.present_queue.Signal(&self.idler.fence, value) }
+            .into_device_result("Signal")
+        {
+            if matches!(err, crate::DeviceError::Lost) {
+                return on_removed();
+            }
+            return Err(err);
+        }
+        if let Err(err) = unsafe { self.idler.fence.SetEventOnCompletion(value, event.0) }
+            .into_device_result("Set event")
+        {
+            if matches!(err, crate::DeviceError::Lost) {
+                return on_removed();
+            }
+            return Err(err);
+        }
+        while unsafe { Threading::WaitForSingleObject(event.0, 100) } == Foundation::WAIT_TIMEOUT {
+            if unsafe { self.raw.GetDeviceRemovedReason() }.is_err() {
+                return on_removed();
+            }
+        }
+        if unsafe { self.idler.fence.GetCompletedValue() } == !0
+            && unsafe { self.raw.GetDeviceRemovedReason() }.is_err()
+        {
+            return on_removed();
+        }
         Ok(())
     }
 
@@ -457,44 +532,6 @@ impl super::Device {
 
     pub fn raw_device(&self) -> &Direct3D12::ID3D12Device {
         &self.raw
-    }
-
-    /// Makes `count` command lists now, each open with an allocator of its own, for any encoder to
-    /// record into instead of resetting a list of its own, and starts the thread that arms each
-    /// again (resets its allocator and itself) once the GPU is done with it. A list costs about a
-    /// millisecond to make or reset on some drivers (Intel's), and wgpu takes two for each render
-    /// pass: an encoder that takes armed lists pays neither. The thread waits on its channel
-    /// between frames, and ends with the device.
-    pub fn reserve_command_lists(&self, count: usize) -> Result<(), crate::DeviceError> {
-        let make = |raw: &Direct3D12::ID3D12Device| -> Result<super::Armed, crate::DeviceError> {
-            let allocator: Direct3D12::ID3D12CommandAllocator =
-                unsafe { raw.CreateCommandAllocator(Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT) }
-                    .into_device_result("Command allocator creation")?;
-            let list: Direct3D12::ID3D12GraphicsCommandList =
-                unsafe { raw.CreateCommandList(0, Direct3D12::D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None) }
-                    .into_device_result("Create command list")?;
-            Ok(super::Armed(list, allocator))
-        };
-        let missing = count.saturating_sub(self.shared.armed.ready.lock().len());
-        let made = (0..missing).map(|_| make(&self.raw)).collect::<Result<Vec<_>, _>>()?;
-        self.shared.armed.ready.lock().extend(made);
-        let mut rearm = self.shared.armed.rearm.lock();
-        if rearm.is_none() {
-            let (sent, received) = std::sync::mpsc::channel::<super::Armed>();
-            // The thread holds the pool weakly: the device's end drops the sender, and the thread ends.
-            let armed = Arc::downgrade(&self.shared.armed);
-            let spawned = std::thread::Builder::new().name("wgpu-dx12-lists".into()).spawn(move || {
-                for super::Armed(list, allocator) in received {
-                    let Some(armed) = armed.upgrade() else { return };
-                    // SAFETY: the GPU is done with the list (`reset_all`) or never had it
-                    // (`discard_encoding`), and no other list records into its allocator.
-                    let reset = unsafe { allocator.Reset() }.is_ok() && unsafe { list.Reset(&allocator, None) }.is_ok();
-                    if reset { armed.ready.lock().push(super::Armed(list, allocator)); }
-                }
-            });
-            if spawned.is_ok() { *rearm = Some(sent); }
-        }
-        Ok(())
     }
 
     pub fn raw_queue(&self) -> &Direct3D12::ID3D12CommandQueue {
@@ -865,7 +902,7 @@ impl crate::Device for super::Device {
             intermediate_copy_bufs: Vec::new(),
             null_rtv_handle: self.null_rtv_handle,
             list: None,
-            list_allocator: None,
+            list2: None,
             free_lists: Vec::new(),
             pass: super::PassState::new(),
             temp: super::Temp::default(),
@@ -2203,7 +2240,11 @@ impl crate::Device for super::Device {
                 let mut stream = stream_desc.to_stream();
                 unsafe {
                     profiling::scope!("ID3D12Device2::CreatePipelineState");
-                    stream.create_pipeline_state(&device).map_err(|err| {
+                    let result = {
+                        let _guard = DX12_PIPELINE_STATE_LOCK.lock();
+                        stream.create_pipeline_state(&device)
+                    };
+                    result.map_err(|err| {
                         crate::PipelineError::Linkage(shader_stages, err.to_string())
                     })?
                 }
@@ -2211,7 +2252,11 @@ impl crate::Device for super::Device {
                 unsafe {
                     // Safety: `stream_desc` entirely outlives the `desc`.
                     let desc = stream_desc.to_graphics_pipeline_descriptor();
-                    self.raw.CreateGraphicsPipelineState(&desc).map_err(|err| {
+                    let result = {
+                        let _guard = DX12_PIPELINE_STATE_LOCK.lock();
+                        self.raw.CreateGraphicsPipelineState(&desc)
+                    };
+                    result.map_err(|err| {
                         crate::PipelineError::Linkage(shader_stages, err.to_string())
                     })?
                 }
@@ -2248,6 +2293,7 @@ impl crate::Device for super::Device {
 
         let pair = {
             profiling::scope!("ID3D12Device::CreateComputePipelineState");
+            let _guard = DX12_PIPELINE_STATE_LOCK.lock();
             unsafe {
                 self.raw.CreateComputePipelineState(
                     &Direct3D12::D3D12_COMPUTE_PIPELINE_STATE_DESC {
@@ -2386,7 +2432,7 @@ impl crate::Device for super::Device {
 
         self.counters.fences.add(1);
 
-        Ok(super::Fence { raw })
+        Ok(super::Fence { raw, reached: Default::default() })
     }
     unsafe fn destroy_fence(&self, _fence: super::Fence) {
         self.counters.fences.sub(1);
@@ -2396,7 +2442,7 @@ impl crate::Device for super::Device {
         &self,
         fence: &super::Fence,
     ) -> Result<crate::FenceValue, crate::DeviceError> {
-        Ok(unsafe { fence.raw.GetCompletedValue() })
+        Ok(self.reached(fence).unwrap_or_else(|| fence.reached.load(core::sync::atomic::Ordering::Relaxed)))
     }
     unsafe fn wait(
         &self,
@@ -2407,7 +2453,8 @@ impl crate::Device for super::Device {
         let timeout = timeout.unwrap_or(Duration::MAX);
 
         // We first check if the fence has already reached the value we're waiting for.
-        let mut fence_value = unsafe { fence.raw.GetCompletedValue() };
+        // A removed device's fence never reaches `value`.
+        let Some(mut fence_value) = self.reached(fence) else { return Ok(false) };
         if fence_value >= value {
             return Ok(true);
         }
@@ -2448,17 +2495,23 @@ impl crate::Device for super::Device {
 
             log::trace!("Waiting for fence value {value} for {remaining_wait_duration:?}");
 
+            // Rune: in slices of at most 100 ms, reading the fence again after each. A fence can
+            // read `u64::MAX` a moment before D3D12 reports the removal; `reached` then gives the
+            // last real value, and the auto-reset event, already fired by that `u64::MAX`, never
+            // fires again: one wait for the whole timeout (`INFINITE` for `wait_indefinitely`)
+            // would never return. A slice that ends without the event costs a re-read
+            // (`GetCompletedValue`, and `GetDeviceRemovedReason` once the fence reads `u64::MAX`);
+            // a wait the GPU answers returns on the event, as before.
+            let slice = remaining_wait_duration.min(Duration::from_millis(100));
             match unsafe {
-                Threading::WaitForSingleObject(
-                    event.0,
-                    remaining_wait_duration.as_millis().min(u32::MAX as u128) as u32,
-                )
+                Threading::WaitForSingleObject(event.0, slice.as_millis().min(u32::MAX as u128) as u32)
             } {
                 Foundation::WAIT_OBJECT_0 => {}
                 Foundation::WAIT_ABANDONED | Foundation::WAIT_FAILED => {
                     log::error!("Wait failed!");
                     break Err(crate::DeviceError::Lost);
                 }
+                Foundation::WAIT_TIMEOUT if slice < remaining_wait_duration => {}
                 Foundation::WAIT_TIMEOUT => {
                     log::trace!("Wait timed out!");
                     break Ok(false);
@@ -2469,7 +2522,10 @@ impl crate::Device for super::Device {
                 }
             };
 
-            fence_value = unsafe { fence.raw.GetCompletedValue() };
+            fence_value = match self.reached(fence) {
+                Some(value) => value,
+                None => break Ok(false),
+            };
             log::trace!("Wait complete! Fence actual value: {fence_value}");
 
             if fence_value >= value {

@@ -1,424 +1,134 @@
 //! Frame loop, clocks, wake deadlines, request latching and motion/paint-order stepping.
 use super::*;
 
-impl<S: 'static> Runtime<S> {
-    /// rame-profile: the paths of drawn nodes whose loop is running, which wake the window.
-    #[cfg(feature = "frame-profile")]
-    pub(crate) fn fp_loops(&self) -> Vec<String> {
-        self.nodes.iter().enumerate()
-            .filter(|(i, n)| n.looping.is_some() && self.seen.get(*i).copied().unwrap_or(false) && self.loops.contains_key(&n.id))
-            .map(|(_, n)| n.path.clone()).collect()
-    }
+pub(in crate::runtime) mod drain;
+mod hidden;
+mod latch;
+mod motion;
+mod mount;
+pub(in crate::runtime) mod scene_setup;
+mod wakes;
 
-    /// Whether a drawn node's loop runs (a spinner): what a window shows would fall behind it
-    /// while the window draws nothing.
-    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-    pub(crate) fn loops_shown(&self) -> bool {
-        self.nodes.iter().enumerate().any(|(i, n)| n.looping.is_some() && self.seen.get(i).copied().unwrap_or(false) && self.loops.contains_key(&n.id))
-    }
+/// Side effects collected across a frame (`open_urls`, `open_paths`, `haptics`) and committed
+/// once at the end of [`RuntimeCore::frame`] so they align with the presented frame.
+#[derive(Default)]
+pub(in crate::runtime) struct EndOfFrameRequests {
+    pub open_urls: Vec<crate::open_url::Link>,
+    pub open_paths: Vec<crate::open_path::PathRequest>,
+    pub haptics: Vec<crate::Haptic>,
+}
 
-    /// Clock seconds now: the wall clock in a window (input arrives between frames), the
-    /// virtual clock headless.
-    pub(super) fn now_clock(&self) -> f64 {
-        self.wall_start.map_or(self.clock, |t| t.elapsed().as_secs_f64())
-    }
-
-    /// The window's size in its points and its scale. The view lays out in them over its zoom
-    /// ([`Cx::zoom`]), at the scale times the zoom.
-    pub fn set_viewport(&mut self, viewport: (f32, f32), scale: f32) {
-        (self.zoom.window, self.zoom.window_scale) = (viewport, scale);
-        let (viewport, scale) = self.zoom.view();
-        if self.fit_resized(viewport.1) {
-            self.relayout = true;
-            self.viewport_stepped = false;
+impl EndOfFrameRequests {
+    pub(in crate::runtime) fn take_from(tx: &mut Tx) -> Self {
+        Self {
+            open_urls: tx.take_cold(|cold| &mut cold.open_urls),
+            open_paths: tx.take_cold(|cold| &mut cold.open_paths),
+            haptics: tx.take_cold(|cold| &mut cold.haptics),
         }
-        if self.change_viewport(viewport, scale) { self.viewport_stepped = false; }
     }
 
-    /// The viewport one frame of the window's own resize animation moved it to. Unlike a
-    /// user's resize it doesn't land running motion: content at rest follows the window and
-    /// springs keep going.
-    pub(crate) fn step_viewport(&mut self, viewport: (f32, f32), scale: f32) {
-        (self.zoom.window, self.zoom.window_scale) = (viewport, scale);
-        let (viewport, scale) = self.zoom.view();
-        let fresh = !self.relayout;
-        if self.change_viewport(viewport, scale) && fresh { self.viewport_stepped = true; }
+    pub(in crate::runtime) fn extend_from(&mut self, tx: &mut Tx) {
+        self.open_urls.extend(tx.take_cold(|cold| &mut cold.open_urls));
+        self.open_paths.extend(tx.take_cold(|cold| &mut cold.open_paths));
+        self.haptics.extend(tx.take_cold(|cold| &mut cold.haptics));
     }
 
-    /// Whether the change needs a layout.
-    pub(super) fn change_viewport(&mut self, viewport: (f32, f32), scale: f32) -> bool {
-        // A window that fits its content lays out the same at any height: its own resize
-        // mustn't cut short the layout springs it is following.
-        if self.fit_height && viewport.0 == self.viewport.0 && scale == self.env.scale {
-            self.viewport = viewport;
-            return false;
-        }
-        let changed = viewport != self.viewport || scale != self.env.scale;
-        if changed {
-            if scale != self.env.scale { self.flights.clear(); }
-            self.viewport = viewport;
-            self.env.scale = scale;
-            self.scene.set_pixel_scale(scale);
-            self.relayout = true;
-        }
-        changed
+    pub(in crate::runtime) fn extend(&mut self, other: Self) {
+        self.open_urls.extend(other.open_urls);
+        self.open_paths.extend(other.open_paths);
+        self.haptics.extend(other.haptics);
     }
 
-    /// Queue a native focus transition. Repeated notifications do not repeat the callback.
-    /// Losing focus is also `keys_lost`.
-    pub fn window_focus(&mut self, focused: bool) {
-        // Every focus gain, even one a hide without blur left unreported.
-        if focused { self.keys_lost = false; }
-        if self.window_focused != Some(focused) {
-            // Refocused, the pointer where it was hovers again; blurred, it waits for a move.
-            if focused && self.window_focused == Some(false) { self.hover_paused = false; }
-            // A selection takes its active or inactive pair (`El::selection_style`): a focused
-            // field's, or a selectable text's.
-            if self.window_focused.is_some()
-                && (self.focused_input().is_some_and(|i| i.selection_style.is_some()) || self.text_selection().is_some_and(|(_, r)| !r.is_empty()))
-            {
-                self.dirty = true;
-            }
-            self.window_focused = Some(focused);
-            if let Some(f) = self.on_focus { self.update(|s, tx| f(s, focused, tx)); }
-            // Deliver the cancelled Up before FocusLost can commit a view that removes its
-            // grip (or the focus callback clears the app's drag state).
-            if !focused {
-                self.cancel_pointer();
-                self.held = physical_dispatch::Activation::Up;
-            }
-            if self.commits == 0 || self.dirty || self.nodes.get(self.app_root()).is_some_and(|n| n.handlers.on_window_focus.is_some()) {
-                self.queue.push(Action::WindowFocus(focused));
-            }
-            if !focused {
-                self.finish_composition();
-                self.keys_lost();
-                // Losing the window ends hover, rather than waiting out an exit grace. A window
-                // that isn't key still hears the pointer, so its next move starts the wait again.
-                self.end_hover_delays();
-                self.hover_paused = true;
-            }
-        }
-        if !focused { self.input_click.clear(); self.wheel_lost(); }
+    pub(in crate::runtime) fn restore_into(self, tx: &mut Tx) {
+        if self.open_urls.is_empty() && self.open_paths.is_empty() && self.haptics.is_empty() { return; }
+        let cold = tx.cold_mut();
+        cold.open_urls.extend(self.open_urls);
+        cold.open_paths.extend(self.open_paths);
+        cold.haptics.extend(self.haptics);
     }
+}
 
-    /// The window gets no more keys: it lost focus or hid, which may never report a blur. The
-    /// focused physical handler hears `FocusLost` and held modifier keys are released, once
-    /// until the window has focus again. A hidden host steps `hidden_timer_frame` while
-    /// `keys_queued` to deliver them.
-    pub(crate) fn keys_lost(&mut self) {
-        if std::mem::replace(&mut self.keys_lost, true) { return; }
-        self.physical_input(crate::PhysicalInput::FocusLost);
-    }
-
-    /// Keyboard input, a focus change, a file drag step or a file dialog answer is queued for the
-    /// next frame.
-    pub(crate) fn keys_queued(&self) -> bool {
-        self.queue.iter().any(|a| matches!(a, Action::Physical(..) | Action::Key { .. } | Action::KeyUp(_) | Action::WindowFocus(_) | Action::Files(_) | Action::FileDialog(..)))
-    }
-
+impl RuntimeCore {
     /// The last committed frame is out of date: state changed (an update, poll or handler), or
     /// one asked for a scroll or text flight that waits for the next frame.
     pub(crate) fn needs_commit(&self) -> bool {
-        self.dirty || self.pending.frame_work() || self.patch_pending()
+        self.commit.dirty || self.frame.pending.frame_work() || self.patch_pending()
     }
 
     /// The last frame no longer shows the window: state, its size or queued input changed since.
     pub(crate) fn stale(&self) -> bool {
-        self.needs_commit() || self.relayout || !self.queue.is_empty()
+        self.needs_commit() || self.commit.relayout || !self.frame.queue.is_empty()
+    }
+
+    /// Whether layout callbacks, a drawn-rect live write, or a pending commit/relayout are
+    /// waiting for another pass. Used by headless `--settle` to stop early once layout settles.
+    pub(crate) fn layout_settle_pending(&self) -> bool {
+        self.needs_commit()
+            || self.commit.relayout
+            || self.paint.drawn_rect_wrote
+            || self.mounts_pending()
+            || self.frame.queue.iter().any(|a| matches!(
+                a,
+                Action::Layout(..)
+                    | Action::ScreenLayout(..)
+                    | Action::DrawnLayout(..)
+                    | Action::Visible(..)
+                    | Action::VisibleRows(..)
+                    | Action::AtBottom(..)
+                    | Action::GrowthSettled(..)
+                    | Action::FarFromBottom(..)
+            ))
+    }
+
+    /// Runs up to `max_passes` zero-dt passes while [`Self::layout_settle_pending`] holds,
+    /// returning the passes run and the latest animating flag.
+    pub(crate) fn settle_layout_passes(&mut self, app: &mut dyn AppDriver, max_passes: usize) -> (usize, Option<bool>) {
+        let mut animating = None;
+        for pass in 0..max_passes {
+            if !self.layout_settle_pending() {
+                return (pass, animating);
+            }
+            animating = Some(self.frame(app, 0.0));
+        }
+        (max_passes, animating)
     }
 
     /// A live-edit patch arrived that the next frame hasn't rebuilt the view with yet.
     pub(crate) fn patch_pending(&self) -> bool {
-        #[cfg(feature = "hot")]
-        return self.hot.as_ref().is_some_and(crate::hot::Session::pending);
-        #[cfg(not(feature = "hot"))]
-        false
+        self.frame.hot_pending()
+    }
+
+    /// Custom element shaders emitted for the current frame's `instances`.
+    #[inline]
+    pub(crate) fn element_shaders(&self) -> &[crate::render::ElementShaderDraw] {
+        self.paint.element_shaders()
     }
 
     /// Marks app state changed outside a handler (the next frame re-runs the view).
     pub fn invalidate(&mut self) {
-        self.dirty = true;
-    }
-
-    /// Changes the state from outside any handler, for data another thread delivered
-    /// (`AppHandle::update`). Runs now, so it works while no window shows; the next frame commits
-    /// it with the motion `f` asked for.
-    pub fn update(&mut self, f: impl FnOnce(&mut S, &mut Tx)) {
-        self.update_if(|s, tx| { f(s, tx); true });
-    }
-
-    /// `update` for a change that may be no change: `f` returns whether it changed state the
-    /// view reads, as `poll` does. On false the view doesn't re-run and no frame is asked for,
-    /// while what `f` asked of its `Tx` still happens: clipboard, close and quit, menus and
-    /// window frames reach the shell, a scroll or text flight still takes a frame, and a
-    /// `wake_after` waits, like `update`'s, for the next frame or hidden poll to schedule it
-    /// (a host that runs neither calls `schedule_pending_wakes`). Returns whether the last frame
-    /// went out of date: `f` reported a change or asked for work only a frame does.
-    ///
-    /// Returning false after changing state the view reads leaves the screen stale until the
-    /// next change.
-    pub fn update_if(&mut self, f: impl FnOnce(&mut S, &mut Tx) -> bool) -> bool {
-        self.update_inner(f, false).0
-    }
-
-    /// `update_if` for an update a window drain runs: a minimize it asked for comes back instead
-    /// of reaching the minimize machine, so the drain can order it against the handle requests it
-    /// took. A pick callback that replaces its `Tx` discards the minimize, as running the
-    /// callbacks before reading `Tx::minimize` does; one the callback asks for itself still
-    /// latches. Returns stale, then the minimize's order when it survived.
-    pub(crate) fn update_if_ordered(&mut self, f: impl FnOnce(&mut S, &mut Tx) -> bool) -> (bool, Option<std::num::NonZeroU64>) {
-        self.update_inner(f, true)
-    }
-
-    fn update_inner(&mut self, f: impl FnOnce(&mut S, &mut Tx) -> bool, ordered: bool) -> (bool, Option<std::num::NonZeroU64>) {
-        // Its wakes count from now (`schedule_pending_wakes`), so its clock reads now too.
-        let mut one = Tx { clock: self.now_clock(), ..self.transaction() };
-        let changed = crate::tooling::perf_warn::timed("an `update` closure", || f(&mut self.state, &mut one));
-        let stale = changed || one.frame_work() || one.window_frame.is_some() || one.srgb_blend.is_some_and(|b| b != self.srgb_blend) || one.font_smoothing.is_some_and(|m| m != self.text.font_smoothing())
-            || self.changes_families(&one)
-            || (one.blur && self.focus.path().is_some());
-        let minimize = if ordered {
-            let asked = one.minimize_order;
-            self.run_pick_reads(&mut one);
-            let survived = if asked.is_some() && one.minimize_order == asked { one.minimize_order.take() } else { None };
-            self.latch_after_picks(&mut one);
-            survived
-        } else {
-            self.latch_requests(&mut one);
-            None
-        };
-        merge(&mut self.pending, one);
-        self.dirty |= changed;
-        (stale, minimize)
-    }
-
-    /// Takes a `Tx::minimize` that `what` can't carry out, saying so in debug builds.
-    pub(crate) fn ignore_minimize(&mut self, what: &str) {
-        let field = self.minimize.field();
-        self.minimize_step(crate::window::MinimizeEvent::Lost);
-        if field && cfg!(debug_assertions) {
-            eprintln!("rune: minimize ignored: {what} can't minimize");
-        }
-    }
-
-    /// Latches a Tx's shell and clipboard requests for the shell, so `update`, a hidden poll
-    /// and `on_close` reach the clipboard without a frame, and applies clipboard requests to a
-    /// memory clipboard at once. A secret clear drops an earlier secret copy not yet written.
-    pub(super) fn latch_requests(&mut self, tx: &mut Tx) {
-        self.run_pick_reads(tx);
-        self.latch_after_picks(tx);
-    }
-
-    /// [`Self::latch_requests`] once the pick callbacks have run.
-    fn latch_after_picks(&mut self, tx: &mut Tx) {
-        self.shell_request = self.shell_request.max(tx.shell.take());
-        if tx.minimize_order.take().is_some() { self.minimize_step(crate::window::MinimizeEvent::Asked); }
-        self.titlebar.toggle_maximized |= std::mem::take(&mut tx.toggle_maximized);
-        self.titlebar.toggle_full_screen |= std::mem::take(&mut tx.toggle_full_screen);
-        for ev in std::mem::take(&mut tx.keys) { self.key(ev); }
-        self.latch_playground(tx);
-        for prefix in std::mem::take(&mut tx.evict_memos) { self.invalidate_memos_by_prefix(&prefix); }
-        if !tx.open_urls.is_empty() { self.open_urls(std::mem::take(&mut tx.open_urls)); }
-        if std::mem::take(&mut tx.clear_secret) {
-            if self.copy_request.as_ref().is_some_and(crate::ClipboardWrite::is_secret) { self.copy_request = None; }
-            self.clear_secret_request = true;
-            self.pill_copy = None;
-        }
-        if let Some(copy) = tx.copy.take() {
-            self.pill_copy = (!copy.is_secret())
-                .then(|| copy.content().html())
-                .flatten()
-                .filter(|h| h.contains("<span data-pill="))
-                .map(|h| {
-                    let frag = crate::TextEdit::from_html(h);
-                    (
-                        zeroize::Zeroizing::new(copy.content().text().to_owned()),
-                        frag.pills().map(|(r, id)| (r, id.to_owned())).collect::<Vec<_>>(),
-                    )
-                })
-                .filter(|(_, pills)| !pills.is_empty());
-            self.copy_request = Some(copy);
-        }
-        if std::mem::take(&mut tx.paste) { self.paste_request = Some(self.paste_target()); }
-        for read in tx.clipboard_reads.drain(..).filter_map(|read| read.take()) {
-            self.next_clipboard_read += 1;
-            self.clipboard_reads.push((self.next_clipboard_read, read));
-            self.read_requests.push(self.next_clipboard_read);
-        }
-        self.popups.extend(tx.popups.drain(..).filter_map(|call| call.take()));
-        for request in tx.file_dialogs.drain(..).filter_map(|call| call.take()) {
-            self.request_file_dialog(request);
-        }
-        if let Some(mode) = tx.font_smoothing.take() { self.set_font_smoothing(mode); }
-        if let Some((sans, mono)) = tx.font_families.take() { self.set_font_families(&sans, &mono); }
-        if let Some(srgb) = tx.srgb_blend.take() { self.set_srgb_blend(srgb); }
-        if let Some(rewind) = tx.rewind.take() { self.rewind = rewind; }
-        if std::mem::take(&mut tx.blur) {
-            if self.focus.path().is_some() {
-                self.set_focus(None, self.focus.keyboard());
-                self.dirty = true;
-            }
-            // An explicit blur is not the temporary pointer-down blur of a scrim, and nothing
-            // hands focus on from it: only a control the user blurred and then left does.
-            self.focus.step(focus_machine::FocusEvent::Dropped);
-            self.focus.step(focus_machine::FocusEvent::Settled);
-        }
-        if let Some(request) = tx.focus_to.take() {
-            self.focus_request = Some(request);
-            self.dirty = true;
-        }
-        if let Some(title) = tx.title.take() { self.window_title.set(title); }
-        if let Some((text, how)) = tx.announce.take() { self.announcement.say(text, how); }
-        if let Some(mut request) = tx.window_frame.take() {
-            request.spring = (request.animate && !tx.commit.snaps() && !self.reduced_motion).then(|| tx.motion.map_or(motion::DEFAULT, MotionSource::spring));
-            self.window_frame = Some(self.window_frame.unwrap_or_default().merge(request));
-        }
-        crate::clipboard::flush_memory(self);
-    }
-
-    /// Host time on the logical clock.
-    pub(super) fn wall_clock(&self) -> Option<f64> {
-        #[cfg(test)]
-        if let Some(clock) = &self.test_clock { return Some(clock.now()); }
-        self.wall_start.map(|t0| t0.elapsed().as_secs_f64())
-    }
-
-    /// Schedules the `wake_after`s that updates left for a frame, counting from now, when no
-    /// frame or hidden poll comes to. The clock stays at the last poll, so the frame-interval
-    /// floor on timers (`window::timer_deadline`) still counts from that poll.
-    pub(crate) fn schedule_pending_wakes(&mut self) {
-        let wakes = std::mem::take(&mut self.pending.wakes);
-        self.schedule_wakes_from(self.now_clock(), wakes);
-    }
-
-    /// Sorted, de-duplicated deadlines on the logical clock.
-    pub(super) fn schedule_wakes(&mut self, wakes: impl IntoIterator<Item = std::time::Duration>) {
-        self.schedule_wakes_from(self.clock, wakes);
-    }
-
-    /// Wakes for a frame once the clock reaches `due`, as [`Tx::wake_at`] asks from a handler (a
-    /// deadline already past wakes the next frame), for the runtime's own timers.
-    #[cfg_attr(feature = "frame-profile", track_caller)]
-    pub(super) fn wake_at(&mut self, due: f64) {
-        #[cfg(feature = "frame-profile")]
-        crate::frame::live_log::waker(std::panic::Location::caller(), std::time::Duration::from_secs_f64((due - self.clock).max(0.0)));
-        self.schedule_wakes_from(due, [std::time::Duration::ZERO]);
-    }
-
-    pub(super) fn schedule_wakes_from(&mut self, now: f64, wakes: impl IntoIterator<Item = std::time::Duration>) {
-        for delay in wakes {
-            let deadline = now + delay.as_secs_f64();
-            if let Err(index) = self.wake_deadlines.binary_search_by(|t| t.total_cmp(&deadline)) {
-                self.wake_deadlines.insert(index, deadline);
-            }
-        }
-    }
-
-    pub fn tracing(&self) -> bool { self.trace_channels.is_some() || self.scene.tracing() }
-
-    pub(super) fn transaction(&self) -> Tx {
-        Tx { trace: self.tracing().then(crate::el::TraceCalls::default), mods: self.held_mods, selection: self.selection_snapshot(),
-            input_time: crate::input::time::current(), clock: self.clock, focus_visible: self.focus.keyboard(), focused: self.focused_key(), assistive: self.a11y.is_some() || cfg!(target_arch = "wasm32"), ..Tx::default() }
-    }
-
-    /// A scalar from the actual draw path (e.g. `shell.width`). Values hold until resampled.
-    /// Call before the tooling writer records the frame; scene traces sample in `frame`.
-    pub fn trace_channel(&mut self, name: &'static str, kind: &'static str, value: f32) {
-        if let Some(channels) = &mut self.trace_channels { channels.insert(name, (kind, value)); }
-        if let Some(trace) = self.scene.trace_mut() { trace.channel(name, kind, value); }
-    }
-
-    /// Queues an app marker once for each attached writer. Formatting is skipped when off.
-    pub fn trace_event(&mut self, event: impl std::fmt::Display) {
-        if self.trace_channels.is_some() { event_log::push(&mut self.events, event.to_string()); }
-        if let Some(trace) = self.scene.trace_mut() { trace.event(event); }
-    }
-
-    /// Next requested wake on the unscaled app clock. None lets the shell sleep indefinitely.
-    pub fn wake_deadline(&self) -> Option<f64> {
-        self.logical_wake_deadline()
-    }
-
-    /// The native window or overlay's frame counts; `None` headless.
-    pub fn surface_stats(&self) -> Option<crate::SurfaceStats> {
-        self.surface_stats.as_deref().map(crate::frame::surface_stats::read)
-    }
-
-    /// When `poll` last ran, on `wake_deadline`'s clock.
-    pub(crate) fn polled_at(&self) -> f64 {
-        self.timer_wake.polled_at().unwrap_or(self.clock)
-    }
-
-    pub(super) fn logical_wake_deadline(&self) -> Option<f64> {
-        self.wake_deadlines.first().copied().into_iter().chain(self.loop_wake.map(|w| w.0)).min_by(f64::total_cmp)
-    }
-
-    /// The next due timer of `poll`'s, on `wake_deadline`'s clock.
-    pub(crate) fn poll_wake_deadline(&self) -> Option<f64> {
-        self.wake_deadlines.first().copied()
-    }
-
-    /// The next frame motion asks for at its own cadence (a loop's next step, a video's next
-    /// picture), on `wake_deadline`'s clock.
-    pub(crate) fn motion_wake_deadline(&self) -> Option<f64> {
-        self.loop_wake.map(|w| w.0)
+        self.commit.dirty = true;
     }
 
     /// Lands every track before the next frame: growth, reveals and follow-the-end (guarantee 8,
-    /// for returning to a window or session).
+    /// for returning to a session).
     pub fn settle_all(&mut self) {
-        self.settle = true;
-        self.dirty = true;
+        self.commit.request_settle();
+        self.commit.dirty = true;
+    }
+
+    /// Lands running motion, growth and reveals before the next frame when a window or overlay
+    /// uncovers, unhides or restores, keeping any scrolled-up `stick_bottom` viewport at the
+    /// reader's position instead of re-pinning it to the bottom.
+    pub(crate) fn settle_reveal(&mut self) {
+        self.commit.request_reveal_settle();
+        self.commit.dirty = true;
     }
 
     /// Advances animation time by `dt` real seconds, runs queued handlers, re-runs the view only
     /// if state changed, steps `Scene`, growth, scroll and reveals, and builds this frame's
     /// instances.
-    pub fn frame(&mut self, dt: f64) -> bool {
-        self.frame_split(0.0, dt)
-    }
-
-    /// A hidden or windowless host's due timer.
-    pub(crate) fn hidden_timer_frame(&mut self) {
-        self.frame(0.0);
-    }
-
-    /// Builds what changed while a window that fits its content was hidden, before the host
-    /// shows it, so the content's height (`window_frame`, a jump) is known before the window
-    /// is ordered in and its first drawable taken. Lands every track, as showing does.
-    /// Returns whether it built; the first frame then has nothing left to build.
-    pub(crate) fn build_for_show(&mut self) -> bool {
-        if !self.fit_height || self.commits == 0 || !self.stale() { return false; }
-        self.settle_all();
-        self.hidden_timer_frame();
-        true
-    }
-
-    /// A hidden or covered host's due timer or wake. `poll` and due timers run now; the view
-    /// and layout wait, dirty, for the frame that shows the host. Queued input and drag ends take a frame
-    /// without drawing (`hidden_timer_frame`) so their handlers hear them now. Returns whether
-    /// the last drawn frame went out of date.
-    pub(crate) fn hidden_wake(&mut self) -> bool {
-        if self.has_pending_input() || self.drag_ends_pending() {
-            let commits = self.stats.commits;
-            self.hidden_timer_frame();
-            // File steps held for that frame's build land in another.
-            if self.files_held() { self.hidden_timer_frame(); }
-            return self.stats.commits != commits;
-        }
-        self.poll_hidden()
-    }
-
-    /// [`Runtime::hidden_wake`] for a shown window that can't draw (covered, minimised, on a
-    /// locked or sleeping display). While an assistive client reads its tree, what changed is
-    /// built at once, without drawing or motion, so the tree it reads and focus asked of what
-    /// the change shows (a permission's card) are current whatever the window's motion does.
-    /// Returns what `hidden_wake` does.
-    pub(crate) fn covered_wake(&mut self) -> bool {
-        let stale = self.hidden_wake();
-        if self.a11y.is_some() && self.needs_commit() { self.hidden_timer_frame(); }
-        stale
+    pub(crate) fn frame(&mut self, app: &mut dyn AppDriver, dt: f64) -> bool {
+        self.frame_split(app, 0.0, dt)
     }
 
     /// One frame in one pass that steps `catch_up + dt` seconds. Motion already running advances
@@ -426,7 +136,9 @@ impl<S: 'static> Runtime<S> {
     /// the frame's time. Then everything, including what the commit started, steps `dt`. A late
     /// frame or a sleeping host's gap belongs to old tracks, never to targets first observed
     /// on this frame.
-    pub(crate) fn frame_split(&mut self, catch_up: f64, dt: f64) -> bool {
+    pub(crate) fn frame_split(&mut self, app: &mut dyn AppDriver, catch_up: f64, dt: f64) -> bool {
+        self.motion.clear_handovers();
+        let _ = self.take_share_answers();
         // Like a native shell: the logical clock follows host time (timers, poll), while
         // animations step by the frame's own dt, so idle time never lands on a fresh commit.
         let elapsed = catch_up + dt;
@@ -438,515 +150,548 @@ impl<S: 'static> Runtime<S> {
         // is the earliest part of the step.
         let target = self.clock + elapsed;
         if self.wall_start.is_none() && self.timer_step(target).is_some() {
-            let input = std::mem::take(&mut self.queue);
+            // Immediate hover changes and observer reports already queued before this step
+            // belong to prior layout, paint, scroll, or pointer state rather than input timed
+            // at `target`. Deliver them first so a timer sub-step cannot queue a newer report
+            // ahead of an older held one.
+            let mut input = Vec::new();
+            for q in std::mem::take(&mut self.frame.queue) {
+                if matches!(
+                    q.action,
+                    Action::HoverChange(..) | Action::LinkHover(..) | Action::HoverFocus(..)
+                        | Action::Layout(..) | Action::ScreenLayout(..) | Action::DrawnLayout(..)
+                        | Action::Visible(..) | Action::VisibleRows(..)
+                        | Action::AtBottom(..) | Action::FarFromBottom(..)
+                        | Action::SelectionChange(..)
+                ) || (!q.input && matches!(q.action, Action::Hover(..)))
+                {
+                    self.frame.queue.push_queued(q);
+                } else {
+                    input.push(q);
+                }
+            }
             let mut catch_up = catch_up;
             while let Some(at) = self.timer_step(target) {
                 let step = at - self.clock;
                 let old = step.min(catch_up);
                 catch_up -= old;
-                self.frame_step(step, old, step - old);
+                self.frame_step(app, step, old, step - old);
             }
-            self.queue.extend(input);
+            self.frame.queue.extend(input);
             let step = target - self.clock;
             let old = step.min(catch_up);
-            return self.frame_step(step, old, step - old);
+            let animating = self.frame_step(app, step, old, step - old);
+            return self.finish_scene_setup(app, animating);
         }
-        self.frame_step(elapsed, catch_up, dt)
+        let animating = self.frame_step(app, elapsed, catch_up, dt);
+        self.finish_scene_setup(app, animating)
     }
 
     /// When a headless step toward `target` stops early for a timer: the next deadline, but no
     /// sooner than a frame interval after the last poll. None when the step's own poll at
     /// `target` takes everything due.
     pub(super) fn timer_step(&self, target: f64) -> Option<f64> {
-        let deadline = self.logical_wake_deadline()?;
+        let deadline = self.timer_step_wake_deadline()?;
         let at = deadline.max(self.clock + crate::window::TIMER_FRAME.as_secs_f64());
         (at < target).then_some(at)
     }
 
     /// `elapsed` advances the logical clock when no wall clock drives it; `catch_up` steps
     /// running motion before the commit and `dt` steps all motion after it.
-    pub(super) fn frame_step(&mut self, elapsed: f64, catch_up: f64, dt: f64) -> bool {
+    pub(super) fn frame_step(&mut self, app: &mut dyn AppDriver, elapsed: f64, mut catch_up: f64, mut dt: f64) -> bool {
         // Each queued action runs with its own input's arrival time; nothing else has one.
         let _input = crate::input::time::scope(None);
+        self.commit.panic.clear_caught_in_frame();
         self.interaction_frame_begins();
         let mut live_woke = self.take_live_wake();
         // Another window may have switched the font families since this one's last frame.
         self.follow_font_families();
-        for v in self.virtuals.values_mut() { v.frame_begins(); }
+        for v in self.commit.virtuals.values_mut() { v.frame_begins(); }
+        self.frame.cache_counts = crate::FrameCacheCounts::default();
+        let (memo_hits0, memo_misses0) = self.commit.memo_counts();
+        self.paint.reset_keep_frame_counts();
         #[cfg(feature = "hot")]
-        if self.hot.as_mut().is_some_and(crate::hot::Session::changed) {
+        if self.frame.hot_changed() {
+            if app.has_hot_setup() {
+                // Re-run `setup` through the patch table so theme, font, and state setup
+                // edits take effect before the patched view commits.
+                let ((), setup) = crate::with_scene_setup(|| {
+                    crate::text::lend(&mut self.text, || app.run_hot_setup())
+                });
+                self.frame.merge_scene_setup(setup);
+                self.follow_font_families();
+            }
             // Replace handler trait objects before queued input can call an old vtable.
             // A regular commit preserves keyed nodes, scrolls and spring velocities.
-            self.memo.clear();
-            self.commit(&Tx::default());
+            self.commit.clear_memo();
+            self.commit(app, &Tx::default());
         }
-        let mut tx = std::mem::take(&mut self.pending);
+        let mut tx = std::mem::take(&mut self.frame.pending);
         let mut ran = false;
-        let mut why = if tx.polled_change && self.dirty { CommitWhy::POLL } else { 0 };
+        let mut ran_shared = false;
+        let mut why = if tx.polled_change && self.commit.dirty { CommitWhy::POLL } else { 0 };
+        let commits0 = self.commit.commits;
         #[cfg(debug_assertions)]
-        let commits0 = self.commits;
+        let view_commits0 = self.commit.view_commits();
         let shaped0 = self.text.shaped;
         self.settled = false;
-        self.landing_holds.clear();
-        self.clock = self.wall_clock().unwrap_or(self.clock + elapsed);
+        self.motion.clear_landing_holds();
+        // `RUNE_LOOP_CHECK=1`: the frame that runs instead of a checked step samples at its clock
+        // and animation time so the two compare one instant.
+        let check_t = self.paint.take_cycle_check_t();
+        self.clock = self.paint.take_cycle_check_clock().unwrap_or_else(|| self.wall_clock().unwrap_or(self.clock + elapsed));
+        if let Some(target_t) = check_t && self.time_scale > 0.0 {
+            catch_up = 0.0;
+            dt = (target_t - self.t).max(0.0) / f64::from(self.time_scale);
+        }
         if self.wall_start.is_none() {
             crate::video::headless_frame(self.clock);
             // Fake recorders publish this frame's level to bound meters, drawn this frame.
             crate::recorder::headless_frame(self.clock);
             live_woke |= self.take_live_wake();
         }
-        if let Some((deadline, animation_time)) = self.loop_wake
+        if let Some((deadline, animation_time)) = self.motion.loop_wake()
             && !self.animating
         {
-            // Native shells cap dt after idle. Advance the sleeping part of the
-            // delay before new handlers retarget, without double-stepping manual time.
-            let elapsed = animation_time - (deadline - self.clock).max(0.0) * self.time_scale as f64;
-            self.t += (elapsed - self.t - (catch_up + dt) * self.time_scale as f64).max(0.0);
-            self.scene.set_time(self.t);
-            if self.clock >= deadline { self.loop_wake = None; }
+            if check_t.is_none() {
+                // Native shells cap dt after idle. Advance the sleeping part of the
+                // delay before new handlers retarget, without double-stepping manual time.
+                let elapsed = animation_time - (deadline - self.clock).max(0.0) * self.time_scale as f64;
+                self.t += (elapsed - self.t - (catch_up + dt) * self.time_scale as f64).max(0.0);
+                self.scene.set_time(self.t);
+            }
+            if self.clock >= deadline { self.motion.clear_loop_wake(); }
         }
         // Bring old tracks, growth and scroll to this frame's time before a poll or update
         // retargets them. Presenting waits for `step_motion`, so the frame is sampled and
         // built once.
         if catch_up > 0.0 { self.catch_up_motion(catch_up); }
-        self.keep_loops_on_clock(dt);
-        let polled = self.timer_wake.frame_polled(self.wake_deadlines.first().is_some_and(|t| *t <= self.clock));
-        let due = self.wake_deadlines.partition_point(|t| *t <= self.clock);
-        self.idle_frame_begins(polled || due > 0, live_woke);
-        self.wake_deadlines.drain(..due);
+        self.motion.keep_loops_on_clock(&self.scene, self.t, self.clock, self.time_scale, dt);
+        let (polled, due) = self.frame.begin_frame_poll(self.clock);
+        let due_touch = self.pointer.touch_hold_deadline().is_some_and(|d| d <= self.clock);
+        let due_help = self.pointer.help_wait_due(self.clock);
+        let due_repeat = self.pointer.press_repeat_due(self.clock);
+        self.frame.idle_frame_begins(self.animating, polled || due.any() || due_touch || due_help || due_repeat, live_woke);
+        self.frame.drain_due_wakes(due);
         self.fire_hover_delays();
         self.fire_press_repeat();
         self.fire_edge_scroll();
+        self.fire_drag_edge_scroll();
         self.fire_autoscroll();
-        self.fire_touch_hold();
+        self.fire_touch_hold(app);
         // Marks are paint's (`paint::content`), and this frame paints: a pause that ends or words
         // the checker brought back show without the view running again.
-        let (wake, _marked) = crate::spell::pause::tick(&mut self.spell_watch, self.clock);
-        if let Some(at) = wake { self.schedule_wakes([std::time::Duration::from_secs_f64((at - self.clock).max(0.0))]); }
-        if let Some(poll) = self.poll.filter(|_| !polled) {
-            let mut one = self.transaction();
-            one.input_waiting = self.queue.has_input();
-            // Scheduling does not imply a model change.
-            if self.idle_meter.polled(crate::tooling::perf_warn::timed("poll", || app_call!(poll, &mut self.state, self.clock, &mut one))) {
-                ran = true;
-                why |= CommitWhy::POLL;
-                self.watch.meter.poll();
-            }
-            merge(&mut tx, one);
+        let (wake, _marked) = crate::spell::pause::tick(&mut self.edit.spell_watch, self.clock);
+        if let Some(at) = wake
+            && let Some(delay) = Tx::wake_delay(at, self.clock)
+        {
+            self.schedule_wakes([delay]);
         }
-        if self.playground.as_ref().is_some_and(|p| p.polls()) {
-            let mut one = self.transaction();
+        self.frame.set_poll_capped(false);
+        let mut frame_had_input = self.frame.queue.has_input();
+        if !polled && app.has_poll() {
+            self.run_frame_poll(app, &mut tx, frame_had_input, &mut ran, &mut ran_shared, &mut why);
+        }
+        if !polled && app.playground().is_some_and(|p| p.polls()) {
+            let mut one = self.transaction(app);
             let clock = self.clock;
-            if self.poll_playground(clock, &mut one) {
+            if self.poll_playground(app, clock, &mut one) {
                 ran = true;
+                if !one.stays_local() { ran_shared = true; }
                 why |= CommitWhy::POLL;
             }
             merge(&mut tx, one);
         }
-        if self.commits == 0 && self.queue.iter().any(|a| matches!(a, Action::WindowFocus(_))) {
-            self.commit(&Tx::default());
+        if self.commit.commits == 0 && self.frame.queue.iter().any(|a| matches!(a, Action::WindowFocus(_))) {
+            self.commit(app, &Tx::default());
         }
         let mut ran_layout = false;
         self.report_visible_rows();
         // Hosts take a drag-out inside the move that asked for it; by now nothing will.
         self.drop_drag_out_request();
-        let ended: Vec<_> = self.drag_ends.borrow_mut().drain(..).collect();
-        let queue = order_drag_ends(std::mem::take(&mut self.queue), ended, &mut self.drags_open);
-        let queue = self.hold_files(queue, ran || self.dirty);
+        self.sync_remote_app_drag();
+        let ended: Vec<_> = self.pointer.drag_ends.borrow_mut().drain(..).collect();
+        let queue = order_drag_ends(std::mem::take(&mut self.frame.queue), ended, &mut self.pointer.drags_open);
+        let queue = self.hold_files(queue, ran || self.commit.dirty);
         // Something besides a checked live-only event wants this frame's commit, so a change
         // it makes isn't the live-only handler's.
         #[cfg(debug_assertions)]
         let mut ran_other = ran;
+        let mut handler_ran = false;
+        let mut drag_cancelled = self.flush_cancel_pointer(app, &mut tx, &mut ran, &mut ran_shared, &mut why, &mut handler_ran, #[cfg(debug_assertions)] &mut ran_other);
+        // A host settle (an uncover, a restore, a shown window) lands the tree the frame began
+        // with, before this frame's input runs. The input's own commit below then animates, so
+        // a dialog the first press closes still plays its exit.
+        if self.commit.is_settling() && queue.has_input() {
+            self.settle_before_input(app, &mut tx, &mut why);
+            ran = false;
+            #[cfg(debug_assertions)]
+            { ran_other = false; }
+        }
         let mut pointer_hover = false;
-        for Queued { action, at, input } in queue {
-            if matches!(action, Action::Key { stage: false, .. } | Action::Physical(crate::PhysicalInput::Key { pressed: true, .. }, _)) { crate::marks::input_handled(true); }
-            pointer_hover |= matches!(action, Action::Hover(_));
-            // The user's own key or press takes over from a `Tx::focus_when_shown` still waiting.
-            if matches!(action, Action::Key { stage: false, .. } | Action::Physical(crate::PhysicalInput::Key { pressed: true, .. }, _) | Action::Press(..) | Action::Focus(..)) {
-                self.focus_owed = None;
-            }
-            // State may have requested focus on a newly mounted field. Resolve the
-            // new tree before routing this frame's text, not after it has gone to
-            // the previous field. The same boundary covers an earlier handler, and lets a
-            // file drag find only what is mounted and reachable now (a covered window builds
-            // nothing until this).
-            let routed = matches!(&action, Action::Key { .. } | Action::KeyUp(_) | Action::Physical(..) | Action::Ime(_) | Action::FinishIme | Action::Paste(..) | Action::Files(_));
-            // So is a playground an earlier handler opened or moved.
-            if routed { self.latch_playground(&mut tx); }
-            // Both callbacks see ordinary &mut S. After the next mutation a single view
-            // cannot tell which one introduced a row. Observe the poll's tree now, without
-            // drawing it or advancing time. A key already needed this same routing boundary.
-            let split = self.motion_needs_cause && why & CommitWhy::POLL != 0 && (input || routed);
-            if split || (ran || self.dirty || !tx.scroll_to.is_empty()) && routed {
-                if split {
-                    let links = std::mem::take(&mut tx.open_urls);
-                    self.latch_requests(&mut tx);
-                    tx.open_urls = links;
-                }
-                if ran || self.dirty {
-                    self.capture_flights(&mut tx);
-                    if self.settle { tx.settle(); }
-                    self.settled |= tx.commit.lands();
-                    #[cfg(debug_assertions)]
-                    if ran_other || self.dirty || ran_layout { self.live_check = None; }
-                    self.capture_keeps(&mut tx);
-                    tx.unprompted = self.motion_needs_cause && why & CommitWhy::INPUT == 0 && !tx.asked_motion;
-                    if split && tx.unprompted { tx.commit = tx.commit.instant(); }
-                    if routed { why |= CommitWhy::ROUTE; }
-                    if self.dirty { why |= CommitWhy::DIRTY; }
-                    self.commit_for(&tx, std::mem::take(&mut why));
-                    #[cfg(debug_assertions)]
-                    { let check = self.live_check.take(); self.compare_live_check(check); ran_other = false; }
-                    self.apply_keeps();
-                    ran = false;
-                }
-                if split {
-                    self.finish_scroll_requests(&mut tx, false);
-                    // The poll's motion policy belongs to the tree just applied, not to
-                    // the handler about to run. Shell requests and timers still go out once.
-                    tx.commit = Commit::Animate;
-                    tx.unprompted = false;
-                    tx.asked_motion = false;
-                    tx.motion = None;
-                    tx.color_motion = None;
-                    tx.follow_edge = false;
-                    tx.unclipped_flights = false;
-                    ran_layout = false;
-                } else if !tx.scroll_to.is_empty() {
-                    self.drop_scroll_holds();
-                    for r in tx.scroll_to.drain(..) { self.reveal_row(&r, tx.commit.snaps()); }
-                }
-            }
-            let _input = crate::input::time::scope(at);
-            // A selection an earlier handler asked for is what this key copies.
-            if matches!(action, Action::Key { .. } | Action::Physical(..)) && let Some(request) = tx.select.take() {
-                let from_change = std::mem::take(&mut tx.select_from_change);
-                self.apply_select_request(request, from_change);
-            }
-            if matches!(action, Action::Layout(..) | Action::ScreenLayout(..) | Action::DrawnLayout(_, _, false) | Action::VisibleRows(..)) {
-                ran_layout |= self.run_action(action, &mut tx);
-            } else {
-                #[cfg(debug_assertions)]
-                let checks = self.live_checks;
-                let r = self.run_action(action, &mut tx);
-                #[cfg(debug_assertions)]
-                { ran_other |= r && checks == self.live_checks; }
-                ran |= r;
-                if r { why |= if input { CommitWhy::INPUT } else { CommitWhy::DIRTY }; }
-            }
-            self.run_pick_reads(&mut tx);
-        }
+        self.run_action_queue(
+            app,
+            queue,
+            &mut tx,
+            &mut ran,
+            &mut ran_shared,
+            &mut ran_layout,
+            &mut why,
+            &mut pointer_hover,
+            &mut handler_ran,
+            &mut drag_cancelled,
+            #[cfg(debug_assertions)]
+            &mut ran_other,
+        );
         // Once a frame, however often a drag moved the selection, and in time for this commit.
-        for action in self.selection_changes() {
+        for action in self.selection_changes(app) {
             #[cfg(debug_assertions)]
-            let checks = self.live_checks;
-            let r = self.run_action(action, &mut tx);
+            let checks = self.frame.live_checks();
+            let res = self.run_action(app, action, None, &mut tx);
             #[cfg(debug_assertions)]
-            { ran_other |= r && checks == self.live_checks; }
-            if r { ran = true; why |= CommitWhy::DIRTY; }
+            let non_live = res.ran && checks == self.frame.live_checks();
+            #[cfg(not(debug_assertions))]
+            let non_live = res.ran;
+            #[cfg(debug_assertions)]
+            { ran_other |= non_live; }
+            handler_ran |= non_live;
+            ran_shared |= res.shared;
+            if res.ran { ran = true; why |= CommitWhy::DIRTY; }
+            self.flush_cancel_pointer(app, &mut tx, &mut ran, &mut ran_shared, &mut why, &mut handler_ran, #[cfg(debug_assertions)] &mut ran_other);
         }
-        #[cfg(target_os = "linux")]
-        self.note_primary_selection();
-        let mut open_urls = std::mem::take(&mut tx.open_urls);
-        self.latch_requests(&mut tx);
+        if app.has_poll() {
+            self.run_poll_follow_ups(
+                app,
+                &mut tx,
+                &mut ran,
+                &mut ran_shared,
+                &mut ran_layout,
+                &mut why,
+                &mut pointer_hover,
+                &mut handler_ran,
+                &mut frame_had_input,
+                #[cfg(debug_assertions)]
+                &mut ran_other,
+            );
+        }
+        let mut end_of_frame = EndOfFrameRequests::take_from(&mut tx);
+        self.latch_requests(app, &mut tx);
         // A handler asked for a menu: the hover it takes ends in this commit, not a frame later.
-        if self.release_pointer_for_popup() {
-            for queued in std::mem::take(&mut self.queue) {
-                if !matches!(queued.action, Action::HoverChange(..)) { self.queue.push_queued(queued); continue; }
+        // An open in-window fallback menu takes clicks on its items, so it keeps the pointer.
+        if !self.host.popup_fallback.is_active() && self.release_pointer_for_popup() {
+            let mut popup_handler_ran = false;
+            for queued in std::mem::take(&mut self.frame.queue) {
+                if !matches!(queued.action, Action::HoverChange(..) | Action::LinkHover(..)) { self.frame.queue.push_queued(queued); continue; }
                 #[cfg(debug_assertions)]
-                let checks = self.live_checks;
-                let r = self.run_action(queued.action, &mut tx);
+                let checks = self.frame.live_checks();
+                let res = self.run_action(app, queued.action, queued.press_activation, &mut tx);
                 #[cfg(debug_assertions)]
-                { ran_other |= r && checks == self.live_checks; }
-                if r { ran = true; why |= if queued.input { CommitWhy::INPUT } else { CommitWhy::DIRTY }; }
+                let non_live = res.ran && checks == self.frame.live_checks();
+                #[cfg(not(debug_assertions))]
+                let non_live = res.ran;
+                #[cfg(debug_assertions)]
+                { ran_other |= non_live; }
+                popup_handler_ran |= non_live;
+                ran_shared |= res.shared;
+                if res.ran { ran = true; why |= if queued.input { CommitWhy::INPUT } else { CommitWhy::DIRTY }; }
             }
-            open_urls.extend(std::mem::take(&mut tx.open_urls));
-            self.latch_requests(&mut tx);
+            if app.has_poll() && !self.frame.poll_capped() && (popup_handler_ran || tx.request_poll) {
+                self.run_poll_follow_ups(
+                    app,
+                    &mut tx,
+                    &mut ran,
+                    &mut ran_shared,
+                    &mut ran_layout,
+                    &mut why,
+                    &mut pointer_hover,
+                    &mut popup_handler_ran,
+                    &mut frame_had_input,
+                    #[cfg(debug_assertions)]
+                    &mut ran_other,
+                );
+            }
+            end_of_frame.extend_from(&mut tx);
+            self.latch_requests(app, &mut tx);
         }
         self.release_files();
-        self.schedule_wakes(tx.wakes.drain(..));
-        self.capture_flights(&mut tx);
-        if self.caret_watch && self.caret_moved(None) { self.dirty = true; }
+        self.schedule_tx_wakes(&mut tx);
+        if self.edit.caret_watch && self.caret_moved(None) { self.commit.dirty = true; }
+        if self.app_drag_view_dirty() { self.commit.dirty = true; }
         let read_moved = self.layout_reads_moved();
-        self.reuse.read_moved = read_moved;
-        if self.has_pixel_aspect && self.pixel_aspect_changed() { self.relayout = true; }
-        let shifted = !(self.dirty || self.relayout || self.settle) && self.virtual_window_changed();
-        let besides = self.dirty || self.relayout || self.settle || shifted;
+        self.commit.set_read_moved(read_moved);
+        if self.tree.has_pixel_aspect && self.pixel_aspect_changed() { self.commit.relayout = true; }
+        let settling = self.commit.is_settling();
+        let has_scroll_request = tx.scroll_asked() || self.edit.caret_follow;
+        let shifted = !(self.commit.dirty || self.commit.relayout || settling) && self.virtual_window_changed();
+        // When a scroll request is about to move viewports and nothing else needs a commit,
+        // wait for the request so we remount once at the new offset instead of filling the old one.
+        let defer_shift = shifted && !ran && !ran_layout && !read_moved && !tx.commit.lands() && has_scroll_request;
+        if ran_shared {
+            app.notify_state_changed();
+        }
+        let besides = self.commit.dirty || self.commit.relayout || settling || (shifted && !defer_shift);
         let other = ran || besides;
         self.count_layout_echo(ran_layout || read_moved, other);
         if other || ran_layout || read_moved {
-            if self.relayout && !ran && !self.dirty {
-                if self.viewport_stepped { tx.window_step = true } else { tx.relayout = true }
+            if self.commit.relayout && !ran && !self.commit.dirty {
+                if self.commit.is_viewport_stepped() { tx.window_step = true } else { tx.relayout = true }
             }
-            if self.settle {
-                tx.commit = Commit::Settle;
+            match self.commit.pending_settle() {
+                commit::PendingSettle::PinBottom => tx.commit = Commit::Settle,
+                commit::PendingSettle::KeepScroll => tx.commit = tx.commit.merge(Commit::SettleKeepScroll),
+                commit::PendingSettle::None => {}
             }
             self.settled = tx.commit.lands();
-            self.state_unchanged = !ran && !self.dirty && !ran_layout && !self.settle && self.commits > 0;
+            self.commit.set_state_unchanged(!ran && !self.commit.dirty && !ran_layout && !settling && self.commit.commits > 0);
             #[cfg(debug_assertions)]
-            if ran_other || besides || ran_layout || read_moved { self.live_check = None; }
+            if ran_other || besides || ran_layout || read_moved { self.frame.clear_live_check(); }
+            let tracing = self.tracing();
+            self.motion.capture_flights(&self.tree.nodes, &mut self.paint, &mut self.text, self.env.scale, self.viewport, self.t, tracing, &mut tx);
+            self.capture_highlight_read_anchors(&mut tx);
             self.capture_keeps(&mut tx);
             let flag = |on: bool, bit: u16| if on { bit } else { 0 };
             // Motion has a cause: the user, in this window. A commit nothing in this frame's
             // input asked for shows what it brings in its final state (`Tx::unprompted`).
-            tx.unprompted = self.motion_needs_cause && why & CommitWhy::INPUT == 0 && !tx.asked_motion;
+            tx.unprompted = self.motion.motion_needs_cause() && why & CommitWhy::INPUT == 0 && !tx.asked_motion;
             // Its layout lands too, as an instant change's does: a container that grows to fit what a
             // server brought doesn't ease to its height (motion already running keeps on).
-            if tx.unprompted { tx.commit = tx.commit.instant(); }
-            self.commit_for(&tx, why | flag(self.dirty, CommitWhy::DIRTY) | flag(self.relayout, CommitWhy::RELAYOUT) | flag(self.settle, CommitWhy::SETTLE)
+            if tx.unprompted { tx.commit = tx.commit.without_input(); }
+            self.commit_for(app, &tx, why | flag(self.commit.dirty, CommitWhy::DIRTY) | flag(self.commit.relayout, CommitWhy::RELAYOUT) | flag(settling, CommitWhy::SETTLE)
                 | flag(shifted, CommitWhy::VIRTUAL) | flag(ran_layout, CommitWhy::LAYOUT) | flag(read_moved, CommitWhy::READ));
             #[cfg(debug_assertions)]
-            { let check = self.live_check.take(); self.compare_live_check(check); }
-            self.apply_keeps();
+            { let check = self.frame.take_live_check(); self.compare_live_check(check); }
+            self.apply_keeps(app);
         }
+        self.finish_deferred_field_menu(app, &mut tx, Some(&mut end_of_frame));
+        self.finish_deferred_popup_menu(app, &mut tx, Some(&mut end_of_frame));
         #[cfg(debug_assertions)]
-        { self.live_check = None; }
-        tx.keep_on_screen.clear();
-        for (path, v) in &mut self.virtuals {
-            if let Some(key) = v.reveal_selected.take() && !pointer_hover {
-                // Use the keyed ancestor path so identical row keys in other lists do not
-                // intercept the reveal, including when this row is still virtual.
-                let scope = path.split('/').filter(|seg| !seg.starts_with('#')).collect::<Vec<_>>().join("/");
-                let key = if scope.is_empty() { key } else { format!("{scope}/{key}") };
-                tx.scroll_to.push(ScrollReveal::into_view(None, key));
+        { self.frame.clear_live_check(); }
+        let (mount_rounds, mount_shared) = self.deliver_mounts(
+            app,
+            &mut tx,
+            commits0,
+            &mut end_of_frame,
+            mount::MAX_MOUNT_ROUNDS,
+        );
+        if mount_shared {
+            app.notify_state_changed();
+        }
+        if std::mem::take(&mut tx.request_poll) {
+            self.schedule_wakes([std::time::Duration::ZERO]);
+        }
+        if let Some(cold) = tx.cold.as_deref_mut() { cold.keep_on_screen.clear(); }
+        self.queue_reveal_selected(&mut tx, pointer_hover);
+        #[cfg(debug_assertions)]
+        let instant_scroll = tx.cold().and_then(|cold| cold.scroll_offsets.iter().find(|r| tx.commit.snaps() || r.glide.is_none()).map(|r| r.key.clone()));
+        self.edit.caret_follow_check = None;
+        let follow = std::mem::take(&mut self.edit.caret_follow);
+        let commits_before_scroll = self.commit.commits;
+        self.finish_scroll_requests(app, &mut tx, follow);
+        if self.edit.selectable.pending_move.is_seeking() {
+            self.drive_pending_caret(app);
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.note_primary_selection(app);
+            self.serve_primary(app);
+        }
+        if defer_shift && self.commit.commits == commits_before_scroll && self.virtual_window_changed() {
+            self.commit_virtual_scroll(app, &Tx::default());
+        }
+        // Those scrolls moved the caret or field selection after the commit a view placed from it saw.
+        if (self.edit.caret_watch && self.caret_moved(None)) || self.field_selection_read_moved() {
+            self.commit(app, &Tx { commit: Commit::Instant, ..Tx::default() });
+        }
+        self.deliver_visible_rows(app, &tx, commits0, pointer_hover);
+        if self.commit.commits != commits_before_scroll && mount_rounds < mount::MAX_MOUNT_ROUNDS {
+            let (late_rounds, late_shared) = self.deliver_mounts(
+                app,
+                &mut tx,
+                commits0,
+                &mut end_of_frame,
+                mount::MAX_MOUNT_ROUNDS - mount_rounds,
+            );
+            if late_shared {
+                app.notify_state_changed();
+            }
+            if late_rounds > 0 {
+                let late_follow = std::mem::take(&mut self.edit.caret_follow);
+                self.finish_scroll_requests(app, &mut tx, late_follow);
             }
         }
         #[cfg(debug_assertions)]
-        self.watch_frame(commits0, tx.scroll_offsets.iter().find(|r| tx.commit.snaps() || r.glide.is_none()).map(|r| r.key.as_str()));
-        let follow = std::mem::take(&mut self.caret_follow);
-        self.finish_scroll_requests(&mut tx, follow);
-        // Those scrolls moved the caret after the commit a view placed from it saw.
-        if self.caret_watch && self.caret_moved(None) { self.commit(&Tx { commit: Commit::Instant, ..Tx::default() }); }
-        if let Some(request) = tx.select.take() {
-            let from_change = std::mem::take(&mut tx.select_from_change);
-            self.apply_select_request(request, from_change);
+        {
+            let scrolling = self.scrolling();
+            self.commit.watch_frame(view_commits0, scrolling, instant_scroll.as_deref());
+        }
+        if let Some(request) = tx.take_cold(|cold| &mut cold.select) {
+            let from_change = tx.take_cold(|cold| &mut cold.select_from_change);
+            self.apply_select_request(app, request, from_change);
         }
         // What the commit or a `Tx::select_text` changed is heard next frame.
-        let changes = self.selection_changes();
-        self.queue.extend(changes);
-        self.update_interaction(None);
+        let changes = self.selection_changes(app);
+        self.frame.queue.extend(changes);
+        if self.needs_frame_interaction() {
+            self.update_interaction(None);
+        }
         #[cfg(test)]
         if let Some(publish) = tests::MID_FRAME.with(|hook| hook.borrow_mut().take()) { publish(); }
-        // Poll and input can publish after the initial wake read without committing. Sample
-        // those values now, but retain the wake: a picture may still need next frame's layout.
+        // Poll and input can publish after the initial wake read without committing. When no
+        // picture sizes itself from its image (`has_pixel_aspect`), take the wake before latching
+        // so this frame draws the published value without asking for a second, identical frame;
+        // any publication after the take still wakes the next frame. With `has_pixel_aspect`,
+        // retain the wake so a picture whose size changed after `pixel_aspect_changed` still gets
+        // next frame's layout.
+        if !self.tree.has_pixel_aspect && !self.text.async_fallbacks_ready() { live_woke |= self.take_live_wake(); }
         let live_pending = live_woke || self.live_pending();
         let live_animating = self.latch_live(live_pending);
-        if let Some(trace) = tx.trace.take() {
+        if let Some(trace) = tx.take_cold(|cold| &mut cold.trace) {
             for event in trace.events { self.trace_event(event); }
             for (name, kind, value) in trace.channels { self.trace_channel(name, kind, value); }
         }
+        self.sync_app_drag_preview(app, self.commit.commits != commits0);
         let dt = if self.fit_frame_holds() { 0.0 } else { dt };
         let instant_scroll = tx.commit.snaps() || self.settled;
-        let animating = self.step_motion(dt, instant_scroll) || live_animating;
+        let mut animating = self.step_motion(app, dt, instant_scroll) || live_animating;
+        if self.deliver_popup_menu_fallback_after_paint(app, &mut tx, Some(&mut end_of_frame)) {
+            animating |= self.step_motion(app, 0.0, true);
+        }
+        self.run_post_layout_highlight_reads(app, &mut tx);
+        let rechecks = tx.take_cold(|cold| &mut cold.recheck_held_drag);
+        if !rechecks.is_empty() {
+            self.arm_recheck_held_drags(rechecks);
+        }
+        if self.text_epoch_behind() {
+            self.commit.relayout = true;
+        }
         self.stats.shaped = self.text.shaped - shaped0;
+        let (memo_hits1, memo_misses1) = self.commit.memo_counts();
+        let (paint_hits, paint_misses) = self.paint.keep_frame_counts();
+        self.frame.cache_counts = crate::FrameCacheCounts {
+            memo_hits: memo_hits1.saturating_sub(memo_hits0).min(u64::from(u32::MAX)) as u32,
+            memo_misses: memo_misses1.saturating_sub(memo_misses0).min(u64::from(u32::MAX)) as u32,
+            paint_hits,
+            paint_misses,
+        };
         let filling = self.virtual_filling();
-        if live_animating { self.anim_sources |= AnimSource::LIVE; }
-        if self.time_scale <= 0.0 { self.anim_sources = 0; }
-        if filling { self.anim_sources |= AnimSource::VIRTUAL_FILL; }
+        if live_animating { self.motion.add_anim_sources(AnimSource::LIVE); }
+        if self.time_scale <= 0.0 { self.motion.set_anim_sources(0); }
+        if filling { self.motion.add_anim_sources(AnimSource::VIRTUAL_FILL); }
         self.animating = (animating && self.time_scale > 0.0) || filling;
-        self.idle_frame_ends();
+        #[cfg(debug_assertions)]
+        {
+            let clear = self.clear_color();
+            let opaque = !self.surfaces.is_empty() || !self.paint.materials().is_empty() || self.paint.videos_active() || self.paint.animated_icons() || self.paint.shader_clocks_active();
+            let title = self.host.window_title.current();
+            self.frame.idle_frame_ends(self.clock, self.animating, clear, self.viewport, self.env.scale, self.paint.srgb_blend(), self.transparent, self.images.copies, &self.instances, opaque, title);
+        }
         self.interaction_built();
-        if !open_urls.is_empty() { self.open_urls(open_urls); }
+        self.fulfill_headless_subtree_captures();
+        if !end_of_frame.open_urls.is_empty() { self.open_urls(end_of_frame.open_urls); }
+        if !end_of_frame.open_paths.is_empty() { self.open_paths(end_of_frame.open_paths); }
+        if !end_of_frame.haptics.is_empty() {
+            let now = self.clock;
+            self.host.haptics.push_at(end_of_frame.haptics, now);
+        }
         self.animating
     }
 
-    /// Wakes when a delayed start at animation time `at` comes due, on the loops' wake: the
-    /// frame then runs at exactly that time, however long the host slept. A hidden window
-    /// sleeps through it; showing it settles.
-    fn wake_for_motion(&mut self, at: f64) {
-        if !self.live.visible() || self.time_scale <= 0.0 { return; }
-        let wake = self.clock + (at - self.t).max(0.0) / self.time_scale as f64;
-        if self.loop_wake.is_none_or(|w| wake < w.0) { self.loop_wake = Some((wake, at)); }
+    /// Per-frame memo and paint-keep cache hit/miss counts from the latest frame step.
+    #[inline]
+    pub(crate) fn cache_counts(&self) -> crate::FrameCacheCounts {
+        self.frame.cache_counts
     }
 
-    /// Wakes for one frame at clock time `due` and draws nothing before it, as a delayed start
-    /// does: an instant scroll's hover hold asks for the frame it lets go on this way, so a
-    /// resting window draws no frame while the hold waits.
-    pub(super) fn wake_for_clock(&mut self, due: f64) {
-        let at = self.t + (due - self.clock).max(0.0) * self.time_scale as f64;
-        self.wake_for_motion(at);
+    /// Carries out a deferred `Tx::cancel_pointer` once its calling handler or poll has
+    /// returned: ends pointer capture/hover without re-entrancy and delivers the cancelled
+    /// `Phase::Up` drag and hover-leave actions in this same frame. Returns whether a held
+    /// drag was cancelled.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn flush_cancel_pointer(
+        &mut self,
+        app: &mut dyn AppDriver,
+        tx: &mut Tx,
+        ran: &mut bool,
+        ran_shared: &mut bool,
+        why: &mut u16,
+        handler_ran: &mut bool,
+        #[cfg(debug_assertions)] ran_other: &mut bool,
+    ) -> bool {
+        if !tx.take_cold(|cold| &mut cold.cancel_pointer) { return false; }
+        let had_drag = self.pointer.press_held().is_some_and(|h| h.drag_handler.is_some());
+        let start = self.frame.queue.len();
+        self.cancel_pointer();
+        let queued = self.frame.queue.split_off(start);
+        for q in queued {
+            let _input = crate::input::time::scope(q.at);
+            #[cfg(debug_assertions)]
+            let checks = self.frame.live_checks();
+            let res = self.run_action(app, q.action, q.press_activation, tx);
+            #[cfg(debug_assertions)]
+            let non_live = res.ran && checks == self.frame.live_checks();
+            #[cfg(not(debug_assertions))]
+            let non_live = res.ran;
+            #[cfg(debug_assertions)]
+            { *ran_other |= non_live; }
+            *handler_ran |= non_live;
+            *ran_shared |= res.shared;
+            if res.ran {
+                *ran = true;
+                *why |= if q.input { CommitWhy::INPUT } else { CommitWhy::DIRTY };
+            }
+            self.run_pick_reads(app, tx);
+        }
+        if tx.take_cold(|cold| &mut cold.cancel_pointer) { self.cancel_pointer(); }
+        had_drag && !self.pointer.pressing()
     }
 
-    pub(super) fn catch_up_motion(&mut self, dt: f64) {
-        let step = dt * self.time_scale as f64;
-        self.t += step;
-        self.scene.set_time(self.t);
-        self.caught_up += step as f32;
-        self.step_growth(step as f32);
-        self.step_scroll(step as f32);
-    }
-
-    pub(super) fn step_motion(&mut self, dt: f64, instant_scroll: bool) -> bool {
-        self.loops_stepped();
-        let step = dt * self.time_scale as f64;
-        self.slack_dt = std::mem::take(&mut self.caught_up) + step as f32;
-        self.last_dt = step;
-        self.t += step;
-        self.scene.set_time(self.t);
-        if self.scene.tracing() {
-            for node in &self.nodes {
-                self.scene.trace_name(node.id, node.trace_name);
-                self.scene.trace_namespace(node.id, node.trace_namespace);
-            }
+    /// Lands a host settle for the tree as it stands before this frame's input, then lets the
+    /// input's own commit animate what it changes. `apply` clears the settle latch as this
+    /// commit applies it: the settle is spent here, so nothing is deferred or dropped.
+    fn settle_before_input(&mut self, app: &mut dyn AppDriver, tx: &mut Tx, why: &mut u16) {
+        let deferred = EndOfFrameRequests::take_from(tx);
+        self.latch_requests(app, tx);
+        deferred.restore_into(tx);
+        let tracing = self.tracing();
+        self.motion.capture_flights(&self.tree.nodes, &mut self.paint, &mut self.text, self.env.scale, self.viewport, self.t, tracing, tx);
+        match self.commit.pending_settle() {
+            commit::PendingSettle::PinBottom => tx.settle(),
+            commit::PendingSettle::KeepScroll => tx.commit = tx.commit.merge(Commit::SettleKeepScroll),
+            commit::PendingSettle::None => {}
         }
-        for (id, track) in &self.loops {
-            if let Some([x, y]) = track.offset(self.scene.store().node_time(*id), self.reduced_motion)
-                && let Some(n) = self.node_index.get(id).map(|&i| &self.nodes[i])
-            {
-                let offset = rune_motion::Vec2::new(x * n.local.w, y * n.local.h);
-                if self.scene.get(*id, prop::OFFSET) != Some(offset) {
-                    self.scene.set(*id, prop::OFFSET, offset);
-                }
-            }
-        }
-        self.end_unseen_exits();
-        let out = self.scene.frame();
-        let (mut animating, exited) = (out.animating, !out.exited.is_empty());
-        self.paint_keep.frame += 1;
-        // Tracks that only wait for a delayed start (`El::enter_delay`, a delayed `Anim`)
-        // draw nothing new until it: sleep, and wake for it after the build.
-        let mut waits = if animating { self.scene.store().waiting_until() } else { None };
-        if waits.is_some() { animating = false; }
-        let mut sources = if animating { AnimSource::TRACKS } else { 0 };
-        if exited {
-            self.prune_exited();
-        }
-        self.land_group_fades();
-        if !self.flying.is_empty() {
-            let scene = &self.scene;
-            let before = self.flying.len();
-            // Screen travel ends once it lands and no ancestor still moves. An exiting flight
-            // stays lifted until it's gone.
-            self.flying.retain(|(id, _)| scene.store().has(*id, prop::TRAVEL)
-                || matches!(scene.phase(*id), Some(PresencePhase::Exiting { .. })));
-            if self.flying.len() != before {
-                self.launches.keep(&self.flying);
-                self.update_layer_paint_order();
-            }
-        }
-        let mut source = |on: bool, bit: u16| { if on { sources |= bit; } on };
-        animating |= source(self.step_growth(step as f32), AnimSource::GROWTH);
-        animating |= source(self.step_scroll(step as f32), AnimSource::SCROLL);
-        // A hold draws nothing while it waits: its wake asks for the one frame that ends it.
-        let hold_wake = self.step_nudges();
-        for stack in self.stacks.values_mut() { stack.grown = 0.0; }
-        animating |= source(self.reveals_active(), AnimSource::REVEAL);
-        // Values set from `on_scroll_offset` show in the frame that scrolled.
-        if self.tell_scroll_offsets(instant_scroll) {
-            let took = self.take_live_wake();
-            let live = self.latch_live(took);
-            if live { sources |= AnimSource::LIVE; }
-            let running = self.scene.store().running();
-            waits = running.then(|| self.scene.store().waiting_until()).flatten();
-            if running && waits.is_none() { sources |= AnimSource::TRACKS; } else { sources &= !AnimSource::TRACKS; }
-            animating = sources != 0;
-            self.scene.present();
-        }
-        self.paint_keep.moved.extend(self.scene.changed().iter().map(|p| p.node));
-        if self.fill_text() { animating = true; sources |= AnimSource::TEXT_FILL; }
-        let mut source = |on: bool, bit: u16| { if on { sources |= bit; } on };
-        self.begin_exit_mask();
-        animating |= self.build();
-        // Compensate drawn motion, leaving unrelated layout and growth springs alone.
-        for _ in 0..3 {
-            if !self.follow_keeps() { break; }
-            animating |= self.build();
-        }
-        self.finish_keeps();
-        animating |= self.write_drawn_rects();
-        // A selection's edge scroll stepped: it follows the pointer over this layout, and shows.
-        if self.laid_edge_scroll() { animating |= self.build(); }
-        self.report_at_bottom();
-        animating |= self.report_visible_rows();
-        self.report_layout();
-        // A report waits for the next frame: draw one to deliver it.
-        animating |= self.report_drawn() | self.report_visible();
-        self.end_exit_mask();
-        self.record_rewind();
-        animating |= source(self.loops_active, AnimSource::LOOP);
-        animating |= source(self.scale_frame.is_some() || self.pixel_snap.easing(), AnimSource::SCALE_SETTLE);
-        animating |= source(self.videos_active, AnimSource::VIDEO);
-        animating |= source(self.draw_text_flights(), AnimSource::TEXT_FLIGHT);
-        if !animating && raster_check::on() {
-            self.check_resting_raster();
-        }
-        if let Some(at) = waits { self.wake_for_motion(at); }
-        // An instant scroll's hold draws nothing until it ends: wake for the one frame that
-        // resolves hover then, taken from the state each frame so a re-arm moves it on.
-        if let Some(due) = hold_wake { self.wake_for_clock(due); }
-        self.images.end_frame();
-        if self.track_marks {
-            self.marks.resize(self.instances.len(), 0);
-        }
-        self.anim_sources = sources;
-        animating
+        self.settled |= tx.commit.lands();
+        self.capture_keeps(tx);
+        // `settle_all` marks the tree dirty too, and this commit carries that change.
+        self.commit_for(app, tx, *why | CommitWhy::SETTLE | CommitWhy::DIRTY);
+        self.apply_keeps(app);
+        // Scroll requests queued before the input resolve under the settle, as the poll split's
+        // do, rather than gliding on the input's own animated commit.
+        self.finish_scroll_requests(app, tx, false);
+        // The input below starts from the settled tree, as it would on any other frame.
+        tx.commit = Commit::Animate;
+        tx.unprompted = false;
+        tx.asked_motion = false;
+        tx.clear_commit_asks();
+        tx.motion = None;
+        tx.color_motion = None;
+        tx.follow_edge = false;
+        *why = 0;
     }
 
     /// A picture sizing a side from its image changed shape (decoded, or a stream resized).
     /// The next commit lays those pictures out at once, whatever else it animates.
     pub(super) fn pixel_aspect_changed(&mut self) -> bool {
-        for n in &mut self.nodes {
+        for n in &mut self.tree.nodes {
             if let Some(cold) = n.cold.get_mut_if_some()
                 && let (Some(ratio), Some(pixels)) = (&mut cold.pixel_aspect, &n.vis.pixels)
             {
                 let now = pixel_ratio(pixels);
-                if now != *ratio { self.aspect_snap.push(n.id); }
+                if now != *ratio { self.tree.aspect_snap.push(n.id); }
                 *ratio = now;
             }
         }
-        !self.aspect_snap.is_empty()
-    }
-
-    /// Subtree (preorder) paint order, then each flying element's subtree on top. A sticky
-    /// element paints after its normal siblings (and before overlay siblings), so it covers the
-    /// rows it's stuck over.
-    pub(super) fn update_layer_paint_order(&mut self) {
-        let n = self.nodes.len();
-        let mut first = vec![n; n + 1];
-        let mut next = vec![n; n];
-        // Siblings paint by `El::paint_order`, then (with sticky elements about) sticky ones over
-        // the rows they're stuck over and anchored overlays and modals over both.
-        let rank = |i: usize| {
-            let nd = &self.nodes[i];
-            let place = if !self.has_sticky { 0 }
-                else if nd.above.is_some() || nd.handlers.modal.is_some() { 2 }
-                else if self.sticky_of(i).is_some() { 1 }
-                else { 0 };
-            (nd.vis.paint_order, place)
-        };
-        if self.has_sticky || self.has_paint_order {
-            let mut ranks: Vec<_> = (0..n).map(|i| (rank(i), i)).collect();
-            ranks.sort_unstable();
-            for &(_, i) in ranks.iter().rev() {
-                let parent = self.nodes[i].parent.map_or(0, |p| p + 1);
-                next[i] = first[parent]; first[parent] = i;
-            }
-        } else {
-            for i in (0..n).rev() {
-                let parent = self.nodes[i].parent.map_or(0, |p| p + 1);
-                next[i] = first[parent]; first[parent] = i;
-            }
-        }
-        let mut lifted: Vec<usize> = self.flying.iter().filter_map(|(id, _)| self.node_index.get(id).copied()).collect();
-        if self.has_raise { lifted.extend((0..n).filter(|&i| self.nodes[i].vis_flags.raise())); }
-        lifted.sort_unstable();
-        lifted.dedup();
-        self.layer_paint_order.clear();
-        for top in std::iter::once(None).chain(lifted.iter().map(|&r| Some(r))) {
-            let mut i = top.unwrap_or(first[0]);
-            while i < n {
-                // A flying subtree paints in its own pass, not where the tree reaches it.
-                if top == Some(i) || lifted.binary_search(&i).is_err() {
-                    self.layer_paint_order.push(i);
-                    if first[i + 1] < n { i = first[i + 1]; continue; }
-                }
-                loop {
-                    if top == Some(i) { i = n; break; }
-                    if next[i] < n { i = next[i]; break; }
-                    match self.nodes[i].parent { Some(parent) => i = parent, None => { i = n; break; } }
-                }
-            }
-        }
-        if self.layer_paint_order.iter().copied().eq(0..n) { self.layer_paint_order.clear(); }
+        !self.tree.aspect_snap.is_empty()
     }
 }
+
+

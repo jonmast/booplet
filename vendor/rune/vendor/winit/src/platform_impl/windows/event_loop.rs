@@ -18,8 +18,9 @@ use crate::utils::Lazy;
 
 use windows_sys::Win32::Devices::HumanInterfaceDevice::MOUSE_MOVE_RELATIVE;
 use windows_sys::Win32::Foundation::{
-    GetLastError, FALSE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM,
+    GetLastError, BOOL, FALSE, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_FAILED, WPARAM,
 };
+use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, RedrawWindow, ScreenToClient,
     ValidateRect, MONITORINFO, MONITOR_DEFAULTTONULL, RDW_INTERNALPAINT, SC_SCREENSAVE,
@@ -51,15 +52,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     PT_TOUCH, QS_ALLINPUT, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SC_MINIMIZE, SC_RESTORE,
     SIZE_MAXIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WHEEL_DELTA, WINDOWPOS,
     WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
-    WMSZ_TOPRIGHT, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
+    WMSZ_TOPRIGHT, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
     WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_KEYDOWN,
-    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_MENUCHAR, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
-    WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_POINTERDOWN, WM_POINTERUP,
-    WM_POINTERUPDATE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE,
-    WM_SIZE, WM_SIZING, WM_SYSCOMMAND, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TOUCH, WM_WINDOWPOSCHANGED,
-    WM_WINDOWPOSCHANGING, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
+    WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MENUCHAR, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_NCACTIVATE, WM_NCCALCSIZE, WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT,
+    WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SIZING, WM_SYSCOMMAND,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TOUCH, WM_WINDOWPOSCHANGED, WM_WINDOWPOSCHANGING,
+    WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_OVERLAPPED, WS_POPUP, WS_VISIBLE,
 };
 
@@ -950,6 +952,17 @@ fn create_event_target_window() -> HWND {
             util::get_instance_handle(),
             ptr::null(),
         );
+        // Rune: cloaked before it's made visible, so what walks the desktop's windows never meets
+        // it: UI Automation (screen readers) listed it as an unnamed 22x22 pane at 0,0, and window
+        // pickers that skip cloaked windows skip it. A cloaked window still gets WM_PAINT; a
+        // message-only or hidden one doesn't.
+        let cloak: BOOL = 1;
+        DwmSetWindowAttribute(
+            window,
+            DWMWA_CLOAK as u32,
+            &cloak as *const BOOL as *const c_void,
+            mem::size_of::<BOOL>() as u32,
+        );
 
         super::set_window_long(
             window,
@@ -1137,8 +1150,17 @@ unsafe fn public_window_callback_inner(
 
     let keyboard_callback = || {
         use crate::event::WindowEvent::KeyboardInput;
-        let events =
-            userdata.key_event_builder.process_message(window, msg, wparam, lparam, &mut result);
+        // Rune: a bare WM_CHAR is dropped while an input method's composition is open.
+        let ime_composing =
+            msg == WM_CHAR && userdata.window_state_lock().ime_state != ImeState::Disabled;
+        let events = userdata.key_event_builder.process_message(
+            window,
+            msg,
+            wparam,
+            lparam,
+            ime_composing,
+            &mut result,
+        );
         for event in events {
             userdata.send_event(Event::WindowEvent {
                 window_id: RootWindowId(WindowId(window)),
@@ -1163,6 +1185,13 @@ unsafe fn public_window_callback_inner(
             let window_flags = userdata.window_state_lock().window_flags;
             if wparam == 0 || window_flags.contains(WindowFlags::MARKER_DECORATIONS) {
                 result = ProcResult::DefWindowProc(wparam);
+                return;
+            }
+            if window_flags.intersects(
+                WindowFlags::MARKER_BORDERLESS_FULLSCREEN
+                    | WindowFlags::MARKER_EXCLUSIVE_FULLSCREEN,
+            ) {
+                result = ProcResult::Value(0);
                 return;
             }
 
@@ -1217,35 +1246,47 @@ unsafe fn public_window_callback_inner(
         },
 
         WM_NCLBUTTONDOWN => {
-            if wparam == HTCAPTION as _ {
-                // Prevent the user event loop from pausing when left clicking the title bar.
-                //
-                // When the user interacts with the title bar, Windows enters the modal event
-                // loop. Currently, a left click causes a pause for about 500ms. Sending a dummy
-                // mouse-move event seems to cancel the modal loop early, preventing the pause.
-                // The application will never see this dummy event.
-                //
-                // The mouse coordinates are encoded into the lparam value, however the WM_MOUSEMOVE
-                // event is not using the same coordinate system of the WM_NCLBUTTONDOWN event.
-                // One uses client-area coordinates and the other is screen-coordinates. In any
-                // case, passing the lparam as-is with the dummy event does not seem the cancel
-                // the modal loop.
-                //
-                // However, passing in a value of 0 has been observed to always cancel the pause.
-                //
-                // Other notes:
-                //
-                // For some unknown reason, the cursor will blink when clicking the title bar.
-                // Cancelling the modal loop early causes the blink to happen *immediately*.
-                // Otherwise, the blank happens *after* the pause.
-                //
-                // When right-click the title bar, the system window menu is presented to the user,
-                // and the modal event loop begins. This dummy event does *not* prevent the freeze
-                // in the main event loop caused by that popup menu.
-                let lparam = 0;
-                unsafe { PostMessageW(window, WM_MOUSEMOVE, 0, lparam) };
+            if userdata.window_state_lock().dragging {
+                let res = unsafe { DefWindowProcW(window, msg, wparam, lparam) };
+                let mut state = userdata.window_state_lock();
+                if state.dragging {
+                    state.dragging = false;
+                    if !userdata.userdata_removed.get() {
+                        unsafe { PostMessageW(window, WM_LBUTTONUP, 0, lparam) };
+                    }
+                }
+                result = ProcResult::Value(res);
+            } else {
+                if wparam == HTCAPTION as _ {
+                    // Prevent the user event loop from pausing when left clicking the title bar.
+                    //
+                    // When the user interacts with the title bar, Windows enters the modal event
+                    // loop. Currently, a left click causes a pause for about 500ms. Sending a dummy
+                    // mouse-move event seems to cancel the modal loop early, preventing the pause.
+                    // The application will never see this dummy event.
+                    //
+                    // The mouse coordinates are encoded into the lparam value, however the WM_MOUSEMOVE
+                    // event is not using the same coordinate system of the WM_NCLBUTTONDOWN event.
+                    // One uses client-area coordinates and the other is screen-coordinates. In any
+                    // case, passing the lparam as-is with the dummy event does not seem the cancel
+                    // the modal loop.
+                    //
+                    // However, passing in a value of 0 has been observed to always cancel the pause.
+                    //
+                    // Other notes:
+                    //
+                    // For some unknown reason, the cursor will blink when clicking the title bar.
+                    // Cancelling the modal loop early causes the blink to happen *immediately*.
+                    // Otherwise, the blank happens *after* the pause.
+                    //
+                    // When right-click the title bar, the system window menu is presented to the user,
+                    // and the modal event loop begins. This dummy event does *not* prevent the freeze
+                    // in the main event loop caused by that popup menu.
+                    let lparam = 0;
+                    unsafe { PostMessageW(window, WM_MOUSEMOVE, 0, lparam) };
+                }
+                result = ProcResult::DefWindowProc(wparam);
             }
-            result = ProcResult::DefWindowProc(wparam);
         },
 
         WM_CLOSE => {
@@ -1778,7 +1819,7 @@ unsafe fn public_window_callback_inner(
             }
         },
 
-        WM_LBUTTONDOWN => {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             use crate::event::ElementState::Pressed;
             use crate::event::MouseButton::Left;
             use crate::event::WindowEvent::MouseInput;
@@ -1810,7 +1851,7 @@ unsafe fn public_window_callback_inner(
             result = ProcResult::Value(0);
         },
 
-        WM_RBUTTONDOWN => {
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => {
             use crate::event::ElementState::Pressed;
             use crate::event::MouseButton::Right;
             use crate::event::WindowEvent::MouseInput;
@@ -1842,7 +1883,7 @@ unsafe fn public_window_callback_inner(
             result = ProcResult::Value(0);
         },
 
-        WM_MBUTTONDOWN => {
+        WM_MBUTTONDOWN | WM_MBUTTONDBLCLK => {
             use crate::event::ElementState::Pressed;
             use crate::event::MouseButton::Middle;
             use crate::event::WindowEvent::MouseInput;
@@ -1874,7 +1915,7 @@ unsafe fn public_window_callback_inner(
             result = ProcResult::Value(0);
         },
 
-        WM_XBUTTONDOWN => {
+        WM_XBUTTONDOWN | WM_XBUTTONDBLCLK => {
             use crate::event::ElementState::Pressed;
             use crate::event::MouseButton::{Back, Forward, Other};
             use crate::event::WindowEvent::MouseInput;
@@ -2672,5 +2713,134 @@ fn get_pointer_move_kind(
         PointerMoveKind::Leave
     } else {
         PointerMoveKind::None
+    }
+}
+
+#[cfg(test)]
+mod mouse_dblclk_tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::event::{ElementState, MouseButton};
+    use crate::window::WindowAttributes;
+
+    struct ClearHandlerGuard<'a>(&'a EventLoopRunner<UserEventPlaceholder>);
+
+    impl Drop for ClearHandlerGuard<'_> {
+        fn drop(&mut self) {
+            self.0.clear_event_handler();
+        }
+    }
+
+    fn test_window_data() -> (WindowData, Rc<RefCell<Vec<(ElementState, MouseButton)>>>) {
+        let runner = Rc::new(EventLoopRunner::new(0));
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let userdata = WindowData {
+            window_state: Arc::new(Mutex::new(WindowState::new(
+                &WindowAttributes::default(),
+                1.0,
+                Theme::Light,
+                None,
+            ))),
+            event_loop_runner: runner,
+            key_event_builder: KeyEventBuilder::default(),
+            _file_drop_handler: None,
+            userdata_removed: Cell::new(false),
+            recurse_depth: Cell::new(0),
+        };
+        (userdata, events)
+    }
+
+    #[test]
+    fn double_click_messages_emit_pressed_and_capture_mouse() {
+        let (userdata, events) = test_window_data();
+        let captured = Rc::clone(&events);
+        unsafe {
+            userdata.event_loop_runner.set_event_handler(move |event| {
+                if let Event::WindowEvent {
+                    event: WindowEvent::MouseInput { state, button, .. },
+                    ..
+                } = event
+                {
+                    captured.borrow_mut().push((state, button));
+                }
+            });
+        }
+        let _guard = ClearHandlerGuard(&userdata.event_loop_runner);
+
+        let cases = [
+            (WM_LBUTTONDBLCLK, WM_LBUTTONUP, 0usize, MouseButton::Left),
+            (WM_RBUTTONDBLCLK, WM_RBUTTONUP, 0usize, MouseButton::Right),
+            (WM_MBUTTONDBLCLK, WM_MBUTTONUP, 0usize, MouseButton::Middle),
+            (WM_XBUTTONDBLCLK, WM_XBUTTONUP, 1usize << 16, MouseButton::Back),
+            (WM_XBUTTONDBLCLK, WM_XBUTTONUP, 2usize << 16, MouseButton::Forward),
+            (WM_XBUTTONDBLCLK, WM_XBUTTONUP, 3usize << 16, MouseButton::Other(3)),
+        ];
+
+        for (dblclk_msg, up_msg, wparam, expected_button) in cases {
+            events.borrow_mut().clear();
+
+            let down_res =
+                unsafe { public_window_callback_inner(0, dblclk_msg, wparam, 0, &userdata) };
+            assert_eq!(down_res, 0);
+            assert_eq!(userdata.window_state_lock().mouse.capture_count, 1);
+            assert_eq!(*events.borrow(), vec![(ElementState::Pressed, expected_button)]);
+
+            let up_res = unsafe { public_window_callback_inner(0, up_msg, wparam, 0, &userdata) };
+            assert_eq!(up_res, 0);
+            assert_eq!(userdata.window_state_lock().mouse.capture_count, 0);
+            assert_eq!(
+                *events.borrow(),
+                vec![
+                    (ElementState::Pressed, expected_button),
+                    (ElementState::Released, expected_button),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn cs_dblclks_triple_click_sequence_produces_three_balanced_pairs() {
+        let (userdata, events) = test_window_data();
+        let captured = Rc::clone(&events);
+        unsafe {
+            userdata.event_loop_runner.set_event_handler(move |event| {
+                if let Event::WindowEvent {
+                    event: WindowEvent::MouseInput { state, button, .. },
+                    ..
+                } = event
+                {
+                    captured.borrow_mut().push((state, button));
+                }
+            });
+        }
+        let _guard = ClearHandlerGuard(&userdata.event_loop_runner);
+
+        let sequence = [
+            (WM_LBUTTONDOWN, 1u32),
+            (WM_LBUTTONUP, 0u32),
+            (WM_LBUTTONDBLCLK, 1u32),
+            (WM_LBUTTONUP, 0u32),
+            (WM_LBUTTONDOWN, 1u32),
+            (WM_LBUTTONUP, 0u32),
+        ];
+
+        for (msg, expected_capture) in sequence {
+            let res = unsafe { public_window_callback_inner(0, msg, 0, 0, &userdata) };
+            assert_eq!(res, 0);
+            assert_eq!(userdata.window_state_lock().mouse.capture_count, expected_capture);
+        }
+
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                (ElementState::Pressed, MouseButton::Left),
+                (ElementState::Released, MouseButton::Left),
+                (ElementState::Pressed, MouseButton::Left),
+                (ElementState::Released, MouseButton::Left),
+                (ElementState::Pressed, MouseButton::Left),
+                (ElementState::Released, MouseButton::Left),
+            ]
+        );
     }
 }
