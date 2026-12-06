@@ -19,7 +19,7 @@ panicking (1cbf00a), and `Gtk-CRITICAL`s from widgets attached twice. Separately
 "bling": springs and presence animations throughout, an emoji picker that grows out of its button,
 and a responsive sidebar — none of which GTK gives cheaply.
 
-The user's decision order (docs/archive/2026-11-15-overnight-log.md):
+The user's decision order:
 
 1. "If it compiles, it works" — typed properties/events, a single-owner state model, no
    `Rc<RefCell<_>>`, few panicking call sites, layout/style errors caught at build time.
@@ -34,9 +34,8 @@ The user's decision order (docs/archive/2026-11-15-overnight-log.md):
 
 Four finalists were built as the *same slice* (inbox of 1,000 chats, variable-height timeline,
 composer, Ctrl+K, 400 px compact + wide sidebar) plus the full animation set and measured:
-Freya, Slint, Iced and Rune. Evidence lives in `docs/experiments/{freya,slint,iced,rune}/REPORT.md` on the `exp/<toolkit>-bake`
-branches (`git show exp/rune-bake:docs/experiments/rune/REPORT.md`; not on `main`),
-`docs/experiments/review-a.md` and `docs/experiments/review-b.md`.
+Freya, Slint, Iced and Rune. The per-toolkit reports and two independent reviews informed the
+scores below; they are not kept in this repository.
 
 ## Options and scores
 
@@ -200,7 +199,7 @@ behaviour change.
 red is attributable:
 
 ```sh
-CARGO_TARGET_DIR=/home/jon/booplet/target nix develop -c \
+nix develop -c \
   cargo test --locked -p booplet-ui-model -p booplet-rune
 RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh     # goldens must be byte-identical
 scripts/check-readonly.sh && scripts/qa/check-rune-pin.sh
@@ -260,9 +259,9 @@ must keep no `source = "git+…/rune"` line (they are paths).
 **4. Build and test.**
 
 ```sh
-CARGO_TARGET_DIR=/home/jon/booplet/target nix develop -c \
+nix develop -c \
   cargo build --locked --offline -p booplet-rune
-CARGO_TARGET_DIR=/home/jon/booplet/target nix develop -c \
+nix develop -c \
   cargo test --locked -p booplet-ui-model -p booplet-rune
 ```
 

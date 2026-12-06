@@ -10,7 +10,6 @@ text/reply recipe; see `docs/architecture.md`).
 ## Build
 
 ```sh
-cd /home/jon/booplet
 nix develop -c cargo build -p booplet-rune --features live,live-write -j 3
 ./target/debug/booplet-rune
 ```

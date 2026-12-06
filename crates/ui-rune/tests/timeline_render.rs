@@ -900,7 +900,7 @@ fn _same_view_as_the_binary(s: &AppState, cx: &mut rune::Cx<AppState>) -> rune::
 }
 
 // ---------------------------------------------------------------------------
-// Live-smoke regressions (docs/qa/rune-live-smoke.md, P2 items)
+// Live-smoke regressions (first live smoke run, P2 items)
 // ---------------------------------------------------------------------------
 
 #[test]

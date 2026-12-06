@@ -1,8 +1,7 @@
 # Standing rules for agents
 
-Durable rules carried over from the 2026-11-15 overnight run (history:
-[archive/2026-11-15-overnight-log.md](archive/2026-11-15-overnight-log.md)). Product
-constraints live in [PLAN.md](../PLAN.md); build/check commands in [AGENTS.md](../AGENTS.md).
+Product constraints live in [PLAN.md](../PLAN.md); build/check commands in
+[AGENTS.md](../AGENTS.md).
 
 ## Live account
 
@@ -21,26 +20,23 @@ constraints live in [PLAN.md](../PLAN.md); build/check commands in [AGENTS.md](.
 ## Disk
 
 - One shared `CARGO_TARGET_DIR` (`./target` of the main checkout); no per-worktree target
-  dirs. The devshells derive it from `git rev-parse --git-common-dir`, so a worktree under
-  `/home/jon/booplet-wt/*` shares `/home/jon/booplet/target` automatically (an explicit
-  `CARGO_TARGET_DIR` still wins, and a non-git tree falls back to `$PWD/target`).
+  dirs. The devshells derive it from `git rev-parse --git-common-dir`, so a linked worktree
+  shares the main checkout's `target` automatically (an explicit `CARGO_TARGET_DIR` still wins,
+  and a non-git tree falls back to `$PWD/target`).
 - Never `cargo clean` unless the user asks. Delete release artifacts after measuring.
-  Standing approval (Jon, 2026-11-22): the coordinator may `cargo clean` the shared target and
-  run `kache gc` between tasks, when no build is running and free disk is under 8 GB.
-- At most two building agents, each reusing a fixed worktree path (`/home/jon/booplet-wt/work`,
-  `/home/jon/booplet-wt/work2`) so artifacts carry over between tasks.
+- At most two building agents, each reusing a fixed worktree so artifacts carry over between
+  tasks.
 - Two worktrees must NOT share a target dir while both are active: cargo hashes workspace
   crates identically regardless of checkout path, so one worktree's build overwrites the
   other's artifacts (stale links, unexecutable test binaries; seen 2026-11-23). When two
-  builders run, the second sets an explicit `CARGO_TARGET_DIR=/home/jon/booplet-wt/target-<name>`
-  (~6-8 GB each), and each uses `CARGO_BUILD_JOBS=4` (14 GB RAM). A lone builder may use the
-  shared target with `CARGO_BUILD_JOBS=6`. Drop to one builder when free disk is under ~20 GB.
+  builders run, the second sets its own explicit `CARGO_TARGET_DIR` (~6-8 GB each), and each
+  uses `CARGO_BUILD_JOBS=4`. A lone builder may use the shared target with `CARGO_BUILD_JOBS=6`. Drop to one builder when free disk is under ~20 GB.
 - Check `df` before big builds and keep at least 6 GB free.
 
 ## Branches and commits
 
-- Larger work goes on a branch in a worktree under `/home/jon/booplet-wt/` and merges to
-  `main` only when it builds and passes QA.
+- Larger work goes on a branch in a worktree and merges to `main` only when it builds and
+  passes QA.
 - Commit small and often (provider outages lose uncommitted work).
 
 ## Gates

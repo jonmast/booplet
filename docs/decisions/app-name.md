@@ -74,7 +74,6 @@ Rename the product to **Booplet** — "a little boop", a play on the beep-boop r
 ### Amendment (2026-12-06)
 
 - The GitHub repository is now `jonmast/booplet` (GitHub redirects the old
-  `jonmast/beeper-lite` URLs). The checkout lives at `/home/jon/booplet` and worktrees under
-  `/home/jon/booplet-wt/`; the git and beads (`bd dolt`) remotes point at the new URL.
+  `jonmast/beeper-lite` URLs); the beads (`bd dolt`) remote points at the new URL.
 - Still `beeper-lite` on purpose: the `appType` wire identifier, the legacy names that
-  `core::migrate` reads, and historical docs (archive, research, experiment reviews).
+  `core::migrate` reads, and dated research notes.

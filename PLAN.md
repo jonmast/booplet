@@ -8,7 +8,7 @@ Platforms: Linux (Hyprland/Wayland, NixOS) first; **macOS is a second target** (
 Keep `crates/core` platform-neutral (no Linux-only deps: secrets behind a trait — Secret Service on
 Linux, Keychain on macOS; no hard-coded XDG paths; no D-Bus assumptions).
 
-Research: docs/research/01-environment.md, 02-beeper-protocol.md, 03-tech-stack.md (read the relevant ones).
+Research: docs/research/02-beeper-protocol.md, 03-tech-stack.md (read the relevant ones).
 Work items live in Beads (`bd ready`); this file holds the product requirements and standing constraints.
 
 ## Product requirements
@@ -68,9 +68,9 @@ Work items live in Beads (`bd ready`); this file holds the product requirements 
   never send anything live, and never trigger a write on the user's behalf — not even in a test room.
   Write paths are tested with unit tests and mock servers only; the user verifies them live.
 - Live read-only runs are fine, one live process at a time (`docs/AGENT-RULES.md`).
-- Disk is ~95% full (11 GB free on 2026-11-22): one shared CARGO_TARGET_DIR
-  (/home/jon/booplet/target), debug = "line-tables-only" for the dev profile, no duplicate target
-  dirs. Report disk usage after builds.
+- Disk is tight: one shared CARGO_TARGET_DIR (the main checkout's `target/`, see
+  docs/AGENT-RULES.md), debug = "line-tables-only" for the dev profile, no duplicate target dirs.
+  Report disk usage after builds.
 - Never print or commit tokens or recovery codes. Interactive secrets (email code, recovery code) are
   entered by the user in the app or their own terminal — never ask for them in chat.
 - Track work in Beads, not markdown TODO lists. Keep docs/STATUS.md current: what works, live

@@ -9,7 +9,7 @@ pointer events.* That run is
 never calls a click or press.
 
 Chords are Rune `Keybind` literals in
-[`shortcuts::ROWS`](../../crates/ui-rune/src/shortcuts.rs): `mod` is ⌘ on macOS
+[`shortcuts::ROWS`](../../crates/ui-rune/src/shortcuts/table.rs): `mod` is ⌘ on macOS
 and Ctrl elsewhere. The sheet reads the same table, so a new row is documented
 the moment it is bound. `ROWS` holds the defaults; Settings → **Shortcuts**
 (booplet-x0u.6) remaps a row into the `Keymap` overlay that dispatch, the sheet
