@@ -2,3 +2,4 @@
 # Written by `scripts/update-keygen`; the private key is the GitHub Actions secret
 # BOOPLET_UPDATE_SIGNING_KEY. No key line below means this build never updates
 # itself. See docs/research/auto-update.md.
+Pdvfl0lrIgVbZQPXvBciAQ8jpiQOzz9R4lKc143TX0s=
