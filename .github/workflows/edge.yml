@@ -1,0 +1,251 @@
+# The rolling `edge` channel for the self-updating macOS app
+# (docs/research/auto-update.md).
+#
+# Every push to main that touches code (and a manual dispatch from main)
+# builds Booplet.app, signs the zip's hash with the release Ed25519 key and
+# replaces `latest.json` on the `edge` prerelease. Installed apps read that file
+# and update themselves.
+#
+# Jobs:
+#   prepare  derives the build number (commit count on main), version and notes.
+#   macos    builds `live,live-write,heic,self-update` on macos-15 through
+#            scripts/mac-app with BOOPLET_UPDATE_CHANNEL=edge, signs the bundle
+#            (a stable self-signed identity when MACOS_SIGNING_P12 is set,
+#            otherwise ad-hoc) and zips it with ditto. It never sees the update
+#            signing key: this is the job that runs build scripts.
+#   publish  ubuntu: checks the secret matches the committed public key, signs
+#            the manifest message, uploads the zip, then latest.json (last, so
+#            the manifest only ever names a complete upload), moves the `edge`
+#            tag and prunes all but the three newest zips.
+#
+# Secrets: BOOPLET_UPDATE_SIGNING_KEY (required; PKCS#8 Ed25519 PEM from
+# scripts/update-keygen), MACOS_SIGNING_P12 + MACOS_SIGNING_PASSWORD (optional).
+# Nothing here starts the app or talks to an account.
+name: edge
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "vendor/rune/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "scripts/mac-app"
+      - ".github/workflows/edge.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push supersedes a build in flight: only the newest main matters.
+  group: edge
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  CHANNEL: edge
+  TARGET: macos-aarch64
+
+jobs:
+  prepare:
+    name: build number
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.info.outputs.build }}
+      version: ${{ steps.info.outputs.version }}
+      zip: ${{ steps.info.outputs.zip }}
+    steps:
+      - name: Only main publishes edge
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::edge builds only from main (got ${GITHUB_REF}); the build number is the commit count on main"
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build number, version, asset name
+        id: info
+        run: |
+          set -euo pipefail
+          build="$(git rev-list --count HEAD)"
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)"
+          [ -n "$version" ] || version=0.1.0
+          {
+            echo "build=$build"
+            echo "version=$version"
+            echo "zip=Booplet-${CHANNEL}-${build}-${TARGET}.zip"
+          } >> "$GITHUB_OUTPUT"
+          echo "edge build $build ($version) at $(git rev-parse --short HEAD)"
+
+  macos:
+    name: macos aarch64
+    needs: prepare
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: edge-macos
+      - name: Install the HEIC dependency (Homebrew libheif)
+        run: brew install libheif
+      - name: Import the stable signing identity (optional)
+        id: identity
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MACOS_SIGNING_P12:-}" ]; then
+            echo "No MACOS_SIGNING_P12: ad-hoc signature (Keychain asks again after each update)"
+            echo "sign=-" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          kc="$RUNNER_TEMP/booplet-signing.keychain-db"
+          kcpass="$(openssl rand -hex 16)"
+          security create-keychain -p "$kcpass" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpass" "$kc"
+          printf '%s' "$MACOS_SIGNING_P12" | base64 --decode > "$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$kc" \
+            -P "$MACOS_SIGNING_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: \
+            -s -k "$kcpass" "$kc" >/dev/null
+          # The existing search list is split into one argument per keychain.
+          # shellcheck disable=SC2046
+          security list-keychains -d user -s "$kc" \
+            $(security list-keychains -d user | tr -d '"')
+          # A self-signed certificate must be trusted for code signing before
+          # codesign uses it; the runner's passwordless sudo allows that.
+          security find-certificate -c "Booplet Self-Signed" -p "$kc" > "$RUNNER_TEMP/signing.pem"
+          sudo security add-trusted-cert -d -r trustRoot -p codeSign \
+            -k /Library/Keychains/System.keychain "$RUNNER_TEMP/signing.pem"
+          security find-identity -v -p codesigning "$kc"
+          echo "sign=Booplet Self-Signed" >> "$GITHUB_OUTPUT"
+      - name: Build and package the .app (edge, self-update)
+        env:
+          BOOPLET_BUILD: ${{ needs.prepare.outputs.build }}
+          BOOPLET_UPDATE_CHANNEL: edge
+          BOOPLET_COMMIT: ${{ github.sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          SIGN: ${{ steps.identity.outputs.sign }}
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2054 # the comma list is one cargo argument
+          args=(--features live,live-write,heic,self-update --version "$VERSION" --sign "$SIGN")
+          # A self-signed identity has no Team ID, so the hardened runtime's
+          # library validation would refuse the bundled libheif.
+          [ "$SIGN" = "-" ] || args+=(--no-hardened-runtime)
+          scripts/mac-app "${args[@]}"
+      - name: Verify the bundle and zip it
+        env:
+          BUILD: ${{ needs.prepare.outputs.build }}
+          ZIP: ${{ needs.prepare.outputs.zip }}
+        run: |
+          set -euo pipefail
+          app="dist/Booplet.app"
+          # The updater refuses a bundle whose CFBundleVersion is not the signed build.
+          [ "$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")" = "$BUILD" ]
+          [ "$(plutil -extract CFBundleIdentifier raw -o - "$app/Contents/Info.plist")" = "com.booplet.rune" ]
+          deps=$(find "$app/Contents/MacOS" "$app/Contents/Frameworks" -type f \
+            -exec otool -L {} + | awk '/^[[:space:]]/ {print $1}')
+          bad=$(printf '%s\n' "$deps" | grep -Ev \
+            '^(/usr/lib/|/System/Library/|@executable_path/\.\./Frameworks/)' || true)
+          if [ -n "$bad" ]; then
+            echo "::error::unbundled dylib dependency:"; printf '%s\n' "$bad"; exit 1
+          fi
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -d -r- "$app" 2>&1 | sed -n 's/^designated => /designated requirement: /p'
+          ditto -c -k --keepParent "$app" "dist/$ZIP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: booplet-edge-macos-aarch64
+          path: dist/${{ needs.prepare.outputs.zip }}
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    name: sign and publish edge
+    needs: [prepare, macos]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      BUILD: ${{ needs.prepare.outputs.build }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      ZIP: ${{ needs.prepare.outputs.zip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            crates/ui-rune/assets/update-key.pub
+            scripts/update-manifest
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: booplet-edge-macos-aarch64
+          path: dist
+      - name: Sign the manifest
+        env:
+          SIGNING_KEY: ${{ secrets.BOOPLET_UPDATE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGNING_KEY:-}" ]; then
+            echo "::error::secret BOOPLET_UPDATE_SIGNING_KEY is not set (see docs/research/auto-update.md, one-time setup)"
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/update-key.pem"
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          # --pub: the secret must match the key compiled into the app, or
+          # every installed copy would reject this build.
+          scripts/update-manifest --zip "dist/$ZIP" \
+            --channel "$CHANNEL" --target "$TARGET" --build "$BUILD" --version "$VERSION" \
+            --url "https://github.com/${GH_REPO}/releases/download/${CHANNEL}/${ZIP}" \
+            --key "$key" --pub crates/ui-rune/assets/update-key.pub \
+            --commit "$GITHUB_SHA" --notes "$(git log -1 --format=%s)" \
+            --out dist/latest.json
+          cat dist/latest.json
+      - name: Publish to the edge prerelease
+        run: |
+          set -euo pipefail
+          if ! gh release view "$CHANNEL" >/dev/null 2>&1; then
+            gh release create "$CHANNEL" --prerelease --target "$GITHUB_SHA" \
+              --title "edge (rolling)" \
+              --notes "Rolling build of main for the self-updating macOS app. Install once with scripts/mac-install; the app updates itself. See docs/research/auto-update.md."
+          fi
+          # Never move the channel backwards (a re-run of an older workflow run).
+          current="$(gh release download "$CHANNEL" -p latest.json -O - 2>/dev/null \
+            | jq -r '.build // 0' || echo 0)"
+          if [ "${current:-0}" -gt "$BUILD" ]; then
+            echo "::error::edge already has build $current; refusing to publish older build $BUILD"
+            exit 1
+          fi
+          # The zip first: latest.json must never name an asset that is not there.
+          gh release upload "$CHANNEL" "dist/$ZIP" --clobber
+          gh release upload "$CHANNEL" dist/latest.json --clobber
+          # Keep the tag on the published commit.
+          gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/${CHANNEL}" \
+            -f sha="$GITHUB_SHA" -F force=true >/dev/null
+          gh release edit "$CHANNEL" --prerelease --title "edge (rolling) · build $BUILD"
+          # Keep the three newest zips (an app mid-download still finds its file).
+          gh release view "$CHANNEL" --json assets --jq '.assets[].name' \
+            | grep -E "^Booplet-${CHANNEL}-[0-9]+-${TARGET}\.zip$" \
+            | sort -t- -k3,3n | head -n -3 \
+            | while IFS= read -r old; do
+                gh release delete-asset "$CHANNEL" "$old" --yes
+              done
+          echo "published edge build $BUILD"

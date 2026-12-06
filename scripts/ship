@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Ship the current `main` to the Mac: push it, and the `edge` workflow builds,
+# signs and publishes Booplet.app; the installed app picks it up by itself
+# (docs/research/auto-update.md "Day to day").
+#
+#   scripts/ship               # push main (the push starts the edge workflow)
+#   scripts/ship --watch       # ...and follow the run until it finishes
+#   scripts/ship --dispatch    # rebuild edge from origin/main without a push
+#   scripts/ship --dry-run     # print what would happen
+#
+# Refuses to run off `main`, with uncommitted changes, or when origin/main has
+# commits this checkout lacks: the edge build number is the commit count on
+# main, so the published build must be exactly what was pushed.
+# Needs git and the GitHub CLI (`gh auth login` once) for --watch/--dispatch.
+set -euo pipefail
+
+WATCH=0
+DISPATCH=0
+DRY=0
+WORKFLOW="edge.yml"
+
+die() { printf 'ship: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+run() {
+  if [ "$DRY" = 1 ]; then printf '+ %s\n' "$*"; else "$@"; fi
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --watch) WATCH=1; shift ;;
+    --dispatch) DISPATCH=1; shift ;;
+    --dry-run|-n) DRY=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown option $1 (try --help)" ;;
+  esac
+done
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+need_gh() {
+  command -v gh >/dev/null || die "the GitHub CLI (gh) is needed for --watch/--dispatch"
+}
+
+if [ "$DISPATCH" = 1 ]; then
+  need_gh
+  run gh workflow run "$WORKFLOW" --ref main
+else
+  branch="$(git symbolic-ref --short -q HEAD || true)"
+  [ "$branch" = "main" ] || die "on '${branch:-detached HEAD}', not main (edge builds only main)"
+  [ -z "$(git status --porcelain --untracked-files=no)" ] \
+    || die "uncommitted changes; commit them first"
+  run git fetch --quiet origin main
+  if ! git merge-base --is-ancestor origin/main HEAD; then
+    die "origin/main has commits this checkout lacks; pull --rebase first"
+  fi
+  if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
+    echo "ship: origin/main is already at $(git rev-parse --short HEAD); use --dispatch to rebuild"
+  else
+    echo "ship: pushing main ($(git rev-list --count HEAD) commits → edge build $(git rev-list --count HEAD))"
+    run git push origin main
+  fi
+fi
+
+if [ "$WATCH" = 1 ]; then
+  need_gh
+  if [ "$DRY" = 1 ]; then
+    printf '+ gh run watch <latest %s run>\n' "$WORKFLOW"
+    exit 0
+  fi
+  # The run appears a few seconds after the push or dispatch.
+  id=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 3
+    id="$(gh run list --workflow "$WORKFLOW" --branch main --limit 1 \
+      --json databaseId --jq '.[0].databaseId' 2>/dev/null || true)"
+    [ -n "$id" ] && break
+  done
+  [ -n "$id" ] || die "no $WORKFLOW run found (a docs-only push does not start one)"
+  gh run watch "$id" --exit-status
+elif command -v gh >/dev/null && [ "$DRY" = 0 ]; then
+  echo "ship: follow it with: gh run watch \$(gh run list --workflow $WORKFLOW --limit 1 --json databaseId --jq '.[0].databaseId')"
+fi

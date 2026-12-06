@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Install (or reinstall) the newest Booplet.app from a release channel on this
+# Mac. The first install is the one manual step of the auto-update flow; after
+# it the app updates itself (docs/research/auto-update.md).
+#
+#   scripts/mac-install                      # edge channel → /Applications
+#   scripts/mac-install --dir ~/Applications # a folder you own (non-admin account)
+#   scripts/mac-install --channel stable     # the latest published tagged release
+#   scripts/mac-install --no-open            # do not open the app afterwards
+#
+# Or without a clone:
+#   curl -fsSL https://raw.githubusercontent.com/jonmast/booplet/main/scripts/mac-install | bash
+#
+# What it does: reads the channel's latest.json over HTTPS, downloads the zip
+# with curl (curl does not set the quarantine flag, so Gatekeeper does not
+# block the ad-hoc signed app), checks the size and sha256 from the manifest,
+# unpacks with ditto, checks the bundle id and build, swaps it into place
+# (the old copy is moved to the Trash folder, not deleted) and opens it.
+#
+# Trust: this first download trusts GitHub's HTTPS. The Ed25519 signature in
+# the manifest is checked by the app itself for every later update.
+set -euo pipefail
+
+REPO="${BOOPLET_UPDATE_REPO:-jonmast/booplet}"
+CHANNEL="edge"
+DIR="/Applications"
+OPEN=1
+BUNDLE_ID="com.booplet.rune"
+
+die() { printf 'mac-install: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) DIR="${2:?--dir needs a folder}"; shift 2 ;;
+    --channel) CHANNEL="${2:?--channel needs a name}"; shift 2 ;;
+    --repo) REPO="${2:?--repo needs owner/name}"; shift 2 ;;
+    --no-open) OPEN=0; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown option $1 (try --help)" ;;
+  esac
+done
+
+[ "$(uname -s)" = "Darwin" ] || die "this installs the macOS app; run it on a Mac"
+case "$(uname -m)" in
+  arm64) TARGET="macos-aarch64" ;;
+  *) die "only Apple silicon builds are published (this Mac is $(uname -m))" ;;
+esac
+case "$CHANNEL" in
+  *[!A-Za-z0-9_-]*|"") die "bad channel name $CHANNEL" ;;
+esac
+if [ "$CHANNEL" = "stable" ]; then
+  MANIFEST_URL="https://github.com/$REPO/releases/latest/download/latest.json"
+else
+  MANIFEST_URL="https://github.com/$REPO/releases/download/$CHANNEL/latest.json"
+fi
+
+mkdir -p "$DIR" || die "cannot create $DIR"
+[ -w "$DIR" ] || die "$DIR is not writable by $(id -un); use --dir ~/Applications"
+APP="$DIR/Booplet.app"
+
+if pgrep -x booplet-rune >/dev/null 2>&1; then
+  die "Booplet is running; quit it (⌘Q) and run this again"
+fi
+
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/booplet-install.XXXXXX")"
+trap 'rm -rf "$tmp"' EXIT
+
+echo "==> $MANIFEST_URL"
+curl -fsSL --proto '=https' --tlsv1.2 -o "$tmp/latest.json" "$MANIFEST_URL" \
+  || die "could not fetch the manifest (has the $CHANNEL workflow published yet?)"
+
+field() { plutil -extract "$1" raw -o - "$tmp/latest.json" 2>/dev/null; }
+BUILD="$(field build)" || die "the manifest has no build"
+URL="$(field "assets.$TARGET.url")" || die "the manifest has no $TARGET asset"
+SIZE="$(field "assets.$TARGET.size")" || die "the manifest has no size"
+SHA="$(field "assets.$TARGET.sha256" | tr 'A-F' 'a-f')" || die "the manifest has no sha256"
+case "$URL" in https://*) ;; *) die "refusing a non-HTTPS archive URL: $URL" ;; esac
+
+echo "==> build $BUILD: $URL"
+curl -fL --proto '=https' --tlsv1.2 --progress-bar -o "$tmp/Booplet.zip" "$URL" \
+  || die "download failed"
+got_size="$(stat -f %z "$tmp/Booplet.zip")"
+[ "$got_size" = "$SIZE" ] || die "size mismatch: got $got_size, manifest says $SIZE"
+got_sha="$(shasum -a 256 "$tmp/Booplet.zip" | awk '{print $1}')"
+[ "$got_sha" = "$SHA" ] || die "sha256 mismatch: got $got_sha, manifest says $SHA"
+
+mkdir "$tmp/unpacked"
+ditto -x -k "$tmp/Booplet.zip" "$tmp/unpacked"
+NEW="$tmp/unpacked/Booplet.app"
+[ -d "$NEW" ] || die "the archive holds no Booplet.app"
+id="$(plutil -extract CFBundleIdentifier raw -o - "$NEW/Contents/Info.plist")"
+[ "$id" = "$BUNDLE_ID" ] || die "unexpected bundle id $id"
+ver="$(plutil -extract CFBundleVersion raw -o - "$NEW/Contents/Info.plist")"
+[ "$ver" = "$BUILD" ] || die "bundle version $ver is not the manifest's build $BUILD"
+codesign --verify --deep --strict "$NEW" || die "the app's code signature is broken"
+xattr -dr com.apple.quarantine "$NEW" 2>/dev/null || true
+
+if [ -e "$APP" ]; then
+  old="$HOME/.Trash/Booplet-$(date +%Y%m%d-%H%M%S).app"
+  echo "==> moving the previous copy to $old"
+  mv "$APP" "$old"
+fi
+mv "$NEW" "$APP"
+echo "==> installed $APP (build $BUILD, channel $CHANNEL)"
+echo "    It now updates itself; the first launch may ask for Keychain access (Always Allow)."
+if [ "$OPEN" = 1 ]; then open "$APP"; fi

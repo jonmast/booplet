@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Sign an update archive and write the updater's latest.json
+# (docs/research/auto-update.md "Manifest"). Used by the edge and release
+# workflows; runs anywhere with OpenSSL 3 and jq.
+#
+#   scripts/update-manifest --zip dist/Booplet-edge-1234-macos-aarch64.zip \
+#     --channel edge --target macos-aarch64 --build 1234 --version 0.1.0 \
+#     --url https://github.com/o/r/releases/download/edge/Booplet-edge-1234-macos-aarch64.zip \
+#     --key update-signing-key.pem [--pub crates/ui-rune/assets/update-key.pub] \
+#     [--commit SHA] [--notes TEXT] --out dist/latest.json
+#
+# With --pub, the private key must match that public key (the one compiled into
+# the app), or the script fails before signing anything. The signature is
+# checked again with the derived public key before latest.json is written.
+set -euo pipefail
+
+ZIP="" CHANNEL="" TARGET="" BUILD="" VERSION="" URL="" KEY="" PUB="" COMMIT="" NOTES="" OUT=""
+
+die() { printf 'update-manifest: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --zip) ZIP="${2:?}"; shift 2 ;;
+    --channel) CHANNEL="${2:?}"; shift 2 ;;
+    --target) TARGET="${2:?}"; shift 2 ;;
+    --build) BUILD="${2:?}"; shift 2 ;;
+    --version) VERSION="${2:?}"; shift 2 ;;
+    --url) URL="${2:?}"; shift 2 ;;
+    --key) KEY="${2:?}"; shift 2 ;;
+    --pub) PUB="${2:?}"; shift 2 ;;
+    --commit) COMMIT="${2:?}"; shift 2 ;;
+    --notes) NOTES="${2-}"; shift 2 ;;
+    --out) OUT="${2:?}"; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown option $1 (try --help)" ;;
+  esac
+done
+
+for name in ZIP CHANNEL TARGET BUILD URL KEY OUT; do
+  [ -n "${!name}" ] || die "--$(printf '%s' "$name" | tr '[:upper:]' '[:lower:]') is required"
+done
+[ -f "$ZIP" ] || die "no archive at $ZIP"
+[ -f "$KEY" ] || die "no key at $KEY"
+case "$BUILD" in ''|*[!0-9]*) die "--build must be a number" ;; esac
+case "$CHANNEL" in *[!A-Za-z0-9_-]*) die "bad channel $CHANNEL" ;; esac
+case "$URL" in https://*) ;; *) die "--url must be https" ;; esac
+command -v jq >/dev/null || die "jq is required"
+openssl version | grep -q '^OpenSSL 3' || die "OpenSSL 3 is required (found: $(openssl version))"
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+derived="$(openssl pkey -in "$KEY" -pubout -outform DER | tail -c 32 | base64 | tr -d '\n')"
+if [ -n "$PUB" ]; then
+  committed="$(grep -v '^#' "$PUB" | tr -d '[:space:]')"
+  [ "$derived" = "$committed" ] \
+    || die "the signing key does not match $PUB (committed: '${committed:-none}', key: '$derived')"
+fi
+
+size="$(wc -c < "$ZIP" | tr -d ' ')"
+sha="$( (sha256sum "$ZIP" 2>/dev/null || shasum -a 256 "$ZIP") | awk '{print $1}')"
+# The exact message update::manifest::signed_message builds.
+printf 'booplet-update-v1\nchannel=%s\ntarget=%s\nbuild=%s\nsize=%s\nsha256=%s\n' \
+  "$CHANNEL" "$TARGET" "$BUILD" "$size" "$sha" > "$tmp/message"
+openssl pkeyutl -sign -rawin -inkey "$KEY" -in "$tmp/message" -out "$tmp/signature"
+openssl pkey -in "$KEY" -pubout -out "$tmp/pub.pem"
+openssl pkeyutl -verify -rawin -pubin -inkey "$tmp/pub.pem" \
+  -in "$tmp/message" -sigfile "$tmp/signature" >/dev/null \
+  || die "the fresh signature did not verify"
+signature="$(base64 < "$tmp/signature" | tr -d '\n')"
+
+jq -n \
+  --arg channel "$CHANNEL" --argjson build "$BUILD" --arg version "$VERSION" \
+  --arg commit "$COMMIT" --arg published "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  --arg notes "$NOTES" --arg target "$TARGET" --arg url "$URL" \
+  --argjson size "$size" --arg sha "$sha" --arg sig "$signature" \
+  '{schema: 1, channel: $channel, build: $build, version: $version,
+    commit: $commit, published: $published, notes: $notes,
+    assets: {($target): {url: $url, size: $size, sha256: $sha, signature: $sig}}}' \
+  > "$OUT"
+echo "update-manifest: $OUT ($CHANNEL build $BUILD, $size bytes, sha256 $sha)"
