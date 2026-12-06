@@ -167,6 +167,10 @@ pub fn bindable(literal: &str) -> Option<String> {
         return None;
     }
     let chord = literal.trim().parse::<Chord>().ok()?;
+    // Hyper never reaches a `KeyEvent`'s `Mods`, so a chord with it could not fire.
+    if chord.has(ChordMod::Hyper) {
+        return None;
+    }
     let has_modifier = chord.has(ChordMod::Primary)
         || chord.has(ChordMod::Ctrl)
         || chord.has(ChordMod::Alt)

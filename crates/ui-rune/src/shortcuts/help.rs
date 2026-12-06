@@ -117,6 +117,9 @@ pub fn event_for_chord(chord: Chord, platform: KeyPlatform) -> KeyEvent {
             ChordMod::Alt => mods.alt = true,
             ChordMod::Shift => mods.shift = true,
             ChordMod::Super => mods.logo = true,
+            // `Mods` has no Hyper bit (Rune reads it from `Tx::key_modifier_state`), and
+            // `keymap::bindable` refuses a chord that uses it, so no binding carries one.
+            ChordMod::Hyper => {}
         }
     }
     let key = match chord.key() {
