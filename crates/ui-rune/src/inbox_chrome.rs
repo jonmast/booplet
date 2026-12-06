@@ -18,7 +18,7 @@ use rune::{Color, El, GrowthSpec, Key, KeyEvent, TextStyle, Tx, col, el, row, te
 use crate::app::{AppMsg, AppState};
 use crate::keys::{
     InboxChipKey, InboxEmptyKey, InboxNewChatKey, InboxSearchKey, InboxSettingsKey, InboxUnreadKey,
-    SearchOrJumpKey,
+    InboxUpdateKey, SearchOrJumpKey,
 };
 use crate::motion;
 use crate::theme::Skin;
@@ -155,6 +155,7 @@ pub fn header(s: &AppState, sk: &Skin) -> El {
                 ))
                 .on_press_tx(|s: &mut AppState, tx: &mut Tx| s.update(AppMsg::OpenSwitcher, tx)),
         )
+        .children(update_pill(s, sk))
         .child(
             icon_button(InboxNewChatKey::raw().as_str(), icon_plus(sk.dim), sk)
                 .tip("New chat")
@@ -171,6 +172,36 @@ pub fn header(s: &AppState, sk: &Skin) -> El {
                     s.update(AppMsg::Settings(crate::settings::SettingsMsg::Open), tx)
                 }),
         )
+}
+
+/// "Restart to update" while a downloaded build waits (docs/research/
+/// auto-update.md). Never mounted otherwise, so fixtures and goldens never
+/// show it.
+fn update_pill(s: &AppState, sk: &Skin) -> Option<El> {
+    let staged = s.updates.ready()?;
+    let build = staged.build;
+    Some(
+        el().key(InboxUpdateKey::raw().as_str())
+            .h(22.0)
+            .px(9.0)
+            .radius(11.0)
+            .center()
+            .gradient(sk.accent_top, sk.accent_bottom)
+            .press_scale(0.95)
+            .transition(motion::pop_in(0.5))
+            .motion(tok::motion::POP)
+            .button()
+            .label("Restart to update")
+            .tip(format!("Install build {build} and reopen Booplet"))
+            .on_press_tx(|s: &mut AppState, tx: &mut Tx| {
+                s.update(AppMsg::Update(crate::update::UpdateMsg::Restart), tx)
+            })
+            .child(
+                text("Update")
+                    .font(TextStyle::new(11.0, 650.0))
+                    .color(Color::WHITE),
+            ),
+    )
 }
 
 fn icon_button(key: &str, icon: El, sk: &Skin) -> El {

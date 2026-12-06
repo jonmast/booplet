@@ -23,6 +23,11 @@ impl AppState {
     /// must not be turned back into a hide: [`rune::quitting`] is true there.
     pub fn closing(&mut self, tx: &mut Tx) {
         self.save_visit();
+        if rune::quitting() || self.close_action() == crate::tray::CloseAction::Quit {
+            // Whichever hook runs last, a staged update installs exactly once
+            // (`Updates::apply` is a no-op after the first).
+            self.update_at_quit();
+        }
         if !rune::quitting() && self.close_action() == crate::tray::CloseAction::Quit {
             tx.quit();
         }
@@ -33,6 +38,8 @@ impl AppState {
     /// committed and written here.
     pub fn saving_for_quit(&mut self) {
         self.save_visit();
+        // A staged update installs as the app quits (docs/research/auto-update.md).
+        self.update_at_quit();
     }
 
     /// Persist the open chat's read floor and `ui-state.json`, the one write a
@@ -219,6 +226,8 @@ impl AppState {
         self.desktop.attach_wake(waker.clone());
         // A tray click must reach `poll` while the window is hidden.
         self.tray.attach_wake(waker.clone());
+        // A finished update check must reach `poll` while the window rests.
+        self.updates.attach_wake(waker.clone());
         // A deferred live start installs this on the real adapter.
         self.waker = Some(waker);
     }

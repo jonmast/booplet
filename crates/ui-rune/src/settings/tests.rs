@@ -18,6 +18,37 @@ mod settings_tests {
     }
 
     #[test]
+    fn automatic_update_checks_default_on_and_persist_off() {
+        let dir = temp_dir("updates");
+        let path = dir.join(STORE_FILE);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A file from before the switch existed checks automatically.
+        std::fs::write(
+            &path,
+            r#"{"version":4,"appearance":"system","accent":"blue",
+                "density":"comfortable","accounts":{},"recent":[]}"#,
+        )
+        .unwrap();
+        assert!(Settings::load_from(&path).updates.auto_check);
+
+        let mut settings = Settings::load_from(&path);
+        assert_eq!(
+            settings.apply(SettingsMsg::Pref(Pref::AutoUpdate)),
+            Effect::None
+        );
+        assert!(!settings.pref(Pref::AutoUpdate));
+        let value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap_or_default())
+                .unwrap_or_default();
+        assert_eq!(value["updates"]["auto_check"], serde_json::json!(false));
+        assert!(
+            !Settings::load_from(&path).updates.auto_check,
+            "off survives a restart"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn read_receipts_default_on_and_only_off_when_written_off() {
         // A store from before the field existed means "receipts on": the default
         // must never silently turn a privacy preference on or off.
@@ -112,6 +143,7 @@ mod settings_tests {
                 "recent",
                 "search",
                 "shortcuts",
+                "updates",
                 "version",
                 "window"
             ],

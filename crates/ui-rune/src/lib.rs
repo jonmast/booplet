@@ -94,6 +94,10 @@ pub mod tooltip;
 /// Dock as the way back and other platforms keep [`tray::NoopTray`].
 pub mod tray;
 pub mod unread_divider;
+/// Self-update for the macOS app (docs/research/auto-update.md): the signed
+/// manifest, the bundle swap and the check schedule. The network half is the
+/// `self-update` feature.
+pub mod update;
 pub mod util;
 pub mod view;
 pub mod window_frame;

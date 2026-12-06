@@ -706,6 +706,18 @@ keyed!(
     "settings-reset"
 );
 keyed!(
+    /// The About pane's update button: "Check now" or "Restart to update"
+    /// (docs/research/auto-update.md). Mounted only where the build updates.
+    SettingsUpdateKey,
+    "settings-update"
+);
+keyed!(
+    /// The inbox header's "Restart to update" pill, shown while a downloaded
+    /// build waits.
+    InboxUpdateKey,
+    "inbox-update"
+);
+keyed!(
     /// One shortcut row's Change ("press a new chord") button; the id is the
     /// row's `ShortcutId` string (booplet-x0u.6).
     SettingsShortcutChangeKey,

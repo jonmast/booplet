@@ -32,6 +32,12 @@ live-write = ["live", "booplet-core/live-write", "booplet-ui-model/live-write"]
 # container probe (sizes) is always compiled.
 #   LIBRARY_PATH=/path/to/libheif/lib cargo test -p booplet-rune --features heic
 heic = []
+# The macOS self-updater's network/installer half (docs/research/auto-update.md):
+# HTTPS fetch of the signed `latest.json`, download, unzip, swap, relaunch. Off by
+# default so mock builds, snapshots and tests open no connection; the `edge`
+# and `release` workflows turn it on. The pure half (manifest, signature,
+# swap logic) is always compiled and tested.
+self-update = ["dep:reqwest", "dep:tokio"]
 
 [dependencies]
 rune = { workspace = true }
@@ -43,7 +49,18 @@ tracing.workspace = true
 # The versioned settings store (`src/settings.rs`). Both are already in the
 # workspace graph through `booplet-ui-model`, so this adds no new package.
 serde.workspace = true
-serde_json.workspace = true# Voice notes (Batch C): pure-Rust decode, no C library and no GStreamer.
+serde_json.workspace = true
+# Update verification (`src/update/manifest.rs`): Ed25519 over the signed
+# message, SHA-256 of the archive, base64 key/signature text. All three are
+# already in Cargo.lock (matrix-sdk-crypto, booplet-core), so no new package.
+ed25519-dalek = { version = "3", default-features = false }
+sha2 = "0.11"
+base64 = "0.22"
+# The self-updater's HTTPS client and its one-thread runtime (`self-update`).
+# Both are already compiled for booplet-core.
+reqwest = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
+# Voice notes (Batch C): pure-Rust decode, no C library and no GStreamer.
 # Opus comes through `opuscule` (an Opus decoder in Rust); symphonia covers the
 # Ogg/Vorbis, MP3, AAC-in-MP4 and WAV a bridge may send. Both are already in
 # Cargo.lock through Rune's optional macOS `ogg-audio` feature.
@@ -67,3 +84,8 @@ futures-util.workspace = true
 # `rune::TrayIcon` wants. Already in Cargo.lock through Rune's `png` feature, so
 # this adds no new package.
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+# The updater's atomic bundle swap (`renamex_np` with `RENAME_SWAP`,
+# `src/update/install.rs`). libc is already in Cargo.lock.
+[target.'cfg(target_os = "macos")'.dependencies]
+libc.workspace = true

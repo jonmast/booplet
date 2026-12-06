@@ -469,6 +469,7 @@ fn the_store_keeps_a_window_frame_but_never_a_layout_mode() {
             "recent",
             "search",
             "shortcuts",
+            "updates",
             "version",
             "window"
         ],

@@ -240,6 +240,20 @@ impl Default for Notifications {
     }
 }
 
+/// The self-updater's preference (docs/research/auto-update.md). On by
+/// default: an updating build exists to update. Off stops the timed checks; a
+/// manual "Check now" still runs. Builds without the updater ignore it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UpdatePrefs {
+    pub auto_check: bool,
+}
+
+impl Default for UpdatePrefs {
+    fn default() -> Self {
+        UpdatePrefs { auto_check: true }
+    }
+}
+
 /// Privacy switches. `read_only_badge` is presentation; the others are the
 /// policy the read-only build can honour without writing (it never sends a
 /// typing receipt today, so the switch is honest about being a preference).
@@ -316,6 +330,7 @@ pub enum Pref {
     LinkPreviews,
     Typing,
     ReadReceipts,
+    AutoUpdate,
 }
 
 impl Pref {
@@ -331,6 +346,7 @@ impl Pref {
             Pref::LinkPreviews => "privacy-previews",
             Pref::Typing => "privacy-typing",
             Pref::ReadReceipts => "privacy-read-receipts",
+            Pref::AutoUpdate => "updates-auto-check",
         }
     }
 }

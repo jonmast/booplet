@@ -41,6 +41,9 @@ impl Settings {
             privacy: StoredPrivacy {
                 read_receipts: self.privacy.read_receipts,
             },
+            updates: StoredUpdates {
+                auto_check: self.updates.auto_check,
+            },
             accounts: self
                 .accounts
                 .iter()
@@ -138,6 +141,7 @@ impl Settings {
             start_on_login: stored.notifications.start_on_login,
         };
         self.privacy.read_receipts = stored.privacy.read_receipts;
+        self.updates.auto_check = stored.updates.auto_check;
         self.accounts = stored
             .accounts
             .into_iter()
@@ -250,6 +254,10 @@ pub(super) struct Stored {
     /// No `STORE_VERSION` bump is needed for either direction.
     #[serde(default)]
     privacy: StoredPrivacy,
+    /// The self-updater's switch (docs/research/auto-update.md). `default`
+    /// reads a file written before it existed as "on"; no `STORE_VERSION` bump.
+    #[serde(default)]
+    updates: StoredUpdates,
     #[serde(default)]
     accounts: BTreeMap<String, StoredAccount>,
     /// P7's switcher history. `default` reads a v2 file made before it existed.
@@ -400,6 +408,20 @@ impl Default for StoredPrivacy {
     fn default() -> Self {
         StoredPrivacy {
             read_receipts: Privacy::default().read_receipts,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+struct StoredUpdates {
+    #[serde(default = "yes")]
+    auto_check: bool,
+}
+
+impl Default for StoredUpdates {
+    fn default() -> Self {
+        StoredUpdates {
+            auto_check: UpdatePrefs::default().auto_check,
         }
     }
 }

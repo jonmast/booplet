@@ -28,6 +28,7 @@ use crate::keys::{
     SettingsKey, SettingsManageKey, SettingsNavKey, SettingsNoticeDismissKey, SettingsNoticeKey,
     SettingsPaneKey, SettingsPreviewKey, SettingsResetKey, SettingsResetShortcutsKey,
     SettingsShortcutChangeKey, SettingsShortcutResetKey, SettingsShortcutRowKey, SettingsToggleKey,
+    SettingsUpdateKey,
 };
 use crate::motion;
 use crate::settings::{
@@ -1509,6 +1510,7 @@ fn about(s: &AppState, sk: &Skin, inner: f32) -> El {
             sk,
             density,
         ))
+        .children(updates_card(s, sk, density))
         .child(
             row()
                 .w_full()
@@ -1551,6 +1553,84 @@ fn about(s: &AppState, sk: &Skin, inner: f32) -> El {
             sk,
             inner,
         ))
+}
+
+/// Settings → About → Updates (docs/research/auto-update.md). Only a build
+/// that can update itself mounts it, so the mock build's About pane (and its
+/// golden) is unchanged.
+fn updates_card(s: &AppState, sk: &Skin, density: Density) -> Option<El> {
+    use crate::update::{Status, UpdateMsg};
+    if !s.updates.enabled() {
+        return None;
+    }
+    let status = &s.updates.status;
+    let button = match status {
+        Status::Ready(_) => Some(accent_button("Restart to update", sk)),
+        Status::Checking | Status::Downloading { .. } | Status::Installed(_) => None,
+        _ => Some(quiet_button("Check now", sk)),
+    }
+    .map(|button| {
+        let msg = if matches!(status, Status::Ready(_)) {
+            UpdateMsg::Restart
+        } else {
+            UpdateMsg::CheckNow
+        };
+        button
+            .key(SettingsUpdateKey::raw())
+            .on_press_tx(move |s: &mut AppState, tx: &mut Tx| s.update(AppMsg::Update(msg), tx))
+    });
+    let mut status_row = row()
+        .w_full()
+        .mt(6.0)
+        .px(12.0)
+        .py(10.0)
+        .gap(10.0)
+        .items_center()
+        .radius(12.0)
+        .fill(sk.bg)
+        .border(1.0, sk.border)
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(1.0)
+                .child(
+                    text(format!("Updates · {}", s.updates.info.label()))
+                        .font(TextStyle::new(12.0, 550.0))
+                        .color(sk.text)
+                        .truncate(),
+                )
+                .child(
+                    text(status.text())
+                        .font(TextStyle::new(11.0, 400.0))
+                        .color(if matches!(status, Status::Failed(_)) {
+                            sk.danger
+                        } else {
+                            sk.faint
+                        })
+                        .truncate(),
+                ),
+        );
+    if let Some(button) = button {
+        status_row = status_row.child(button);
+    }
+    Some(
+        col()
+            .w_full()
+            .gap(density.gap())
+            .child(status_row)
+            .child(toggle_row(
+                Pref::AutoUpdate.id(),
+                "Check for updates automatically",
+                "At launch, hourly, and when you come back to the window. Every \
+                 download is signature-checked before it installs.",
+                s.settings.updates.auto_check,
+                true,
+                sk,
+                density,
+                |_| SettingsMsg::Pref(Pref::AutoUpdate),
+            )),
+    )
 }
 
 // -- shared rows ------------------------------------------------------------

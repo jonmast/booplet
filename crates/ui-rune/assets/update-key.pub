@@ -1,0 +1,4 @@
+# Booplet's update signing public key: base64 of the raw 32-byte Ed25519 key.
+# Written by `scripts/update-keygen`; the private key is the GitHub Actions secret
+# BOOPLET_UPDATE_SIGNING_KEY. No key line below means this build never updates
+# itself. See docs/research/auto-update.md.

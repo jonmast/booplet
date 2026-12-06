@@ -84,6 +84,8 @@ mod poll;
 
 mod accounts;
 
+mod update;
+
 #[derive(Clone, Debug)]
 pub struct Toast {
     pub text: String,
@@ -322,6 +324,8 @@ pub enum AppMsg {
     /// The settings surface: appearance, notifications, accounts, privacy,
     /// about — and the versioned store behind them (P5).
     Settings(crate::settings::SettingsMsg),
+    /// The self-updater's two gestures (docs/research/auto-update.md).
+    Update(crate::update::UpdateMsg),
     /// The chat info surface: open/close. Docked at the trailing edge when wide,
     /// a sheet over the whole window when narrow — one element either way, so a
     /// resize across the breakpoint animates the same surface instead of
@@ -647,6 +651,10 @@ pub struct AppState {
     /// The last policy answer, kept for the tests and for `--trace` debugging:
     /// "why did that message not toast" is a value, not a guess.
     pub last_decision: Option<crate::notify::Decision>,
+    /// The self-updater (docs/research/auto-update.md). Off in fixtures, tests,
+    /// headless runs and builds without the `self-update` feature; only the
+    /// binary's constructor installs the real engine.
+    pub updates: crate::update::Updates,
 }
 
 /// Whether `ts` (seconds) is young enough for a capability with `max_age`.
@@ -827,6 +835,9 @@ impl AppState {
             // config tree; fixtures, tests and tooling keep `None`, so a switch
             // they flip can never write into it (booplet-dj1).
             state.autostart_dir = crate::autostart::default_dir();
+            // The updater sweeps what a previous update left beside the bundle
+            // and schedules its first check; it never runs before the window.
+            state.updates = crate::update::system();
         }
         state
     }
@@ -1071,6 +1082,7 @@ impl AppState {
             window_handle: None,
             autostart_dir: None,
             last_decision: None,
+            updates: crate::update::Updates::off("This build does not update itself"),
             ui_state: store,
             last_chat,
         };
@@ -1722,6 +1734,7 @@ impl AppState {
             AppMsg::CycleRecent(step) => self.cycle_recent(step, tx),
             AppMsg::CycleUnread(step) => self.cycle_unread(step, tx),
             AppMsg::Settings(msg) => self.apply_settings(msg, tx),
+            AppMsg::Update(msg) => self.apply_update(msg),
             AppMsg::Info(msg) => crate::info_panel::apply(self, msg, tx),
             AppMsg::Search(msg) => self.apply_search(msg, tx),
         }

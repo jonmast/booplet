@@ -79,6 +79,8 @@ pub struct Settings {
     pub density: Density,
     pub notifications: Notifications,
     pub privacy: Privacy,
+    /// The self-updater's switch (docs/research/auto-update.md).
+    pub updates: UpdatePrefs,
     /// Per-account overrides, keyed by the account row's stable id
     /// (`view::accounts::row_id`: bridge/login id, else the network).
     pub accounts: BTreeMap<String, AccountNotify>,
@@ -124,6 +126,7 @@ impl Settings {
             density: Density::Comfortable,
             notifications: Notifications::default(),
             privacy: Privacy::default(),
+            updates: UpdatePrefs::default(),
             accounts: BTreeMap::new(),
             recent: Vec::new(),
             search: SearchFilters::default(),
@@ -271,6 +274,7 @@ impl Settings {
             Pref::LinkPreviews => self.privacy.link_previews,
             Pref::Typing => self.privacy.typing,
             Pref::ReadReceipts => self.privacy.read_receipts,
+            Pref::AutoUpdate => self.updates.auto_check,
         }
     }
 
@@ -286,6 +290,7 @@ impl Settings {
             Pref::LinkPreviews => self.privacy.link_previews = on,
             Pref::Typing => self.privacy.typing = on,
             Pref::ReadReceipts => self.privacy.read_receipts = on,
+            Pref::AutoUpdate => self.updates.auto_check = on,
         }
     }
 

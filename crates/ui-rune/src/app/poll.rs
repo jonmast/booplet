@@ -360,6 +360,11 @@ impl AppState {
             }
         }
 
+        // The self-updater: worker events, and the next scheduled check.
+        if self.update_tick(t, tx) {
+            changed = true;
+        }
+
         if !self.toasts.is_empty() {
             let now = self.last_frame;
             let before = self.toasts.len();
