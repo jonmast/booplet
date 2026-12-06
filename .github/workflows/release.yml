@@ -21,7 +21,12 @@
 #             runs without Homebrew. It then ad-hoc signs the bundle
 #             (`codesign -s -`) and the job zips it with `ditto`.
 #   release   publishes both artifacts to a DRAFT GitHub release; nothing is
-#             published until a human edits and publishes the draft.
+#             published until a human edits and publishes the draft. With the
+#             BOOPLET_UPDATE_SIGNING_KEY secret it also signs the macOS zip and
+#             attaches `latest.json`, the manifest the `stable` channel of the
+#             self-updater reads from the latest published release
+#             (docs/research/auto-update.md). The rolling `edge` channel is
+#             .github/workflows/edge.yml.
 #
 # `live-write` is compiled in so the released app matches the feature set the
 # user runs, but no job here starts the app or talks to a live account.
@@ -141,6 +146,8 @@ jobs:
     needs: prepare
     runs-on: macos-15
     timeout-minutes: 120
+    outputs:
+      build: ${{ steps.bundle.outputs.build }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -157,13 +164,17 @@ jobs:
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
           BOOPLET_VERSION: ${{ needs.prepare.outputs.version }}
+          # The self-updater follows published tagged releases. mac-app
+          # compiles in BOOPLET_BUILD (the commit count) and BOOPLET_COMMIT.
+          BOOPLET_UPDATE_CHANNEL: stable
         run: |
           set -euo pipefail
           # mac-app auto-detects heic, adds `brew --prefix libheif/lib` to
           # LIBRARY_PATH for the link, and copies libheif + its closure into
           # Contents/Frameworks with rewritten install names.
-          scripts/mac-app --features live,live-write,heic
+          scripts/mac-app --features live,live-write,heic,self-update
       - name: Verify the .app is self-contained
+        id: bundle
         run: |
           set -euo pipefail
           app="dist/Booplet.app"
@@ -187,6 +198,8 @@ jobs:
             echo "::error::missing bundled dylib:"; printf '%s\n' "$missing"; exit 1
           fi
           codesign --verify --deep --strict --verbose=2 "$app"
+          echo "build=$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")" \
+            >> "$GITHUB_OUTPUT"
           ditto -c -k --keepParent "$app" \
             "dist/booplet-${VERSION}-macos-aarch64.zip"
         env:
@@ -214,10 +227,39 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            crates/ui-rune/assets/update-key.pub
+            scripts/update-manifest
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
+      - name: Sign the macOS zip for the stable update channel
+        env:
+          SIGNING_KEY: ${{ secrets.BOOPLET_UPDATE_SIGNING_KEY }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD: ${{ needs.macos.outputs.build }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${SIGNING_KEY:-}" ]; then
+            echo "::warning::BOOPLET_UPDATE_SIGNING_KEY is not set: no latest.json, so installed stable apps will not update to this release"
+            exit 0
+          fi
+          umask 077
+          key="$RUNNER_TEMP/update-key.pem"
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          zip="booplet-${VERSION}-macos-aarch64.zip"
+          scripts/update-manifest --zip "dist/$zip" \
+            --channel stable --target macos-aarch64 --build "$BUILD" --version "$VERSION" \
+            --url "https://github.com/${REPO}/releases/download/${TAG}/${zip}" \
+            --key "$key" --pub crates/ui-rune/assets/update-key.pub \
+            --commit "$GITHUB_SHA" --notes "$TAG" --out dist/latest.json
       - name: Checksums for every asset
         run: |
           set -euo pipefail
@@ -235,7 +277,9 @@ jobs:
           draft: true
           prerelease: false
           generate_release_notes: true
+          fail_on_unmatched_files: false
           files: |
             dist/*.tar.gz
             dist/*.zip
             dist/SHA256SUMS
+            dist/latest.json

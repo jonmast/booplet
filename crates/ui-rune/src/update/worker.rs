@@ -151,12 +151,17 @@ async fn check_and_stage(
 }
 
 async fn fetch_manifest(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
-    let mut response = client
+    let response = client
         .get(url)
         .send()
         .await
-        .and_then(reqwest::Response::error_for_status)
         .map_err(|e| format!("could not reach the update server ({e})"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err("nothing has been published on this channel yet".into());
+    }
+    let mut response = response
+        .error_for_status()
+        .map_err(|e| format!("the update server answered {e}"))?;
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
