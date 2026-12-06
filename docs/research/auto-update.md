@@ -92,9 +92,14 @@ install is affected, as above.
   on every push to `main` that touches code (docs-only pushes are skipped) and on
   `workflow_dispatch` (from `main` only). A newer push cancels a running build.
 * **Tagged releases** (`release.yml`, `v*` tags) are unchanged in shape (a draft
-  release); their `.app` now carries the same build number and a `latest.json`
-  for a future `stable` channel (`releases/latest/download/latest.json`). The
-  app's channel is fixed at compile time (`BOOPLET_UPDATE_CHANNEL`).
+  release). Their `.app` is built with `self-update` on the `stable` channel,
+  and when the signing secret exists the draft also carries a signed
+  `latest.json`, so once the draft is published, installed stable apps find it
+  at `releases/latest/download/latest.json` (GitHub's newest non-draft,
+  non-prerelease release). Before any stable release has a manifest, the About
+  card says "nothing has been published on this channel yet". The app's
+  channel is fixed at compile time (`BOOPLET_UPDATE_CHANNEL`); the owner's Mac
+  runs `edge`.
 * **Build number** = `git rev-list --count HEAD` on `main`, the number
   `scripts/mac-app` already writes as `CFBundleVersion`. It increases with every
   commit on a linear `main`, is reproducible locally, and is shared by tags and
@@ -170,11 +175,14 @@ trusted for anything security-relevant.
   reviewed commit, not a CI setting. Empty file = updater off.
 * **Private key** exists only in the GitHub Actions secret
   `BOOPLET_UPDATE_SIGNING_KEY` (a PKCS#8 PEM) and the owner's offline backup. It is
-  used only by the `publish` job on `ubuntu-24.04`, which runs no project build
-  scripts; the macOS job that runs `cargo build` never sees it. Signing uses
-  `openssl pkeyutl -sign -rawin` (OpenSSL 3), whose raw Ed25519 output is what
-  `ed25519-dalek` verifies (a fixed test vector produced with OpenSSL is in
-  `update::manifest` tests).
+  used only by the `publish`/`release` jobs on `ubuntu-24.04`, which run no
+  project build scripts; the macOS job that runs `cargo build` never sees it.
+  Both workflows sign through `scripts/update-manifest`, which refuses a key
+  that does not match the committed public key, signs with `openssl pkeyutl
+  -sign -rawin` (OpenSSL 3) and re-verifies before writing `latest.json`. The
+  raw Ed25519 output is what `ed25519-dalek` verifies: a fixed OpenSSL test
+  vector is in the `update::manifest` tests, and a manifest written by the
+  script was checked against the app's verifier during development.
 * **HTTPS only**: the client is built with `https_only(true)`, so a redirect to
   `http://` fails; GitHub's download redirect goes to an HTTPS CDN host.
 * **No other code-execution path**: the only programs the updater runs are
@@ -232,12 +240,16 @@ runs never construct the real updater, even with the feature on.
 
    or from a clone, `scripts/mac-install`. It installs into `/Applications`
    (`--dir ~/Applications` for a non-admin account) and opens the app. Allow the
-   Keychain prompt once (*Always Allow*).
+   Keychain prompt once (*Always Allow*). This first download trusts GitHub's
+   HTTPS and checks the manifest's size and sha256; every later update is also
+   checked against the Ed25519 signature by the app. An existing copy is moved
+   to the Trash folder, not deleted.
 
 ## Day to day
 
-* Linux: commit, then `scripts/ship` (pushes `main`, shows the run; `--watch`
-  follows it; `--dispatch` rebuilds without a push).
+* Linux: commit, then `scripts/ship` (pushes `main`, prints how to follow the
+  run; `--watch` follows it; `--dispatch` rebuilds without a push; `--dry-run`
+  prints the commands). A push that only touches docs builds nothing.
 * Mac: nothing. Within an hour (or the next time the window is focused, if the
   last check is over ten minutes old) the app downloads the build and shows
   **Restart to update** in the inbox header; a click swaps and relaunches. Not
@@ -245,6 +257,22 @@ runs never construct the real updater, even with the feature on.
   Settings → About → Updates shows the channel, the build, the last check and a
   **Check now** button, and "Check for updates automatically" turns the
   periodic check off (a manual check still works).
+
+## Where things are
+
+| Piece | File |
+| --- | --- |
+| Manifest, signed message, Ed25519/sha256 checks | `crates/ui-rune/src/update/manifest.rs` |
+| Bundle location, translocation, staging, swap, relaunch args | `crates/ui-rune/src/update/install.rs` |
+| Check schedule, status, `Engine` seam | `crates/ui-rune/src/update/mod.rs` |
+| HTTPS fetch, download, `ditto`/`codesign`/`xattr` (feature `self-update`) | `crates/ui-rune/src/update/worker.rs` |
+| `AppState` hooks (poll, Restart, install at quit) | `crates/ui-rune/src/app/update.rs` |
+| Header pill, About → Updates card | `inbox_chrome.rs::update_pill`, `view/settings.rs::updates_card` |
+| "Check automatically" preference | `settings` (`updates.auto_check` in `ui-settings.json`, default on) |
+| Committed public key | `crates/ui-rune/assets/update-key.pub` |
+| Tests | `update::*` unit tests, `crates/ui-rune/tests/update.rs` (scripted engine) |
+| CI | `.github/workflows/edge.yml`, `.github/workflows/release.yml` |
+| Scripts | `scripts/update-keygen`, `scripts/update-manifest`, `scripts/ship`, `scripts/mac-install`, `scripts/mac-app` |
 
 ## Linux
 
@@ -264,4 +292,12 @@ needed (a `linux-x86_64` asset in the manifest and a non-installable status).
   disappears with the self-signed identity (expected yes), and whether
   `codesign` accepts the self-signed identity from a temporary CI keychain.
 * The `edge` workflow and the `release.yml` changes have not run (no workflow
-  was triggered from this branch).
+  was triggered from this branch). They pass `actionlint` (with shellcheck);
+  the keychain import of the self-signed identity (`add-trusted-cert` on the
+  runner) is the part most likely to need a fix on its first run.
+* `scripts/mac-install` has not run on a Mac (`plutil -extract` on JSON,
+  `ditto`, `codesign --verify`).
+* The `aarch64-apple-darwin` cross-check of the `self-update` feature has not
+  run yet (disk ran short during development; see the branch report). The
+  macOS-only code is `renamex_np` in `update/install.rs` and the
+  `ditto`/`plutil`/`codesign`/`xattr` calls in `update/worker.rs`.
