@@ -247,10 +247,11 @@ async fn download(
 
 #[cfg(target_os = "macos")]
 mod platform {
+    use std::ffi::OsStr;
     use std::path::Path;
     use std::process::Command;
 
-    fn run(program: &str, args: &[&std::ffi::OsStr]) -> Result<String, String> {
+    fn run(program: &str, args: &[&OsStr]) -> Result<String, String> {
         let output = Command::new(program)
             .args(args)
             .output()
@@ -270,8 +271,8 @@ mod platform {
         run(
             "/usr/bin/ditto",
             &[
-                "-x".as_ref(),
-                "-k".as_ref(),
+                OsStr::new("-x"),
+                OsStr::new("-k"),
                 zip.as_os_str(),
                 into.as_os_str(),
             ],
@@ -288,11 +289,11 @@ mod platform {
             run(
                 "/usr/bin/plutil",
                 &[
-                    "-extract".as_ref(),
-                    key.as_ref(),
-                    "raw".as_ref(),
-                    "-o".as_ref(),
-                    "-".as_ref(),
+                    OsStr::new("-extract"),
+                    OsStr::new(key),
+                    OsStr::new("raw"),
+                    OsStr::new("-o"),
+                    OsStr::new("-"),
                     plist.as_os_str(),
                 ],
             )
@@ -306,17 +307,17 @@ mod platform {
         run(
             "/usr/bin/codesign",
             &[
-                "--verify".as_ref(),
-                "--deep".as_ref(),
-                "--strict".as_ref(),
+                OsStr::new("--verify"),
+                OsStr::new("--deep"),
+                OsStr::new("--strict"),
                 app.as_os_str(),
             ],
         )?;
         // Exit status ignored: it is non-zero when there was no flag to remove.
         let _ = Command::new("/usr/bin/xattr")
             .args([
-                "-dr".as_ref(),
-                "com.apple.quarantine".as_ref(),
+                OsStr::new("-dr"),
+                OsStr::new("com.apple.quarantine"),
                 app.as_os_str(),
             ])
             .output();
