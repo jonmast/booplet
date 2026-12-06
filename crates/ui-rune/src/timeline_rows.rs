@@ -61,28 +61,35 @@ fn run_mate(a: &Msg, b: &Msg) -> bool {
         && (b.ts - a.ts).abs() <= GROUP_WINDOW_SECS
 }
 
-/// The contiguous media run around `index` on one local day, as
-/// `[start, end_exclusive)`. Empty when `index` is not a media row.
+/// A media row that may share a gallery. Only the leader's bubble draws, so a
+/// reply (its quote), a deleted row or an undecryptable one stands alone.
+fn galleryable(msg: &Msg) -> bool {
+    is_media(msg) && msg.reply.is_none() && !msg.redacted && !msg.utd
+}
+
+/// Two adjacent rows that may sit in one gallery: both galleryable and in the
+/// same sender run.
+fn gallery_mates(a: &Msg, b: &Msg) -> bool {
+    galleryable(a) && galleryable(b) && run_mate(a, b)
+}
+
+/// The contiguous media run around `index`, as `[start, end_exclusive)`. Empty
+/// when `index` is not a galleryable media row.
 fn media_run(timeline: &[Msg], index: usize) -> (usize, usize) {
     let Some(anchor) = timeline.get(index) else {
         return (0, 0);
     };
-    if !is_media(anchor) {
+    if !galleryable(anchor) {
         return (0, 0);
     }
-    let day = anchor.day;
     let mut start = index;
-    while start > 0
-        && timeline
-            .get(start - 1)
-            .is_some_and(|m| is_media(m) && m.day == day)
-    {
+    while start > 0 && gallery_mates(&timeline[start - 1], &timeline[start]) {
         start -= 1;
     }
     let mut end = index + 1;
     while timeline
         .get(end)
-        .is_some_and(|m| is_media(m) && m.day == day)
+        .is_some_and(|m| gallery_mates(&timeline[end - 1], m))
     {
         end += 1;
     }
@@ -380,6 +387,42 @@ mod tests {
         ];
         assert_eq!(plan(&tl, 0).gallery, None);
         assert_eq!(plan(&tl, 1).gallery, None);
+    }
+
+    #[test]
+    fn a_gallery_does_not_cross_a_sender_or_direction() {
+        let base = 1_700_000_000;
+        let mut mine = image("m", "You", base + 10);
+        mine.mine = true;
+        let tl = vec![
+            image("i1", "Maya", base),
+            mine,
+            image("i2", "Tom", base + 20),
+        ];
+        for k in 0..tl.len() {
+            assert_eq!(plan(&tl, k).gallery, None, "row {k}");
+            assert_eq!(plan(&tl, k).kind, RowKind::Message, "row {k}");
+        }
+    }
+
+    #[test]
+    fn a_reply_with_an_image_stands_alone() {
+        let base = 1_700_000_000;
+        let mut reply = image("r", "Maya", base + 10);
+        reply.reply = Some(ReplyRef {
+            sender: "Maya".into(),
+            excerpt: "body".into(),
+            event_id: Some("i1".into()),
+        });
+        let tl = vec![
+            image("i1", "Maya", base),
+            reply,
+            image("i2", "Maya", base + 20),
+        ];
+        for k in 0..tl.len() {
+            assert_eq!(plan(&tl, k).gallery, None, "row {k}");
+            assert_eq!(plan(&tl, k).kind, RowKind::Message, "row {k}");
+        }
     }
 
     #[test]
