@@ -22,6 +22,7 @@ the UI and packaging half.
 | Info.plist + placeholder icon | script + `crates/ui-rune/assets/AppIcon.png` | written |
 | Cross-compile shell | `flake.nix` `.#macos-check` | reused unchanged; the checks below pass |
 | Signing / notarization notes | this file | notes, no certificates here |
+| Self-update (`edge` channel) | `crates/ui-rune/src/update/`, `.github/workflows/edge.yml`, `scripts/{ship,mac-install,update-keygen}` | written, unit-tested on Linux; never run on a Mac ([auto-update](../research/auto-update.md)) |
 
 **There is no `rune-mac` crate** in the pinned Rune tree
 (`vendor/rune/crates/{rune,rune-motion,rune-staging,rune-taffy}`). AppKit menus,
@@ -269,8 +270,42 @@ Notes:
   item. On the first start of a Booplet build, `core::migrate` moves the
   `beeper-lite` data dir to `booplet` and copies the Keychain item from the old
   service to the new one (then deletes the old item).
-* Auto-update (Sparkle) and a login item are not implemented; both need their own
-  signing/plist decisions.
+* Auto-update is the in-app Rust updater, not Sparkle; see "Updates" below and
+  `docs/research/auto-update.md`. A login item is not implemented.
+
+## Updates (the `edge` channel)
+
+The owner's Mac runs CI builds, not local ones: every push to `main` that
+touches code builds `Booplet.app` on `macos-15` (`.github/workflows/edge.yml`),
+signs the zip's hash with the release Ed25519 key, and replaces `latest.json` on
+the rolling `edge` prerelease. The app (built with the `self-update` feature
+and `BOOPLET_UPDATE_CHANNEL=edge`) checks 20 s after launch, hourly, and when the
+window is focused and the last check is over 10 minutes old. It downloads,
+verifies the signature, hash, bundle id and build, unpacks beside the installed
+app, and shows **Update** in the inbox header and **Restart to update** in
+Settings → About. A click swaps the bundle (`renamex_np` `RENAME_SWAP`) and
+relaunches; otherwise the swap happens when the app quits.
+
+```sh
+# Linux, once: key + secret (+ optional stable code-signing identity)
+scripts/update-keygen [--codesign-cert]      # prints the gh secret commands
+# Linux, every time
+scripts/ship [--watch]
+# Mac, once
+curl -fsSL https://raw.githubusercontent.com/jonmast/booplet/main/scripts/mac-install | bash
+```
+
+Requirements on the Mac: the app must live in a folder this user can write
+(`/Applications` for an admin account, else `scripts/mac-install --dir
+~/Applications`) and must not be translocated (a browser-downloaded copy opened
+in place is; `mac-install` uses `curl`, which does not quarantine). With an
+ad-hoc signature each update is a new app to the Keychain, which asks once
+more for the session item; the optional self-signed identity
+(`MACOS_SIGNING_P12`) keeps the designated requirement stable across builds.
+
+A local `scripts/mac-app` build has no channel, so it never updates itself (set
+`BOOPLET_UPDATE_CHANNEL=edge` and add `--features …,self-update` to try the
+updater against the published channel).
 
 ## Smoke checklist (run on the Mac)
 
@@ -361,8 +396,8 @@ desktop.
   and covered by wiremock/fake-backend tests, but no agent has run it against a
   live Beeper account; the owner tests it. Recovery unlock can take a few
   minutes. The live app cannot link chat networks (WhatsApp etc.) yet. No
-  notifications (P11's `Desktop` seam is a no-op), no auto-update, no login
-  item, no Dock/URL handles.
+  notifications (P11's `Desktop` seam is a no-op), no login item, no Dock/URL
+  handles. The self-updater is written but has never run on a Mac.
 * HEIC is compiled in for release builds from Homebrew libheif and the closure
   is bundled (see above), but the bundled `libheif` path has not been launched on
   a Mac yet; the CI job's `otool`/`codesign` checks are the only evidence so far.

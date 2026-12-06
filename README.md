@@ -82,6 +82,23 @@ published as a draft release:
 The build never starts the app or talks to an account. `live-write` is compiled
 in to match the feature set the owner runs; see "Builds and account writes" above.
 
+### macOS auto-update (`edge`)
+
+Every push to `main` that touches code also builds the macOS app into the
+rolling `edge` prerelease (`.github/workflows/edge.yml`) with a signed
+`latest.json`; an installed `Booplet.app` updates itself from it (Settings →
+About → Updates, or the **Update** pill in the inbox header). From Linux,
+`scripts/ship` pushes `main`; on the Mac, install once with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jonmast/booplet/main/scripts/mac-install | bash
+```
+
+One-time key setup (`scripts/update-keygen`, the `BOOPLET_UPDATE_SIGNING_KEY`
+secret) and the design are in
+[docs/research/auto-update.md](docs/research/auto-update.md). Tagged releases
+carry the same signed manifest for the `stable` channel once the secret is set.
+
 ## License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE).
