@@ -1,4 +1,4 @@
-# beeper-lite — Beeper Desktop UX Reproduction Spec
+# Booplet — Beeper Desktop UX Reproduction Spec
 
 Goal: document the Beeper desktop app's UX in enough detail to reproduce it in the Booplet UI,
 plus a prioritized "make it feel like Beeper" list.
@@ -10,7 +10,7 @@ plus a prioritized "make it feel like Beeper" list.
 > [docs/architecture.md](../architecture.md). Section numbers are stable (code cites §2, §3.4).
 
 Scope: UI/UX research only (no code). Target reference client: **Beeper Desktop v4** (the 2025 rewrite,
-current in 2026), which is the app beeper-lite is cloning. Where a behavior comes from the older v3 UI
+current in 2026), which is the app Booplet is cloning. Where a behavior comes from the older v3 UI
 or from mobile and is *not* confirmed in v4, it is marked `(v3)` or `(mobile)`.
 
 > Caveat: Beeper briefly shipped an iOS-style bottom-tab desktop UI in July 2026 and reverted it after
@@ -70,7 +70,7 @@ https://www.reddit.com/r/beeper/comments/1h8b14h/
 
 - Top: hamburger / "stack of papers" icon → collapse/expand (`Ctrl+S`).
 - Then **spaces** with unread badge counts: **Inbox, Archive, Requests, Low Priority, Reminders,
-  Send Later** (Reminders/Send Later are Beeper Plus features; beeper-lite should ship the first four
+  Send Later** (Reminders/Send Later are Beeper Plus features; Booplet should ship the first four
   and can stub the rest).
 - Then **one icon per connected network account** (WhatsApp, Signal, Telegram, …). Clicking filters the
   inbox to that network; clicking again (or clicking the Beeper icon) returns to the unified inbox.
@@ -131,7 +131,7 @@ Above the list: a **grid of circular avatars** for Favorites (and, in some setti
 - **Pin vs Favorite** (official distinction):
   - *Favourite* = avatar bubble at the top of the inbox, syncs across all Beeper apps.
   - *Pin* = protects from Auto-Archive; pinned chats sort chronologically among themselves.
-  - For beeper-lite: implement both states (`m.favourite` for favourites, and pin semantics as in
+  - For Booplet: implement both states (`m.favourite` for favourites, and pin semantics as in
     PLAN.md) but present them as Beeper does — one avatar grid for favourites, inline pin marker
     for pins.
 
@@ -407,7 +407,7 @@ https://help.beeper.com/desktop-getting-started-guide
 3. Recovery Key is surfaced later via Settings → profile → dropdown → **Show Recovery Key** (with
    copy + "save to password manager" guidance; Beeper does not store it).
 4. **Connect your chat networks** screen: grid/list of networks with **Connect** buttons and the
-   same per-network login prompts. *Cannot be skipped* in Beeper; beeper-lite should allow "skip for
+   same per-network login prompts. *Cannot be skipped* in Beeper; Booplet should allow "skip for
    now" since our account already has bridges (deviation is safe and kinder, but keep the screen).
 5. Optional "download mobile apps" step — omit.
 6. One-time prompt to connect more accounts if you logged in with ≤1 connected account.

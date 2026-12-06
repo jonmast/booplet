@@ -200,7 +200,7 @@ behaviour change.
 red is attributable:
 
 ```sh
-CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c \
+CARGO_TARGET_DIR=/home/jon/booplet/target nix develop -c \
   cargo test --locked -p booplet-ui-model -p booplet-rune
 RUNE_SNAP_STRICT=1 scripts/qa/rune-snap.sh     # goldens must be byte-identical
 scripts/check-readonly.sh && scripts/qa/check-rune-pin.sh
@@ -260,9 +260,9 @@ must keep no `source = "git+…/rune"` line (they are paths).
 **4. Build and test.**
 
 ```sh
-CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c \
+CARGO_TARGET_DIR=/home/jon/booplet/target nix develop -c \
   cargo build --locked --offline -p booplet-rune
-CARGO_TARGET_DIR=/home/jon/beeper-lite/target nix develop -c \
+CARGO_TARGET_DIR=/home/jon/booplet/target nix develop -c \
   cargo test --locked -p booplet-ui-model -p booplet-rune
 ```
 

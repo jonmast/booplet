@@ -69,7 +69,7 @@ Work items live in Beads (`bd ready`); this file holds the product requirements 
   Write paths are tested with unit tests and mock servers only; the user verifies them live.
 - Live read-only runs are fine, one live process at a time (`docs/AGENT-RULES.md`).
 - Disk is ~95% full (11 GB free on 2026-11-22): one shared CARGO_TARGET_DIR
-  (/home/jon/beeper-lite/target), debug = "line-tables-only" for the dev profile, no duplicate target
+  (/home/jon/booplet/target), debug = "line-tables-only" for the dev profile, no duplicate target
   dirs. Report disk usage after builds.
 - Never print or commit tokens or recovery codes. Interactive secrets (email code, recovery code) are
   entered by the user in the app or their own terminal — never ask for them in chat.

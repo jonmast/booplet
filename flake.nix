@@ -64,7 +64,7 @@
       '';
       # Shared by both shells (PLAN.md / docs/AGENT-RULES.md disk rule): one
       # target dir for every crate *and worktree*, never one per checkout. A
-      # linked worktree under /home/jon/beeper-lite-wt/* has its own $PWD, so
+      # linked worktree under /home/jon/booplet-wt/* has its own $PWD, so
       # defaulting to `$PWD/target` would give each worktree a fresh ~6 GB
       # target dir. Ask git for the main checkout's .git instead. Outside a
       # git checkout (source tarball, `nix build` of this flake, an export)

@@ -82,7 +82,7 @@ The account therefore has no missing room keys to request from Fractal right
 now. Automatic room-key forwarding (`m.room_key_request` /
 `m.forwarded_room_key` to the user's own verified devices) is enabled in
 `Cargo.toml` and asserted by `scripts/check-readonly.sh`, so it will cover any
-future gap: keep Fractal logged in and verified while beeper-lite is open for a
+future gap: keep Fractal logged in and verified while Booplet is open for a
 minute or two.
 
 Fractal 14.1 ships an **Import/Export keys** page (Account Settings →
@@ -204,7 +204,7 @@ Visual/data problems seen in the live run:
   (1160 events in one room; 8 rooms × 5 pages) found 0, and all 245 latest
   events decrypt. The 686-key backup is sufficient.
 - If a future room does show "Waiting for message keys": keep Fractal 14.1 open
-  (logged in, device verified) for ~1–2 minutes while beeper-lite is open, then
+  (logged in, device verified) for ~1–2 minutes while Booplet is open, then
   reopen the chat. Verify with `bl utd-watch --wait 120 --raw`.
 - File fallback: Fractal → Account Settings → Encryption → Import/Export keys →
   Export (choose a passphrase), then `bl import-keys <file>` (hidden prompt).
@@ -212,7 +212,7 @@ Visual/data problems seen in the live run:
 ## Evidence / reproducibility
 
 ```console
-cd /home/jon/beeper-lite && nix develop
+cd /home/jon/booplet && nix develop
 booplet status                        # the CLI (crate booplet-cli), formerly `bl`
 booplet sync-report
 booplet inbox-report --sample 25 --json

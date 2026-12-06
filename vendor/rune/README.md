@@ -26,7 +26,7 @@ vendor/accesskit_macos   accesskit_macos 0.27.2 + .patch
 vendor/tiny-skia-path    tiny-skia-path 0.11.4  + .patch   (a path dep of `rune` itself)
 ```
 
-`Cargo.toml` at beeper-lite's root owns the wiring:
+`Cargo.toml` at booplet's root owns the wiring:
 
 - `rune = { path = "vendor/rune/crates/rune", features = ["tooling"] }`
 - `[patch.crates-io]` names the four patched third-party crates by path (winit, parley_engine,
@@ -39,7 +39,7 @@ vendor/tiny-skia-path    tiny-skia-path 0.11.4  + .patch   (a path dep of `rune`
   `edition`, `license` and `[lints]` from Rune's workspace). It mirrors upstream's
   `[workspace.package]`/`[workspace.lints]` verbatim; only `members` and the patch table are
   trimmed. A `[patch]` only applies from the workspace actually being built, which is why the
-  patch table is at beeper-lite's root and not here.
+  patch table is at booplet's root and not here.
 
 The patch table is applied to the **whole** workspace, GTK app included — but none of the five
 patched crates is in the GTK app's tree, so `crates/app` is unaffected (it keeps building, see

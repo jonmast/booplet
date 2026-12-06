@@ -1,11 +1,11 @@
 # Vendored Rune workspace root (package P9).
 #
-# This is NOT a workspace of this repository: beeper-lite's root `Cargo.toml` excludes
+# This is NOT a workspace of this repository: booplet's root `Cargo.toml` excludes
 # `vendor/`, and its `rune` dependency and `[patch.crates-io]` entries point into this tree by
 # path. The file exists so the vendored Rune crates, which inherit `edition`, `license` and
 # `[lints]` from Rune's own workspace (`edition.workspace = true`, `[lints] workspace = true`),
 # can be built unchanged. It mirrors upstream's root manifest at the rev in `../REV`: only the
-# members and the patch table are trimmed (the patch table lives at beeper-lite's root, because
+# members and the patch table are trimmed (the patch table lives at booplet's root, because
 # a `[patch]` only applies from the workspace being built).
 #
 # Do not edit the vendored sources. To bump, follow "Bumping Rune" in `../README.md`.
@@ -19,7 +19,7 @@ members = [
     "crates/procwatch",
 ]
 # Upstream excludes its patched third-party crates from its workspace too; they are consumed
-# through the patch table at the root of whatever builds Rune (here: beeper-lite's Cargo.toml).
+# through the patch table at the root of whatever builds Rune (here: booplet's Cargo.toml).
 exclude = [
     "vendor/accesskit_macos",
     "vendor/accesskit_windows",

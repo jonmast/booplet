@@ -58,8 +58,8 @@ Rename the product to **Booplet** — "a little boop", a play on the beep-boop r
   now `BOOPLET_*`. Beeper-service variables (`BEEPER_PUBLIC_API_TOKEN`,
   `BEEPER_LIVE`, `BEEPER_PROVISION_BASE`) keep their names.
 - Deliberately unchanged: Beeper service URLs and `BEEPER_*` service variables, the
-  wire identifier `appType = "beeper-lite"` in `crates/core/src/api.rs`, the GitHub
-  repository name/URLs, and historical logs.
+  wire identifier `appType = "beeper-lite"` in `crates/core/src/api.rs`, and historical
+  logs.
 
 ### Amendment (2026-11-22)
 
@@ -70,3 +70,11 @@ Rename the product to **Booplet** — "a little boop", a play on the beep-boop r
 - Binaries: the CLI is still `booplet` (cargo). The app binary is `booplet-rune`;
   `nix/package.nix` builds only `booplet-rune` and installs a launcher script named `booplet`
   (desktop entry `booplet.desktop`) that execs it, so in a Nix install `booplet` is the app.
+
+### Amendment (2026-12-06)
+
+- The GitHub repository is now `jonmast/booplet` (GitHub redirects the old
+  `jonmast/beeper-lite` URLs). The checkout lives at `/home/jon/booplet` and worktrees under
+  `/home/jon/booplet-wt/`; the git and beads (`bd dolt`) remotes point at the new URL.
+- Still `beeper-lite` on purpose: the `appType` wire identifier, the legacy names that
+  `core::migrate` reads, and historical docs (archive, research, experiment reviews).
