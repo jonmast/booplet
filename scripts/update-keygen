@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# Generate Booplet's update signing key (and, optionally, a self-signed macOS
+# code-signing identity). Run once, on your own machine, OUTSIDE the repo.
+# See docs/research/auto-update.md "One-time setup".
+#
+#   scripts/update-keygen                    # Ed25519 update key → prints the public key
+#   scripts/update-keygen --codesign-cert    # also a self-signed code-signing .p12
+#   scripts/update-keygen --dir DIR          # where to write (default ~/.config/booplet-release)
+#   scripts/update-keygen --no-write-pub     # do not write crates/ui-rune/assets/update-key.pub
+#
+# Outputs (in DIR, mode 600):
+#   update-signing-key.pem     PKCS#8 Ed25519 private key → GitHub secret
+#                              BOOPLET_UPDATE_SIGNING_KEY. Back it up offline.
+#   update-signing-key.pub     base64 raw 32-byte public key (also written to
+#                              crates/ui-rune/assets/update-key.pub; commit that).
+#   booplet-codesign.p12(.b64) with --codesign-cert: secret MACOS_SIGNING_P12 is
+#                              the .b64 file, MACOS_SIGNING_PASSWORD the printed
+#                              password.
+#
+# Nothing is uploaded: the `gh secret set` commands are printed for you to run.
+# Needs OpenSSL 3 (the nix devshell has it).
+set -euo pipefail
+
+DIR="${XDG_CONFIG_HOME:-$HOME/.config}/booplet-release"
+CERT=0
+WRITE_PUB=1
+
+die() { printf 'update-keygen: %s\n' "$*" >&2; exit 1; }
+usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d' | sed 's/^# \{0,1\}//'; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dir) DIR="${2:?--dir needs a path}"; shift 2 ;;
+    --codesign-cert) CERT=1; shift ;;
+    --no-write-pub) WRITE_PUB=0; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) die "unknown option $1 (try --help)" ;;
+  esac
+done
+
+command -v openssl >/dev/null || die "openssl not found (run inside nix develop)"
+openssl version | grep -q '^OpenSSL 3' || die "OpenSSL 3 is required (found: $(openssl version))"
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+case "$(cd "$(dirname "$DIR")" 2>/dev/null && pwd)/" in
+  "$ROOT"/*) die "refusing to write keys inside the repository ($DIR)" ;;
+esac
+
+umask 077
+mkdir -p "$DIR"
+KEY="$DIR/update-signing-key.pem"
+PUB="$DIR/update-signing-key.pub"
+
+if [ -e "$KEY" ]; then
+  echo "==> $KEY already exists; reusing it (delete it to make a new key)"
+else
+  openssl genpkey -algorithm ed25519 -out "$KEY"
+  echo "==> wrote $KEY"
+fi
+# The raw public key is the last 32 bytes of the DER SubjectPublicKeyInfo.
+openssl pkey -in "$KEY" -pubout -outform DER | tail -c 32 | base64 | tr -d '\n' > "$PUB"
+echo >> "$PUB"
+PUBLIC="$(cat "$PUB")"
+
+if [ "$WRITE_PUB" = 1 ]; then
+  target="$ROOT/crates/ui-rune/assets/update-key.pub"
+  {
+    grep '^#' "$target" 2>/dev/null || true
+    printf '%s\n' "$PUBLIC"
+  } > "$target.tmp"
+  mv "$target.tmp" "$target"
+  chmod 644 "$target"
+  echo "==> wrote the public key to crates/ui-rune/assets/update-key.pub"
+fi
+
+if [ "$CERT" = 1 ]; then
+  P12="$DIR/booplet-codesign.p12"
+  CN="Booplet Self-Signed"
+  PASS="$(openssl rand -base64 24 | tr -d '/+=' | cut -c1-24)"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' EXIT
+  cat > "$tmp/cert.cnf" <<EOF
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = $CN
+[ext]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+EOF
+  openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
+    -keyout "$tmp/key.pem" -out "$tmp/cert.pem" -config "$tmp/cert.cnf" 2>/dev/null
+  # -legacy: macOS `security import` does not read OpenSSL 3's default
+  # AES-256/PBKDF2 PKCS#12 encryption.
+  openssl pkcs12 -export -legacy -inkey "$tmp/key.pem" -in "$tmp/cert.pem" \
+    -name "$CN" -out "$P12" -passout "pass:$PASS"
+  base64 < "$P12" | tr -d '\n' > "$P12.b64"
+  echo "==> wrote $P12 (+ .b64) for identity \"$CN\""
+fi
+
+cat <<EOF
+
+Public key (compiled into the app):
+  $PUBLIC
+
+Next steps (run them yourself):
+  gh secret set BOOPLET_UPDATE_SIGNING_KEY < "$KEY"
+  git add crates/ui-rune/assets/update-key.pub && git commit -m "update: release public key"
+EOF
+if [ "$CERT" = 1 ]; then
+  cat <<EOF
+  gh secret set MACOS_SIGNING_P12 < "$P12.b64"
+  gh secret set MACOS_SIGNING_PASSWORD --body '$PASS'
+EOF
+fi
+cat <<EOF
+
+Back up $DIR somewhere offline (a password manager). Losing the
+private key means every installed app rejects new updates until you reinstall
+it by hand with a new key.
+EOF
