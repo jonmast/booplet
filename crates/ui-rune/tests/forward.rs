@@ -25,6 +25,19 @@ fn source(state: &AppState) -> booplet_ui_model::model::Msg {
         .expect("the fixture timeline has a message")
 }
 
+/// The newest forwardable message: the timeline opens at its bottom, so its bubble is laid out
+/// and an overlay anchored to it is drawn (Rune suppresses an anchored overlay whose anchor is
+/// not in the tree instead of drawing it at the origin).
+fn shown_source(state: &AppState) -> booplet_ui_model::model::Msg {
+    state
+        .timeline
+        .iter()
+        .rev()
+        .find(|m| !m.notice && !m.redacted && !m.utd && !m.body.is_empty())
+        .cloned()
+        .expect("the fixture timeline has a message")
+}
+
 fn picker_for(state: &mut AppState, msg_id: &str) {
     let mut tx = Tx::default();
     state.update(AppMsg::Forward(ForwardMsg::Open(msg_id.into())), &mut tx);
@@ -184,7 +197,7 @@ fn the_picker_mounts_and_draws_a_row_for_each_target() {
 #[test]
 fn the_message_menu_forward_item_opens_the_picker() {
     let mut state = AppState::fixture();
-    let source = source(&state);
+    let source = shown_source(&state);
     state.menus.message = Some(source.id.clone());
     state.composer.focused = false;
     let mut rt = Runtime::new(state, root_view, (1000.0, 800.0), Env::new(true, 1.0));

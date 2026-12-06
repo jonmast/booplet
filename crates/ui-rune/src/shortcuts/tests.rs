@@ -134,6 +134,11 @@ mod shortcut_tests {
         );
         assert_eq!(bindable("mod+a, mod+b"), None, "a remap is one chord");
         assert_eq!(bindable("mod+"), None);
+        assert_eq!(
+            bindable("mod+hyper+s"),
+            None,
+            "Hyper never reaches a KeyEvent, so the chord could not fire"
+        );
     }
 
     #[test]
