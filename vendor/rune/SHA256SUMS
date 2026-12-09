@@ -1,4 +1,4 @@
-6f2a0431c6ed2b0ca437fd4430842022e8f7a2f6abe8830d302dc153eb33e623  ./Cargo.toml
+3b97310b9e4eccca67859064ace09c56dbb2ad1a4d3daa1b7b3ae1a41ffb57ba  ./Cargo.toml
 cdddaae6ea57afb6dbc6633cbecf21225feb45ce59132f39401f8e3a4463930f  ./crates/procwatch/Cargo.toml
 eba09e9f48ace9b393d2f47046c1817d6eb15f0cfdd9a03c265133b5ef0ef2c2  ./crates/procwatch/src/alloc.rs
 0cb5e8ce340b7741b637ed861325626e73ddd1141b08a405cc4bc9fb00f47293  ./crates/procwatch/src/alloc/sites.rs
@@ -1227,7 +1227,7 @@ ece631772b31b421fc51fbecefd72dec9c7e421dd288900056d8b73feef13ccb  ./crates/rune/
 b1fe69afe2f6fe0884efc8936dab69bbdf3a319b3828a965ee1304fbd6a60021  ./LICENSE
 2cdd492d7f25e096a54cd19992d1f6f1fc0c1a925e1d239fd3bec9dbc6604f0a  ./local/0001-hover-group-hidden-action-takes-no-press.patch
 b798d4a555715d7b29463eee01dd0995c992dd7c75d392c012e86162f53920ec  ./local/README.md
-eecce8dc0244879d9360a62d1527ffa4c13957ce54027fa17709f31d6a16ac1d  ./README.md
+b9b76e52fb4073d08e0f0e11663eb19489a6438b6982c21f40801ed8b3f464ea  ./README.md
 ac8a2adc05dc33804e0f17a5ba0d4ece20786f648c2557d92bce8746008f6a45  ./REV
 ff6b5efb9e356e621365990c98cd754869f46a812c19505a5962899b8282ac74  ./vendor/accesskit_macos/Cargo.lock
 1865f0c8337945150889c3302b46e32ae244347e630cce356eaec529ebfdd721  ./vendor/accesskit_macos/Cargo.toml
