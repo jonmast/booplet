@@ -200,9 +200,15 @@ jobs:
   release:
     name: draft release
     needs: [prepare, linux, macos]
-    # `inputs.publish` is null on a tag push, so only an explicit `false`
-    # from workflow_dispatch skips this job.
-    if: ${{ inputs.publish != false }}
+    # Only an explicit `publish: false` from workflow_dispatch skips this job.
+    #
+    # The `github.event_name` test is load-bearing: on a tag push there is no
+    # `inputs` context, so `inputs.publish` is the empty string, and GitHub's
+    # `<`/`>`/`==`/`!=` coerce mismatched types to numbers — `''` and `false` are
+    # both 0. `if: inputs.publish != false` therefore evaluates to *false* on a
+    # `v*` tag and skips the publish job silently, which is how v0.1.0's first
+    # tag built both artifacts and created no release at all.
+    if: ${{ github.event_name == 'push' || inputs.publish != false }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
