@@ -782,7 +782,7 @@ dependencies = [
 
 [[package]]
 name = "booplet-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "booplet-core",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "booplet-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chacha20poly1305",
@@ -829,7 +829,7 @@ dependencies = [
 
 [[package]]
 name = "booplet-rune"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -855,7 +855,7 @@ dependencies = [
 
 [[package]]
 name = "booplet-ui-model"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "booplet-core",
