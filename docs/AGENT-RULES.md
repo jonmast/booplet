@@ -28,7 +28,7 @@ Product constraints live in [PLAN.md](../PLAN.md); build/check commands in
   tasks.
 - Two worktrees must NOT share a target dir while both are active: cargo hashes workspace
   crates identically regardless of checkout path, so one worktree's build overwrites the
-  other's artifacts (stale links, unexecutable test binaries; seen 2026-11-23). When two
+  other's artifacts (stale links, unexecutable test binaries). When two
   builders run, the second sets its own explicit `CARGO_TARGET_DIR` (~6-8 GB each), and each
   uses `CARGO_BUILD_JOBS=4`. A lone builder may use the shared target with `CARGO_BUILD_JOBS=6`. Drop to one builder when free disk is under ~20 GB.
 - Check `df` before big builds and keep at least 6 GB free.
@@ -43,18 +43,17 @@ Product constraints live in [PLAN.md](../PLAN.md); build/check commands in
 
 - `scripts/qa/check-live-write-tests.sh` (inside `nix develop`) runs the ui-rune unit tests with
   `live-write` on. `cargo test --workspace` compiles the composer's live hand-offs out, so a
-  change to the send path can break them while every default-build gate stays green
-  (booplet-3fl). CI's tests job runs the same script.
+  change to the send path can break them while every default-build gate stays green.
+  CI's tests job runs the same script.
 - `scripts/qa/check-orphan-modules.sh` walks the module tree from `src/lib.rs`,
   `src/main.rs` and `src/bin/**` and fails if any `.rs` under `crates/*/src` has no `mod`
   declaration. A mechanical split that forgets one leaves that file uncompiled, and the tests
-  it holds disappear from the run without a red build (booplet-8zm). Text-only; CI's gates job
+  it holds disappear from the run without a red build. Text-only; CI's gates job
   runs it.
 
 ## "If it compiles, it works"
 
-The user's heaviest-weighted criterion, from the runtime-only GTK crashes that drove the Rune
-port (d55cf10 RefCell re-entrancy, 1cbf00a string-named property lookup). In UI code: no
+The user's heaviest-weighted criterion. In UI code: no
 `RefCell` borrows held across callbacks, no `unwrap()` on UI paths, no stringly-typed lookups.
 Enforce with clippy lints where possible.
 

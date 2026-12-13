@@ -11,13 +11,13 @@
 #
 #   scripts/mac-app                       # release build + dist/Booplet.app
 #   scripts/mac-app --features live       # read-only live backend
-#   scripts/mac-app --features live,live-send,heic
+#   scripts/mac-app --features live,live-write,heic
 #                                         # + libheif, bundled into the .app
 #   scripts/mac-app --sign "Developer ID Application: …" --entitlements …
 #   scripts/mac-app --open                # build, sign, then open the bundle
 #
 # Options:
-#   --features LIST     cargo features (e.g. live; live-send is user-only).
+#   --features LIST     cargo features (e.g. live; live-write is user-only).
 #                       `heic` finds Homebrew's libheif (or
 #                       BOOPLET_LIBHEIF_PREFIX), links it, and copies libheif +
 #                       its non-system dylib closure into Contents/Frameworks.

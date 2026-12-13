@@ -33,9 +33,6 @@ session is kept in the Keychain (macOS) / Secret Service (Linux); sign-in codes
 are never stored or logged. Recovery unlock can take a few minutes. A `booplet`
 CLI login is not needed for the app.
 
-`--features live` alone is read-only. `live-write` is the full read-write
-client: every account write the UI offers (messages, multi-file sends,
-reactions, edits/redactions, receipts, typing, inbox actions, leave). It is off
-by default, enforced by `scripts/check-readonly.sh`, and must never be run by an
-agent. The release and the Nix package use `--features live,live-write,heic`.
-Linking chat networks (WhatsApp etc.) is not available in the live app yet.
+`--features live` alone is read-only; add `live-write` for the full client (see
+the [README](../../README.md#builds)). Linking chat networks (WhatsApp etc.) is
+not available in the live app yet.
